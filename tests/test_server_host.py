@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+import httpx
 
 from scripts import check_server, config, server_host as host
 
@@ -30,6 +31,60 @@ def manifest(profile):
             "OLLAMA_CONTEXT_LENGTH": "4096", "OLLAMA_MAX_QUEUE": "16",
         }
     return {"services": services, "networks": {"private": {"internal": True}}}
+
+
+class InferenceCheckTests(unittest.TestCase):
+    def run_check(self, polls, cancel_status=200, timeout=10):
+        polls = iter(polls)
+        task = "/api/tasks/synthetic"
+        self.requests = []
+        now = 0.0
+
+        def advance(seconds):
+            nonlocal now
+            now += seconds
+
+        def respond(request):
+            key = (request.method, request.url.path)
+            self.requests.append(key)
+            if key == ("GET", task):
+                reply = next(polls)
+                if isinstance(reply, BaseException):
+                    raise reply
+                return httpx.Response(reply, json={"status": "completed", "result": "15", "usage": {}})
+            replies = {
+                ("GET", "/api/readiness"): (200, {"database": "readable"}),
+                ("GET", "/api/session"): (200, {"models": {"provider": "local", "fallback": [], "routes": {}}}),
+                ("POST", "/api/tasks"): (202, {"id": "synthetic"}),
+                ("POST", task + "/cancel"): (cancel_status, {}),
+                ("GET", task + "/events"): (200, [{"kind": "model.call", "detail": {
+                    "provider": "local", "model": "synthetic-model", "simulated": False}}]),
+            }
+            status, data = replies[key]
+            return httpx.Response(status, json=data)
+
+        with (httpx.Client(base_url="http://test", transport=httpx.MockTransport(respond)) as client,
+              patch.object(check_server.time, "monotonic", side_effect=lambda: now),
+              patch.object(check_server.time, "sleep", side_effect=advance)):
+            return check_server.check(client, inference=True, timeout=timeout)
+
+    def test_polling_recovers_without_resubmitting(self):
+        result = self.run_check([503, httpx.ReadTimeout("temporary"), 200])
+        self.assertEqual(result["task"], "synthetic")
+        self.assertEqual([req for req in self.requests if req[0] == "POST"], [("POST", "/api/tasks")])
+
+    def test_deadline_reports_cancellation_outcome(self):
+        for status, expected in ((200, "cancellation accepted"), (409, "already stopping or terminal"),
+                                 (503, "cancellation unconfirmed")):
+            with self.subTest(status=status), self.assertRaisesRegex(TimeoutError, f"synthetic.*503.*{expected}"):
+                self.run_check([503], status, timeout=1)
+            self.assertEqual(self.requests[-1], ("POST", "/api/tasks/synthetic/cancel"))
+
+    def test_poll_denial_and_interrupt_cancel(self):
+        for failure, error_type in ((403, ValueError), (KeyboardInterrupt(), KeyboardInterrupt)):
+            with self.subTest(failure=failure), self.assertRaisesRegex(error_type, "synthetic.*cancellation accepted"):
+                self.run_check([failure])
+            self.assertEqual(self.requests[-1], ("POST", "/api/tasks/synthetic/cancel"))
 
 
 class HostTests(unittest.TestCase):

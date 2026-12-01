@@ -72,6 +72,47 @@ def managed_acceptance_host(cli):
     }
 
 
+def _cancel_check(client, path):
+    try:
+        response = client.post(path + "/cancel")
+    except httpx.RequestError as error:
+        return f"cancellation unconfirmed ({type(error).__name__})"
+    if response.status_code == 409:
+        return "task already stopping or terminal"
+    if response.is_success:
+        return "cancellation accepted"
+    return f"cancellation unconfirmed (HTTP {response.status_code})"
+
+
+def _wait_for_task(client, task_id, timeout):
+    path = "/api/tasks/" + task_id
+    deadline = time.monotonic() + timeout
+    last_issue = ""
+    try:
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                response = client.get(path, timeout=min(8, remaining))
+            except httpx.TransportError as error:
+                last_issue = f" (last poll: {type(error).__name__})"
+            else:
+                if response.status_code in {429, 500, 502, 503, 504}:
+                    last_issue = f" (last poll: HTTP {response.status_code})"
+                else:
+                    job = response.raise_for_status().json()
+                    if not isinstance(job, dict) or not isinstance(job.get("status"), str):
+                        raise ValueError("Invalid task status")
+                    if job["status"] not in {"queued", "running"}:
+                        return job
+                    last_issue = ""
+            time.sleep(max(0, min(1, deadline - time.monotonic())))
+    except KeyboardInterrupt:
+        raise KeyboardInterrupt(f"Interrupted while checking {task_id}: {_cancel_check(client, path)}") from None
+    except (ValueError, httpx.HTTPError) as error:
+        detail = f"HTTP {error.response.status_code}" if isinstance(error, httpx.HTTPStatusError) else type(error).__name__
+        raise ValueError(f"Polling failed for {task_id} ({detail}); {_cancel_check(client, path)}") from error
+    raise TimeoutError(f"Deadline exceeded for {task_id}{last_issue}; {_cancel_check(client, path)}")
+
+
 def check(client, inference=False, timeout=120):
     readiness = client.get("/api/readiness").raise_for_status().json()
     if not inference:
@@ -82,15 +123,7 @@ def check(client, inference=False, timeout=120):
     receipt = client.post("/api/tasks", json={"prompt": "Return the sum of 12 and 3.",
                           "workers": ["quality_assurance"], "project": "server-check"}).raise_for_status().json()
     path = "/api/tasks/" + receipt["id"]
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        job = client.get(path).raise_for_status().json()
-        if job["status"] not in {"queued", "running"}:
-            break
-        time.sleep(1)
-    else:
-        client.post(path + "/cancel")
-        raise TimeoutError("Deadline exceeded for " + receipt["id"])
+    job = _wait_for_task(client, receipt["id"], timeout)
     calls = [e["detail"] for e in client.get(path + "/events").raise_for_status().json() if e["kind"] == "model.call"]
     if job["status"] != "completed" or not job["result"] or not calls or any(
             c["provider"] != "local" or c["simulated"] for c in calls):
@@ -118,6 +151,8 @@ def main():
             result = check(client, args.inference, args.timeout)
             if not args.quiet:
                 print(json.dumps(result, ensure_ascii=True))
+    except KeyboardInterrupt as error:
+        parser.exit(130, f"{str(error) or 'Check interrupted'}\n")
     except (ValueError, httpx.HTTPError, TimeoutError) as error:
         parser.exit(1, f"Check failed: {error}\n")
 
