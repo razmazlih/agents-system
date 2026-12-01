@@ -73,6 +73,11 @@ def _publish(path, content):
             temp.flush()
             os.fsync(temp.fileno())
             os.replace(staged, path)
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         finally:
             staged.unlink(missing_ok=True)
 
@@ -80,7 +85,7 @@ def _publish(path, content):
 def update_env(path: Path, updates: dict[str, str]):
     for name, value in updates.items():
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name) or any(
-            ord(c) < 32 or ord(c) == 127 for c in value
+            ord(c) < 32 or c in "\x7f\x85\u2028\u2029" for c in value
         ):
             raise ValueError("Invalid configuration update")
     with _regular(path.with_name(path.name + ".setup-lock"), os.O_CREAT | os.O_RDWR) as lock:

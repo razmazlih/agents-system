@@ -3,14 +3,38 @@ import unittest
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 from unittest.mock import patch
-from scripts.config import initialize, load_env, ROLES
+from scripts.config import initialize, load_env, read_env, update_env, ROLES
 from security.ingress import Access
 
 
 class SetupTest(unittest.TestCase):
+    def test_configuration_update_syncs_file_and_parent_and_rejects_line_breaks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / ".env"
+            (root / ".env.example").write_text("MODEL_PROVIDER=mock\n")
+            initialize(root)
+            synced = []
+            fsync = os.fsync
+
+            def record_sync(fd):
+                synced.append(stat.S_IFMT(os.fstat(fd).st_mode))
+                fsync(fd)
+
+            with patch("scripts.config.os.fsync", side_effect=record_sync):
+                update_env(path, {"MODEL_LABEL": "מודל מקומי"})
+            self.assertEqual(synced, [stat.S_IFREG, stat.S_IFDIR])
+            self.assertEqual(read_env(path)["MODEL_LABEL"], "מודל מקומי")
+            original = path.read_bytes()
+            for separator in ("\n", "\r", "\x85", "\u2028", "\u2029"):
+                with self.subTest(separator=repr(separator)), self.assertRaises(ValueError):
+                    update_env(path, {"MODEL_LABEL": "first" + separator + "SECOND=value"})
+                self.assertEqual(path.read_bytes(), original)
+
     def test_setup_rejects_unsupported_python_before_touching_lower_version_environment(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
