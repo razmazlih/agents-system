@@ -32,9 +32,14 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
                       TASK_TOKENS="32000", RELAY_AUTOMATIONS_DISABLED="1")
         observed = []
         def reply(request):
-            observed.append(json.loads(json.loads(request.content)["messages"][-1]["content"]))
-            spec = responses[len(observed) - 1]
-            return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(spec)}}],
+            prompt = json.loads(request.content)["messages"][-1]["content"]
+            try:
+                observed.append(json.loads(prompt))
+            except json.JSONDecodeError:
+                observed.append(prompt)
+            value = responses(observed[-1]) if callable(responses) else responses[len(observed) - 1]
+            answer = value if isinstance(value, str) else json.dumps(value)
+            return httpx.Response(200, json={"choices": [{"message": {"content": answer}}],
                                              "usage": {"prompt_tokens": 50, "completion_tokens": 300}})
         gateway = Gateway(Settings.from_env(config), transport=httpx.MockTransport(reply))
         with TemporaryDirectory() as temp, patch("backend.app.Gateway.from_env", return_value=gateway):
@@ -92,11 +97,34 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
                                  ("תקן את הבדיקה במאגר הקוד הזה", "repository"),
                                  ("Explain how to create a website", None),
                                  ("Create a website plan", None),
+                                 ("Build a website, planning only", None),
+                                 ("בנה לי אתר, תכנון בלבד", None),
                                  ("Please summarize: Build a static website", None),
                                  ("Fix the bug in this repo, but do not edit any files", None)):
             self.assertEqual(broker_strategy(prompt), expected, prompt)
         self.assertTrue(continues_project_work("Add an equipment field"))
+        self.assertFalse(continues_project_work("הוסף שדה לטופס, הסבר בלבד"))
         self.assertFalse(continues_project_work("Add 12 and 24"))
+
+    async def test_advice_stays_in_chat_before_and_after_an_explicit_application_run(self):
+        def answer(prompt):
+            return SPEC if isinstance(prompt, dict) and "approved_application" in prompt else "A plan"
+
+        async with self.system(answer, managed_only=True) as (client, observed, _):
+            chat = CHAT + "/" + (await client.post(CHAT, json={"title": "Planning"})).raise_for_status().json()["id"]
+            async def discuss(prompt):
+                job = (await client.post(chat + "/messages", json={"prompt": prompt})).raise_for_status().json()
+                run = await wait_finished(client, chat + "/runs/" + job["id"], timeout=15)
+                self.assertNotIn(run.get("strategy"), {"engineering", "application", "repository"})
+                self.assertEqual(run["status"], "completed", run["error"])
+
+            await discuss("בנה לי אתר, תכנון בלבד")
+            run = await self.submit(client, chat, "בנה מערכת ניהול מלאי, תכנון בלבד")
+            self.assertEqual(run["status"], "completed", run["error"])
+            await discuss("הוסף שדה לטופס, הסבר בלבד")
+            result = (await client.post(API + "/actions", json={"operation": "application.inspect", "arguments": {}})).raise_for_status().json()
+            self.assertEqual(len(result["candidates"]), 1)
+            self.assertEqual(sum(isinstance(prompt, dict) and "approved_application" in prompt for prompt in observed), 1)
 
     async def test_automatic_managed_request_uses_discovered_strategy_and_keeps_adoption_pending(self):
         async with self.system([SPEC, SPEC], managed_only=True) as (client, observed, _):

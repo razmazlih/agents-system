@@ -19,9 +19,10 @@ _REPOSITORY = re.compile(_REQUEST + r"(?:fix|repair|refactor|update|implement|mo
 
 
 _ADVICE = re.compile(r"\b(?:do not (?:build|implement|modify|edit)|don't (?:build|implement|modify|edit)|"
-                     r"(?:plan|explanation|advice|example) only|without (?:building|changing|editing)|"
+                     r"(?:plan|planning|explanation|advice|example) only|without (?:building|changing|editing)|"
                      r"(?:website|app(?:lication)?|crm) (?:design brief|plan|tutorial|outline)|"
-                     r"(?:בלי|ללא) (?:מימוש|שינוי|שינויים|כתיבת קוד)|(?:רק|בלבד) (?:הסבר|תכנון|דוגמה))\b", re.I)
+                     r"(?:בלי|ללא) (?:מימוש|שינוי|שינויים|כתיבת קוד)|(?:רק|בלבד) (?:הסבר|תכנון|דוגמה)|"
+                     r"(?:הסבר|תכנון|דוגמה) בלבד)\b", re.I)
 
 
 def broker_strategy(prompt):
