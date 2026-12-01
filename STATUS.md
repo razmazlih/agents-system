@@ -1,5 +1,11 @@
 # Status
 
+## Chat routing, server checks and configuration · 2026-12-02
+
+The local Linux container passed 110 unit and 585 integration tests. A Hebrew planning request in automatic mode completed through the chat API. After one explicitly selected application run, an explanation-only follow-up left the broker with exactly one candidate. The first full test run exposed a scripted provider that exhausted its positional responses. The final fixture selects the response by request content.
+
+HTTP transport fixtures verified that the server diagnostic polls the original task after a temporary failure and reports the cancellation outcome when polling ends early. Disposable filesystem tests verified single-line setting updates and synchronization of the configuration file and its parent directory. Chrome 158 with Playwright CLI 0.1.25 passed the bilingual plan display scenario using synthetic saved runs. Live model inference and OCI enforcement were outside this maintenance run.
+
 ## Following sources in public research · 2026-12-02
 
 The isolated Linux offline suite passed all 110 unit tests and 578 integration tests. A chat API fixture reached a publication two links beyond the search result, retained its digest and parent URL, and cited the publication in the reopened chat. Chrome verified the Hebrew project permission, mobile citations and retrieval from chat history using fixture egress. Existing standing grants require an explicit change to enable linked reads. [Research setup](docs/INTEGRATIONS.md#web-and-cited-research)
