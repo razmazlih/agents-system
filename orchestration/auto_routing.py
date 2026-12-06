@@ -70,6 +70,19 @@ def task_affinity(agent: Agent, clause: str) -> int:
     return sum(bool(_keyword_pattern(keyword).search(clause)) for keyword in agent.keywords)
 
 
+def distinct_specialists(registry: AgentRegistry, objectives: tuple[str, ...], candidates: list[str]) -> bool:
+    """Skip role generation when every explicit task has a different clear specialist."""
+    matched = set()
+    for objective in objectives:
+        scores = {agent: task_affinity(registry[agent], objective) for agent in candidates}
+        best = max(scores.values(), default=0)
+        leaders = [agent for agent, score in scores.items() if score == best]
+        if not best or len(leaders) != 1 or leaders[0] in matched:
+            return False
+        matched.add(leaders[0])
+    return bool(matched)
+
+
 def _clause(text: str) -> str:
     cleaned = _LEAD.sub("", text.strip(" \t\r\n,;:."))
     return cleaned.removeprefix("אני רוצה ש").removeprefix("אשמח ש")

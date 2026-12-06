@@ -1,9 +1,15 @@
 """Local, access-filtered retrieval using term weights and corpus word association."""
 import math
 import re
+import unicodedata
 from collections import Counter, defaultdict
 
+from .bilingual import personal_name_terms
+
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
+_HEBREW_MARKS = re.compile(r"[\u0591-\u05bd\u05bf-\u05c2\u05c4-\u05c5\u05c7]")
+QUESTION_WORDS = frozenset("can could does did has have how should was were what when where which who will why would "
+                           "איזה איך כיצד מתי האם למה מדוע".split())
 STOPWORDS = frozenset(
     "a an and are as at be by for from in is it of on or that the this to with "
     "את על של עם או היא הוא גם אם זה זו כי מה לא כל אל".split()
@@ -15,6 +21,13 @@ def tokens(text):
         token = match.group()
         if 1 < len(token) <= 64 and token not in STOPWORDS:
             yield token
+
+
+def search_words(text):
+    """Normalize terms for bilingual project retrieval and passage selection."""
+    plain = _HEBREW_MARKS.sub("", unicodedata.normalize("NFKC", text).casefold())
+    return personal_name_terms(match.group() for match in WORDS.finditer(plain)
+                               if 1 < len(match.group()) <= 80 and match.group() not in STOPWORDS)
 
 
 def index_terms(title, content):

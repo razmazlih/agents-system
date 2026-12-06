@@ -9,6 +9,7 @@ import sqlite3
 from execution.protocol import ExecutionError
 from .hybrid import Hybrid
 from .knowledge import Knowledge, clip
+from .passages import PassageQuery
 
 logger = logging.getLogger(__name__)
 _SHA = re.compile(r"[a-f0-9]{64}")
@@ -61,11 +62,14 @@ class MemoryService:
         remaining = min(allowance, 2200)
         seen, items = set(), []
 
-        def append(item, excerpt):
+        local_query = PassageQuery(goal)
+        shared_passage_query = PassageQuery(shared_query or goal)
+
+        def append(item, excerpt, query):
             overhead = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) + 2
             if remaining - overhead < 80:
                 return 0
-            item["excerpt"] = clip(excerpt, min(520, (remaining - overhead) // 2))
+            item["excerpt"] = query.excerpt(excerpt, min(520, (remaining - overhead) // 2))
             size = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) + 2
             if size > remaining:
                 return 0
@@ -79,7 +83,7 @@ class MemoryService:
                     "category": "lesson" if row["kind"] == "lesson" else "document", "trust": "observed",
                     "reference": f"shared:{row['id']}@{row['version']}", "excerpt": "",
                     "source": {"kind": "shared_knowledge", "locator": row["provenance"]["source_id"]}}
-            remaining -= append(item, row["body"])
+            remaining -= append(item, row["body"], shared_passage_query)
 
         for hit in search["items"]:
             if hit["id"] in seen:
@@ -96,7 +100,7 @@ class MemoryService:
                 continue
             item = {key: hit[key] for key in ("id", "title", "revision", "category", "trust", "source", "score", "label")}
             item.update(reference=f"memory:{hit['id']}@{hit['revision']}", excerpt="")
-            remaining -= append(item, hit["excerpt"])
+            remaining -= append(item, hit["excerpt"], local_query)
 
         result = {"method": search["method"], "items": items}
         if shared_status and shared_status["state"] == "degraded":

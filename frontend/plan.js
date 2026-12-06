@@ -66,6 +66,10 @@ const builtInText = new Map([
   ["This criterion still needs review.", "תנאי זה עדיין דורש בדיקה."],
   ["Exact text present.", "הטקסט המדויק מופיע בתשובה."],
   ["Exact text absent.", "הטקסט המדויק חסר בתשובה."],
+  ["Exact text requirement failed.", "התשובה לא עמדה בדרישה לנוסח מדויק."],
+  ["The answer did not match the requested calculation.", "התשובה לא תאמה את החישוב המבוקש."],
+  ["Compared numbers and references with the recorded text.", "המספרים וההפניות הושוו לטקסט שנשמר."],
+  ["No numbers or references were available for comparison.", "לא נמצאו מספרים או הפניות להשוואה."],
   [
     "The exact rational result appears in the answer.",
     "התוצאה המדויקת מופיעה בתשובה.",
@@ -191,6 +195,12 @@ function nodeStates(run, events) {
   return states;
 }
 
+// Earlier receipts used the model's opinion as the criterion status.
+function verificationRows(review, planned = []) {
+  return (review.criteria ?? planned).map(row => row.method === "model" && row.status !== "unverified"
+    ? { ...row, status: "unverified" } : row);
+}
+
 export function verificationSummary(review, compact = true) {
   if (!review) return "";
   if (review.status === "simulated") return compact ? t("Simulated checks", "אימות מדומה")
@@ -198,7 +208,7 @@ export function verificationSummary(review, compact = true) {
   if (review.status === "passed") return t("Checks passed", "הבדיקות עברו");
   if (review.status !== "needs_review") return review.status;
 
-  const rows = review.criteria ?? [];
+  const rows = verificationRows(review);
   const failed = rows.filter((row) => row.status === "failed").length;
   const unverified = rows.filter((row) => row.status === "unverified").length;
   const counts = [];
@@ -217,7 +227,7 @@ export function verificationSummary(review, compact = true) {
 }
 
 function checks(plan, review) {
-  const rows = review?.criteria ?? plan.acceptance_criteria;
+  const rows = review ? verificationRows(review, plan.acceptance_criteria) : plan.acceptance_criteria;
   if (!rows.length && !review) return null;
   const criterionLabels = {
     passed: t("Passed", "עבר"),
@@ -324,18 +334,30 @@ function workflowActivity(run, events) {
       t("Revision", "גרסה"), " ", String(run.plan.revision + 1),
       reason ? [" · ", el("bdi", {}, localizeBuiltIn(reason))] : null));
   }
+  additions.push(el("p", { class: "plan-team" },
+    t("Parallel limit", "מגבלת מקביליות"), " ", String(run.plan.strategy.max_parallel)));
+  const stalled = events.findLast(event => event.kind === "run.stalled")?.detail.reason;
+  if (stalled) additions.push(el("p", { class: "plan-rationale" }, localizeBuiltIn(stalled)));
+  return additions;
+}
+
+function runUsage(run, events) {
   const calls = events.filter(event => event.kind === "model.call");
   const tokens = calls.reduce((sum, { detail }) =>
     sum + (detail.input_tokens || 0) + (detail.output_tokens || 0), 0);
   const totalCalls = Math.max(run.usage?.calls ?? 0, calls.length);
   const totalTokens = Math.max(run.usage?.total_tokens ?? 0, tokens);
-  additions.push(el("p", { class: "plan-team" },
-    t("Parallel limit", "מגבלת מקביליות"), " ", String(run.plan.strategy.max_parallel),
-    totalCalls ? [" · ", t("Model calls", "קריאות למודל"), " ", String(totalCalls)] : null,
-    totalTokens ? [" · ", t("Tokens", "טוקנים"), " ", String(totalTokens)] : null));
-  const stalled = events.findLast(event => event.kind === "run.stalled")?.detail.reason;
-  if (stalled) additions.push(el("p", { class: "plan-rationale" }, localizeBuiltIn(stalled)));
-  return additions;
+  const estimated = run.usage?.uncertain_calls > 0 || calls.some(event => event.detail.estimated === true);
+  const elapsed = run.usage?.elapsed_ms;
+  const exact = events.some(event => event.kind === "plan.route" && event.detail.method === "arithmetic");
+  if (!totalCalls && !totalTokens && !exact && !elapsed) return null;
+  return el("p", { class: "plan-team" },
+    exact ? [t("Exact calculation", "חישוב מדויק"), " · "] : null,
+    t("Model calls", "קריאות למודל"), " ", String(totalCalls),
+    " · ", estimated ? t("Estimated tokens", "טוקנים משוערים") : t("Tokens", "טוקנים"), " ", String(totalTokens),
+    elapsed > 0 ? [" · ", t("Execution time", "זמן ביצוע"), " ",
+      el("bdi", {}, elapsed < 1000 ? t(`${elapsed} ms`, `${elapsed} מילישניות`)
+        : t(`${(elapsed / 1000).toFixed(1)} s`, `${(elapsed / 1000).toFixed(1)} שניות`))] : null);
 }
 
 function workflowAssignment(node, run, events, named) {
@@ -412,6 +434,7 @@ export function executionPlan(run, events, agents, caps) {
         }, progress) : null,
       ),
       dynamic ? workflowActivity(run, events) : plannedTeam(t, run, caps),
+      runUsage(run, events),
       fallback ? el("p", { class: "plan-rationale" }, localizeBuiltIn(fallback)) : null,
       plan.rationale ? el("p", { class: "plan-rationale", dir: "auto" }, rationaleText(plan.rationale)) : null,
       recordedActivity(runTrace, t, "run-overview"),

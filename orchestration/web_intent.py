@@ -124,6 +124,7 @@ MAX_RESEARCH_QUESTION = 1200
 SEARCH_QUERY_LIMIT = 360
 _OPAQUE = re.compile(r"\S{65,}|\b(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|[A-Fa-f0-9]{32,})\b")
 _SENTENCES = re.compile(r"(?<=[.!?])\s+")
+_CORRECTION = re.compile(r"^(?:correction|תיקון)\s*[:：]\s*", re.I)
 # Delimit only complete clauses. A comma often joins the conditions of a single question.
 _BACKGROUND_BOUNDARY = re.compile(r"(?<=[.!?:;])\s+|\s+[—–]\s+")
 _BACKGROUND_CONSTRAINT = re.compile(
@@ -206,13 +207,21 @@ def public_source_urls(message: str) -> list[str]:
     return urls
 
 
+def _supplied_correction(text: str) -> bool:
+    marker = _CORRECTION.match(text)
+    if marker is None:
+        return False
+    lead = _SENTENCES.split(text[marker.end():], maxsplit=1)[0]
+    return not any(pattern.match(lead) for pattern in (_INFORMATION_REQUEST, _EXPLICIT, _NEWS_REQUEST, _TOPIC_QUERY))
+
+
 def public_question_private(question: str) -> bool:
     """Inspect the entire question before producing any search terms."""
     text = unicodedata.normalize("NFKC", question).casefold().replace("’", "'")
     prose = _URL.sub("", text)
     if "://" in text and not public_source_urls(question):
         return True
-    return bool(not question.isprintable() or _OPT_OUT.search(text) or _PRIVATE_CONTEXT.search(text)
+    return bool(not question.isprintable() or _supplied_correction(text) or _OPT_OUT.search(text) or _PRIVATE_CONTEXT.search(text)
                 or _PERSONAL_CONTEXT.search(prose) or _NARRATIVE.search(prose) or _OPAQUE.search(prose))
 
 
@@ -244,7 +253,7 @@ def reviewed_public_subquestion(message: str) -> str | None:
     text = message.strip()
     folded = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
     if (len(text) > MAX_RESEARCH_QUESTION or not text.isprintable() or "://" in text
-            or _OPT_OUT.search(folded) or _PRIVATE_CONTEXT.search(folded) or _OPAQUE.search(text)
+            or _supplied_correction(folded) or _OPT_OUT.search(folded) or _PRIVATE_CONTEXT.search(folded) or _OPAQUE.search(text)
             or any(any(ch.isdigit() for ch in m[0]) for m in _PERSONAL_CONTEXT.finditer(folded))):
         return None
     sentences = _BACKGROUND_BOUNDARY.split(text)
@@ -286,6 +295,7 @@ def web_intent(message: str) -> Literal["local", "current", "followup", "ambiguo
     text = unicodedata.normalize("NFKC", query).casefold().replace("’", "'")
     if needs_topic_context(query) or _SMALL_TALK.fullmatch(text.rstrip("?!.,").strip()):
         return "local"
+    text = _CORRECTION.sub("", text)
     remainder = _AS_OF.sub("", text)
     cost_lookup = bool(re.match(r"(?:calculate|compute|חשב(?:י)?|תחשב)\b", remainder)
                        and _PUBLISHED_RATE.search(remainder))

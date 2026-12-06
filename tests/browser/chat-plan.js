@@ -25,7 +25,8 @@ async (page) => {
     }]}, error: {message: "The source was unavailable."}};
   const reason = "The available source did not provide an observation time.";
   const reviewed = {...completed, id: "c".repeat(32), result: {verification: {status: "needs_review", criteria: [
-    {...criteria[3], status: "failed", detail: reason}, criteria[0],
+    {...criteria[3], status: "failed", detail: reason},
+    {...criteria[0], method: "model", status: "passed", detail: "The model found evidence in the answer."},
   ]}}};
   const assignment = {reason: "Recover a missing observation independently.",
     success: "Identify the time attached to the fallback observation.", max_output_tokens: 240};
@@ -224,7 +225,8 @@ async (page) => {
   await keyboardOpen(dynamicPlan, dynamicPlan.locator(":scope > summary"));
   await dynamicPlan.getByText("Adaptive workflow", {exact: true}).waitFor();
   await dynamicPlan.getByText("Revision 2 · A required contribution failed.", {exact: true}).waitFor();
-  await dynamicPlan.getByText("Parallel limit 2 · Model calls 4 · Tokens 1350", {exact: true}).waitFor();
+  await dynamicPlan.getByText("Parallel limit 2", {exact: true}).waitFor();
+  await dynamicPlan.getByText("Model calls 4 · Tokens 1350", {exact: true}).waitFor();
   const dynamicNodes = dynamicPlan.locator(".plan-steps > li");
   await dynamicNodes.nth(0).getByText("Failed", {exact: true}).waitFor();
   await dynamicNodes.nth(3).getByText("Skipped", {exact: true}).waitFor();
@@ -258,7 +260,9 @@ async (page) => {
   const failedCheck = reviewRows.filter({hasText: criteria[3].description});
   await failedCheck.getByText("Failed", {exact: true}).waitFor();
   await failedCheck.getByText(reason, {exact: true}).waitFor();
-  await reviewRows.filter({hasText: criteria[0].description}).getByText("Unverified", {exact: true}).waitFor();
+  const modelReview = reviewRows.filter({hasText: criteria[0].description});
+  await modelReview.getByText("Unverified", {exact: true}).waitFor();
+  await modelReview.getByText("The model found evidence in the answer.", {exact: true}).waitFor();
   await keyboardOpen(plan, summary);
   await checksSummary.getByText("4 criteria awaiting review", {exact: true}).waitFor();
   ensure(await plan.locator(".plan-steps > li").count() === 1, "Run switch retained the failed workflow");

@@ -151,5 +151,12 @@ async (page) => {
   await page.locator("[data-streaming-answer] .message-text").last().getByRole("heading", { name:"שלום" }).waitFor();
   await finishAnswer();
   await final.nth(2).locator("strong").filter({hasText:/^עולם$/}).waitFor();
+  await shell.mode("auto");
+  await composer.fill("חשב 17 ÷ 4?");
+  await composer.press("Enter");
+  await final.last().getByText("17/4", {exact:true}).waitFor();
+  const exactPlan = page.locator(".chat-run-details").last();
+  await exactPlan.locator(":scope > summary").click();
+  await exactPlan.getByText(/חישוב מדויק.*קריאות למודל 0.*טוקנים 0/).waitFor();
   return "RELAY_CHAT_STREAMING_PASS";
 }

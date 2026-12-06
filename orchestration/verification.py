@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from orchestration.reports import InvalidReport
 from orchestration.goals import read_object
-from orchestration.exact_checks import arithmetic_result, has_result, required_literals
+from orchestration.exact_checks import arithmetic_result, has_result, literal_only_request, missing_literals, required_literals
 
 
 _REFERENCE = re.compile(r"(?<![\w-])(?:https?://[^\s<>()]+|[A-Z][A-Z0-9]{0,15}[-‑]?[0-9]+(?:-[A-Z0-9]+)*)(?![\w-])")
@@ -38,7 +38,7 @@ def evidence_differences(goal: str, context: list[dict], sources: list[dict], an
     shared = set.intersection(*worker_sets) if worker_sets else set()
     support = anchors(goal) | set().union(*worker_sets)
     arithmetic = arithmetic_result(goal)
-    if arithmetic is not None and has_result(answer, arithmetic):
+    if arithmetic is not None and has_result(answer, arithmetic, goal):
         support.update(anchors(str(arithmetic)))
     for item in (*context, *sources):
         support.update(anchors(item.get("content", item.get("text", ""))))
@@ -63,31 +63,34 @@ def verification(goal: str, answer: str, criteria, assessment: dict, differences
         detail = {"pass": "The model found evidence in the answer.",
                   "fail": "The model found a missing requirement.",
                   "unknown": "This criterion still needs review."}[verdict]
-        status = {"pass": "passed", "fail": "failed", "unknown": "unverified"}[verdict]
         evaluations.append({"id": criterion.id, "description": criterion.description,
-                            "status": status, "detail": detail, "method": "model"})
+                            "status": "unverified", "detail": detail, "method": "model", "model_verdict": verdict})
+    missing = missing_literals(goal, answer)
     for index, literal in enumerate(required_literals(goal), 1):
-        present = literal in answer
+        present = literal not in missing
         evaluations.append({"id": f"literal-{index}", "description": f"Preserve exact text: {literal}",
                             "status": "passed" if present else "failed", "method": "exact_text",
-                            "detail": "Exact text present." if present else "Exact text absent."})
+                            "detail": "Exact text present." if present else "Exact text requirement failed."})
     arithmetic = arithmetic_result(goal)
     if arithmetic is not None:
-        present = has_result(answer, arithmetic)
+        present = has_result(answer, arithmetic, goal)
         evaluations.append({"id": "arithmetic", "description": "Check the result of the stated arithmetic expression.",
                             "status": "passed" if present else "failed", "method": "arithmetic",
                             "detail": "The exact rational result appears in the answer." if present else
-                                      "The expected exact result is absent."})
+                                      "The answer did not match the requested calculation."})
     if differences is not None:
         clean = not differences["added"] and not differences["omitted"]
+        comparable = not clean or bool(anchors(answer))
         evaluations.append({"id": "synthesis-anchors", "description": "Check delegated numeric claims and references.",
-                            "status": "passed" if clean else "failed", "method": "exact_anchors",
-                            "detail": "Checked against the goal and recorded evidence.", **differences})
+                            "status": ("passed" if clean else "failed") if comparable else "unverified",
+                            "method": "exact_anchors",
+                            "detail": ("Compared numbers and references with the recorded text." if comparable
+                                       else "No numbers or references were available for comparison."), **differences})
     if simulated:
         for item in evaluations:
             item["status"] = "unverified"
     # Model assessments and anchor overlap can pass while an answer misstates or omits a fact.
-    independently_checked = bool(evaluations) and all(
+    independently_checked = (arithmetic is not None or literal_only_request(goal)) and all(
         item["status"] == "passed" and item["method"] in {"exact_text", "arithmetic"}
         for item in evaluations
     )

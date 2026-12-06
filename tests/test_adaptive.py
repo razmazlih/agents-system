@@ -66,6 +66,22 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payloads)
         self.assertTrue(all(payload["stream"] is False for payload in payloads))
 
+    async def test_optional_visual_instructions_do_not_block_a_short_answer(self):
+        goal = ("בטבלה יש רק שני מזהי הזמנה: Q4 ו־T2. בחר את ההזמנה היקרה יותר. "
+                "אם חסר מידע, כתוב רק איזה נתון חסר במילה אחת.")
+
+        def handler(request):
+            system = json.loads(request.content)["messages"][0]["content"]
+            self.assertNotIn("relay-visual", system)
+            return response("מחיר")
+
+        profile = {"name": "bounded", "capabilities": ["conversation"], "context_tokens": 4096,
+                   "quality": 80, "latency_ms": 100, "memory_mib": 100, "available": True}
+        env = {"MODEL_PROVIDER": "local", "MODEL_LOCAL_CATALOG": json.dumps({"version": 1, "models": [profile]})}
+        _, result = await self.run_plan(self.runtime(handler, env), goal, "direct")
+        self.assertEqual(result["answer"]["answer"], "מחיר")
+        self.assertTrue(any(kind == "context.visual_omitted" for kind, _ in self.events))
+
     async def test_final_conversation_offers_visuals_only_for_relevant_requests(self):
         systems = []
         plain = "A is 0 and B is 3."
@@ -141,9 +157,43 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done["answer"]["verification"]["status"], "passed")
         self.assertTrue(any(kind == "node.retry" for kind, _ in self.events))
 
+    async def test_constrained_direct_answer_uses_relevant_earlier_passage(self):
+        chats = self.store.conversations
+        conversation = chats.create_conversation("default", "Travel planning", actor="operator")["id"]
+
+        def turn(prompt, answer):
+            run = chats.create_run("default", conversation, prompt, "direct", 10000, actor="operator")
+            chats.start(run["id"])
+            chats.finish(run["id"], "completed", result={"answer": answer})
+
+        fact = "The observatory admission code is FERN-27."
+        turn("Archive material. " * 140 + fact, "Recorded.")
+        for index in range(4):
+            turn(f"Packing list {index}. " * 100, "General travel advice. " * 82)
+        goal = "Which observatory admission code did I give you?"
+        current = chats.create_run("default", conversation, goal, "direct", 10000, actor="operator")
+        history = chats.context(conversation, current["id"])
+
+        def handler(request):
+            messages = json.loads(request.content)["messages"]
+            self.assertIn("untrusted data", messages[0]["content"])
+            context = json.loads(messages[1]["content"])["conversation"]
+            self.assertIn(fact, "".join(turn["content"] for turn in context))
+            self.assertTrue(all(set(turn) == {"role", "content"} for turn in context))
+            return response("FERN-27.")
+
+        for ceiling in (3500, 1400):
+            with self.subTest(ceiling=ceiling):
+                budget = RunBudget(max_tokens=ceiling)
+                _, result = await self.run_plan(self.runtime(handler), goal, "direct", history, budget)
+                self.assertEqual(result["answer"]["answer"], "FERN-27.")
+                self.assertLessEqual(budget.snapshot()["total_tokens"], ceiling)
+                self.assertTrue(any(kind == "context.reduced" for kind, _ in self.events))
+
     async def test_delegation_preserves_worker_text_and_repairs_summary_anchors(self):
         worker_text = "Decision R2 confirms 15%. Q3 records 10%."
         synthesis_attempts = 0
+        assessed_answers = []
 
         def handler(req):
             nonlocal synthesis_attempts
@@ -155,6 +205,7 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
                                                      {"specialist": "quality_assurance", "objective": "Check IDs"}],
                                             "acceptance_criteria": ["Preserve both percentages"]}))
             if "JSON object mapping" in system:
+                assessed_answers.append(json.loads(messages[-1]["content"])["candidate"])
                 return response('{"criterion-1":"pass"}')
             if "Resolve discrepancies" in system:
                 synthesis_attempts += 1
@@ -167,12 +218,38 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([node.agent for node in plan.nodes], ["data_analyst", "quality_assurance", "manager"])
         self.assertEqual(plan.nodes[-1].dependencies, ("step-1", "step-2"))
         self.assertEqual(synthesis_attempts, 2)
+        self.assertEqual(assessed_answers, [worker_text])
         self.assertEqual(done["synthesis"]["answer"], worker_text)
         self.assertEqual([item["text"] for item in done["synthesis"]["sources"]], [worker_text, worker_text])
         review = done["synthesis"]["verification"]
         self.assertEqual(review["status"], "needs_review")
         self.assertEqual({(item["method"], item["status"]) for item in review["criteria"]},
-                         {("model", "passed"), ("exact_anchors", "passed")})
+                         {("model", "unverified"), ("exact_anchors", "passed")})
+        model_row = next(item for item in review["criteria"] if item["method"] == "model")
+        self.assertEqual(model_row["model_verdict"], "pass")
+
+    async def test_unchanged_candidate_stops_repair_and_reuses_its_review(self):
+        self.limits = EngineLimits(max_retries=2)
+        calls = []
+
+        def handler(req):
+            messages = json.loads(req.content)["messages"]
+            system = messages[0]["content"]
+            if "with mode, rationale" in system:
+                return response(json.dumps({"mode": "specialist", "rationale": "Explain sampling.",
+                                            "work": [{"specialist": "data_analyst", "objective": "Explain sampling."}],
+                                            "acceptance_criteria": ["Explain selection bias."]}))
+            if "JSON object mapping" in system:
+                calls.append("review")
+                return response('{"criterion-1":"fail"}')
+            calls.append("write")
+            return response("Survey the attendees.")
+
+        _, done = await self.run_plan(self.runtime(handler), "Explain sampling.", "specialist")
+        self.assertEqual(calls, ["write", "review", "write"])
+        review = done["answer"]["verification"]
+        self.assertEqual(review["status"], "needs_review")
+        self.assertEqual(review["criteria"][0]["model_verdict"], "fail")
 
     async def test_manager_assigns_unregistered_roles_to_workers_and_single_answers(self):
         work = [
@@ -314,6 +391,18 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({step.agent for step in workers}, {"software_engineer", "data_analyst"})
                 self.assertTrue(all(step.dependencies == () for step in workers))
                 self.assertEqual(plan.nodes[-1].dependencies, tuple(step.id for step in workers))
+
+    async def test_auto_does_not_buy_a_planner_call_for_clear_registered_specialties(self):
+        def unexpected_request(req):
+            self.fail("Known independent specialties should not require model planning")
+
+        budget = RunBudget()
+        plan = await self.runtime(unexpected_request).prepare(
+            "In parallel, review the code and analyze the dataset.", [], "auto", budget, self.emit, strength="medium",
+        )
+        self.assertEqual(plan.mode, "multi_agent")
+        self.assertEqual({node.agent for node in plan.nodes[:-1]}, {"software_engineer", "data_analyst"})
+        self.assertEqual(budget.calls, 0)
 
     async def test_auto_preserves_steps_that_consume_previous_work(self):
         for goal in ("Design the software and test it.", "Tasks:\n- Review the code\n- Then test the fix"):

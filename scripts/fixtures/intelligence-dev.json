@@ -1,0 +1,22 @@
+[
+  {"id":"product","family":"arithmetic","prompts":["What is 17 × 23?"],"grade":{"calculation":{"expression":"17\\s*[×*x]\\s*23","value":"391"}}},
+  {"id":"quotient-he","family":"arithmetic","prompts":["חשב 17 ÷ 4?"],"grade":{"calculation":{"expression":"17\\s*[÷/]\\s*4","value":"17/4"}}},
+  {"id":"batch","family":"reasoning","prompts":["A job needs 11 batches of 7 units. Two units per batch fail inspection. A customer then returns 4 good units to stock. Count the good units now held. Give only the number."],"grade":{"number":"59"}},
+  {"id":"time-he","family":"reasoning","prompts":["רכבת יוצאת ב־22:48 ונוסעת 95 דקות. מתי היא מגיעה? ענה בשעת הגעה בלבד, בפורמט HH:MM."],"grade":{"exact":"00:23"}},
+  {"id":"records","family":"grounding","prompts":["Approved stock ledger: amber 12, violet 17, lime 4. A draft ledger lists amber 20. Using the approved ledger, return only the name of the most plentiful color."],"grade":{"exact":"violet"}},
+  {"id":"superseded-he","family":"grounding","prompts":["מסמך A הוא טיוטה ומציין חדר 114. הודעה B היא האישור הסופי ומציינת חדר 309. ענה רק במספר החדר המאושר."],"grade":{"number":"309"}},
+  {"id":"unknown","family":"uncertainty","prompts":["The only supplied receipt says a package was dispatched on Monday. Was it signed for on Wednesday? Express the evidence status using exactly one word: confirmed, contradicted, or unknown."],"grade":{"exact":"unknown"}},
+  {"id":"ambiguous-he","family":"uncertainty","prompts":["בטבלה יש רק שני מזהי הזמנה: Q4 ו־T2. בחר את ההזמנה היקרה יותר. אם חסר מידע, כתוב רק איזה נתון חסר במילה אחת."],"grade":{"one_of":["מחיר","מחירים","המחיר","המחירים","עלות","עלויות"]}},
+  {"id":"dependency","family":"planning","prompts":["Tasks X, Y, Z each take one day. Y requires Z and Z requires X. All workers start free. Return only the unique execution order as three letters without separators."],"grade":{"exact":"XZY"}},
+  {"id":"capacity","family":"planning","prompts":["One room is free 09:00–10:00 and 10:30–11:00. A single 45-minute session must start at 09:15, 09:30 or 10:30. Give only the feasible start in HH:MM."],"grade":{"exact":"09:15"}},
+  {"id":"loop","family":"code_reasoning","prompts":["In Python, n=1. For each v in [2,0,3], replace n by n*v+1. What value is finally printed by print(n)? Give one number only."],"grade":{"number":"4"}},
+  {"id":"sql","family":"code_reasoning","prompts":["A SQL table has scores NULL, 4, 0, NULL. What integer does SELECT COUNT(score) return? Give the number only."],"grade":{"number":"2"}},
+  {"id":"filter","family":"structured_output","prompts":["Extract only active project codes from 'AX active; BJ archived; CP active'. Return a JSON array of the codes in source order, without prose."],"grade":{"json":["AX","CP"]}},
+  {"id":"json-he","family":"structured_output","prompts":["ברשומה רשום עיר חיפה וכמות 3. החזר אובייקט JSON בלבד עם השדות city בעברית ו־qty כמספר."],"grade":{"json":{"city":"חיפה","qty":3}}},
+  {"id":"constraint","family":"decision","prompts":["Select among Alpha (cost 10, duration 4), Beta (cost 8, duration 6), and Gamma (cost 9, duration 5). Duration must be at most 5 and cost must be minimized. Give just the chosen name."],"grade":{"exact":"Gamma"}},
+  {"id":"tradeoff-he","family":"decision","prompts":["חלופה א עולה 20 ואורכת 8 ימים. חלופה ב עולה 22 ואורכת 5 ימים. התקציב 20 והיעד 5 ימים. כמה חלופות עומדות בשני התנאים? ענה בספרה בלבד."],"grade":{"number":"0"}},
+  {"id":"remember","family":"continuity","prompts":["For this conversation, the specimen's locker is PINE-42. Acknowledge briefly.","Which locker did I assign? Reply with the exact identifier alone."],"grade":{"exact":"PINE-42"}},
+  {"id":"correction-he","family":"continuity","prompts":["שם הקובץ לדוח הוא ברוש. אשר בקצרה.","תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד."],"grade":{"exact":"גפן"}},
+  {"id":"evidence-id","family":"attribution","prompts":["[S1] The prototype has a green cover. [S2] Release inspection found a blue cover. Which source supports the color of the inspected release? Return only its ID."],"grade":{"exact":"S2"}},
+  {"id":"conflict","family":"attribution","prompts":["Two equally authoritative notes for the same shipment report different destinations, Riga and Oslo. No newer note exists. Classify the evidence in one word: consistent, conflicting, or missing."],"grade":{"exact":"conflicting"}}
+]

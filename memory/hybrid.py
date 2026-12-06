@@ -7,26 +7,17 @@ from collections import Counter
 import math
 import re
 import sqlite3
-import unicodedata
 from dataclasses import dataclass
 
 from .embeddings import BATCH_SIZE, EmbeddingSettings, EmbeddingUnavailable, OllamaEmbeddings, decode_vector, encode_vector
-from .retrieval import STOPWORDS, WORDS
+from .retrieval import QUESTION_WORDS, search_words
 from . import bilingual as terminology
 
 MAX_CANDIDATES = 384
 MAX_COLD_VECTORS = 64
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
-_HEBREW_MARKS = re.compile(r"[\u0591-\u05bd\u05bf-\u05c2\u05c4-\u05c5\u05c7]")
 _HEBREW_WORD = re.compile(r"[\u05d0-\u05ea]+")
 _HEBREW_PREFIXES = frozenset("והבכלמש")
-_QUESTION = frozenset("can could does did has have how should was were what when where which who will why would איזה איך כיצד מתי האם למה מדוע".split())
-
-
-def _words(text):
-    plain = _HEBREW_MARKS.sub("", unicodedata.normalize("NFKC", text).casefold())
-    return terminology.personal_name_terms(match.group() for match in WORDS.finditer(plain)
-                 if 1 < len(match.group()) <= 80 and match.group() not in STOPWORDS)
 
 
 def _variant(word):
@@ -74,7 +65,7 @@ class Match:
 
 def _lexical(query_words, documents):
     """Score exact and normalized term matches with corpus rarity and title weights."""
-    terms = tuple(dict.fromkeys(word for word in query_words if word not in _QUESTION))[:40]
+    terms = tuple(dict.fromkeys(word for word in query_words if word not in QUESTION_WORDS))[:40]
     if not terms:
         return [Match(0.0, 0.0, 0.0, False)] * len(documents)
     phrase = " ".join(terms)
@@ -107,8 +98,8 @@ def _prepare(query, candidates, limit, rerank, bilingual):
     query = _truncate(query.strip(), 1600)
     titles = [_truncate(row.get("title") or "", 600) for row in candidates]
     excerpts = [_truncate(row.get("excerpt", row.get("content")) or "", 3200) for row in candidates]
-    words = _words(query)
-    documents = [(_words(title), _words(excerpt)) for title, excerpt in zip(titles, excerpts, strict=True)]
+    words = search_words(query)
+    documents = [(search_words(title), search_words(excerpt)) for title, excerpt in zip(titles, excerpts, strict=True)]
     lexical = _lexical(words, documents)
     translations = terminology.score(words[:40], documents) if bilingual else [0.0] * len(candidates)
     return query, titles, excerpts, lexical, translations

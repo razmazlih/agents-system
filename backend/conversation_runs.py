@@ -20,10 +20,12 @@ from models import BudgetExceeded, ModelError, ProviderIdentityError, ProviderUn
 from orchestration.capacity import EngineUnavailable, JobCapacity
 from orchestration.adaptive import DYNAMIC_MODEL_CALLS
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
-from orchestration.goals import GoalPlan
+from orchestration.exact_checks import arithmetic_result
+from orchestration.goals import GoalPlan, build_plan
 from orchestration.strength import STRENGTH_CAPS
 from orchestration.planning import InvalidTask
 from orchestration.reports import InvalidReport
+from orchestration.verification import verification
 from strategy_contract import DynamicStrategy
 
 
@@ -207,7 +209,7 @@ class ConversationRuns:
                 raise InvalidTask("Select up to 24 editable paths in repository mode")
             if len({source_path(path).casefold() for path in editable_paths}) != len(editable_paths):
                 raise InvalidTask("Editable paths must be distinct")
-        if mode == "auto" and not replies and self.integrations:
+        if mode == "auto" and not replies and self.integrations and arithmetic_result(prompt) is None:
             if not self._started or not self.capacity.ready:
                 raise EngineUnavailable("Scheduler unavailable")
             query = await select_research_query(self.store, self.integrations.gateway, self.capacity,
@@ -397,8 +399,14 @@ class ConversationRuns:
                 project=record["project"], goal=goal, scope=plan["scope"], budget=budget, state=state, **reference,
                 emit=lambda kind, detail: self.store.event(run_id, kind, detail),
                 persist=lambda cursor: self.store.save_engineering_progress(run_id, "repository", cursor, budget.snapshot()))
-        context = self.store.context(conversation, run_id)
         engineering = record.get("strategy") == "engineering"
+        # A complete literal expression does not depend on any saved context or model.
+        saved_plan = record["plan"]
+        exact = (arithmetic_result(goal) if not engineering and record["mode"] == "auto" and not replies
+                 and (saved_plan is None or (saved_plan["mode"] == "direct" and
+                      [criterion["id"] for criterion in saved_plan["acceptance_criteria"]] == ["arithmetic"]))
+                 else None)
+        context = self.store.context(conversation, run_id) if exact is None else []
         runner = self.engineering if engineering else self.orchestrator
         if runner is None:
             raise ExecutionError("broker_unavailable", "Software engineering requires the local execution broker")
@@ -435,7 +443,7 @@ class ConversationRuns:
                        if data["checkpoint"] is not None}
         memory = None
         compaction = None
-        if self.memory:
+        if self.memory and exact is None:
             compaction = compact(self.database, conversation, run_id)
             if compaction:
                 context.insert(0, {"role": "compacted", "content": packed(compaction, 8192)})
@@ -467,7 +475,7 @@ class ConversationRuns:
         if previous and (not assignment or previous["id"] != assignment["id"]):
             raise InvalidTask("The saved runtime policy is no longer active or compatible")
         model = assignment["scope"]["model"] if assignment else None
-        if self.single_machine and not assignment:
+        if self.single_machine and not assignment and exact is None:
             await runner.gateway.refresh_hardware()
             model = runner.gateway.selected_model
         with runner.gateway.pin_runtime_model(model) if model else nullcontext():
@@ -478,7 +486,10 @@ class ConversationRuns:
                     options["has_replies"] = True
                 if assignment:
                     options["strategy"] = DynamicStrategy.from_data(assignment["settings"])
-                proposed = await runner.prepare(goal, context, record["mode"], budget, emit, **options)
+                if exact is not None:
+                    proposed = build_plan(goal, "auto", "direct", None, runner.registry, self.limits, [], 0)
+                else:
+                    proposed = await runner.prepare(goal, context, record["mode"], budget, emit, **options)
                 raw_plan = proposed.as_data()
                 plan = parse_plan(raw_plan)
                 runtime_trace = None
@@ -489,17 +500,20 @@ class ConversationRuns:
                 self.store.set_plan(run_id, raw_plan, runtime_policy=runtime_trace)
             else:
                 plan = parse_plan(record["plan"])
+            if exact is not None:
+                emit("plan.route", {"method": "arithmetic"})
             emit("run.stage", {"stage": "act"})
 
             async def execute(step, active_plan):
                 await self._execute_node(runner, record, active_plan, step, goal, context, budget, checkpoints,
-                                         emit, memory, reference, publish)
+                                         emit, memory, reference, publish, exact=exact)
 
             if isinstance(plan, DynamicGoalPlan):
                 budget.limit_calls(DYNAMIC_MODEL_CALLS)
                 plan = await self._execute_graph(record, plan, goal, budget, checkpoints, emit, execute)
             else:
-                await self._execute_fixed(plan, checkpoints, execute)
+                resources = getattr(getattr(runner, "gateway", None), "resources", None)
+                await self._execute_fixed(plan, checkpoints, execute, resources=resources)
             if assignment:
                 if not await asyncio.to_thread(self.runtime_policies.identity_current, runner.gateway, assignment):
                     raise ProviderIdentityError("Runtime policy model or source identity changed")
@@ -516,14 +530,15 @@ class ConversationRuns:
         return result
 
     @staticmethod
-    async def _execute_fixed(plan, checkpoints, execute):
+    async def _execute_fixed(plan, checkpoints, execute, *, resources=None):
         pending = [step for step in plan.nodes if step.id not in checkpoints]
         while pending:
             ready = [step for step in pending if all(key in checkpoints for key in step.dependencies)]
             if not ready:
                 raise InvalidTask("No actionable step in the saved execution plan")
+            parallel = max(1, resources.parallelism) if resources else len(ready)
             async with asyncio.TaskGroup() as group:
-                for step in ready:
+                for step in ready[:parallel]:
                     group.create_task(execute(step, plan))
             pending = [step for step in pending if step.id not in checkpoints]
 
@@ -585,7 +600,8 @@ class ConversationRuns:
                         group.create_task(run_step(step, plan))
         return plan
 
-    async def _execute_node(self, runner, record, plan, step, goal, context, budget, checkpoints, emit, memory, reference, publish):
+    async def _execute_node(self, runner, record, plan, step, goal, context, budget, checkpoints, emit, memory,
+                            reference, publish, *, exact=None):
         run_id = record["id"]
         meta = {"node_id": step.id, "agent": step.agent}
         prior = {key: checkpoints[key] for key in step.dependencies}
@@ -598,9 +614,18 @@ class ConversationRuns:
                         retrieved["on_delta"] = publish
                         if record.get("strength"):
                             retrieved["strength"] = record["strength"]
-                    result = await runner.execute_step(
-                        step, plan=plan, goal=goal, context=context, prior=prior, budget=budget,
-                        project=record["project"], run_id=run_id, emit=emit, **retrieved, **reference)
+                    if exact is None:
+                        result = await runner.execute_step(
+                            step, plan=plan, goal=goal, context=context, prior=prior, budget=budget,
+                            project=record["project"], run_id=run_id, emit=emit, **retrieved, **reference)
+                    else:
+                        answer = str(exact)
+                        emit("run.stage", {"stage": "verify", **meta})
+                        review = verification(goal, answer, plan.acceptance_criteria, {}, None, False, False)
+                        if review["status"] != "passed":
+                            raise InvalidReport("The exact calculation did not pass verification.")
+                        await publish(answer)
+                        result = {"answer": answer, "verification": review, "sources": [], "simulated": False}
                     if type(result) is not dict or (step.id == plan.nodes[-1].id and (
                         not isinstance(result.get("answer"), str) or not result["answer"].strip()
                     )):

@@ -130,6 +130,19 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertEqual(saved["category"], "decision")
         self.assertEqual(saved["content"], messages[0]["content"])
 
+    def test_answer_receives_query_matching_passage_with_revision_and_scope(self):
+        fact = "לטקס הפתיחה נבחר האולם הסגול."
+        record = self.create(content=("תיעוד כללי של ההכנות. " * 28) + fact, key="")
+        self.create(content=fact + " חומר חסוי.", key="", model_context=False)
+        _, _, run = self.finished_turn("one", "איזה אולם נבחר לטקס הפתיחה?")
+        items = run["result"]["memory"]["items"]
+        self.assertEqual([item["id"] for item in items], [record["id"]])
+        self.assertIn(fact, items[0]["excerpt"])
+        self.assertIn(items[0]["excerpt"], record["content"])
+        self.assertEqual(items[0]["reference"], f"memory:{record['id']}@1")
+        self.assertLessEqual(len(items[0]["excerpt"].encode()), 520)
+        self.assertIn(fact, run["result"]["sources"][0]["text"])
+
     def test_quick_save_quote_only_message_preserves_passage_and_comment(self):
         path, messages, _ = self.finished_turn("one", "", replies=[{"quote": "First paragraph", "comment": "Keep it"}])
         saved = self.call("POST", self.base + "/quick-save", {

@@ -4,8 +4,8 @@ import { visualFlow } from "./visualization.js";
 const terminalKinds = new Set(["node.completed", "node.failed", "node.cancelled"]);
 const stepKinds = new Set(["node.started", "node.retry", "node.skipped", ...terminalKinds]);
 const visibleKinds = new Set([
-  ...stepKinds, "task.route", "plan.fallback", "run.planned", "run.replanned", "run.stalled",
-  "model.call", "tool.receipt", "report.validation",
+  ...stepKinds, "task.route", "plan.route", "plan.fallback", "run.planned", "run.replanned", "run.stalled",
+  "model.call", "tool.receipt", "report.validation", "context.visual_omitted",
 ]);
 const limit = 24;
 const text = value => typeof value === "string" ? value : "";
@@ -87,6 +87,9 @@ function describe(event, t) {
     case "task.route":
       return {label:t("Execution route selected", "נבחר מסלול ביצוע"),
         detail:d.mode === "direct" ? t("Manager only", "מנהל בלבד") : t("Delegated task", "משימה מואצלת")};
+    case "plan.route":
+      return {label:t("Execution route selected", "נבחר מסלול ביצוע"),
+        detail:d.method === "arithmetic" ? t("Exact calculation", "חישוב מדויק") : ""};
     case "run.planned":
       return {label:t("Plan saved", "התוכנית נשמרה")};
     case "run.replanned":
@@ -95,6 +98,9 @@ function describe(event, t) {
       return {label:t("Planning fallback", "מסלול גיבוי לתכנון"), detail:reason};
     case "run.stalled":
       return {label:t("Execution stalled", "הביצוע נתקע"), detail:reason};
+    case "context.visual_omitted":
+      return {label:t("Optional visual omitted", "המחשה אופציונלית הושמטה"),
+        detail:t("The answer needed the available context.", "המקום בחלון ההקשר נשמר עבור התשובה.")};
     case "model.call": {
       const usage = count(d.input_tokens) != null && count(d.output_tokens) != null
         ? d.input_tokens + d.output_tokens : null;

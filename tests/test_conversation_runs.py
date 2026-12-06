@@ -194,6 +194,57 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(asyncio.shield(job.task), 3)
         return self.repo.run(*self.key, run_id)
 
+    async def test_auto_calculates_literal_expressions_without_a_model(self):
+        fixture = _Fixture(_no_wait)
+        scheduler = await self.service(fixture)
+        for goal, expected in (("What is 17 × 23?", "391"), ("חשב 17 ÷ 4?", "17/4"), ("Calculate 1 - 1", "0")):
+            with self.subTest(goal=goal):
+                run = await scheduler.submit(*self.key, goal, actor="operator")
+                completed = await self.wait(scheduler, run["id"])
+                self.assertEqual(completed["status"], "completed")
+                self.assertEqual(completed["result"]["answer"], expected)
+                self.assertEqual(completed["result"]["verification"]["status"], "passed")
+                self.assertFalse(completed["result"]["simulated"])
+                self.assertEqual(completed["usage"]["calls"], 0)
+                self.assertEqual(completed["usage"]["total_tokens"], 0)
+                events = self.repo.events(*self.key, run["id"])
+                self.assertIn({"text": expected}, [row["detail"] for row in events if row["kind"] == "answer_delta"])
+        self.assertEqual(fixture.prepared, 0)
+        self.assertEqual(fixture.executed, [])
+
+    async def test_exact_calculation_does_not_override_manual_modes_or_partial_expressions(self):
+        fixture = _Fixture(_no_wait)
+        scheduler = await self.service(fixture)
+        for goal, mode in (("Calculate 6 * 7", "direct"), ("Calculate 1 / 0", "auto"),
+                           ("Calculate 6 * 7 and use it in a sentence", "auto")):
+            run = await scheduler.submit(*self.key, goal, mode=mode, actor="operator")
+            completed = await self.wait(scheduler, run["id"])
+            self.assertEqual(completed["usage"]["calls"], 1)
+        self.assertEqual(fixture.prepared, 3)
+
+    async def test_fixed_plan_respects_current_hardware_parallelism(self):
+        first = Step("step-1", "research", "Find evidence", (), (), "specialist")
+        second = Step("step-2", "quality_assurance", "Check the data", (), (), "specialist")
+        final = Step("synthesis", "manager", "Combine findings", (first.id, second.id), (), "synthesis")
+        plan = GoalPlan("multi_agent", "Two independent tasks", (first, second, final), ())
+        checkpoints = {}
+        active = set()
+        observed = []
+
+        async def execute(step, _):
+            self.assertTrue(set(step.dependencies) <= checkpoints.keys())
+            active.add(step.id)
+            await asyncio.sleep(0)
+            observed.append(len(active))
+            active.remove(step.id)
+            checkpoints[step.id] = {}
+
+        from types import SimpleNamespace
+
+        await ConversationRuns._execute_fixed(plan, checkpoints, execute, resources=SimpleNamespace(parallelism=1))
+        self.assertEqual(list(checkpoints), [first.id, second.id, final.id])
+        self.assertEqual(observed, [1, 1, 1])
+
     async def test_interrupt_resume_reuses_checkpoints_and_keeps_cumulative_budget(self):
         reached = asyncio.Event()
         stalled = asyncio.Event()

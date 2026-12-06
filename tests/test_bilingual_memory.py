@@ -5,10 +5,21 @@ import unittest
 
 from memory.bilingual import translated_keywords
 from memory.hybrid import Hybrid
+from memory.passages import PassageQuery
 from scripts.benchmark_memory import FIXTURE, measure
 
 
 class BilingualMemoryTests(unittest.IsolatedAsyncioTestCase):
+    def test_focused_passage_keeps_verbatim_bilingual_evidence_and_recency(self):
+        passage = "📎 " * 90 + "Cache expiry is set to 19 minutes."
+        result = PassageQuery("בַּמִּטְמוֹן").excerpt(passage, 112)
+        self.assertIn("Cache expiry is set to 19 minutes.", result)
+        self.assertIn(result, passage)
+        self.assertLessEqual(len(result.encode()), 112)
+        turns = [{"role": "user", "content": text} for text in ["yesterday", "morning", "evening"]]
+        recent = PassageQuery("what?").pack_turns(turns, 14, 20)
+        self.assertEqual([row["content"] for row in recent], ["morning", "evening"])
+
     async def test_preserve_baseline_and_improve_legacy_cohort(self):
         data = json.loads(FIXTURE.read_text())
         for rerank in (False, True):

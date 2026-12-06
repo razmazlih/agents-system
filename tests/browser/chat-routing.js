@@ -46,6 +46,10 @@ async (page) => {
   await latestReply.locator(".reply-markdown > p").first().waitFor();
   ensure(await approvals() === previousApprovals, "A casual Hebrew greeting created a research approval");
   await newChat.click();
+  await sendMessage("תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.");
+  await latestReply.locator(".reply-markdown > p").first().waitFor();
+  ensure(await approvals() === previousApprovals, "A supplied correction created a research approval");
+  await newChat.click();
   await sendMessage("תספר לי חדשות מהיום");
   await page.locator('.chat-web-activity[data-stage="search"]').filter({hasText:"html.duckduckgo.com"}).waitFor();
   await checkNoEvidence("לא הצלחתי לאמת");

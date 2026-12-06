@@ -7,6 +7,7 @@ import re
 import uuid
 
 from .conversation_research import expire_review
+from .passages import PassageQuery
 from .scope import PROJECT_ID
 from .store import checked_limit, decoded, identifier, now, packed, text_field
 
@@ -303,25 +304,21 @@ class ConversationStore:
             return row["query"] if row else None
 
     def context(self, conversation, run_id, *, max_chars=6000, max_messages=12):
-        """Return a bounded prefix snapshot ordered before the current user turn."""
+        """Return bounded, query-relevant passages preceding the target user turn."""
         with self._store._lock:
+            target = self._db.execute("""SELECT id,content FROM conversation_messages
+                WHERE conversation=? AND run_id=? AND role='user'""", (conversation, run_id)).fetchone()
+            if target is None:
+                return []
             rows = [dict(row) for row in self._db.execute("""
-                SELECT role,content,replies FROM conversation_messages WHERE conversation=?
-                AND id < (SELECT id FROM conversation_messages WHERE conversation=? AND run_id=? AND role='user')
+                SELECT role,content,replies FROM conversation_messages WHERE conversation=? AND id < ?
                 ORDER BY id DESC LIMIT ?
-            """, (conversation, conversation, run_id, max_messages))]
-        selected = []
+            """, (conversation, target["id"], max_messages))]
         for row in rows:
-            if max_chars <= 0:
-                break
-            text = row["content"]
             if row["replies"]:
                 comments = [item["comment"] for item in json.loads(row["replies"]) if item["comment"].strip()]
-                text = "\n".join(filter(None, [text, *comments]))
-            excerpt = text[:min(max_chars, 1600)]
-            selected.append({"role": row["role"], "content": excerpt})
-            max_chars -= len(excerpt)
-        return list(reversed(selected))
+                row["content"] = "\n".join(filter(None, [row["content"], *comments]))
+        return PassageQuery(target["content"]).pack_turns(reversed(rows), max_chars, 1600, utf8=False)
 
     def _event(self, run_id, kind, detail):
         self._db.execute(

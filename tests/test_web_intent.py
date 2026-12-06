@@ -11,6 +11,15 @@ from orchestration.web_intent import (
 
 
 class ChatWebIntentTests(unittest.TestCase):
+    def test_declarative_correction_is_supplied_context_even_with_a_freshness_cue(self):
+        for prompt in (
+            "תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.",
+            "Correction: The locker is Alder. Which locker is currently assigned?",
+        ):
+            self.assertFalse(needs_web_research(prompt), prompt)
+        self.assertTrue(needs_web_research("Correction: What's the latest Python release?"))
+        self.assertTrue(needs_web_research("תיקון: מה הגרסה האחרונה של פייתון?"))
+
     def test_literal_correction_requires_a_unique_previous_term(self):
         prompt = "ומה לגבי שבת במקום ראשון?"
         self.assertEqual(followup_query("מהן שעות הפתיחה ביום ראשון?", prompt), "מהן שעות הפתיחה ביום שבת?")

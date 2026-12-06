@@ -7,6 +7,7 @@ import json
 import time
 from dataclasses import replace
 
+from memory.passages import PassageQuery
 from models import BudgetExceeded, ProviderUnavailable
 from models.routing import RouteRequest
 from strategy_contract import DynamicStrategy
@@ -14,7 +15,7 @@ from orchestration.dynamic_workflow import (
     DynamicGoalPlan, GraphProposal, RepairProposal, checkpoint_outcome, compile_graph, revise_graph,
 )
 from orchestration.hebrew import mixed_words
-from orchestration.auto_routing import route_goal, warrants_deliberation
+from orchestration.auto_routing import distinct_specialists, route_goal, warrants_deliberation
 from orchestration.goals import EXCERPT_INSTRUCTIONS, MODES, GoalPlan, PlanProposal, Step, build_plan, memory_requested, planning_preferences, read_object
 from orchestration.planning import InvalidTask
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS, Strength
@@ -107,21 +108,14 @@ def _data(**values) -> str:
     return json.dumps(values, ensure_ascii=False, separators=(",", ":"))
 
 
-def _context(history: list[dict]) -> list[dict]:
-    kept = []
-    older = next((row for row in history if isinstance(row, dict) and row.get("role") == "compacted"), None)
-    remaining = _CONTEXT_LIMIT - (len(older["content"].encode("utf-8")) if older else 0)
-    for row in reversed(history[-12:]):
-        if remaining <= 0:
-            break
-        if (isinstance(row, dict) and row.get("role") in ("user", "assistant")
-                and _valid_text(row.get("content"), 48_000)):
-            raw = row["content"].encode("utf-8")[:min(remaining, 2_000)]
-            text = raw.decode("utf-8", errors="ignore")
-            if text:
-                kept.append({"role": row["role"], "content": text})
-            remaining -= len(raw)
-    return ([older] if older else []) + kept[::-1]
+def _context(history: list[dict], goal: str) -> list[dict]:
+    older = next((row["content"] for row in history if isinstance(row, dict) and row.get("role") == "compacted"
+                  and _valid_text(row.get("content"), _CONTEXT_LIMIT)
+                  and len(row["content"].encode()) <= _CONTEXT_LIMIT), "")
+    recent = [row for row in history[-12:] if isinstance(row, dict) and row.get("role") in ("user", "assistant")
+              and _valid_text(row.get("content"), 48_000)]
+    kept = PassageQuery(goal).pack_turns(recent, _CONTEXT_LIMIT - len(older.encode()), 2_000)
+    return ([{"role": "compacted", "content": older}] if older else []) + kept
 
 
 class TruncatedAnswer(InvalidReport):
@@ -144,7 +138,7 @@ class AdaptiveRun:
             raise InvalidTask("Invalid execution strength")
         worker_cap = min(self.limits.max_workers, STRENGTH_CAPS[strength]) if strength else self.limits.max_workers
         await self.gateway.refresh_hardware()
-        history = _context(context)
+        history = _context(context, goal)
         if planning_config is None:
             decision = route_goal(goal, self.registry, needs_memory=memory_requested(goal))
             selected = decision.mode if mode == "auto" else mode
@@ -194,7 +188,10 @@ class AdaptiveRun:
         answer_headroom = input_bytes + 950
         # A focused objective already defines one remit. A mock route cannot author multiple roles.
         use_task_objectives = bool(objectives and (mode == "auto" or strength is not None))
-        roles_already_available = use_task_objectives and (len(objectives) == 1 or manager_provider == "mock")
+        roles_already_available = use_task_objectives and (
+            len(objectives) == 1 or manager_provider == "mock"
+            or (mode == "auto" and distinct_specialists(self.registry, objectives, candidates))
+        )
         needs_planner = semantic or (selected != "direct" and not roles_already_available and not requested_graph)
         if needs_planner and candidates and remaining >= planning_cost + answer_headroom:
             try:
@@ -287,7 +284,7 @@ class AdaptiveRun:
                            strength: Strength | None = None) -> dict:
         if step not in plan.nodes or set(prior) != set(step.dependencies):
             raise InvalidTask("Missing or unordered checkpoint dependencies")
-        history = _context(context)
+        history = _context(context, goal)
         notes = []
         project_notes = [{key: row[key] for key in ("id", "title", "reference", "trust", "category")}
                          | {"kind": "memory", "text": row["excerpt"]} for row in (memory or {}).get("items", [])]
@@ -400,9 +397,8 @@ class AdaptiveRun:
             system = f"{system}\n{_SYNTHESIS}"
         if memory_requested(goal) and not any(item["kind"] in {"note", "memory"} for item in sources):
             system += "\nNo project note evidence is available. Say so when answering the request."
-        visual_instructions = visual_response_instructions(goal)
-        if visual_instructions:
-            system += "\n" + visual_instructions
+        visual = visual_response_instructions(goal)
+        visual_instructions = "\n" + visual if visual else ""
         capability = "synthesis" if synthesis else "analysis" if specialist else "conversation"
         deliberation = strength is not None and (synthesis or warrants_deliberation(goal))
         if deliberation:
@@ -414,21 +410,49 @@ class AdaptiveRun:
         maximum = assignment.max_output_tokens if assignment else agent.max_output_tokens
 
         def fit_prompt(history):
-            original_count = len(history)
+            nonlocal visual_instructions
+            original = history
+            query = PassageQuery(goal)
+            keep = None
+            provider = self.gateway.settings.routes.get(agent.model, self.gateway.settings.provider)
             prompt = self._answer_prompt(plan, step, goal, history, sources, replies)
-            while history and not self.gateway.local_route_available(
-                agent.model, requirements, len((system + _answer_input(system, prompt)).encode("utf-8")), maximum, budget,
-            ):
-                history = history[1:]
+
+            def fits(instructions):
+                payload = _answer_input(instructions, prompt)
+                input_bytes = len(instructions.encode()) + len(payload.encode())
+                return (self.gateway.local_route_available(agent.model, requirements, input_bytes, maximum, budget)
+                        and (provider != "local" or self.gateway.local_request_fits(
+                            budget, instructions, payload, min(maximum, 64))))
+
+            while history or visual_instructions:
+                if fits(system + visual_instructions):
+                    break
+                if visual_instructions and fits(system):
+                    visual_instructions = ""
+                    emit("context.visual_omitted", {"node_id": step.id})
+                    break
+                if not history:
+                    break
+                if keep is None:
+                    keep = query.priority(original)
+                # If the highest-ranked turn alone is too long, try a shorter verbatim
+                # passage before losing the only evidence. Keep compacted JSON intact.
+                best = history[0]
+                if len(history) == 1 and best["role"] != "compacted" and len(best["content"].encode()) > 120:
+                    history = [dict(best, content=query.excerpt(best["content"], len(best["content"].encode()) // 2))]
+                else:
+                    keep.pop()
+                    history = [original[i] for i in sorted(keep)]
                 prompt = self._answer_prompt(plan, step, goal, history, sources, replies)
-            if len(history) < original_count:
-                emit("context.reduced", {"node_id": step.id, "turns_removed": original_count - len(history)})
+            if len(history) < len(original):
+                emit("context.reduced", {"node_id": step.id, "turns_removed": len(original) - len(history)})
             return prompt, history
 
         prompt, history = fit_prompt(history)
         arithmetic = arithmetic_result(goal)
         fallback = False
         assessment = {}
+        candidate_reviews = {}
         differences = None
         text = ""
         language_drift = False
@@ -439,7 +463,7 @@ class AdaptiveRun:
             on_delta = None
         for attempt in range(self.limits.max_retries + 1):
             try:
-                text, reply = await self._text(step, system, prompt, budget, emit, capability, maximum, attempt + 1,
+                text, reply = await self._text(step, system + visual_instructions, prompt, budget, emit, capability, maximum, attempt + 1,
                                                on_delta, strengthen_after=strengthen_after, requirements=requirements)
             except TruncatedAnswer:
                 if attempt >= self.limits.max_retries:
@@ -447,6 +471,7 @@ class AdaptiveRun:
                 system += ("\nYour previous answer reached the output limit. Rewrite the complete answer briefly. "
                            "Cover every requested part in a few short sentences total.")
                 if visual_instructions:
+                    visual_instructions = ""
                     system += " Omit the optional visual block to preserve the complete text answer."
                 emit("node.retry", {"node_id": step.id, "agent": step.agent, "attempt": attempt + 2,
                                     "reason": "Model reached its output limit."})
@@ -462,11 +487,12 @@ class AdaptiveRun:
             simulated = simulated or reply.simulated
             emit("run.stage", {"stage": "verify", "node_id": step.id})
             if simulated:
+                assessment = {}
+                differences = None
                 break
             missing = missing_literals(goal, text)
             differences = evidence_differences(goal, history, sources, text) if synthesis else None
-            assessment = await self._assess(step, plan, goal, text, budget, emit)
-            wrong_result = arithmetic is not None and not has_result(text, arithmetic)
+            wrong_result = arithmetic is not None and not has_result(text, arithmetic, goal)
             mixed = mixed_words(text, goal) if _HEBREW_DEFAULT in system else []
             language_drift = _HEBREW_DEFAULT in system and (
                 bool(mixed) or _HEBREW_REMINDER in text or (
@@ -476,11 +502,18 @@ class AdaptiveRun:
             )
             if language_drift:
                 system += "\nRewrite in the requested language. Return only the answer, without repeating instructions."
-            evidence_issue = bool(missing or wrong_result or (differences and any(differences.values()))
-                                  or "fail" in assessment.values())
+            exact_issue = bool(missing or wrong_result or (differences and any(differences.values())))
+            repeated = text in candidate_reviews
+            if repeated:
+                assessment = candidate_reviews[text]
+            else:
+                # Never spend a reviewer call on a draft already known to require replacement.
+                assessment = {} if exact_issue or language_drift else await self._assess(step, plan, goal, text, budget, emit)
+                candidate_reviews[text] = assessment
+            evidence_issue = exact_issue or "fail" in assessment.values()
             if not (language_drift or evidence_issue):
                 break
-            if attempt >= self.limits.max_retries:
+            if repeated or attempt >= self.limits.max_retries:
                 if language_drift:
                     raise InvalidReport("המודל לא הצליח להחזיר תשובה בשפה המבוקשת")
                 if self.gateway.resources and (wrong_result or missing):
@@ -489,7 +522,9 @@ class AdaptiveRun:
                 break
             emit("run.stage", {"stage": "correct", "node_id": step.id})
             emit("node.retry", {"node_id": step.id, "agent": step.agent, "attempt": attempt + 2,
-                                "reason": "Review found evidence or acceptance discrepancies."})
+                                "reason": ("A deterministic check requires correction." if exact_issue else
+                                           "The answer needs a language correction." if language_drift else
+                                           "Model review identified a missing requirement.")})
             strengthen_after = reply.model
             # A language-only retry can regenerate from the original inputs within the local context window.
             if language_drift and not evidence_issue:
