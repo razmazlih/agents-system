@@ -88,6 +88,22 @@ class QueuePostgresTests(unittest.TestCase):
         self.queue.heartbeat(worker, hw, models or [], REV)
         return worker
 
+    def test_learning_only_claim_requires_an_exact_single_slot_grant(self):
+        foreign = self.worker(kinds=("fixture",))
+        mixed = self.worker(kinds=("fixture", "learning"))
+        allowed = self.worker(kinds=("learning",))
+        task = self.queue.enqueue(self.project, "keep-foreground", "fixture", {"value": 11})
+        for worker in (foreign, mixed):
+            with self.assertRaisesRegex(ClusterError, "unauthorized"):
+                self.queue.claim(worker, learning_only=True)
+        self.assertIsNone(self.queue.claim(allowed, learning_only=True))
+        self.queue.set_worker(allowed, False)
+        self.assertIsNone(self.queue.claim(allowed, learning_only=True))
+        self.queue.configure_worker(allowed, [self.project], ["learning"], 2, 12000)
+        with self.assertRaisesRegex(ClusterError, "unauthorized"):
+            self.queue.claim(allowed, learning_only=True)
+        self.assertEqual(self.queue.claim(foreign)["id"], task["id"])
+
     def test_one_claim_under_concurrency_then_fenced_recovery(self):
         first, second = self.worker(), self.worker()
         task = self.queue.enqueue(self.project, "compile", "fixture", {"value": 70})

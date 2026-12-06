@@ -1,5 +1,7 @@
 import asyncio
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from dataclasses import replace
 from types import SimpleNamespace
@@ -26,6 +28,135 @@ def task(**fields):
     return dict({"id": "task1", "project": "one", "kind": "fixture", "payload": {"value": 45},
                  "model": None, "lease_token": "B" * 40, "attempt": 1,
                  "timeout_seconds": 5, "max_tokens": 1000, "checkpoint": None}, **fields)
+
+
+class DockerLearningSetupTests(unittest.TestCase):
+    def test_private_credentials_are_not_overwritten_or_read_through_links(self):
+        from relay_cluster.docker_learning_worker import configure, read_connection
+
+        document = {"origin": "https://relay.example.org/", "worker_id": "learning-node",
+                    "cluster_id": "a" * 32, "token": "A" * 43}
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "connection.json"
+            configure(json.dumps(document).encode(), path)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(read_connection(path), {**document, "origin": "https://relay.example.org"})
+            with self.assertRaisesRegex(ValueError, "Already configured"):
+                configure(json.dumps({**document, "token": "B" * 43}).encode(), path)
+            self.assertEqual(read_connection(path)["token"], document["token"])
+            link = path.with_name("link.json")
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                read_connection(link)
+            path.chmod(0o644)
+            with self.assertRaisesRegex(ValueError, "not private"):
+                read_connection(path)
+
+    def test_private_configuration_rejects_remote_plaintext_and_does_not_echo_keys(self):
+        from relay_cluster.docker_learning_worker import connection
+
+        data = {"origin": "https://relay.example.org", "worker_id": "learning-node",
+                "cluster_id": "a" * 32, "token": "s" * 43}
+        for changed in ({"origin": "http://127.0.0.1:8080"}, {"cluster_id": ""}, {"token": "secret!"}, {"origin": []}):
+            with self.subTest(changed=list(changed)):
+                with self.assertRaisesRegex(ValueError, "^Invalid private learning Worker connection$"):
+                    connection(json.dumps({**data, **changed}).encode())
+
+    def test_docker_capacity_and_live_fit_fail_closed(self):
+        from relay_cluster.docker_learning_worker import candidate_models, effective_hardware
+        from scripts.learning_worker_setup import docker_budget, docker_resources
+
+        daemon = {"OSType": "linux", "Architecture": "aarch64", "MemTotal": 24 * 1024**3, "NCPU": 12}
+        self.assertEqual(docker_budget(daemon), 16 * 1024)
+        with self.assertRaisesRegex(ValueError, "Linux containers"):
+            docker_budget({**daemon, "OSType": "windows"})
+        with self.assertRaisesRegex(ValueError, "two CPUs"):
+            docker_budget({**daemon, "NCPU": 1})
+        with self.assertRaisesRegex(ValueError, "no services were started"):
+            docker_resources({**daemon, "NCPU": 2, "MemTotal": 2 * 1024**3})
+        two_core = docker_resources({**daemon, "NCPU": 2, "MemTotal": 12 * 1024**3})
+        self.assertEqual(float(two_core["RELAY_LEARNING_WORKER_CPUS"]) +
+                         float(two_core["RELAY_LEARNING_MODEL_CPUS"]), 2.0)
+        self.assertEqual(int(two_core["RELAY_LEARNING_RESOURCE_LIMIT_MIB"]) +
+                         int(two_core["RELAY_LEARNING_WATCHDOG_MEMORY_MIB"]), 8960)
+        observed = Hardware("Linux", "arm64", logical_cores=8, ram_available_mib=540,
+                            memory_limit_mib=768, unified_memory=True)
+        measured = effective_hardware(observed, 12_288, 12_288, 2)
+        self.assertEqual((measured.ram_available_mib, measured.available_cores), (11_520, 2))
+        self.assertEqual(measured.memory_limit_mib, 12_288)
+        self.assertIsNone(measured.unified_memory)
+        models = Inventory(installed=("good:7b", "huge", "token-cloud:3b", "unknown"),
+                           weights=(("good:7b", 4000), ("huge", 20000), ("token-cloud:3b", 300)))
+        self.assertEqual(candidate_models(models, measured), ("good:7b",))
+        self.assertEqual(candidate_models(models, replace(measured, ram_available_mib=None)), ())
+        self.assertEqual(candidate_models(models, effective_hardware(observed, 8192, 2048, 2)), ())
+
+
+    def test_docker_watchdog_budget_is_not_model_pressure(self):
+        from types import SimpleNamespace
+        from relay_cluster.docker_learning_worker import effective_hardware
+        from relay_cluster.learning_worker import learning_status
+        from relay_cluster.worker_tasks import hardware_summary
+
+        watchdog = Hardware("Linux", "arm64", logical_cores=8, ram_available_mib=620,
+                            memory_limit_mib=768, pressure="constrained",
+                            pressure_source="memory_headroom_estimate")
+        settings = SimpleNamespace(learning_profile="balanced", max_tokens=12000,
+                                   case_seconds=90, context_tokens=8192)
+        for changes, engine, expected in (
+                ({}, 18000, None),
+                ({"ram_available_mib": 511, "pressure": "critical"}, 18000, "memory_pressure"),
+                ({"pressure_source": "memory_psi"}, 18000, "memory_pressure"),
+                ({"pressure_source": "unrecognized"}, 18000, "memory_pressure"),
+                ({}, 1800, "memory_pressure"),
+                ({}, None, "memory_pressure")):
+            with self.subTest(changes=changes, engine=engine):
+                measured = effective_hardware(replace(watchdog, **changes), 12288, engine, 2)
+                # This test isolates model memory; the host may be busy running other tests.
+                with patch("relay_cluster.worker_tasks.os.getloadavg", return_value=(0.0, 0.0, 0.0)):
+                    status = learning_status(settings, {"dirty": False}, measured, hardware_summary(measured),
+                                             [{"learning_context_tokens": 8192}])
+                self.assertEqual((status["ready"], status["reason"]), (expected is None, expected))
+                self.assertEqual(measured.memory_limit_mib, 12288)
+
+    def test_docker_build_allowlists_artifact_modules_and_checks_the_runtime_import(self):
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        allowlist = (root / ".dockerignore").read_text().splitlines()
+        self.assertIn("!lab/dynamic/artifacts/*.py", allowlist)
+        self.assertNotIn("!lab/dynamic/**", allowlist)
+        dockerfile = (root / "infrastructure/Dockerfile").read_text()
+        self.assertLess(dockerfile.index("USER relay"), dockerfile.index("from lab.dynamic.artifacts.verify"))
+
+
+class DockerLearningIdentityTests(unittest.IsolatedAsyncioTestCase):
+    async def test_identity_probe_sends_no_key_and_does_not_follow_redirects(self):
+        from relay_cluster.docker_learning_worker import verify_coordinator
+
+        calls = []
+
+        def reply(request):
+            calls.append(request.url)
+            self.assertNotIn("authorization", request.headers)
+            self.assertNotIn("x-relay-worker", request.headers)
+            return httpx.Response(200, stream=httpx.ByteStream(b'{"cluster_id":"'+ b'a' * 32
+                                                                 + b'","protocol":1}'))
+
+        transport = httpx.MockTransport(reply)
+        await verify_coordinator("https://relay.example.org", "a" * 32, transport=transport)
+        with self.assertRaisesRegex(CoordinatorDenied, "does not match"):
+            await verify_coordinator("https://relay.example.org", "b" * 32, transport=transport)
+        self.assertEqual([url.path for url in calls], ["/api/cluster/join/state"] * 2)
+
+        def redirect(request):
+            calls.append(request.url)
+            return httpx.Response(302, headers={"Location": "https://elsewhere.example.org"})
+
+        with self.assertRaises(CoordinatorUnavailable):
+            await verify_coordinator("https://relay.example.org", "a" * 32,
+                                     transport=httpx.MockTransport(redirect))
+        self.assertEqual(len(calls), 3)
 
 
 class CoordinatorClientTests(unittest.IsolatedAsyncioTestCase):
@@ -120,6 +251,15 @@ class WorkerLifecycleTests(unittest.IsolatedAsyncioTestCase):
         finish = self.calls[-1][1]
         self.assertEqual(finish, {"task_id": "task1", "lease_token": "B" * 40,
                                   "success": True, "result": {"value": 45}})
+
+    async def test_learning_worker_does_not_checkpoint_an_unexpected_non_learning_lease(self):
+        self.settings = replace(self.settings, learning_only=True)
+        executor = AsyncMock()
+        replies = {"heartbeat": {"active": True, "lease_seconds": 30}, "learning-claim": {"task": task()}}
+        with self.assertRaises(CoordinatorDenied):
+            await self.run_fixture(lambda action, _: replies[action], execute=executor)
+        self.assertEqual([action for action, _ in self.calls], ["heartbeat", "learning-claim"])
+        executor.assert_not_awaited()
 
     async def test_strategy_capability_is_announced_only_by_opted_in_evaluators(self):
         replies = {"heartbeat": {"active": True, "lease_seconds": 30}, "claim": {"task": None}}

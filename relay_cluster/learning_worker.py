@@ -135,23 +135,31 @@ def _cases(payload):
     return variant, cases
 
 
-async def _check_model_fit(settings, model, profile, context, hardware, summary):
-    inventory = await OllamaInventory(settings.model_url)()
-    weight = dict(inventory.weights).get(model["name"])
-    if weight is None:
-        await _confirm_pin(settings.model_url, model)
-        raise TaskRefused("learning_model_unfit")
-    resident = any(item.name == model["name"] for item in inventory.loaded or ())
+def model_fits(inventory, name, profile, context, hardware, summary):
+    weight = dict(inventory.weights).get(name)
+    available = summary["available_ram_mib"]
+    if weight is None or available is None:
+        return False
+    resident = any(item.name == name for item in inventory.loaded or ())
     # Reserve workspace for up to four concurrent sub-agent calls. When the
     # serving engine placement is unknown, account for weights in host RAM.
     workspace = 512 * ((context + 1023) // 1024)
     required = profile.ram_mib + workspace + (0 if resident else weight)
-    if weight > profile.weight_mib or required > summary["available_ram_mib"]:
-        raise TaskRefused("learning_model_unfit")
+    if weight > profile.weight_mib or required > available:
+        return False
     if hardware.unified_memory is not True and hardware.gpus:
         reported = [gpu.available_mib for gpu in hardware.gpus if gpu.available_mib is not None]
         if reported and max(reported) < workspace:
-            raise TaskRefused("learning_model_unfit")
+            return False
+    return True
+
+
+async def _check_model_fit(settings, model, profile, context, hardware, summary):
+    inventory = await OllamaInventory(settings.model_url)()
+    if model["name"] not in dict(inventory.weights):
+        await _confirm_pin(settings.model_url, model)
+    if not model_fits(inventory, model["name"], profile, context, hardware, summary):
+        raise TaskRefused("learning_model_unfit")
 
 
 async def _confirm_pin(endpoint, model):
