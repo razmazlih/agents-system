@@ -142,6 +142,18 @@ class ValidationEvidenceTests(unittest.TestCase):
                                 "private_stage", "private-detail"):
                     self.assertNotIn(private, published)
 
+    def test_chat_markdown_receipt_contains_only_fixed_failure_checkpoint(self):
+        prefix = (b"Error: RELAY_CHAT_MARKDOWN_FAILURE "
+                  b"visual_replies timeout TOKEN_CANARY\n")
+        suffix = b"RELAY_BROWSER_FAILURE scenario chat-markdown.js\n"
+        detail = evidence.browser_failure_metadata(prefix + suffix)["browser_failure"]
+        self.assertEqual(detail, {"stage": "scenario", "scenario": "chat-markdown.js",
+                                  "checkpoint": "visual_replies", "kind": "timeout"})
+        self.assertNotIn("TOKEN_CANARY", json.dumps(detail))
+        for data in (prefix + prefix + suffix, prefix.replace(b"visual_replies", b"unknown_phase") + suffix,
+                     prefix + suffix.replace(b"chat-markdown", b"integrations")):
+            self.assertNotIn("checkpoint", evidence.browser_failure_metadata(data)["browser_failure"])
+
     def test_untrusted_tool_version_lines_never_become_receipt_fields(self):
         for data in (b"", b"RELAY_BROWSER_RUNTIME Chromium NOT_A_VERSION 0.1.25", b"RELAY_BROWSER_RUNTIME Chrome 1.2 2.3 extra"):
             with self.subTest(data=data), patch.object(evidence, "run_gate", return_value=(0, data)):

@@ -229,6 +229,14 @@ def browser_failure_metadata(data):
             failure = {"stage": match[1].decode("ascii")}
             if scenario != "-":
                 failure["scenario"] = scenario
+            if failure == {"stage": "scenario", "scenario": "chat-markdown.js"}:
+                # Publish only fixed fixture phase codes, never raw browser diagnostics.
+                phases = {b"prepare", b"render", b"direction", b"phone_actions", b"raw_markdown",
+                          b"visual_replies", b"quote_selection", b"quote_navigation",
+                          b"touch_selection", b"quote_send"}
+                details = re.findall(rb"RELAY_CHAT_MARKDOWN_FAILURE ([a-z_]+) (timeout|assert_or_runtime)\b", data)
+                if len(details) == 1 and details[0][0] in phases:
+                    failure["checkpoint"], failure["kind"] = (value.decode("ascii") for value in details[0])
             result["browser_failure"] = failure
             break  # A cleanup error must not replace the original failed stage.
     return result
