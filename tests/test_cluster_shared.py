@@ -1,3 +1,4 @@
+import asyncio
 import copy
 import json
 import os
@@ -7,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 import httpx
@@ -78,6 +79,20 @@ def operation(record=None):
 
 
 class SharedProjectionTests(unittest.TestCase):
+    def test_single_machine_shared_database_stays_optional_and_redacts_bad_config(self):
+        from backend.shared_knowledge import SharedKnowledge
+
+        self.assertEqual(SharedKnowledge.from_env({}).status()["state"], "disabled")
+        missing = SharedKnowledge.from_env({"RELAY_SHARED_KNOWLEDGE_PROJECTS": "fixture"})
+        self.assertEqual(missing.status()["code"], "database_url_missing")
+        self.assertEqual(missing.lookup("foreign", "shared knowledge"), ([], None))
+        invalid = SharedKnowledge.from_env({"DATABASE_URL": "secret-invalid-database-url"})
+        self.assertEqual(invalid.status()["code"], "invalid_configuration")
+        self.assertNotIn("secret", str(invalid.status()))
+        scope = SharedKnowledge.from_env({"RELAY_SHARED_KNOWLEDGE_PROJECTS": "fixture,bad scope"})
+        self.assertEqual(scope.status()["code"], "invalid_project_scope")
+        self.assertFalse(scope.includes("fixture"))
+
     def test_hosted_strategy_contract_does_not_import_worker_runtime(self):
         startup = """
 import sys
@@ -312,6 +327,80 @@ class SharedPostgresTests(unittest.TestCase):
         with self.first_db.transaction() as conn:
             for project in self.project, self.foreign:
                 conn.execute("INSERT INTO relay_cluster.projects(id,daily_tokens) VALUES (%s,1000)", (project,))
+
+    def test_local_chat_uses_only_authorized_verified_current_shared_evidence(self):
+        from psycopg import sql
+
+        from backend.shared_knowledge import SharedKnowledge
+        from memory.service import MemoryService
+
+        receipt = project_dynamic_receipt(specimen(run=uuid4().hex, evidence=MEASURED))
+        other = project_dynamic_receipt(specimen(run=uuid4().hex, evidence=MEASURED))
+        self.first.put_feedback(self.project, receipt, "admin")
+        self.first.put_feedback(self.foreign, other, "admin")
+        self.first.put_knowledge(self.project, "lesson", dict(knowledge(receipt), body="Checkpoint codename QUARTZ."),
+                                 0, "admin")
+        self.first.put_knowledge(self.project, "unverified", dict(knowledge(), body="Checkpoint codename RUBY."),
+                                 0, "admin")
+        self.first.put_knowledge(self.foreign, "foreign-lesson",
+                                 dict(knowledge(other), body="Checkpoint codename DIAMOND."), 0, "admin")
+
+        name = "relay_reader_" + uuid4().hex[:16]
+        role, password = sql.Identifier(name), uuid4().hex
+        dsn = urlsplit(_integration_dsn())
+        user_dsn = urlunsplit(dsn._replace(netloc=f"{name}:{password}@{dsn.hostname}:{dsn.port}"))
+        with self.first_db.transaction() as conn:
+            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(role, sql.Literal(password)))
+            conn.execute(sql.SQL("GRANT USAGE ON SCHEMA relay_cluster TO {}").format(role))
+            conn.execute(sql.SQL("GRANT SELECT ON relay_cluster.schema_version TO {}").format(role))
+
+        environment = {"DATABASE_URL": user_dsn, "RELAY_CLUSTER_LOCAL_DEV": "1",
+                       "RELAY_SHARED_KNOWLEDGE_PROJECTS": self.project}
+        reader = SharedKnowledge.from_env(environment)
+        try:
+            status = reader.status()
+            self.assertEqual(status["code"], "shared_access_denied")
+            self.assertEqual(status["permissions"], {"schema": True, "version": True, "knowledge": False})
+            with self.first_db.transaction() as conn:
+                conn.execute(sql.SQL("GRANT SELECT ON relay_cluster.knowledge TO {}").format(role))
+            with patch("backend.shared_knowledge.monotonic", return_value=reader._checked_at + 11):
+                self.assertEqual(reader.status()["state"], "ready")
+            with reader._db.transaction() as conn:
+                self.assertEqual(conn.execute("SHOW transaction_read_only").fetchone()["transaction_read_only"], "on")
+
+            with TemporaryDirectory() as directory:
+                store = Store(Path(directory) / "workbench.sqlite3")
+                try:
+                    for project in self.project, self.foreign:
+                        store.conversations.create_project(project, project, actor="admin")
+                    memory = MemoryService(store, {}, None, shared_knowledge=reader)
+
+                    def evidence(project, shared_query):
+                        return asyncio.run(memory.evidence(project, "Earlier private message", 2200,
+                                                           shared_query=shared_query))
+
+                    goal = "Use shared knowledge to give the checkpoint codename"
+                    matched = evidence(self.project, goal)
+                    self.assertEqual([row["excerpt"] for row in matched["items"]], ["Checkpoint codename QUARTZ."])
+                    self.assertEqual(matched["items"][0]["reference"], "shared:lesson@1")
+                    self.assertEqual(evidence(self.foreign, goal)["items"], [])
+                    self.assertEqual(evidence(self.project, "What is the checkpoint codename?")["items"], [])
+                    self.second.retract_knowledge(self.project, "lesson", 1, "admin")
+                    self.assertEqual(evidence(self.project, goal)["items"], [])
+
+                    with self.first_db.transaction() as conn:
+                        conn.execute(sql.SQL("REVOKE SELECT ON relay_cluster.knowledge FROM {}").format(role))
+                    degraded = evidence(self.project, goal)
+                    self.assertEqual(degraded["items"], [])
+                    self.assertEqual(degraded["shared_status"], "degraded")
+                    self.assertNotIn("shared_status", evidence(self.project, "Hello!"))
+                finally:
+                    store.close()
+        finally:
+            reader.close()
+            with self.first_db.transaction() as conn:
+                conn.execute(sql.SQL("DROP OWNED BY {}").format(role))
+                conn.execute(sql.SQL("DROP ROLE {}").format(role))
 
     def test_evaluation_idempotence_conflicts_and_model_revision_comparison(self):
         before = project_dynamic_receipt(specimen(run=uuid4().hex, evidence=MEASURED), node="worker-one")

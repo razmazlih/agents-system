@@ -2,4 +2,13 @@
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
-exec .venv/bin/python -m uvicorn backend.app:create_app --factory --host 127.0.0.1 --port 8780 --workers 1 --limit-concurrency 64 --no-access-log --no-proxy-headers
+python_bin=${RELAY_PYTHON:-.venv/bin/python}
+if ! command -v "$python_bin" >/dev/null 2>&1; then
+    echo "Relay Python environment is missing. Run ./scripts/setup first." >&2
+    exit 1
+fi
+if ! "$python_bin" -B -c 'import sys, fastapi, httpx, uvicorn; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+    echo "Relay requires Python 3.12 or newer and its installed dependencies. Run ./scripts/setup." >&2
+    exit 1
+fi
+exec "$python_bin" -B -m scripts.local_runtime "$@"

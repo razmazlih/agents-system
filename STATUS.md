@@ -4,6 +4,15 @@
 
 The updated workbench applies the RABEN palette to sign-in, chat, the sidebar, the tools directory and dashboards. Chrome covered 416 language, theme and viewport combinations and verified sidebar keyboard navigation in both languages. The chat, workspace, Intelligence, integrations, skills and automations flows used disposable data and Mock or fixture responses. Physical handset and software keyboard validation remain open. [Browser checks](TESTING.md#chat-interface)
 
+## Single Machine · 2026-12-06
+
+The native launcher uses installed local Ollama models and the original
+workbench SQLite. Real model evidence covers bilingual chat, continuity,
+specialist routing, streamed output and cancellation. Disposable PostgreSQL
+verified authorized retrieval and recovery with native Ollama. The existing
+Mac configuration lacks a direct production database credential.
+[Baseline, results and open gates](docs/validation/single-machine-2026-12-06.md)
+
 ## Visual Intelligence · 2026-12-06
 
 The feature branch starts from upstream main `c54c62b`. It adds project evidence, matched evaluation displays, worker and learning views, execution traces, browser-only comparison and simulation, and bounded chat visuals. The offline suite passed 1,126 tests with disposable PostgreSQL. Seventeen JavaScript tests covered comparisons, simulations, execution intervals and chat visual validation. Chromium used local HTTP, disposable SQLite/PostgreSQL, evaluator controls and explicitly synthetic Worker and chat responses. Real quality improvements, a Codex head-to-head result and ordinary-task benefit from active policies remain open. [Sources, test commands and captured screens](docs/VISUAL_INTELLIGENCE.md)

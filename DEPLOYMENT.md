@@ -24,7 +24,7 @@ Clean Ubuntu Server 24.04.5 on ARM64 passed the installer, local-only HTTP check
 
 | Mode | Installation and application lifecycle | Persistent state and model |
 | --- | --- | --- |
-| Native private development, Ubuntu or macOS | From a reviewed checkout with CPython 3.12, run `./scripts/setup`, then `./scripts/start`. Stop with Ctrl-C. The launcher binds `127.0.0.1:8780` and runs one worker. | Keep the private `.env` and its `DATA_DIR` (default `.data`). Start with Mock. An optional installed loopback model has its own lifecycle. macOS is a documented option. Phase 14 validation ran in Linux Codex Cloud. |
+| Native Single Machine, macOS or Linux | Run `./scripts/setup` once, then `./scripts/start`. Use `./scripts/start status`, `./scripts/start stop` or `./scripts/start restart`. | Preserve the private `.env` and `DATA_DIR`. Ollama uses existing local weights. Shared project knowledge can read the existing PostgreSQL database. [Native setup](docs/SINGLE_MACHINE.md) |
 | Managed private Ubuntu 24.04 host | From the reviewed root-owned release at `/opt/relay`, run `./scripts/server-install --dry-run --profile mock`. An authorized administrator applies the reviewed plan and operates the systemd unit. | `COMPOSE_PROJECT_NAME` selects the state and Ollama weights volumes. The app binds the host loopback port. Select one of `mock`, Ollama `cpu` or `gpu`, or `vllm`. |
 
 For repeatable native setup without an index, stage the exact locked wheels for the operating system, architecture and CPython version in an owner-managed directory. Include the pip wheel from `infrastructure/pip-bootstrap.txt`. Both lock files enable pip hash checking. In a new checkout run the following with the absolute path to the wheel directory.
@@ -65,7 +65,7 @@ On Ubuntu Server 24.04 LTS install Python 3.12 with its venv module. For contain
 .venv/bin/python -m unittest discover -s tests -q
 ```
 
-Pip verifies the release's SHA-256 hashes when downloading distributions. To refresh a dependency, review its release and advisories, replace its pinned version and hashes from PyPI, then test a clean installation. Setup creates independent random role tokens in the owner's mode-0600 `.env`. Retrieve the appropriate token from that file locally. Keep one running service for each data directory. The default Mock needs only the app.
+Pip verifies the release's SHA-256 hashes when downloading distributions. To refresh a dependency, review its release and advisories, replace its pinned version and hashes from PyPI, then test a clean installation. Setup creates independent random role tokens in the owner's mode-0600 `.env`. Retrieve the appropriate token from that file locally. Keep one running service for each data directory. The native runtime checks the loopback Ollama inventory on startup.
 
 | Deployment | Start | Stop | State |
 | --- | --- | --- | --- |

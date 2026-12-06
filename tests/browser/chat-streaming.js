@@ -142,5 +142,14 @@ async (page) => {
   await page.locator(".chat-compose-controls .danger").click();
   await page.getByText("התשובה נקטעה", {exact:true}).waitFor();
   await verifyPreview();
+  await composer.fill("המשך אחרי ביטול");
+  const send = button("שליחת הודעה");
+  const followup = page.waitForResponse(response =>
+    response.request().method() === "POST" && response.url().endsWith("/messages"));
+  await send.click();
+  if ((await followup).status() !== 202) throw Error("The cancelled run should release the composer");
+  await page.locator("[data-streaming-answer] .message-text").last().getByRole("heading", { name:"שלום" }).waitFor();
+  await finishAnswer();
+  await final.nth(2).locator("strong").filter({hasText:/^עולם$/}).waitFor();
   return "RELAY_CHAT_STREAMING_PASS";
 }

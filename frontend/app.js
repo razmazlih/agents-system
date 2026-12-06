@@ -1,4 +1,4 @@
-import loginKeyLimit from "./login-key-limit.js";
+import * as signInConfig from "./login-key-limit.js";
 import { pairing, hasMacLogin, macLoginProof, forgetMacLogin } from "./mac-login.js";
 import { clearReports, rememberRequest, reportError, reportFailedRun, requestContext, responseDiagnostics, setReportSession } from "./error-report.js";
 import { strengthPicker } from "./strength.js";
@@ -86,7 +86,8 @@ export async function apiResponse(path, method = "GET", body, signal, {allowMiss
     response = await fetch("/api/" + path, {
       method,
       headers: {
-        Authorization: "Bearer " + activeToken,
+        ...(activeToken ? {Authorization: "Bearer " + activeToken}
+          : signInConfig.localAccess ? {"X-Relay-Local": "1"} : {}),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -171,6 +172,14 @@ function logout({preserveRoute = false} = {}) {
   render();
 }
 let pairingNoticeShown = false;
+async function openSession(localErrors = false) {
+  const info = await api("session", "GET", undefined, undefined, {localErrors});
+  agents = info.mode === "control" ? [] : await api("agents");
+  setReportSession(info);
+  session = info;
+  applyLocation();
+}
+
 function login() {
   const error = el("p", {class:"login-error", id:"login-error", role:"alert", hidden:true});
   const status = el("p", {id:"mac-login-status", role:"status", hidden:true});
@@ -209,7 +218,7 @@ function login() {
     spellcheck: "false",
     id: "access-key",
     minlength: 32,
-    maxlength: loginKeyLimit,
+    maxlength: signInConfig.default,
     oninput: () => {
       error.hidden = true;
       key.removeAttribute("aria-invalid");
@@ -244,11 +253,7 @@ function login() {
             key.value = proof.token;
           }
           token = key.value.trim();
-          const info = await api("session");
-          setReportSession(info);
-          agents = info.mode === "control" ? [] : await api("agents");
-          session = info;
-          applyLocation();
+          await openSession();
           key.value = "";
           render();
         } catch (e) {
@@ -408,7 +413,10 @@ function render() {
     view = el("main", { class: "content", id: "workspace-content", tabindex:"-1", "aria-label":titles[page] });
   const {shell, rail, titleSlot, historyRail, closeDrawer, openSidebar, dispose} = createShell({
     t, titles, page, project, role:session.role, choose, chooseProject, languageButton:langButton, logout, view,
+    localModelStatus: session.role === "viewer" ? null : session.models?.ollama,
+    requestLocalModels: (method, body, signal) => api("local-models", method, body, signal, {localErrors:true}),
     showProjectInput: !isHosted() || page === "cluster", hosted:isHosted(),
+    localAccess: signInConfig.localAccess && !token,
     reuse:activeChrome?.session === session ? activeChrome.shell : null,
     recents:conversationState.get(project)?.recents ?? [],
     returnToChat,
@@ -589,7 +597,7 @@ function taskPage(view) {
       t("Inference", "הסקת מודל"),
       facts([
         [t("Provider", "ספק"), provider],
-        [t("Model", "מודל"), session.models.models[provider]],
+        [t("Model", "מודל"), session.models.ollama?.selected_model ?? session.models.models[provider]],
         [t("Concurrent tasks", "משימות במקביל"), session.limits.max_active],
       ]),
       provider === "mock"
@@ -909,4 +917,8 @@ function taskPage(view) {
   safe(refresh)();
   return () => requestController?.abort();
 }
-render();
+if (signInConfig.localAccess) {
+  openSession(true).catch(() => {}).finally(render);
+} else {
+  render();
+}

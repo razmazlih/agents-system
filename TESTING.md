@@ -1,5 +1,21 @@
 # Verification
 
+## Single Machine real chat
+
+The opt-in real gate starts the native launcher against disposable SQLite
+and opens the authenticated workbench in Chromium. It uses the exact installed
+Ollama tag and checks response attribution, text quality, cancellation, history,
+model recovery and paired timing. Install the locked browser dependencies with
+`npm ci --prefix tests/browser`, then run:
+
+```sh
+node tests/browser/accept-local-chat.cjs --model YOUR_INSTALLED_MODEL
+```
+
+[Runtime configuration and alternate Chromium executable](docs/SINGLE_MACHINE.md#verify-a-release) ·
+[Measured results](docs/validation/single-machine-2026-12-06.md)
+
+
 ## Visual Intelligence
 
 ```sh

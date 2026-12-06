@@ -61,7 +61,7 @@ from strategy_contract import DynamicStrategy
 from tools.registry import ToolRegistry
 
 
-def create_app(env=None, *, integration_transport=None, integration_providers=None, mac_login_path=None):
+def create_app(env=None, *, integration_transport=None, integration_providers=None, mac_login_path=None, local_port=None):
     if env is None:
         if mac_login_path is None and sys.platform == "darwin":
             mac_login_path = ROOT / ".env.mac-login.sqlite3"
@@ -70,10 +70,20 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     access = Access(env)
     from relay_cluster.db import Database
     from relay_cluster.peer import peer_config
-    shared_config = peer_config(env)
-    cluster_database = Database.from_env(env)
+    single_machine = env.get("RELAY_SINGLE_MACHINE") == "1"
+    require_key = env.get("RELAY_LOCAL_REQUIRE_KEY", "0")
+    if single_machine and require_key not in {"0", "1"}:
+        raise ValueError("RELAY_LOCAL_REQUIRE_KEY must be 0 or 1")
+    local_port = local_port if single_machine and require_key == "0" else None
+    shared_config = None if single_machine else peer_config(env)
+    cluster_database = None if single_machine else Database.from_env(env)
     data = Path(env.get("DATA_DIR", ".data")).resolve()
-    gateway = Gateway.from_env(env)
+    gateway = Gateway.from_env(env, selection_path=data) if single_machine else Gateway.from_env(env)
+    shared_knowledge = None
+    if single_machine:
+        from backend.shared_knowledge import SharedKnowledge
+
+        shared_knowledge = SharedKnowledge.from_env(env)
     if env.get("RELAY_COMPOSE") == "1" and env.get("RELAY_COMPOSE_LOCAL_ONLY") == "1":
         model_settings = gateway.settings
         if (model_settings.provider != "local" or model_settings.fallback
@@ -95,7 +105,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         max_active=int(env.get("TASK_ACTIVE", 2)),
         max_queued=int(env.get("TASK_QUEUED", 8)),
         max_tokens=int(env.get("TASK_TOKENS", 24000)),
-        timeout_seconds=float(env.get("TASK_TIMEOUT_SECONDS", 90)),
+        timeout_seconds=float(env.get("TASK_TIMEOUT_SECONDS") or (180 if single_machine else 90)),
     )
 
     chat_limits = replace(limits, max_depth=4)
@@ -126,7 +136,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
                                                             gateway, broker, transport=integration_transport,
                                                             providers=integration_providers, research_limits=research_limits)
                 app.state.integrations.state.recover()
-                app.state.memory = MemoryService(store, env, broker)
+                app.state.memory = MemoryService(store, env, broker, shared_knowledge=shared_knowledge)
                 app.state.skills = SkillService(store)
                 app.state.conversation_runs = ConversationRuns(
                     store, AdaptiveRun(registry, gateway, tools, chat_limits, strategy=dynamic_strategy),
@@ -189,6 +199,8 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         finally:
             if cluster_database is not None:
                 await run_in_threadpool(cluster_database.close)
+            if shared_knowledge is not None:
+                await run_in_threadpool(shared_knowledge.close)
 
     app = FastAPI(
         title="Relay · Personal AI Workbench",
@@ -198,12 +210,18 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         openapi_url=None,
         lifespan=lifespan,
     )
-    app.add_middleware(Ingress, access=access, mac_login_path=mac_login_path, worker_api=cluster_database is not None)
+    app.add_middleware(Ingress, access=access, mac_login_path=mac_login_path,
+                       worker_api=cluster_database is not None, local_port=local_port)
     if cluster_database is not None:
         from backend.cluster import install
         from backend.cluster_members import install as install_members
         install(app, cluster_database)
         install_members(app, cluster_database)
+    if single_machine:
+        from backend.local_models import router as local_models
+
+        app.state.model_gateway = gateway
+        app.include_router(local_models)
     if shared_config:
         from backend.cluster_peer import install as install_peer
         install_peer(app)
@@ -264,7 +282,10 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     @app.get("/login-key-limit.js", include_in_schema=False)
     def login_key_limit():
         maximum = max(map(len, access.keys.values()))
-        return Response(f"export default {maximum};", media_type="text/javascript")
+        module = f"export default {maximum};"
+        if local_port is not None:
+            module += " export const localAccess = true;"
+        return Response(module, media_type="text/javascript")
 
     @app.get("/healthz")
     def health():
@@ -292,6 +313,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
             "role": request.state.role,
             "report_build": {"version": app.version, **await run_in_threadpool(source_checkout, ROOT)},
             "models": gateway.describe(),
+            **({"shared_database": shared_knowledge.snapshot()} if shared_knowledge is not None else {}),
             "limits": asdict(limits),
             "execution_strength": {"default": "medium", "caps": STRENGTH_CAPS},
             "features": {"conversations": True, "conversation_memory": request.state.role != "viewer",
@@ -403,6 +425,10 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         for state in ("queued", "running"):
             queue[state] += runs[state]
         result = {"database": "readable", "scheduler": queue}
+        if components and single_machine:
+            await gateway.refresh_hardware()
+            result["models"] = gateway.ollama_status()
+            result["shared_database"] = await run_in_threadpool(shared_knowledge.status)
         if components and env.get("RELAY_COMPOSE") == "1":
             from backend.compose_readiness import model_status
 

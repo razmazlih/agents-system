@@ -37,6 +37,7 @@ const SOURCE = {
   repository: ["Managed repository", "מאגר מנוהל"],
   run: ["Run evidence", "ראיות מהרצה"],
   reference: ["Reviewed project memory", "רשומת זיכרון שנבדקה"],
+  shared_knowledge: ["Verified shared knowledge", "ידע משותף מאומת"],
 };
 const METHOD = {
   lexical: ["Lexical search", "חיפוש מילולי"],
@@ -199,7 +200,8 @@ export function memorySources(memory) {
           [t("Use", "שימוש"), item.referenced ? t("Cited in the answer", "צוטט בתשובה") : t("Retrieved", "נשלף")],
           [t("Revision", "גרסה"), item.revision],
           ...(decimalScore(item.score) == null ? [] : [[t("Relevance", "רלוונטיות"), decimalScore(item.score)]]),
-          [t("Source", "מקור"), item.source?.locator ?? label(SOURCE, item.source?.kind)],
+          [t("Source", "מקור"), item.source?.kind === "shared_knowledge"
+            ? t(...SOURCE.shared_knowledge) : item.source?.locator ?? label(SOURCE, item.source?.kind)],
           ...(item.label ? [[t("Source section", "חלק במקור"), item.label]] : []),
         ]),
         item.excerpt && readOnlyText(item.excerpt),

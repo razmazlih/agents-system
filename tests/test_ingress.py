@@ -16,6 +16,41 @@ from security import mac_login
 
 
 class IngressTests(unittest.IsolatedAsyncioTestCase):
+    async def test_keyless_browser_access_is_native_loopback_operator_only(self):
+        keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
+        local = "http://127.0.0.1:18780"
+        browser = {"x-relay-local": "1", "sec-fetch-site": "same-origin"}
+        app = FastAPI()
+
+        @app.api_route("/api/example", methods=["GET", "POST"])
+        async def role(request: Request):
+            return {"role": request.state.role}
+
+        for options, peer, url, extra, status in (
+            ({"local_port": 18780}, "127.0.0.1", local, {"origin": local}, 200),
+            ({"local_port": 18780}, "127.0.0.1", local, {}, 200),
+            ({"local_port": 18780}, "127.0.0.1", local, {"origin": "https://other.example"}, 403),
+            ({"local_port": 18780}, "127.0.0.1", local, {"sec-fetch-site": "cross-site"}, 403),
+            ({"local_port": 18780}, "127.0.0.1", local, {"sec-fetch-site": "none"}, 403),
+            ({"local_port": 18780}, "127.0.0.1", local, {"origin": "https://127.0.0.1:18780"}, 403),
+            ({"local_port": 18780}, "127.0.0.1", local, {"x-forwarded-host": "relay.example"}, 403),
+            ({"local_port": 18780}, "127.0.0.1", "http://relay.example:18780", {}, 403),
+            ({"local_port": 18780}, "192.0.2.10", local, {}, 403),
+            ({"local_port": 18780}, "127.0.0.1", local, {"authorization": "Bearer invalid"}, 401),
+            ({"local_port": 18780}, "127.0.0.1", local, {"x-relay-local": "0"}, 401),
+            ({"local_port": 18780, "hosted": True}, "127.0.0.1", local, {}, 401),
+            ({}, "127.0.0.1", local, {}, 401),
+        ):
+            with self.subTest(options=options, peer=peer, url=url, extra=extra):
+                secured = Ingress(app, Access(keys), **options)
+                transport = httpx.ASGITransport(app=secured, client=(peer, 54321))
+                async with httpx.AsyncClient(transport=transport, base_url=url) as client:
+                    for method in ("GET", "POST"):
+                        result = await client.request(method, "/api/example", headers={**browser, **extra})
+                        self.assertEqual(result.status_code, status)
+                        if status == 200:
+                            self.assertEqual(result.json(), {"role": "operator"})
+
     async def test_annotation_styles_are_limited_to_the_direct_loopback_console(self):
         keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
 

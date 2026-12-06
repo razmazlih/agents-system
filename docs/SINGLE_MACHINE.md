@@ -1,0 +1,110 @@
+# Relay Single Machine
+
+The native workbench runs on one Mac or Linux host with a local Ollama service.
+Python 3.12 with `venv`, a browser and at least one installed Ollama chat model
+are required. On Apple Silicon, use native Ollama. The launcher reuses the
+running service and, on Mac, attempts to open the installed Ollama application
+if the default endpoint is unavailable. It does not download weights.
+
+## Installation and daily use
+
+From the repository root, run `./scripts/setup` once and then `./scripts/start`.
+Open [Relay on loopback](http://127.0.0.1:8780/) to enter the local workbench
+as an operator. Use **Settings → Sign in with a key** for a different role.
+To require a key on startup, set `RELAY_LOCAL_REQUIRE_KEY=1` in the runtime's
+private `.env` and restart. The automatic session is limited to the native
+launcher's direct loopback origin. Require keys before forwarding the port.
+
+| Operation | Command |
+| --- | --- |
+| Start in the foreground | `./scripts/start` |
+| View scheduler, model and shared database status | `./scripts/start status` |
+| Stop the active native workbench | `./scripts/start stop` |
+| Stop and start again | `./scripts/start restart` |
+
+The launcher prevents a second native server for the same state directory and
+refuses to take an occupied port. Use a separate state directory and `--port`
+for a disposable workbench. The service binds only to loopback.
+
+On an existing checkout, use the same private `.env` and `DATA_DIR` to keep
+conversations, projects, notes and options. Across checkouts, set
+`RELAY_ENV_FILE=/absolute/path/to/existing/.env` before calling the launcher.
+Relative paths in its `DATA_DIR` resolve next to that file. Native and Compose
+installations use separate state. [Archive and restore](../BACKUP_AND_RECOVERY.md)
+
+## Ollama and chat
+
+In **Settings → Local Ollama model**, select an installed model. The selection
+is saved in the workbench state directory. With no saved model, a configured
+`MODEL_LOCAL_NAME` is required if present. With neither setting, Relay selects
+from its local chat inventory on first use. For an unavailable model, choose
+another installed model explicitly. A missing or invalid model fails the turn
+with an actionable error.
+
+Startup and `status` distinguish a reachable Ollama service, the presence of the
+selected model, and successful inference in this server process. The third
+state is earned by a completed real provider response. Neither the inventory
+nor an HTTP health check runs the model. Inference uses local-only HTTPS or
+HTTP loopback and the exact selected model. Knowledge and model output arrive
+as data and cannot grant execution permissions.
+
+Relay shares its resource admission across local calls. It bounds active and
+queued jobs, caps context and output, and tracks disk and resident model memory.
+Larger hosts can use the same runtime with reviewed context, hardware and
+parallelism settings. The native provider and whole-run deadlines are separately
+bounded. Set `MODEL_TIMEOUT_SECONDS` or `TASK_TIMEOUT_SECONDS` explicitly
+when measuring an installation that requires different limits. Set
+`MODEL_CONTEXT_TOKENS` when qualifying a larger context on a specific model.
+
+Simple questions use Direct Chat when selected by the existing router. Focused
+tasks use a specialist, while multi-step goals can use the existing bounded
+agent workflows. Ordinary answers stream as they are generated. Workflows that
+require review publish the final answer after verification. A canceled or failed
+stream stays marked interrupted. Restart preserves completed messages and marks
+unfinished runs as interrupted. The local execution broker remains available
+when configured. [Broker setup](ENGINEERING.md)
+
+## Existing shared database and optional roles
+
+Pass the existing database connection and explicit project allowlist privately
+only when this workbench has the authorized PostgreSQL credential. No new
+shared store is created. Shared reads are opt-in for explicit requests for
+project knowledge. An outage is reported in status and on dependent replies.
+Private conversations and ordinary chat remain local. The workbench performs
+no database migrations or writes in this mode.
+[Database setup, privileges and recovery](DISTRIBUTED_RELAY.md#shared-knowledge-on-one-machine)
+
+Distributed workers and Coordinator ingress are disabled in the standard
+native profile. Existing installations that deliberately run roles or use
+compatibility routes can opt in with `./scripts/start --mode configured`.
+The learning protocol, local notes and existing results remain available via
+their documented entry points. Background learning that uses its own process
+must obey its existing host and idle policies. [Learning modes](CONTINUOUS_LEARNING.md)
+
+## Verify a release
+
+The opt-in browser gate starts, stops and restarts a disposable workbench using
+the native launcher. It checks real Ollama attribution and grades short
+synthetic prompts in Chrome. No configured shared database is used.
+
+```sh
+npm ci --prefix tests/browser
+node tests/browser/accept-local-chat.cjs --model YOUR_INSTALLED_MODEL
+```
+
+Use `--python` for a prepared Python environment, `--chrome` for a
+nonstandard Chrome executable, or `--context` for a measured context window.
+The receipt reports first answer fragment, completed time, model calls and
+case-level grades. The browser and direct comparisons use the same model and
+context. Live shared database access has a separate authenticated check via
+`./scripts/start status`. [Offline tests](../TESTING.md)
+
+## File map
+
+| Responsibility | Entry point |
+| --- | --- |
+| Native lifecycle and startup diagnostics | [`scripts/local_runtime.py`](../scripts/local_runtime.py) |
+| API, scheduler, cursor-based progress | [`backend/conversations.py`](../backend/conversations.py), [`backend/conversation_runs.py`](../backend/conversation_runs.py) |
+| Routing, batching and verification | [`orchestration/adaptive.py`](../orchestration/adaptive.py) |
+| Ollama transport, selection and host admission | [`models/providers.py`](../models/providers.py), [`models/gateway.py`](../models/gateway.py), [`models/resources.py`](../models/resources.py) |
+| Private thread persistence and optional shared knowledge | [`memory/conversations.py`](../memory/conversations.py), [`backend/shared_knowledge.py`](../backend/shared_knowledge.py) |

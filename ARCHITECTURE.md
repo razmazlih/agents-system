@@ -1,5 +1,15 @@
 # Architecture
 
+## Single Machine
+
+The native launcher binds one backend process to loopback and uses the existing SQLite directory.
+The UI submits a stable request key. The scheduler persists the user turn and its run before executing
+the local orchestrator. It streams cursor-addressable progress and appends the assistant turn only
+when the output is complete. The gateway snapshots the operator’s model choice at run start and
+submits bounded native Ollama requests. The execution broker remains available when configured.
+Optional shared knowledge reads the existing PostgreSQL schema under project and credential scope.
+See the [runtime map and setup](docs/SINGLE_MACHINE.md).
+
 The [visual evidence surfaces](docs/VISUAL_INTELLIGENCE.md) read the existing local project ledger, sanitized lab export and authorized Coordinator receipts. Shared renderers accept text and typed values. The browser performs deterministic comparison and simulation without a new store or model call.
 
 The personal learning LaunchAgent polls an authenticated Coordinator instruction and supervises one local Worker. The Coordinator owns project power and quota accounting, and PostgreSQL persists the reset boundary separately from usage. [Personal learning controls](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)

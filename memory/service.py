@@ -16,7 +16,8 @@ _TESTS = ("run", "failures", "errors", "skipped", "expected_failures", "unexpect
 
 
 class MemoryService:
-    def __init__(self, store, env, broker):
+    def __init__(self, store, env, broker, *, shared_knowledge=None):
+        self.shared_knowledge = shared_knowledge
         self.knowledge = Knowledge(store)
         self.hybrid = Hybrid.from_env(env, cache=self.knowledge, bilingual=True)
         self.lexical = Hybrid(bilingual=True)
@@ -37,12 +38,49 @@ class MemoryService:
             lexical = await self.lexical.search(query, candidates, limit=24, rerank=rerank)
             return dict(lexical, method="lexical_fallback")
 
-    async def evidence(self, project, goal, allowance):
+    async def _shared_evidence(self, project, goal):
+        if not self.shared_knowledge or not goal or not self.shared_knowledge.includes(project):
+            return [], None
+        from orchestration.goals import memory_requested
+
+        if not memory_requested(goal):
+            return [], None
+        try:
+            async with asyncio.timeout(2):
+                return await asyncio.to_thread(self.shared_knowledge.lookup, project, goal)
+        except TimeoutError:
+            return [], {"state": "degraded", "code": "shared_lookup_timeout"}
+
+    async def evidence(self, project, goal, allowance, *, shared_query=None):
         if allowance < 450:
             return {"method": "lexical", "items": []}
-        search = await self.find(project, goal[:500], context=True, rerank=True)
+        search, (shared, shared_status) = await asyncio.gather(
+            self.find(project, goal[:500], context=True, rerank=True),
+            self._shared_evidence(project, shared_query),
+        )
         remaining = min(allowance, 2200)
         seen, items = set(), []
+
+        def append(item, excerpt):
+            overhead = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) + 2
+            if remaining - overhead < 80:
+                return 0
+            item["excerpt"] = clip(excerpt, min(520, (remaining - overhead) // 2))
+            size = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) + 2
+            if size > remaining:
+                return 0
+            items.append(item)
+            return size
+
+        # The current turn asked for shared evidence. Preserve room for local
+        # context while ensuring a matching verified record can be used.
+        for row in shared[:2]:
+            item = {"id": f"shared:{row['id']}", "title": row["title"], "revision": row["version"],
+                    "category": "lesson" if row["kind"] == "lesson" else "document", "trust": "observed",
+                    "reference": f"shared:{row['id']}@{row['version']}", "excerpt": "",
+                    "source": {"kind": "shared_knowledge", "locator": row["provenance"]["source_id"]}}
+            remaining -= append(item, row["body"])
+
         for hit in search["items"]:
             if hit["id"] in seen:
                 continue
@@ -56,18 +94,14 @@ class MemoryService:
             if (live["revision"] != hit["revision"] or live["status"] != "active"
                     or live["conflict"] or not live["model_context"]):
                 continue
-            reference = f"memory:{hit['id']}@{hit['revision']}"
             item = {key: hit[key] for key in ("id", "title", "revision", "category", "trust", "source", "score", "label")}
-            item.update(reference=reference, excerpt="")
-            overhead = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) + 2
-            if remaining - overhead < 80:
-                continue
-            item["excerpt"] = clip(hit["excerpt"], min(520, (remaining - overhead) // 2))
-            size = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) + 2
-            if size <= remaining:
-                items.append(item)
-                remaining -= size
-        return {"method": search["method"], "items": items}
+            item.update(reference=f"memory:{hit['id']}@{hit['revision']}", excerpt="")
+            remaining -= append(item, hit["excerpt"])
+
+        result = {"method": search["method"], "items": items}
+        if shared_status and shared_status["state"] == "degraded":
+            result["shared_status"] = shared_status["state"]
+        return result
 
     def _lock(self, project):
         return self._locks[hash(project) % len(self._locks)]

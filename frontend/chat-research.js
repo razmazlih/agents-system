@@ -49,6 +49,13 @@ export function researchPlan(run, caps) {
 
 export function chatError(error) {
   const labels = {
+    model_unavailable: t("The selected model could not answer. Check that Ollama is running and the model is installed, then try again.",
+      "המודל שנבחר לא הצליח לענות. בדקו ש־Ollama פועל ושהמודל מותקן, ונסו שוב."),
+    ollama_offline: t("Ollama is unavailable. Start Ollama and try again.", "Ollama אינו זמין. הפעילו את Ollama ונסו שוב."),
+    model_not_installed: t("The selected model is missing. Select an installed model and try again.",
+      "המודל שנבחר חסר. בחרו מודל מותקן ונסו שוב."),
+    local_resources: t("The selected model cannot run with the current context or available memory.",
+      "המודל שנבחר אינו יכול לרוץ עם חלון ההקשר או הזיכרון הזמין."),
     research_unavailable: t("Enable a matching Web integration in this project’s Integrations to check the sources.",
       "כדי לבדוק את המקורות, יש להפעיל חיבור אינטרנט מתאים במסך האינטגרציות של הפרויקט."),
     research_search_unavailable: t("DuckDuckGo returned no results. Try the same question again or send a public source link.",

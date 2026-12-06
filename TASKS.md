@@ -1,5 +1,9 @@
 # Task ledger
 
+- [x] Make the native single-machine launcher the default and keep the existing workbench state.
+- [x] Pin installed-model selection, expose inference state, and retain one durable run per message retry.
+- [ ] Verify the existing shared database with its authorized runtime credential and qualify real-model learning under foreground load. [Single Machine](docs/SINGLE_MACHINE.md)
+
 - [x] Expose scoped execution and experiment evidence, decision simulators and safe structured visual replies. [Visual Intelligence](docs/VISUAL_INTELLIGENCE.md)
 - [ ] Capture independently graded, project-scoped ordinary-run outcomes with model, evidence-lane and policy provenance so an active policy can earn a verified runtime-effect label.
 
