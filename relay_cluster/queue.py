@@ -465,19 +465,22 @@ class Queue:
             payload["context"] = context
         return payload
 
-    def claim(self, worker_id):
+    def claim(self, worker_id, *, learning_only=False):
         from .learning_artifacts import configured_image, repair_image
 
         available = _NEED_REPAIR_PROBE if configured_image() else None
-        result = self._claim(worker_id, available)
+        options = {"learning_only": True} if learning_only else {}
+        result = self._claim(worker_id, available, **options)
         if result is _NEED_REPAIR_PROBE:
             # No row lock, budget reservation or foreground task waits on the engine.
-            return self._claim(worker_id, repair_image())
+            return self._claim(worker_id, repair_image(), **options)
         return result
 
-    def _claim(self, worker_id, available_repair_image):
+    def _claim(self, worker_id, available_repair_image, *, learning_only=False):
         with self.db.transaction() as conn:
             worker = _worker(conn, worker_id, lock=True)
+            if learning_only and (worker["kinds"] != ["learning"] or worker["max_parallel"] != 1):
+                raise ClusterError("unauthorized")
             if not worker["active"] or not worker["fresh"]:
                 return None
             scope = self.db.personal_learning

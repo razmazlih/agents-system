@@ -473,5 +473,65 @@ async page => {
     "A recorded policy application was omitted");
   await sharedResult.getByText("The receipt records policy use. Its effect requires comparable graded outcomes.",{exact:true}).waitFor();
 
+
+  // Transport fixture: keep the HTTPS page origin while routing all reads and writes
+  // to the same disposable authenticated Coordinator. No external connection is made.
+  const fixtureTarget = new URL(page.url()).origin;
+  const secure = "https://relay.enrollment.test";
+  const browser = page.context();
+  const install = await browser.newPage();
+  let closingInstall = false;
+  await install.route(secure + "/**",async route=>{
+    if (closingInstall) return route.abort().catch(()=>{});
+    try {
+      const req=route.request(), target=new URL(req.url());
+      const headers=await req.allHeaders();
+      if (headers.origin) {
+        if (headers.origin !== secure) throw Error("Unexpected fixture request origin");
+        // This fixture routes through the existing HTTP-loopback ingress path.
+        headers.origin=fixtureTarget;
+      }
+      headers.host=new URL(fixtureTarget).host;
+      const response=await browser.request.fetch(fixtureTarget+target.pathname+target.search,{
+        method:req.method(),headers,data:req.postDataBuffer() ?? undefined,maxRedirects:0,
+      });
+      await route.fulfill({response});
+    } catch (error) {
+      if (!closingInstall && !install.isClosed()) throw error;
+    }
+  });
+  try {
+    await install.addInitScript(()=>localStorage.setItem("relay-language","en"));
+    await install.goto(secure);
+    await install.getByLabel("Access key",{exact:true}).fill(FIXTURE_ADMIN_KEY);
+    await install.getByRole("button",{name:"Open workbench",exact:true}).click();
+    const enrollmentShell = (BROWSER_SHELL)(install);
+    await enrollmentShell.navigate("Compute cluster");
+    await enrollmentShell.project(project);
+    const setup = install.locator("[data-learning-enrollment]");
+    await setup.getByText("Add learning computer",{exact:true}).click();
+    const newWorker = "bootstrap-" + FIXTURE_SUFFIX;
+    await setup.getByLabel("Name this computer",{exact:true}).fill(newWorker);
+    const requestEnrolled=install.waitForRequest(req => new URL(req.url()).pathname==="/api/cluster/workers" && req.method()==="POST",{timeout:10000});
+    await setup.getByRole("button",{name:"Create learning key",exact:true}).click();
+    const body=(await requestEnrolled).postDataJSON();
+    check(body.worker_id===newWorker && body.projects.length===1 && body.projects[0]===project &&
+      body.kinds.length===1 && body.kinds[0]==="learning" && body.max_parallel===1,
+      "Enrollment granted more than learning in the chosen project");
+    await setup.getByText("Key created. The computer is not yet connected.",{exact:true}).waitFor({timeout:10000});
+    const command=await setup.locator("pre").innerText();
+    const field=setup.getByLabel("Learning key (shown once)",{exact:true});
+    const token=await field.inputValue();
+    check(token.length===43 && !(command.includes(token)) && command.includes("--origin "+secure) &&
+      command.includes("--worker-id "+newWorker) && !install.url().includes(token) &&
+      await field.getAttribute("type")==="password","Key was exposed outside the masked field");
+    await setup.getByRole("button",{name:"Hide key",exact:true}).click();
+    check(await field.count()===0,"Hiding the key left a credential in the page");
+  } finally {
+    closingInstall = true;
+    await install.goto("about:blank").catch(()=>{});
+    await install.unrouteAll({behavior:"wait"}).catch(()=>{});
+    await install.close();
+  }
   return "RELAY_CONTROL_PLANE_BROWSER_PASS";
 };

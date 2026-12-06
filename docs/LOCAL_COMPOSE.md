@@ -1,6 +1,7 @@
 # Relay on a local machine with Docker Compose
 
 Use this path for the local workbench only. It does not connect to a shared Coordinator.
+To contribute to shared learning, use the separate [Docker learning Worker](DOCKER_LEARNING_WORKER.md).
 The host-installed service is documented separately in [Server setup](../SERVER_SETUP.md).
 
 ## One-time setup
