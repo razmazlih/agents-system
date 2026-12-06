@@ -1,0 +1,97 @@
+"""Verify one local Workbench against disposable Docker Compose state."""
+
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from scripts.compose_setup import configure
+from scripts.config import ROOT, read_env, update_env
+
+
+def main():
+    project = "relay-local-qa-" + secrets.token_hex(6)
+    with TemporaryDirectory(prefix="relay-compose-local-") as directory:
+        root = Path(directory)
+        (root / ".env.example").write_bytes((ROOT / ".env.example").read_bytes())
+        configure(root, "mock", None)
+        with closing(socket.socket()) as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        path = root / ".env"
+        update_env(path, {"RELAY_PORT": str(port), "RELAY_AUTOMATIONS_DISABLED": "1"})
+        key = read_env(path)["ADMIN_TOKEN"]
+        compose = ["docker", "compose", "--project-name", project, "--env-file", str(path),
+                   "--file", str(ROOT / "compose.yaml")]
+        env = {key: value for key, value in os.environ.items()
+               if key in {"PATH", "HOME", "LANG", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"}}
+        origin = f"http://127.0.0.1:{port}"
+
+        def run(*args, capture=False):
+            result = subprocess.run([*compose, *args], cwd=ROOT, env=env, check=True,
+                                    stdout=subprocess.PIPE if capture else None, text=True)
+            return result.stdout.strip() if capture else None
+
+        def request(route, *, body=None, key=key):
+            data = json.dumps(body).encode() if body is not None else None
+            req = Request(origin + route, data=data, headers={"Authorization": f"Bearer {key}",
+                                                              "Content-Type": "application/json"})
+            try:
+                with urlopen(req, timeout=3) as response:
+                    return response.status, json.load(response)
+            except HTTPError as error:
+                return error.code, None
+
+        def ready():
+            deadline = monotonic() + 80
+            while monotonic() < deadline:
+                try:
+                    status, body = request("/api/readiness?components=true")
+                    if status == 200:
+                        if body.get("compose", {}).get("model", {}).get("status") != "simulated":
+                            raise RuntimeError("Expected the explicitly simulated profile")
+                        return
+                except (URLError, ConnectionError, TimeoutError):
+                    pass
+                sleep(0.5)
+            raise RuntimeError("Local Workbench readiness did not arrive")
+
+        try:
+            run("up", "-d", "--build", "app")
+            ready()
+            before = run("ps", "-q", "app", capture=True)
+            created, _ = request("/api/projects", body={"id": "compose-fixture", "title": "Synthetic fixture"})
+            if created not in {200, 201}:
+                raise RuntimeError(f"Synthetic project could not be created: HTTP {created}")
+            if request("/api/readiness", key="wrong-fixture-key")[0] != 401:
+                raise RuntimeError("Wrong local key was not rejected")
+            run("down")
+            if run("ps", "-q", "app", capture=True):
+                raise RuntimeError("App still running after Compose down")
+            run("up", "-d", "app")
+            ready()
+            after = run("ps", "-q", "app", capture=True)
+            if not before or not after or before == after:
+                raise RuntimeError("Compose did not create a new container")
+            status, restored = request("/api/projects/compose-fixture")
+            if status != 200 or restored.get("title") != "Synthetic fixture":
+                raise RuntimeError("Synthetic project was not retained across restart")
+            if request("/api/readiness", key="wrong-fixture-key")[0] != 401:
+                raise RuntimeError("Wrong local key was not rejected after restart")
+            if read_env(path)["ADMIN_TOKEN"] != key:
+                raise RuntimeError("Local administrator key changed")
+            print("PASS: simulated local model, Compose restart, preserved project and key, wrong key rejected")
+        finally:
+            # Only this uniquely named disposable test project is ever removed.
+            run("down", "--volumes")
+
+
+if __name__ == "__main__":
+    main()

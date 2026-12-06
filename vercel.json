@@ -3,7 +3,8 @@
   "framework": "fastapi",
   "git": {
     "deploymentEnabled": {
-      "codex/adaptive-learning": false
+      "codex/adaptive-learning": false,
+      "razo/local-compose-only": false
     }
   },
   "regions": ["fra1"],
