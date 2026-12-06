@@ -1,5 +1,11 @@
 # Engineering checkpoint
 
+## Grounded values and release decision · 2026-12-07
+
+Work continued on `codex/relay-adaptive-intelligence` above `0d67cce0943c72bc3a7829d42a423574a19047ca`. GitHub `main` remained `902ca67f5ea4dc973df95e6f7cd3074372d3959c`. The source-backed value changes were retained locally. The separately tested selective reasoning default lost public and replayed successes and was dropped. The retained candidate missed the preregistered broader release gates. [Release measurements](INTELLIGENCE_RELEASE_EVALUATION.md)
+
+The retained implementation is `d68e1a171d0bcaf78a9f0ee48298fa04aad7ef1e`, tree `827c69d706730635c498b5c6af475a11b96abc2b`. Its fully offline suite passed with disposable PostgreSQL. The evaluator's initial 22 cases are now eligible for regression use only. A subsequent quality candidate needs a new sealed cohort. No remote feature ref or pull request was created.
+
 ## Answer quality and output contracts · 2026-12-07
 
 The follow-up started from `1df575a9e64015ebd821b1495083cea3104a9f7d` on the existing feature branch. It preserves the deterministic arithmetic fast path and extends the existing answer loop and exact checks. The comparison separates the repeated public cohort, the previous private cases and 12 newly registered hidden cases. A general uplift and a matched cold-start speed claim remain open. [Follow-up results](INTELLIGENCE_FOLLOWUP_EVALUATION.md)

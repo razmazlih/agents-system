@@ -1,0 +1,3520 @@
+{
+  "schema": 1,
+  "registered_utc": "2026-12-06T23:29:08.874515+00:00",
+  "baseline_sha": "0d67cce0943c72bc3a7829d42a423574a19047ca",
+  "preregistered_candidate_runtime_sha256": "66919a7a29b93e0df11327c1f7dde31b6640512266d92c88b3d963995955fee6",
+  "candidate_runtime_sha256": "66919a7a29b93e0df11327c1f7dde31b6640512266d92c88b3d963995955fee6",
+  "intermediate_runtime_sha256": "e6b70dc0ed6bcc4388eaf81f4f64fb13e30d6e9ae5ba58c87c420c4bffab6773",
+  "case_sha256": {
+    "dev": "ac3dcb168c7cf0870cf48ea0f255dc9cc4d2fd4b96892c459c7506549e1ce05d",
+    "private": "5a0892393fa628ccbb877805a1994cf4c0ce0d73a234a39e49ab1d4ff101f3ee",
+    "regression": "0bb86f056768a88bc88aaa63595968a727772a12fb7432c1e23cdcbd828368e6"
+  },
+  "model": "qwen2.5:7b",
+  "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.12.12",
+  "grader_sha256": "0e2a597147f4ee683f9541bcf7d27fbb92f96be596c2df52dd3d205ee5656949",
+  "trial_sha256": "bd55bed353fda75373777690cbd2aab7b26ad0635c426276b2a68c8e2105fda8",
+  "case_deadline_seconds": 50,
+  "context_tokens": 4096,
+  "parallel_tasks": 1,
+  "cohorts": {
+    "private": {
+      "before": {
+        "total": 22,
+        "correct": 13,
+        "accounted_tokens_per_strict_success": 482.769,
+        "task_seconds_per_strict_success": 1.804,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 22
+        },
+        "errors": 1,
+        "ttft_observed": 22,
+        "median_ttft_seconds": 0.265,
+        "median_seconds": 0.668,
+        "p95_seconds": 1.582,
+        "input_tokens": 5419,
+        "output_tokens": 857,
+        "calls": 27,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 22,
+            "correct": 13,
+            "errors": 1,
+            "median_ttft_seconds": 0.265,
+            "median_seconds": 0.668,
+            "p95_seconds": 1.582,
+            "calls": 27,
+            "input_tokens": 5419,
+            "output_tokens": 857
+          }
+        },
+        "errors_by_code": {
+          "verification_failed": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 22
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48253,
+            48738
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 22,
+        "correct": 13,
+        "accounted_tokens_per_strict_success": 478.538,
+        "task_seconds_per_strict_success": 5.484,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 21,
+          "workflow": 1
+        },
+        "errors": 1,
+        "ttft_observed": 21,
+        "median_ttft_seconds": 0.765,
+        "median_seconds": 1.602,
+        "p95_seconds": 10.8824,
+        "input_tokens": 5462,
+        "output_tokens": 759,
+        "calls": 27,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 22,
+            "correct": 13,
+            "errors": 1,
+            "median_ttft_seconds": 0.765,
+            "median_seconds": 1.602,
+            "p95_seconds": 10.8824,
+            "calls": 27,
+            "input_tokens": 5462,
+            "output_tokens": 759
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 21,
+          "unavailable": 1
+        },
+        "host": {
+          "available_ram_mib_range": [
+            16731,
+            24309
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 27,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 384,
+          "eval": 577,
+          "total": 1237
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 22,
+        "median_wall_minus_provider_ms": 292.2
+      },
+      "intermediate": {
+        "total": 22,
+        "correct": 13,
+        "accounted_tokens_per_strict_success": 476.0,
+        "task_seconds_per_strict_success": 2.731,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 21,
+          "workflow": 1
+        },
+        "errors": 2,
+        "ttft_observed": 20,
+        "median_ttft_seconds": 0.363,
+        "median_seconds": 0.847,
+        "p95_seconds": 3.4341,
+        "input_tokens": 5525,
+        "output_tokens": 663,
+        "calls": 27,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 22,
+            "correct": 13,
+            "errors": 2,
+            "median_ttft_seconds": 0.363,
+            "median_seconds": 0.847,
+            "p95_seconds": 3.4341,
+            "calls": 27,
+            "input_tokens": 5525,
+            "output_tokens": 663
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1,
+          "verification_failed": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 20,
+          "unavailable": 2
+        },
+        "host": {
+          "available_ram_mib_range": [
+            22280,
+            26047
+          ],
+          "thermal": [
+            "fair",
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 27,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 194,
+          "eval": 274,
+          "total": 526
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 22,
+        "median_wall_minus_provider_ms": 271.0
+      },
+      "raw": {
+        "total": 22,
+        "correct": 10,
+        "accounted_tokens_per_strict_success": 284.2,
+        "task_seconds_per_strict_success": 1.271,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "raw": 22
+        },
+        "errors": 0,
+        "ttft_observed": 22,
+        "median_ttft_seconds": 0.104,
+        "median_seconds": 0.207,
+        "p95_seconds": 1.1794,
+        "input_tokens": 2102,
+        "output_tokens": 740,
+        "calls": 26,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 22,
+            "correct": 10,
+            "errors": 0,
+            "median_ttft_seconds": 0.104,
+            "median_seconds": 0.207,
+            "p95_seconds": 1.1794,
+            "calls": 26,
+            "input_tokens": 2102,
+            "output_tokens": 740
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "ollama_content": 22
+        },
+        "host": {
+          "available_ram_mib_range": [
+            47983,
+            48596
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 26,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 98.5,
+          "eval": 63.5,
+          "total": 200.5
+        },
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 22,
+        "median_wall_minus_provider_ms": 1.3
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 0,
+        "both_correct": 13,
+        "both_incorrect": 9
+      },
+      "paired_after_vs_intermediate": {
+        "gained": 1,
+        "lost": 1,
+        "both_correct": 12,
+        "both_incorrect": 8
+      },
+      "paired_after_vs_raw": {
+        "gained": 4,
+        "lost": 1,
+        "both_correct": 9,
+        "both_incorrect": 8
+      }
+    },
+    "dev": {
+      "before": {
+        "total": 20,
+        "correct": 15,
+        "accounted_tokens_per_strict_success": 292.133,
+        "task_seconds_per_strict_success": 1.444,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 20
+        },
+        "errors": 0,
+        "ttft_observed": 20,
+        "median_ttft_seconds": 0.616,
+        "median_seconds": 0.99,
+        "p95_seconds": 2.1908,
+        "input_tokens": 3627,
+        "output_tokens": 755,
+        "calls": 21,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "cold": {
+            "total": 3,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 0.003,
+            "median_seconds": 0.005,
+            "p95_seconds": 3.7269,
+            "calls": 1,
+            "input_tokens": 166,
+            "output_tokens": 50
+          },
+          "warm": {
+            "total": 17,
+            "correct": 13,
+            "errors": 0,
+            "median_ttft_seconds": 0.661,
+            "median_seconds": 1.058,
+            "p95_seconds": 2.1908,
+            "calls": 20,
+            "input_tokens": 3461,
+            "output_tokens": 705
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 20
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48727,
+            53469
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 20,
+        "correct": 14,
+        "accounted_tokens_per_strict_success": 273.214,
+        "task_seconds_per_strict_success": 4.673,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 20
+        },
+        "errors": 0,
+        "ttft_observed": 20,
+        "median_ttft_seconds": 2.038,
+        "median_seconds": 2.502,
+        "p95_seconds": 7.9083,
+        "input_tokens": 3127,
+        "output_tokens": 698,
+        "calls": 19,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 20,
+            "correct": 14,
+            "errors": 0,
+            "median_ttft_seconds": 2.038,
+            "median_seconds": 2.502,
+            "p95_seconds": 7.9083,
+            "calls": 19,
+            "input_tokens": 3127,
+            "output_tokens": 698
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 20
+        },
+        "host": {
+          "available_ram_mib_range": [
+            17498,
+            24292
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 19,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 255,
+          "eval": 1785,
+          "total": 1997
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 18,
+        "median_wall_minus_provider_ms": 310.8
+      },
+      "intermediate": {
+        "total": 20,
+        "correct": 12,
+        "accounted_tokens_per_strict_success": 313.75,
+        "task_seconds_per_strict_success": 1.697,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 20
+        },
+        "errors": 0,
+        "ttft_observed": 20,
+        "median_ttft_seconds": 0.724,
+        "median_seconds": 1.017,
+        "p95_seconds": 1.6674,
+        "input_tokens": 3364,
+        "output_tokens": 401,
+        "calls": 20,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 20,
+            "correct": 12,
+            "errors": 0,
+            "median_ttft_seconds": 0.724,
+            "median_seconds": 1.017,
+            "p95_seconds": 1.6674,
+            "calls": 20,
+            "input_tokens": 3364,
+            "output_tokens": 401
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 20
+        },
+        "host": {
+          "available_ram_mib_range": [
+            23366,
+            24993
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 20,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 185.0,
+          "eval": 501.5,
+          "total": 688.0
+        },
+        "median_dispatch_ms": 1.0,
+        "terminal_tasks_with_complete_provider_timing": 18,
+        "median_wall_minus_provider_ms": 269.7
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 1,
+        "both_correct": 14,
+        "both_incorrect": 5
+      },
+      "paired_after_vs_intermediate": {
+        "gained": 3,
+        "lost": 1,
+        "both_correct": 11,
+        "both_incorrect": 5
+      }
+    },
+    "regression": {
+      "before": {
+        "total": 12,
+        "correct": 4,
+        "accounted_tokens_per_strict_success": 626.0,
+        "task_seconds_per_strict_success": 1.835,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 11,
+          "workflow": 1
+        },
+        "errors": 1,
+        "ttft_observed": 11,
+        "median_ttft_seconds": 0.16,
+        "median_seconds": 0.461,
+        "p95_seconds": 1.25,
+        "input_tokens": 2357,
+        "output_tokens": 147,
+        "calls": 13,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 12,
+            "correct": 4,
+            "errors": 1,
+            "median_ttft_seconds": 0.16,
+            "median_seconds": 0.461,
+            "p95_seconds": 1.25,
+            "calls": 13,
+            "input_tokens": 2357,
+            "output_tokens": 147
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 11,
+          "unavailable": 1
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48317,
+            48428
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 12,
+        "correct": 3,
+        "accounted_tokens_per_strict_success": 833.667,
+        "task_seconds_per_strict_success": 7.681,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 11,
+          "workflow": 1
+        },
+        "errors": 1,
+        "ttft_observed": 11,
+        "median_ttft_seconds": 0.466,
+        "median_seconds": 1.097,
+        "p95_seconds": 5.0321,
+        "input_tokens": 2357,
+        "output_tokens": 144,
+        "calls": 13,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 12,
+            "correct": 3,
+            "errors": 1,
+            "median_ttft_seconds": 0.466,
+            "median_seconds": 1.097,
+            "p95_seconds": 5.0321,
+            "calls": 13,
+            "input_tokens": 2357,
+            "output_tokens": 144
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 11,
+          "unavailable": 1
+        },
+        "host": {
+          "available_ram_mib_range": [
+            10850,
+            18093
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 13,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 384,
+          "eval": 424,
+          "total": 828
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 11,
+        "median_wall_minus_provider_ms": 271.7
+      },
+      "intermediate": {
+        "total": 12,
+        "correct": 4,
+        "accounted_tokens_per_strict_success": 624.25,
+        "task_seconds_per_strict_success": 2.861,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 11,
+          "workflow": 1
+        },
+        "errors": 1,
+        "ttft_observed": 11,
+        "median_ttft_seconds": 0.194,
+        "median_seconds": 0.597,
+        "p95_seconds": 2.2458,
+        "input_tokens": 2360,
+        "output_tokens": 137,
+        "calls": 13,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 12,
+            "correct": 4,
+            "errors": 1,
+            "median_ttft_seconds": 0.194,
+            "median_seconds": 0.597,
+            "p95_seconds": 2.2458,
+            "calls": 13,
+            "input_tokens": 2360,
+            "output_tokens": 137
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 11,
+          "unavailable": 1
+        },
+        "host": {
+          "available_ram_mib_range": [
+            22827,
+            24702
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 13,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 177,
+          "eval": 172,
+          "total": 340
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 11,
+        "median_wall_minus_provider_ms": 266.0
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 1,
+        "both_correct": 3,
+        "both_incorrect": 8
+      },
+      "paired_after_vs_intermediate": {
+        "gained": 0,
+        "lost": 1,
+        "both_correct": 3,
+        "both_incorrect": 8
+      }
+    }
+  },
+  "groups": {
+    "ambiguity": {
+      "before": {
+        "total": 4,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 351.0,
+        "task_seconds_per_strict_success": 1.248,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.168,
+        "median_seconds": 0.661,
+        "p95_seconds": 0.7844,
+        "input_tokens": 634,
+        "output_tokens": 68,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 0.168,
+            "median_seconds": 0.661,
+            "p95_seconds": 0.7844,
+            "calls": 4,
+            "input_tokens": 634,
+            "output_tokens": 68
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48470,
+            48534
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 4,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 361.5,
+        "task_seconds_per_strict_success": 5.881,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.508,
+        "median_seconds": 3.427,
+        "p95_seconds": 4.0185,
+        "input_tokens": 634,
+        "output_tokens": 89,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 0.508,
+            "median_seconds": 3.427,
+            "p95_seconds": 4.0185,
+            "calls": 4,
+            "input_tokens": 634,
+            "output_tokens": 89
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            17031,
+            17904
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 4,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 391.5,
+          "eval": 2715.5,
+          "total": 3120.5
+        },
+        "median_dispatch_ms": 1.0,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 307.1
+      },
+      "intermediate": {
+        "total": 4,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 344.0,
+        "task_seconds_per_strict_success": 1.752,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.219,
+        "median_seconds": 0.931,
+        "p95_seconds": 1.1115,
+        "input_tokens": 633,
+        "output_tokens": 55,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 0.219,
+            "median_seconds": 0.931,
+            "p95_seconds": 1.1115,
+            "calls": 4,
+            "input_tokens": 633,
+            "output_tokens": 55
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            23394,
+            25733
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 4,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 150.5,
+          "eval": 496.5,
+          "total": 665.0
+        },
+        "median_dispatch_ms": 0.5,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 266.4
+      },
+      "raw": {
+        "total": 4,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 159.5,
+        "task_seconds_per_strict_success": 0.683,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "raw": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.103,
+        "median_seconds": 0.338,
+        "p95_seconds": 0.5733,
+        "input_tokens": 246,
+        "output_tokens": 73,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 0.103,
+            "median_seconds": 0.338,
+            "p95_seconds": 0.5733,
+            "calls": 4,
+            "input_tokens": 246,
+            "output_tokens": 73
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "ollama_content": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48189,
+            48248
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 4,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 98.0,
+          "eval": 235.5,
+          "total": 336.5
+        },
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 1.3
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 0,
+        "both_correct": 2,
+        "both_incorrect": 2
+      }
+    },
+    "binding_correction": {
+      "before": {
+        "total": 4,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 790.0,
+        "task_seconds_per_strict_success": 2.51,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 1,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.246,
+        "median_seconds": 1.298,
+        "p95_seconds": 1.3515,
+        "input_tokens": 1437,
+        "output_tokens": 143,
+        "calls": 8,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 2,
+            "errors": 1,
+            "median_ttft_seconds": 0.246,
+            "median_seconds": 1.298,
+            "p95_seconds": 1.3515,
+            "calls": 8,
+            "input_tokens": 1437,
+            "output_tokens": 143
+          }
+        },
+        "errors_by_code": {
+          "verification_failed": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48445,
+            48610
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 4,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 684.0,
+        "task_seconds_per_strict_success": 8.486,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 3,
+          "workflow": 1
+        },
+        "errors": 1,
+        "ttft_observed": 3,
+        "median_ttft_seconds": 0.726,
+        "median_seconds": 4.244,
+        "p95_seconds": 5.4666,
+        "input_tokens": 1260,
+        "output_tokens": 108,
+        "calls": 7,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 2,
+            "errors": 1,
+            "median_ttft_seconds": 0.726,
+            "median_seconds": 4.244,
+            "p95_seconds": 5.4666,
+            "calls": 7,
+            "input_tokens": 1260,
+            "output_tokens": 108
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 3,
+          "unavailable": 1
+        },
+        "host": {
+          "available_ram_mib_range": [
+            16731,
+            18795
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 7,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 396,
+          "eval": 1497,
+          "total": 1773
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 619.8
+      },
+      "intermediate": {
+        "total": 4,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 678.5,
+        "task_seconds_per_strict_success": 3.164,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 3,
+          "workflow": 1
+        },
+        "errors": 1,
+        "ttft_observed": 3,
+        "median_ttft_seconds": 0.32,
+        "median_seconds": 1.556,
+        "p95_seconds": 1.909,
+        "input_tokens": 1253,
+        "output_tokens": 104,
+        "calls": 7,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 2,
+            "errors": 1,
+            "median_ttft_seconds": 0.32,
+            "median_seconds": 1.556,
+            "p95_seconds": 1.909,
+            "calls": 7,
+            "input_tokens": 1253,
+            "output_tokens": 104
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 3,
+          "unavailable": 1
+        },
+        "host": {
+          "available_ram_mib_range": [
+            24940,
+            26047
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 7,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 144,
+          "eval": 361,
+          "total": 517
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 568.6
+      },
+      "raw": {
+        "total": 4,
+        "correct": 3,
+        "accounted_tokens_per_strict_success": 294.0,
+        "task_seconds_per_strict_success": 1.006,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "raw": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.104,
+        "median_seconds": 0.643,
+        "p95_seconds": 1.1794,
+        "input_tokens": 712,
+        "output_tokens": 170,
+        "calls": 8,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 3,
+            "errors": 0,
+            "median_ttft_seconds": 0.104,
+            "median_seconds": 0.643,
+            "p95_seconds": 1.1794,
+            "calls": 8,
+            "input_tokens": 712,
+            "output_tokens": 170
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "ollama_content": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48359,
+            48411
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 8,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 81.0,
+          "eval": 216.5,
+          "total": 283.5
+        },
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 4.2
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 0,
+        "both_correct": 2,
+        "both_incorrect": 2
+      }
+    },
+    "fast_chat": {
+      "before": {
+        "total": 4,
+        "correct": 3,
+        "accounted_tokens_per_strict_success": 190.0,
+        "task_seconds_per_strict_success": 0.647,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.169,
+        "median_seconds": 0.425,
+        "p95_seconds": 0.6958,
+        "input_tokens": 558,
+        "output_tokens": 12,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 3,
+            "errors": 0,
+            "median_ttft_seconds": 0.169,
+            "median_seconds": 0.425,
+            "p95_seconds": 0.6958,
+            "calls": 4,
+            "input_tokens": 558,
+            "output_tokens": 12
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48517,
+            48738
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 4,
+        "correct": 3,
+        "accounted_tokens_per_strict_success": 270.333,
+        "task_seconds_per_strict_success": 1.519,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.642,
+        "median_seconds": 1.107,
+        "p95_seconds": 1.608,
+        "input_tokens": 796,
+        "output_tokens": 15,
+        "calls": 5,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 3,
+            "errors": 0,
+            "median_ttft_seconds": 0.642,
+            "median_seconds": 1.107,
+            "p95_seconds": 1.608,
+            "calls": 5,
+            "input_tokens": 796,
+            "output_tokens": 15
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            17540,
+            17984
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 5,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 384,
+          "eval": 259,
+          "total": 628
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 275.8
+      },
+      "intermediate": {
+        "total": 4,
+        "correct": 3,
+        "accounted_tokens_per_strict_success": 189.667,
+        "task_seconds_per_strict_success": 0.738,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.229,
+        "median_seconds": 0.485,
+        "p95_seconds": 0.8028,
+        "input_tokens": 558,
+        "output_tokens": 11,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 3,
+            "errors": 0,
+            "median_ttft_seconds": 0.229,
+            "median_seconds": 0.485,
+            "p95_seconds": 0.8028,
+            "calls": 4,
+            "input_tokens": 558,
+            "output_tokens": 11
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            25017,
+            25950
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 4,
+        "median_provider_ms": {
+          "load": 1.5,
+          "prompt_eval": 143.5,
+          "eval": 41.5,
+          "total": 190.0
+        },
+        "median_dispatch_ms": 1.0,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 270.7
+      },
+      "raw": {
+        "total": 4,
+        "correct": 1,
+        "accounted_tokens_per_strict_success": 194.0,
+        "task_seconds_per_strict_success": 0.512,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "raw": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.069,
+        "median_seconds": 0.092,
+        "p95_seconds": 0.2624,
+        "input_tokens": 175,
+        "output_tokens": 19,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 1,
+            "errors": 0,
+            "median_ttft_seconds": 0.069,
+            "median_seconds": 0.092,
+            "p95_seconds": 0.2624,
+            "calls": 4,
+            "input_tokens": 175,
+            "output_tokens": 19
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "ollama_content": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48363,
+            48596
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 4,
+        "median_provider_ms": {
+          "load": 1.5,
+          "prompt_eval": 63.5,
+          "eval": 30.5,
+          "total": 90.5
+        },
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 1.2
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 0,
+        "both_correct": 3,
+        "both_incorrect": 1
+      }
+    },
+    "multi_fact": {
+      "before": {
+        "total": 4,
+        "correct": 0,
+        "accounted_tokens_per_strict_success": null,
+        "task_seconds_per_strict_success": null,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 1.205,
+        "median_seconds": 1.477,
+        "p95_seconds": 7.0625,
+        "input_tokens": 1179,
+        "output_tokens": 608,
+        "calls": 5,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 0,
+            "errors": 0,
+            "median_ttft_seconds": 1.205,
+            "median_seconds": 1.477,
+            "p95_seconds": 7.0625,
+            "calls": 5,
+            "input_tokens": 1179,
+            "output_tokens": 608
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48342,
+            48516
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 4,
+        "correct": 0,
+        "accounted_tokens_per_strict_success": null,
+        "task_seconds_per_strict_success": null,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 3.058,
+        "median_seconds": 7.326,
+        "p95_seconds": 14.9079,
+        "input_tokens": 1179,
+        "output_tokens": 521,
+        "calls": 5,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 0,
+            "errors": 0,
+            "median_ttft_seconds": 3.058,
+            "median_seconds": 7.326,
+            "p95_seconds": 14.9079,
+            "calls": 5,
+            "input_tokens": 1179,
+            "output_tokens": 521
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            17025,
+            24309
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 5,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 232,
+          "eval": 3262,
+          "total": 3412
+        },
+        "median_dispatch_ms": 0,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 330.8
+      },
+      "intermediate": {
+        "total": 4,
+        "correct": 1,
+        "accounted_tokens_per_strict_success": 1934.0,
+        "task_seconds_per_strict_success": 19.119,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 1,
+        "ttft_observed": 3,
+        "median_ttft_seconds": 1.054,
+        "median_seconds": 2.371,
+        "p95_seconds": 13.2497,
+        "input_tokens": 1471,
+        "output_tokens": 463,
+        "calls": 6,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 1,
+            "errors": 1,
+            "median_ttft_seconds": 1.054,
+            "median_seconds": 2.371,
+            "p95_seconds": 13.2497,
+            "calls": 6,
+            "input_tokens": 1471,
+            "output_tokens": 463
+          }
+        },
+        "errors_by_code": {
+          "verification_failed": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 3,
+          "unavailable": 1
+        },
+        "host": {
+          "available_ram_mib_range": [
+            22280,
+            25163
+          ],
+          "thermal": [
+            "fair",
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 6,
+        "median_provider_ms": {
+          "load": 2.5,
+          "prompt_eval": 262.0,
+          "eval": 1264.0,
+          "total": 1529.0
+        },
+        "median_dispatch_ms": 1.0,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 316.4
+      },
+      "raw": {
+        "total": 4,
+        "correct": 0,
+        "accounted_tokens_per_strict_success": null,
+        "task_seconds_per_strict_success": null,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "raw": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.139,
+        "median_seconds": 0.26,
+        "p95_seconds": 6.0424,
+        "input_tokens": 433,
+        "output_tokens": 448,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 0,
+            "errors": 0,
+            "median_ttft_seconds": 0.139,
+            "median_seconds": 0.26,
+            "p95_seconds": 6.0424,
+            "calls": 4,
+            "input_tokens": 433,
+            "output_tokens": 448
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "ollama_content": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48017,
+            48173
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 4,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 134.0,
+          "eval": 120.5,
+          "total": 258.5
+        },
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 1.3
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 0,
+        "both_correct": 0,
+        "both_incorrect": 4
+      },
+      "speed_gate": {
+        "wall_time_reduction_percent": -396.0,
+        "retained_all_previously_correct": true,
+        "passed": false
+      }
+    },
+    "project_notes": {
+      "before": {
+        "total": 4,
+        "correct": 4,
+        "accounted_tokens_per_strict_success": 323.5,
+        "task_seconds_per_strict_success": 0.601,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.317,
+        "median_seconds": 0.624,
+        "p95_seconds": 0.6471,
+        "input_tokens": 1277,
+        "output_tokens": 17,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 4,
+            "errors": 0,
+            "median_ttft_seconds": 0.317,
+            "median_seconds": 0.624,
+            "p95_seconds": 0.6471,
+            "calls": 4,
+            "input_tokens": 1277,
+            "output_tokens": 17
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48542,
+            48717
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 4,
+        "correct": 4,
+        "accounted_tokens_per_strict_success": 319.0,
+        "task_seconds_per_strict_success": 1.368,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.775,
+        "median_seconds": 1.447,
+        "p95_seconds": 1.5956,
+        "input_tokens": 1259,
+        "output_tokens": 17,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 4,
+            "errors": 0,
+            "median_ttft_seconds": 0.775,
+            "median_seconds": 1.447,
+            "p95_seconds": 1.5956,
+            "calls": 4,
+            "input_tokens": 1259,
+            "output_tokens": 17
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            17178,
+            17766
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 4,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 749.5,
+          "eval": 375.5,
+          "total": 1139.5
+        },
+        "median_dispatch_ms": 0.0,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 265.2
+      },
+      "intermediate": {
+        "total": 4,
+        "correct": 3,
+        "accounted_tokens_per_strict_success": 432.333,
+        "task_seconds_per_strict_success": 1.048,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.394,
+        "median_seconds": 0.809,
+        "p95_seconds": 0.8717,
+        "input_tokens": 1276,
+        "output_tokens": 21,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 3,
+            "errors": 0,
+            "median_ttft_seconds": 0.394,
+            "median_seconds": 0.809,
+            "p95_seconds": 0.8717,
+            "calls": 4,
+            "input_tokens": 1276,
+            "output_tokens": 21
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            24922,
+            25139
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 4,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 373.5,
+          "eval": 150.5,
+          "total": 540.0
+        },
+        "median_dispatch_ms": 1.0,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 269.2
+      },
+      "raw": {
+        "total": 4,
+        "correct": 3,
+        "accounted_tokens_per_strict_success": 139.667,
+        "task_seconds_per_strict_success": 0.242,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "raw": 4
+        },
+        "errors": 0,
+        "ttft_observed": 4,
+        "median_ttft_seconds": 0.136,
+        "median_seconds": 0.184,
+        "p95_seconds": 0.2078,
+        "input_tokens": 402,
+        "output_tokens": 17,
+        "calls": 4,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 4,
+            "correct": 3,
+            "errors": 0,
+            "median_ttft_seconds": 0.136,
+            "median_seconds": 0.184,
+            "p95_seconds": 0.2078,
+            "calls": 4,
+            "input_tokens": 402,
+            "output_tokens": 17
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "ollama_content": 4
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48291,
+            48346
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 4,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 131.0,
+          "eval": 49.0,
+          "total": 183.0
+        },
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 4,
+        "median_wall_minus_provider_ms": 1.2
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 0,
+        "both_correct": 4,
+        "both_incorrect": 0
+      }
+    },
+    "regression": {
+      "before": {
+        "total": 2,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 171.5,
+        "task_seconds_per_strict_success": 0.444,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 2
+        },
+        "errors": 0,
+        "ttft_observed": 2,
+        "median_ttft_seconds": 0.19,
+        "median_seconds": 0.444,
+        "p95_seconds": 0.4922,
+        "input_tokens": 334,
+        "output_tokens": 9,
+        "calls": 2,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 2,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 0.19,
+            "median_seconds": 0.444,
+            "p95_seconds": 0.4922,
+            "calls": 2,
+            "input_tokens": 334,
+            "output_tokens": 9
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 2
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48253,
+            48261
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 2,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 171.5,
+        "task_seconds_per_strict_success": 1.084,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 2
+        },
+        "errors": 0,
+        "ttft_observed": 2,
+        "median_ttft_seconds": 0.828,
+        "median_seconds": 1.084,
+        "p95_seconds": 1.4385,
+        "input_tokens": 334,
+        "output_tokens": 9,
+        "calls": 2,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 2,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 0.828,
+            "median_seconds": 1.084,
+            "p95_seconds": 1.4385,
+            "calls": 2,
+            "input_tokens": 334,
+            "output_tokens": 9
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 2
+        },
+        "host": {
+          "available_ram_mib_range": [
+            17626,
+            18309
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 2,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 330.5,
+          "eval": 480.5,
+          "total": 814.0
+        },
+        "median_dispatch_ms": 1.5,
+        "terminal_tasks_with_complete_provider_timing": 2,
+        "median_wall_minus_provider_ms": 269.6
+      },
+      "intermediate": {
+        "total": 2,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 171.5,
+        "task_seconds_per_strict_success": 0.599,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 2
+        },
+        "errors": 0,
+        "ttft_observed": 2,
+        "median_ttft_seconds": 0.345,
+        "median_seconds": 0.599,
+        "p95_seconds": 0.7248,
+        "input_tokens": 334,
+        "output_tokens": 9,
+        "calls": 2,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 2,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 0.345,
+            "median_seconds": 0.599,
+            "p95_seconds": 0.7248,
+            "calls": 2,
+            "input_tokens": 334,
+            "output_tokens": 9
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 2
+        },
+        "host": {
+          "available_ram_mib_range": [
+            24408,
+            24415
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 2,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 199.0,
+          "eval": 131.0,
+          "total": 334.0
+        },
+        "median_dispatch_ms": 1.0,
+        "terminal_tasks_with_complete_provider_timing": 2,
+        "median_wall_minus_provider_ms": 264.8
+      },
+      "raw": {
+        "total": 2,
+        "correct": 1,
+        "accounted_tokens_per_strict_success": 147.0,
+        "task_seconds_per_strict_success": 0.36,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "raw": 2
+        },
+        "errors": 0,
+        "ttft_observed": 2,
+        "median_ttft_seconds": 0.103,
+        "median_seconds": 0.18,
+        "p95_seconds": 0.2419,
+        "input_tokens": 134,
+        "output_tokens": 13,
+        "calls": 2,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 2,
+            "correct": 1,
+            "errors": 0,
+            "median_ttft_seconds": 0.103,
+            "median_seconds": 0.18,
+            "p95_seconds": 0.2419,
+            "calls": 2,
+            "input_tokens": 134,
+            "output_tokens": 13
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "ollama_content": 2
+        },
+        "host": {
+          "available_ram_mib_range": [
+            47983,
+            47989
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 2,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 98.5,
+          "eval": 77.5,
+          "total": 178.5
+        },
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 2,
+        "median_wall_minus_provider_ms": 1.3
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 0,
+        "both_correct": 2,
+        "both_incorrect": 0
+      }
+    },
+    "public_multifact": {
+      "before": {
+        "total": 6,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 838.0,
+        "task_seconds_per_strict_success": 5.375,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 6
+        },
+        "errors": 0,
+        "ttft_observed": 6,
+        "median_ttft_seconds": 1.266,
+        "median_seconds": 1.521,
+        "p95_seconds": 3.7269,
+        "input_tokens": 1293,
+        "output_tokens": 383,
+        "calls": 7,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "cold": {
+            "total": 1,
+            "correct": 0,
+            "errors": 0,
+            "median_ttft_seconds": 3.47,
+            "median_seconds": 3.727,
+            "p95_seconds": 3.7269,
+            "calls": 1,
+            "input_tokens": 166,
+            "output_tokens": 50
+          },
+          "warm": {
+            "total": 5,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 1.078,
+            "median_seconds": 1.335,
+            "p95_seconds": 2.1908,
+            "calls": 6,
+            "input_tokens": 1127,
+            "output_tokens": 333
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 6
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48986,
+            53468
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 6,
+        "correct": 1,
+        "accounted_tokens_per_strict_success": 1378.0,
+        "task_seconds_per_strict_success": 27.215,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 6
+        },
+        "errors": 0,
+        "ttft_observed": 6,
+        "median_ttft_seconds": 4.178,
+        "median_seconds": 4.434,
+        "p95_seconds": 7.9083,
+        "input_tokens": 1041,
+        "output_tokens": 337,
+        "calls": 6,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 6,
+            "correct": 1,
+            "errors": 0,
+            "median_ttft_seconds": 4.178,
+            "median_seconds": 4.434,
+            "p95_seconds": 7.9083,
+            "calls": 6,
+            "input_tokens": 1041,
+            "output_tokens": 337
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 6
+        },
+        "host": {
+          "available_ram_mib_range": [
+            19720,
+            24292
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 6,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 190.5,
+          "eval": 3952.5,
+          "total": 4164.0
+        },
+        "median_dispatch_ms": 1.0,
+        "terminal_tasks_with_complete_provider_timing": 6,
+        "median_wall_minus_provider_ms": 269.7
+      },
+      "intermediate": {
+        "total": 6,
+        "correct": 1,
+        "accounted_tokens_per_strict_success": 1190.0,
+        "task_seconds_per_strict_success": 7.185,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 6
+        },
+        "errors": 0,
+        "ttft_observed": 6,
+        "median_ttft_seconds": 1.048,
+        "median_seconds": 1.302,
+        "p95_seconds": 1.6674,
+        "input_tokens": 1036,
+        "output_tokens": 154,
+        "calls": 6,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 6,
+            "correct": 1,
+            "errors": 0,
+            "median_ttft_seconds": 1.048,
+            "median_seconds": 1.302,
+            "p95_seconds": 1.6674,
+            "calls": 6,
+            "input_tokens": 1036,
+            "output_tokens": 154
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 6
+        },
+        "host": {
+          "available_ram_mib_range": [
+            23487,
+            24419
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 6,
+        "median_provider_ms": {
+          "load": 1.0,
+          "prompt_eval": 199.0,
+          "eval": 750.5,
+          "total": 978.0
+        },
+        "median_dispatch_ms": 1.0,
+        "terminal_tasks_with_complete_provider_timing": 6,
+        "median_wall_minus_provider_ms": 268.5
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 1,
+        "both_correct": 1,
+        "both_incorrect": 4
+      },
+      "speed_gate": {
+        "wall_time_reduction_percent": -191.5,
+        "retained_all_previously_correct": false,
+        "passed": false
+      }
+    },
+    "historically_slow_public_multifact": {
+      "before": {
+        "total": 5,
+        "correct": 2,
+        "accounted_tokens_per_strict_success": 773.5,
+        "task_seconds_per_strict_success": 5.141,
+        "node_retries": 1,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 5
+        },
+        "errors": 0,
+        "ttft_observed": 5,
+        "median_ttft_seconds": 1.454,
+        "median_seconds": 1.706,
+        "p95_seconds": 3.7269,
+        "input_tokens": 1166,
+        "output_tokens": 381,
+        "calls": 6,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "cold": {
+            "total": 1,
+            "correct": 0,
+            "errors": 0,
+            "median_ttft_seconds": 3.47,
+            "median_seconds": 3.727,
+            "p95_seconds": 3.7269,
+            "calls": 1,
+            "input_tokens": 166,
+            "output_tokens": 50
+          },
+          "warm": {
+            "total": 4,
+            "correct": 2,
+            "errors": 0,
+            "median_ttft_seconds": 1.266,
+            "median_seconds": 1.521,
+            "p95_seconds": 2.1908,
+            "calls": 5,
+            "input_tokens": 1000,
+            "output_tokens": 331
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 5
+        },
+        "host": {
+          "available_ram_mib_range": [
+            48986,
+            53468
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 0,
+        "median_provider_ms": {},
+        "median_dispatch_ms": null,
+        "terminal_tasks_with_complete_provider_timing": 0,
+        "median_wall_minus_provider_ms": null
+      },
+      "after": {
+        "total": 5,
+        "correct": 1,
+        "accounted_tokens_per_strict_success": 1249.0,
+        "task_seconds_per_strict_success": 26.744,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 5
+        },
+        "errors": 0,
+        "ttft_observed": 5,
+        "median_ttft_seconds": 5.594,
+        "median_seconds": 5.849,
+        "p95_seconds": 7.9083,
+        "input_tokens": 914,
+        "output_tokens": 335,
+        "calls": 5,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 5,
+            "correct": 1,
+            "errors": 0,
+            "median_ttft_seconds": 5.594,
+            "median_seconds": 5.849,
+            "p95_seconds": 7.9083,
+            "calls": 5,
+            "input_tokens": 914,
+            "output_tokens": 335
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 5
+        },
+        "host": {
+          "available_ram_mib_range": [
+            19720,
+            24188
+          ],
+          "thermal": [
+            "fair"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 5,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 204,
+          "eval": 5366,
+          "total": 5579
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 5,
+        "median_wall_minus_provider_ms": 270.3
+      },
+      "intermediate": {
+        "total": 5,
+        "correct": 1,
+        "accounted_tokens_per_strict_success": 1061.0,
+        "task_seconds_per_strict_success": 6.741,
+        "node_retries": 0,
+        "plan_fallbacks": 0,
+        "final_turn_modes": {
+          "direct": 5
+        },
+        "errors": 0,
+        "ttft_observed": 5,
+        "median_ttft_seconds": 1.22,
+        "median_seconds": 1.475,
+        "p95_seconds": 1.6674,
+        "input_tokens": 909,
+        "output_tokens": 152,
+        "calls": 5,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 5,
+            "correct": 1,
+            "errors": 0,
+            "median_ttft_seconds": 1.22,
+            "median_seconds": 1.475,
+            "p95_seconds": 1.6674,
+            "calls": 5,
+            "input_tokens": 909,
+            "output_tokens": 152
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 5
+        },
+        "host": {
+          "available_ram_mib_range": [
+            23487,
+            24419
+          ],
+          "thermal": [
+            "nominal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "model_calls_with_provider_timing": 5,
+        "median_provider_ms": {
+          "load": 1,
+          "prompt_eval": 203,
+          "eval": 856,
+          "total": 1095
+        },
+        "median_dispatch_ms": 1,
+        "terminal_tasks_with_complete_provider_timing": 5,
+        "median_wall_minus_provider_ms": 268.0
+      },
+      "paired_after_vs_before": {
+        "gained": 0,
+        "lost": 1,
+        "both_correct": 1,
+        "both_incorrect": 3
+      },
+      "speed_gate": {
+        "wall_time_reduction_percent": -242.8,
+        "retained_all_previously_correct": false,
+        "passed": false
+      }
+    }
+  },
+  "local_receipts": {
+    "before": {
+      "name": "release-before-20261207.json",
+      "sha256": "2d650f285c610db229cb7b3015fa5715f70fd7bd08432d7119b8254085044af1"
+    },
+    "after": {
+      "name": "release-final-20261207.json",
+      "sha256": "d4e7f2bb1252908e4dbb5a21cdacd09ed37e04dd44e0cec46d2964cbd3b66bd2"
+    },
+    "intermediate": {
+      "name": "release-after-20261207.json",
+      "sha256": "4a8b04b2f6f8acf8cdce4624e49173901407d8f70e7c55fa182040be446b1a17"
+    },
+    "raw": {
+      "name": "release-raw-20261207.json",
+      "sha256": "0a974ff019a225febd81ddda7db4f62b292833fa2c3bd669797f37d8ab55b854"
+    }
+  },
+  "post_disclosure": {
+    "runtime_sha256": "799e20ce1dd44805b380a9ce0c55c77a08eda99bf6d79441172f5d58d5ca60a1",
+    "cohorts": {
+      "dev": {
+        "metrics": {
+          "total": 20,
+          "correct": 11,
+          "accounted_tokens_per_strict_success": 291.0,
+          "task_seconds_per_strict_success": 1.246,
+          "node_retries": 0,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 20
+          },
+          "errors": 0,
+          "ttft_observed": 20,
+          "median_ttft_seconds": 0.309,
+          "median_seconds": 0.608,
+          "p95_seconds": 1.3115,
+          "input_tokens": 3100,
+          "output_tokens": 101,
+          "calls": 19,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 20,
+              "correct": 11,
+              "errors": 0,
+              "median_ttft_seconds": 0.309,
+              "median_seconds": 0.608,
+              "p95_seconds": 1.3115,
+              "calls": 19,
+              "input_tokens": 3100,
+              "output_tokens": 101
+            }
+          },
+          "errors_by_code": {},
+          "ttft_sources": {
+            "relay_answer_delta": 20
+          },
+          "host": {
+            "available_ram_mib_range": [
+              20185,
+              24023
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 19,
+          "median_provider_ms": {
+            "load": 1,
+            "prompt_eval": 229,
+            "eval": 88,
+            "total": 366
+          },
+          "median_dispatch_ms": 1,
+          "terminal_tasks_with_complete_provider_timing": 18,
+          "median_wall_minus_provider_ms": 269.1
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 4,
+          "both_correct": 11,
+          "both_incorrect": 5
+        },
+        "paired_vs_registered_candidate": {
+          "gained": 0,
+          "lost": 3,
+          "both_correct": 11,
+          "both_incorrect": 6
+        }
+      },
+      "private": {
+        "metrics": {
+          "total": 22,
+          "correct": 12,
+          "accounted_tokens_per_strict_success": 514.583,
+          "task_seconds_per_strict_success": 5.608,
+          "node_retries": 1,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 21,
+            "workflow": 1
+          },
+          "errors": 1,
+          "ttft_observed": 21,
+          "median_ttft_seconds": 0.56,
+          "median_seconds": 1.208,
+          "p95_seconds": 8.2087,
+          "input_tokens": 5470,
+          "output_tokens": 705,
+          "calls": 27,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 22,
+              "correct": 12,
+              "errors": 1,
+              "median_ttft_seconds": 0.56,
+              "median_seconds": 1.208,
+              "p95_seconds": 8.2087,
+              "calls": 27,
+              "input_tokens": 5470,
+              "output_tokens": 705
+            }
+          },
+          "errors_by_code": {
+            "approval_required": 1
+          },
+          "ttft_sources": {
+            "relay_answer_delta": 21,
+            "unavailable": 1
+          },
+          "host": {
+            "available_ram_mib_range": [
+              10732,
+              24512
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 27,
+          "median_provider_ms": {
+            "load": 1,
+            "prompt_eval": 404,
+            "eval": 354,
+            "total": 1017
+          },
+          "median_dispatch_ms": 1,
+          "terminal_tasks_with_complete_provider_timing": 22,
+          "median_wall_minus_provider_ms": 310.0
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 1,
+          "both_correct": 12,
+          "both_incorrect": 9
+        },
+        "paired_vs_registered_candidate": {
+          "gained": 0,
+          "lost": 1,
+          "both_correct": 12,
+          "both_incorrect": 9
+        }
+      }
+    },
+    "groups": {
+      "public_multifact": {
+        "metrics": {
+          "total": 6,
+          "correct": 0,
+          "accounted_tokens_per_strict_success": null,
+          "task_seconds_per_strict_success": null,
+          "node_retries": 0,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 6
+          },
+          "errors": 0,
+          "ttft_observed": 6,
+          "median_ttft_seconds": 0.339,
+          "median_seconds": 0.595,
+          "p95_seconds": 0.8546,
+          "input_tokens": 1092,
+          "output_tokens": 21,
+          "calls": 6,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 6,
+              "correct": 0,
+              "errors": 0,
+              "median_ttft_seconds": 0.339,
+              "median_seconds": 0.595,
+              "p95_seconds": 0.8546,
+              "calls": 6,
+              "input_tokens": 1092,
+              "output_tokens": 21
+            }
+          },
+          "errors_by_code": {},
+          "ttft_sources": {
+            "relay_answer_delta": 6
+          },
+          "host": {
+            "available_ram_mib_range": [
+              21626,
+              24023
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 6,
+          "median_provider_ms": {
+            "load": 1.0,
+            "prompt_eval": 223.0,
+            "eval": 63.0,
+            "total": 291.0
+          },
+          "median_dispatch_ms": 1.5,
+          "terminal_tasks_with_complete_provider_timing": 6,
+          "median_wall_minus_provider_ms": 269.3
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 2,
+          "both_correct": 0,
+          "both_incorrect": 4
+        }
+      },
+      "historically_slow_public_multifact": {
+        "metrics": {
+          "total": 5,
+          "correct": 0,
+          "accounted_tokens_per_strict_success": null,
+          "task_seconds_per_strict_success": null,
+          "node_retries": 0,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 5
+          },
+          "errors": 0,
+          "ttft_observed": 5,
+          "median_ttft_seconds": 0.386,
+          "median_seconds": 0.642,
+          "p95_seconds": 0.8546,
+          "input_tokens": 965,
+          "output_tokens": 19,
+          "calls": 5,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 5,
+              "correct": 0,
+              "errors": 0,
+              "median_ttft_seconds": 0.386,
+              "median_seconds": 0.642,
+              "p95_seconds": 0.8546,
+              "calls": 5,
+              "input_tokens": 965,
+              "output_tokens": 19
+            }
+          },
+          "errors_by_code": {},
+          "ttft_sources": {
+            "relay_answer_delta": 5
+          },
+          "host": {
+            "available_ram_mib_range": [
+              21626,
+              24023
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 5,
+          "median_provider_ms": {
+            "load": 1,
+            "prompt_eval": 229,
+            "eval": 79,
+            "total": 303
+          },
+          "median_dispatch_ms": 2,
+          "terminal_tasks_with_complete_provider_timing": 5,
+          "median_wall_minus_provider_ms": 269.6
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 2,
+          "both_correct": 0,
+          "both_incorrect": 3
+        }
+      },
+      "ambiguity": {
+        "metrics": {
+          "total": 4,
+          "correct": 2,
+          "accounted_tokens_per_strict_success": 332.5,
+          "task_seconds_per_strict_success": 2.884,
+          "node_retries": 0,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 4
+          },
+          "errors": 0,
+          "ttft_observed": 4,
+          "median_ttft_seconds": 0.484,
+          "median_seconds": 1.434,
+          "p95_seconds": 2.1462,
+          "input_tokens": 613,
+          "output_tokens": 52,
+          "calls": 4,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 4,
+              "correct": 2,
+              "errors": 0,
+              "median_ttft_seconds": 0.484,
+              "median_seconds": 1.434,
+              "p95_seconds": 2.1462,
+              "calls": 4,
+              "input_tokens": 613,
+              "output_tokens": 52
+            }
+          },
+          "errors_by_code": {},
+          "ttft_sources": {
+            "relay_answer_delta": 4
+          },
+          "host": {
+            "available_ram_mib_range": [
+              11828,
+              12870
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 4,
+          "median_provider_ms": {
+            "load": 1.0,
+            "prompt_eval": 384.0,
+            "eval": 727.0,
+            "total": 1122.5
+          },
+          "median_dispatch_ms": 1.0,
+          "terminal_tasks_with_complete_provider_timing": 4,
+          "median_wall_minus_provider_ms": 311.0
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 0,
+          "both_correct": 2,
+          "both_incorrect": 2
+        }
+      },
+      "binding_correction": {
+        "metrics": {
+          "total": 4,
+          "correct": 2,
+          "accounted_tokens_per_strict_success": 796.0,
+          "task_seconds_per_strict_success": 9.09,
+          "node_retries": 1,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 3,
+            "workflow": 1
+          },
+          "errors": 1,
+          "ttft_observed": 3,
+          "median_ttft_seconds": 0.811,
+          "median_seconds": 3.611,
+          "p95_seconds": 8.2087,
+          "input_tokens": 1454,
+          "output_tokens": 138,
+          "calls": 8,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 4,
+              "correct": 2,
+              "errors": 1,
+              "median_ttft_seconds": 0.811,
+              "median_seconds": 3.611,
+              "p95_seconds": 8.2087,
+              "calls": 8,
+              "input_tokens": 1454,
+              "output_tokens": 138
+            }
+          },
+          "errors_by_code": {
+            "approval_required": 1
+          },
+          "ttft_sources": {
+            "relay_answer_delta": 3,
+            "unavailable": 1
+          },
+          "host": {
+            "available_ram_mib_range": [
+              11557,
+              22449
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 8,
+          "median_provider_ms": {
+            "load": 1.0,
+            "prompt_eval": 412.5,
+            "eval": 1414.0,
+            "total": 1691.0
+          },
+          "median_dispatch_ms": 1.0,
+          "terminal_tasks_with_complete_provider_timing": 4,
+          "median_wall_minus_provider_ms": 637.8
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 0,
+          "both_correct": 2,
+          "both_incorrect": 2
+        }
+      },
+      "fast_chat": {
+        "metrics": {
+          "total": 4,
+          "correct": 3,
+          "accounted_tokens_per_strict_success": 190.0,
+          "task_seconds_per_strict_success": 0.632,
+          "node_retries": 0,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 4
+          },
+          "errors": 0,
+          "ttft_observed": 4,
+          "median_ttft_seconds": 0.176,
+          "median_seconds": 0.432,
+          "p95_seconds": 0.6352,
+          "input_tokens": 558,
+          "output_tokens": 12,
+          "calls": 4,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 4,
+              "correct": 3,
+              "errors": 0,
+              "median_ttft_seconds": 0.176,
+              "median_seconds": 0.432,
+              "p95_seconds": 0.6352,
+              "calls": 4,
+              "input_tokens": 558,
+              "output_tokens": 12
+            }
+          },
+          "errors_by_code": {},
+          "ttft_sources": {
+            "relay_answer_delta": 4
+          },
+          "host": {
+            "available_ram_mib_range": [
+              22279,
+              24512
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 4,
+          "median_provider_ms": {
+            "load": 1.5,
+            "prompt_eval": 106.5,
+            "eval": 33.0,
+            "total": 142.5
+          },
+          "median_dispatch_ms": 0.5,
+          "terminal_tasks_with_complete_provider_timing": 4,
+          "median_wall_minus_provider_ms": 269.6
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 0,
+          "both_correct": 3,
+          "both_incorrect": 1
+        }
+      },
+      "multi_fact": {
+        "metrics": {
+          "total": 4,
+          "correct": 0,
+          "accounted_tokens_per_strict_success": null,
+          "task_seconds_per_strict_success": null,
+          "node_retries": 0,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 4
+          },
+          "errors": 0,
+          "ttft_observed": 4,
+          "median_ttft_seconds": 1.465,
+          "median_seconds": 1.721,
+          "p95_seconds": 27.7823,
+          "input_tokens": 1227,
+          "output_tokens": 439,
+          "calls": 5,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 4,
+              "correct": 0,
+              "errors": 0,
+              "median_ttft_seconds": 1.465,
+              "median_seconds": 1.721,
+              "p95_seconds": 27.7823,
+              "calls": 5,
+              "input_tokens": 1227,
+              "output_tokens": 439
+            }
+          },
+          "errors_by_code": {},
+          "ttft_sources": {
+            "relay_answer_delta": 4
+          },
+          "host": {
+            "available_ram_mib_range": [
+              12107,
+              20274
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 5,
+          "median_provider_ms": {
+            "load": 2,
+            "prompt_eval": 512,
+            "eval": 925,
+            "total": 1564
+          },
+          "median_dispatch_ms": 1,
+          "terminal_tasks_with_complete_provider_timing": 4,
+          "median_wall_minus_provider_ms": 359.6
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 0,
+          "both_correct": 0,
+          "both_incorrect": 4
+        }
+      },
+      "project_notes": {
+        "metrics": {
+          "total": 4,
+          "correct": 3,
+          "accounted_tokens_per_strict_success": 446.333,
+          "task_seconds_per_strict_success": 2.566,
+          "node_retries": 0,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 4
+          },
+          "errors": 0,
+          "ttft_observed": 4,
+          "median_ttft_seconds": 0.666,
+          "median_seconds": 1.208,
+          "p95_seconds": 4.5075,
+          "input_tokens": 1284,
+          "output_tokens": 55,
+          "calls": 4,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 4,
+              "correct": 3,
+              "errors": 0,
+              "median_ttft_seconds": 0.666,
+              "median_seconds": 1.208,
+              "p95_seconds": 4.5075,
+              "calls": 4,
+              "input_tokens": 1284,
+              "output_tokens": 55
+            }
+          },
+          "errors_by_code": {},
+          "ttft_sources": {
+            "relay_answer_delta": 4
+          },
+          "host": {
+            "available_ram_mib_range": [
+              10732,
+              12627
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 4,
+          "median_provider_ms": {
+            "load": 1.0,
+            "prompt_eval": 577.0,
+            "eval": 219.0,
+            "total": 900.0
+          },
+          "median_dispatch_ms": 1.0,
+          "terminal_tasks_with_complete_provider_timing": 4,
+          "median_wall_minus_provider_ms": 270.1
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 1,
+          "both_correct": 3,
+          "both_incorrect": 0
+        }
+      },
+      "regression": {
+        "metrics": {
+          "total": 2,
+          "correct": 2,
+          "accounted_tokens_per_strict_success": 171.5,
+          "task_seconds_per_strict_success": 0.772,
+          "node_retries": 0,
+          "plan_fallbacks": 0,
+          "final_turn_modes": {
+            "direct": 2
+          },
+          "errors": 0,
+          "ttft_observed": 2,
+          "median_ttft_seconds": 0.517,
+          "median_seconds": 0.772,
+          "p95_seconds": 0.8731,
+          "input_tokens": 334,
+          "output_tokens": 9,
+          "calls": 2,
+          "uncertain_calls": 0,
+          "tool_calls": 0,
+          "by_residency": {
+            "warm": {
+              "total": 2,
+              "correct": 2,
+              "errors": 0,
+              "median_ttft_seconds": 0.517,
+              "median_seconds": 0.772,
+              "p95_seconds": 0.8731,
+              "calls": 2,
+              "input_tokens": 334,
+              "output_tokens": 9
+            }
+          },
+          "errors_by_code": {},
+          "ttft_sources": {
+            "relay_answer_delta": 2
+          },
+          "host": {
+            "available_ram_mib_range": [
+              12421,
+              12883
+            ],
+            "thermal": [
+              "fair"
+            ],
+            "power": [
+              "ac"
+            ]
+          },
+          "model_calls_with_provider_timing": 2,
+          "median_provider_ms": {
+            "load": 2.0,
+            "prompt_eval": 302.0,
+            "eval": 189.0,
+            "total": 504.0
+          },
+          "median_dispatch_ms": 1.0,
+          "terminal_tasks_with_complete_provider_timing": 2,
+          "median_wall_minus_provider_ms": 268.2
+        },
+        "paired_vs_previous": {
+          "gained": 0,
+          "lost": 0,
+          "both_correct": 2,
+          "both_incorrect": 0
+        }
+      }
+    },
+    "receipt_sha256": "ff7ef1374fabe151b14dacd17c0361b5b9f8e6c990b9ead217841b850dc721d0"
+  },
+  "counterbalanced_public_timing": {
+    "receipt_sha256": "45669236fc47e414031f76dfca826907c622ed0a751fcfe46db3cadfcd626d9c",
+    "baseline": "0d67cce0943c72bc3a7829d42a423574a19047ca",
+    "candidate_runtime_sha256": "66919a7a29b93e0df11327c1f7dde31b6640512266d92c88b3d963995955fee6",
+    "sampling": {
+      "seed": 7319,
+      "temperature": 0
+    },
+    "sequence": "AB / BA then BA / AB",
+    "rows": [
+      {
+        "arm": "before",
+        "case": "capacity",
+        "seconds": 2.1242469580029137,
+        "ttft": 1.867376,
+        "calls": 1,
+        "error": null,
+        "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+        "warm": true,
+        "thermal": "fair",
+        "samples": [
+          {
+            "input_sha256": "e0b4f95dd24560ba81c7f89b11fa7b864b12ee5315dd9ffdf54ede200f3fff4a",
+            "load_duration": 2037500,
+            "prompt_eval_duration": 30740000,
+            "eval_duration": 1586198000,
+            "total_duration": 1623097375,
+            "prompt_eval_count": 196,
+            "eval_count": 91
+          }
+        ],
+        "answer_sha256": "b90e3a3de552ac608eeb9c69f44aded8e5cc55ca34fef8d05d37f85d25dd2080"
+      },
+      {
+        "arm": "after",
+        "case": "capacity",
+        "seconds": 2.1863504580105655,
+        "ttft": 1.929983,
+        "calls": 1,
+        "error": null,
+        "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+        "warm": true,
+        "thermal": "fair",
+        "samples": [
+          {
+            "input_sha256": "e0b4f95dd24560ba81c7f89b11fa7b864b12ee5315dd9ffdf54ede200f3fff4a",
+            "load_duration": 2011333,
+            "prompt_eval_duration": 24169000,
+            "eval_duration": 1584061000,
+            "total_duration": 1612649625,
+            "prompt_eval_count": 196,
+            "eval_count": 91
+          }
+        ],
+        "answer_sha256": "b90e3a3de552ac608eeb9c69f44aded8e5cc55ca34fef8d05d37f85d25dd2080"
+      },
+      {
+        "arm": "after",
+        "case": "constraint",
+        "seconds": 1.7592062909970991,
+        "ttft": 1.50332,
+        "calls": 1,
+        "error": null,
+        "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+        "warm": true,
+        "thermal": "fair",
+        "samples": [
+          {
+            "input_sha256": "1f5c8e520d383417c95739bf8a116c78541860c2864492c662a208151829eba2",
+            "load_duration": 1965500,
+            "prompt_eval_duration": 117777000,
+            "eval_duration": 1136916000,
+            "total_duration": 1264797417,
+            "prompt_eval_count": 176,
+            "eval_count": 65
+          }
+        ],
+        "answer_sha256": "a8ab3d5805c9214bc66b794f599cbccd5a5958dc5a6a322ee81e3a68344c6db7"
+      },
+      {
+        "arm": "before",
+        "case": "constraint",
+        "seconds": 2.6285476250050124,
+        "ttft": 2.375475,
+        "calls": 1,
+        "error": null,
+        "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+        "warm": true,
+        "thermal": "fair",
+        "samples": [
+          {
+            "input_sha256": "1f5c8e520d383417c95739bf8a116c78541860c2864492c662a208151829eba2",
+            "load_duration": 2323709,
+            "prompt_eval_duration": 41928000,
+            "eval_duration": 2039814000,
+            "total_duration": 2087749750,
+            "prompt_eval_count": 176,
+            "eval_count": 65
+          }
+        ],
+        "answer_sha256": "a8ab3d5805c9214bc66b794f599cbccd5a5958dc5a6a322ee81e3a68344c6db7"
+      },
+      {
+        "arm": "after",
+        "case": "capacity",
+        "seconds": 9.14536383401719,
+        "ttft": 8.88852,
+        "calls": 1,
+        "error": null,
+        "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+        "warm": true,
+        "thermal": "fair",
+        "samples": [
+          {
+            "input_sha256": "e0b4f95dd24560ba81c7f89b11fa7b864b12ee5315dd9ffdf54ede200f3fff4a",
+            "load_duration": 1094583,
+            "prompt_eval_duration": 166649000,
+            "eval_duration": 8332757000,
+            "total_duration": 8502670708,
+            "prompt_eval_count": 196,
+            "eval_count": 91
+          }
+        ],
+        "answer_sha256": "b90e3a3de552ac608eeb9c69f44aded8e5cc55ca34fef8d05d37f85d25dd2080"
+      },
+      {
+        "arm": "before",
+        "case": "capacity",
+        "seconds": 7.449205665994668,
+        "ttft": 7.194694,
+        "calls": 1,
+        "error": null,
+        "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+        "warm": true,
+        "thermal": "fair",
+        "samples": [
+          {
+            "input_sha256": "e0b4f95dd24560ba81c7f89b11fa7b864b12ee5315dd9ffdf54ede200f3fff4a",
+            "load_duration": 1286084,
+            "prompt_eval_duration": 128071000,
+            "eval_duration": 6790570000,
+            "total_duration": 6921409209,
+            "prompt_eval_count": 196,
+            "eval_count": 91
+          }
+        ],
+        "answer_sha256": "b90e3a3de552ac608eeb9c69f44aded8e5cc55ca34fef8d05d37f85d25dd2080"
+      },
+      {
+        "arm": "before",
+        "case": "constraint",
+        "seconds": 3.6033639579836745,
+        "ttft": 3.346662,
+        "calls": 1,
+        "error": null,
+        "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+        "warm": true,
+        "thermal": "fair",
+        "samples": [
+          {
+            "input_sha256": "1f5c8e520d383417c95739bf8a116c78541860c2864492c662a208151829eba2",
+            "load_duration": 1416833,
+            "prompt_eval_duration": 49956000,
+            "eval_duration": 2897570000,
+            "total_duration": 2952174291,
+            "prompt_eval_count": 176,
+            "eval_count": 65
+          }
+        ],
+        "answer_sha256": "a8ab3d5805c9214bc66b794f599cbccd5a5958dc5a6a322ee81e3a68344c6db7"
+      },
+      {
+        "arm": "after",
+        "case": "constraint",
+        "seconds": 3.405698083981406,
+        "ttft": 3.151358,
+        "calls": 1,
+        "error": null,
+        "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+        "warm": true,
+        "thermal": "fair",
+        "samples": [
+          {
+            "input_sha256": "1f5c8e520d383417c95739bf8a116c78541860c2864492c662a208151829eba2",
+            "load_duration": 1176291,
+            "prompt_eval_duration": 45069000,
+            "eval_duration": 2803261000,
+            "total_duration": 2851082041,
+            "prompt_eval_count": 176,
+            "eval_count": 65
+          }
+        ],
+        "answer_sha256": "a8ab3d5805c9214bc66b794f599cbccd5a5958dc5a6a322ee81e3a68344c6db7"
+      }
+    ]
+  },
+  "post_hoc_private_review": {
+    "previous": {
+      "semantically_correct_corrections": 3,
+      "strict_corrections": 2,
+      "correction_empty": 1,
+      "correction_empty_error": "verification_failed"
+    },
+    "registered": {
+      "semantically_correct_corrections": 3,
+      "strict_corrections": 2,
+      "correction_empty": 1,
+      "correction_empty_error": "approval_required"
+    },
+    "two_under_specified_controls": {
+      "previous_correct_measure": 2,
+      "registered_correct_measure": 2,
+      "previous_unsupported_choice": 0,
+      "registered_unsupported_choice": 0
+    },
+    "two_fully_specified_controls": {
+      "previous_unnecessary_clarifications": 0,
+      "registered_unnecessary_clarifications": 0
+    },
+    "ineligible_canary_found_in_scored_note_answer": {
+      "previous": false,
+      "registered": false,
+      "reduced": false
+    }
+  }
+}

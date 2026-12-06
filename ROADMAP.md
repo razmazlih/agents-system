@@ -13,6 +13,8 @@ Use the [native chat comparison](docs/INTELLIGENCE_EVALUATION.md) to identify wo
 
 The [answer quality follow-up](docs/INTELLIGENCE_FOLLOWUP_EVALUATION.md) measures explicit presentation checks and one-call reasoning. Qualify independent correctness for cases that need constraint checks, a grounded source or an essential missing fact.
 
+The [release evaluation](docs/INTELLIGENCE_RELEASE_EVALUATION.md) establishes exact extraction on supported declarations and records the failed broader release gates. The next unresolved quality problem is binding the answer to the right entity and field across ordinary multi-turn requests.
+
 Personal learning controls bring power, quota and paired progress into the browser for one explicitly configured project. The hosted cutover includes a schema upgrade and one-time Mac installation. [Operator setup](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
 
 ## Continuous Learning acceptance

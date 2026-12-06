@@ -6,6 +6,7 @@
 - Compare single and multiple workers with equal context, time and token ceilings. Compare selected and resident models separately from decision-engine changes.
 - Measure cold starts and foreground/background contention on authorized local hardware before changing resident model selection or resource limits. Require exact-policy approval and a matched ordinary-chat benefit before adopting learned strategies more widely.
 - The answer-quality follow-up improved the familiar cases and held 4/12 on the new blind set. Qualify strict output under repeated draws, investigate its terminal failure mode, and compare the added check against native reasoning where the installed model supports it. Start from the [paired answers and failures](INTELLIGENCE_FOLLOWUP_EVALUATION.md).
+- The subsequent release's new 22-case screen tied the previous version. Retest newly held multi-turn corrections and ambiguity cases before publication. Evaluate multi-fact speed with counterbalanced warm runs and preserve baseline-correct answers. The reduced audit default lost four public successes. [Release evaluation](INTELLIGENCE_RELEASE_EVALUATION.md)
 
 ## Continuous Learning gates
 

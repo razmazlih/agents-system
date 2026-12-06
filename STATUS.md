@@ -1,5 +1,11 @@
 # Status
 
+## Intelligence release gate · 2026-12-07
+
+The local release candidate deterministically resolves a narrowly scoped correction or a supported field in authorized note results, and abstains when those records assign conflicting values. The calibration-label diagnostic returned the content value with one tool receipt and zero model calls. Native Ollama timing is recorded separately from dispatch latency.
+
+The retained candidate tied the previous revision at 13/22 on the new blind cohort. Corrections and strict ambiguity targets remained 2/4. The selective default trial improved public median latency but lost four previous public passes and one replayed project-note pass. The existing reasoning configuration was restored. Release acceptance remained open, so no GitHub branch or pull request was published. [Release evaluation and reproducible evidence](docs/INTELLIGENCE_RELEASE_EVALUATION.md)
+
 ## Relay answer quality follow-up · 2026-12-07
 
 The follow-up checks explicit output contracts before publication and runs a short structured check inside the direct inference for bounded multi-fact requests. Qwen2.5 7B improved from 8/20 to 13/20 on the repeated public cohort and from 2/6 to 4/6 on the reused private regression cohort. The new blinded cohort stayed at 4/12 against the preceding Relay revision and scored 3/12 on raw Ollama. The final public run used fewer tokens per passing case, took longer, and recorded a terminal format-validation failure on one previously completed response. The branch needs review of the quality–latency tradeoff and the format failure before merge. [Paired results](docs/INTELLIGENCE_FOLLOWUP_EVALUATION.md) · [Failure analysis](docs/INTELLIGENCE_FAILURE_ANALYSIS.md)

@@ -36,7 +36,11 @@ The chat research boundary in `orchestration/web_intent.py` recognizes a correct
 
 `orchestration/exact_checks.py` detects explicitly restricted final formats such as a number, a name, a clock time or JSON. The answer loop gives the model the recognized contract, checks the candidate and publishes the checked value through the existing conversation. A single unambiguous presentation wrapper can be removed locally. A mismatched JSON key or value type gets a targeted correction. Format validation establishes presentation only.
 
-When a local model must return a short value after checking multiple statements, the direct answer can use one bounded structured generation with a short internal calculation or evidence check and a separate final field. Only the final value enters the transcript. Straightforward chat streams normally. Explicit compact formats bypass optional visual instructions, and clearly direct Auto/Medium requests can skip the separate semantic planning call.
+When a local model must return a short value after checking multiple statements, the direct answer can use one bounded structured generation with a short calculation or evidence check and a separate final field. Only the final value enters the transcript. Straightforward chat streams normally. Explicit compact formats bypass optional visual instructions, and clearly direct Auto/Medium requests can skip the separate semantic planning call.
+
+`orchestration/evidence_values.py` adds two bounded routes to the same answer path. A current user correction can return an explicitly assigned field with no model inference. A narrowly phrased query for a field in project notes uses the existing authorized memory tool and can return a matching declaration within the retrieved records. Record metadata, tool IDs and model-authored workflow contributions cannot supply the field's value. Conflicting declarations yield a conflict receipt and an abstention. Source-backed answers retain their evidence IDs and a review status distinct from an independently verified fact.
+
+Native Ollama terminal frames can attach reported model load, prompt evaluation, generation and total durations. Model-call records also distinguish elapsed dispatch overhead from the provider's accounting. Missing or malformed timing values are omitted.
 
 ## Adaptive inference
 
