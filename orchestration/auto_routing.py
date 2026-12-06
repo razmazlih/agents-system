@@ -33,12 +33,29 @@ _LEAD = re.compile(
 _TASK_LIST_HEADER = re.compile(
     r"(?:tasks?|to[- ]?do|work items|משימות|המשימות הבאות|בצע את המשימות הבאות)\s*[:：]?", re.I,
 )
+_ANALYTICAL = re.compile(
+    r"\b(?:compare|trade[- ]offs?|alternatives|recommend|evaluate|diagnos\w*|root cause|"
+    r"pros and cons|edge cases|prove|disprove|derive|which (?:should|would|option)|(?:how|why) (?:should|would)|"
+    r"השוו?[הי]|תשוו?[הי]|להשוות|חלופות|יתרונות וחסרונות|שיקולים|כדאי|עדיף|המלצ[הות]+|"
+    r"גורם השורש|מקרי קצה|איך היית|מה היית|הוכח|הפרך|להוכיח|נתח|לנתח)\b", re.I,
+)
+_CONSTRAINED_QUESTION = re.compile(
+    r"\b(?:how|why|איך|כיצד|למה|מדוע)\b.*\b"
+    r"(?:while|without|given|within|if|despite|even though|תוך|בלי|בהתחשב|אם|למרות)\b", re.I,
+)
 
 
 @dataclass(frozen=True)
 class RoutingDecision:
     mode: PlanMode
     objectives: tuple[str, ...] = ()
+
+
+def warrants_deliberation(goal: str) -> bool:
+    """Use the request's opening, without reading pasted examples as tasks."""
+    opening = _clause(goal).split("\n", 1)[0]
+    return bool(_ANALYTICAL.search(opening) or _CONSTRAINED_QUESTION.search(opening)
+                or opening.count("?") >= 2 or len(opening.split()) >= 32)
 
 
 @lru_cache(maxsize=1024)

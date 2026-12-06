@@ -244,7 +244,7 @@ async (page) => {
   const screenshot = FIXTURE_SCREENSHOT_PATH;
   if (screenshot) {
     await page.setViewportSize({ width: 1480, height: 1100 });
-    await page.locator("summary").filter({hasText: /^תוכנית ביצוע/}).click();
+    await page.locator("summary").filter({hasText: /^תהליך החשיבה/}).click();
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: screenshot, fullPage: true });
   }

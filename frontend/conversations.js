@@ -3,7 +3,7 @@ import { messageMemory } from "./message-memory.js";
 import { depthLabel, depthSlider } from "./strength.js";
 import { actions, button, el, field } from "./dom.js";
 import { api, apiResponse, badge, notify, safe, t } from "./app.js";
-import { availableModes, currentStage, executionPlan, verificationSummary } from "./plan.js";
+import { chatModeChoices, currentStage, executionPlan, verificationSummary } from "./plan.js";
 import { memorySources } from "./knowledge-memory.js";
 import { projectInstructions, repositoryProgress, repositoryReview } from "./repository.js";
 import { engineeringDeliveryLinks } from "./engineering.js";
@@ -171,11 +171,15 @@ export function conversationsPage(
   const read = (path, signal = page.signal) =>
     api(path, "GET", undefined, signal);
   const projects = el("div", { class: "chat-projects" });
-  const projectName = el("bdi", {class:"chat-project-name", dir:"auto"});
-  const projectMenu = el("details", { class:"chat-project-menu" },
-    el("summary", {},
-      lineIcon(folderIcon),
-      el("span", {class:"chat-project-heading"}, t("Projects ", "פרויקטים "), projectName)), projects, projectTools);
+  let projectName = project;
+  const projectMenu = el("section", {id:"chat-project-picker", class:"chat-project-popover", popover:"auto",
+    "aria-labelledby":"chat-project-title"},
+    el("header", {class:"chat-project-header"},
+      el("h2", {id:"chat-project-title"}, t("Projects", "פרויקטים")),
+      el("button", {type:"button", class:"icon-button", popovertarget:"chat-project-picker", popovertargetaction:"hide",
+        "aria-label":t("Close project picker", "סגירת בורר הפרויקטים")},
+        lineIcon("m6 6 12 12M18 6 6 18"))),
+    projects, projectTools);
   const list = el("div", { class: "conversation-list" });
   const filterLabel = t("Filter loaded chats", "סינון השיחות שנטענו");
   const filter = el("input", {class:"chat-history-filter", type:"search", dir:"auto",
@@ -216,7 +220,7 @@ export function conversationsPage(
   newChat.prepend(lineIcon("M12 5v14M5 12h14"));
   newChat.disabled = true;
   view.classList.add("chat-view");
-  view.append(thread);
+  view.append(thread, projectMenu);
   let items = [];
   let beforeConversation = null;
   const moreConversations = button(
@@ -241,12 +245,13 @@ export function conversationsPage(
     if (history.hidden || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
       !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || document.querySelector("dialog[open]")) return;
     event.preventDefault();
+    if (projectMenu.matches(":popover-open")) projectMenu.hidePopover();
     openSidebar();
     historyRail.scrollTop = 0;
     filter.focus({preventScroll:true});
     filter.select();
   }, {signal:page.signal});
-  rail.append(newChat, projectMenu);
+  rail.append(newChat);
   historyRail.append(history);
 
   async function loadProjects() {
@@ -261,13 +266,26 @@ export function conversationsPage(
       }
       if (page.signal.aborted) return;
     }
-    projectName.textContent = selectedProject?.title ?? project;
-    projectName.title = projectName.textContent;
+    projectName = selectedProject?.title ?? project;
     const picker = el("div", {class:"chat-project-choices", role:"group",
       "aria-label":t("Saved projects", "פרויקטים שמורים")});
     const searchLabel = t("Filter loaded projects", "סינון הפרויקטים שנטענו");
-    const search = el("input", {type:"search", dir:"auto", placeholder:searchLabel,
-      "aria-label":searchLabel, oninput: () => renderProjectPicker()});
+    const search = el("input", {type:"search", dir:"auto", placeholder:t("Search projects", "חיפוש פרויקטים"),
+      autofocus:true, "aria-label":searchLabel, oninput: () => renderProjectPicker()});
+    const searchField = el("div", {class:"chat-project-search"},
+      lineIcon("M15.5 15.5 21 21M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z"), search);
+    search.addEventListener("keydown", event => {
+      if (event.isComposing || !["ArrowDown", "Enter"].includes(event.key)) return;
+      const results = picker.querySelectorAll("button");
+      if (!results.length) return;
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        results[0].focus();
+      } else if (search.value.trim() && results.length === 1) {
+        event.preventDefault();
+        results[0].click();
+      }
+    });
     const noMatches = el("p", {class:"chat-no-matches", role:"status", hidden:true},
       t("No matches in loaded projects.", "לא נמצאו פרויקטים תואמים ברשימה."));
     let after = pageItems.length === 100 ? pageItems.at(-1).id : null;
@@ -290,15 +308,19 @@ export function conversationsPage(
       const choices = new Map(pageItems.map((item) => [item.id, item]));
       if (selectedProject) choices.delete(project);
       const ordered = selectedProject ? [selectedProject, ...choices.values()] : [...choices.values()];
-      search.hidden = ordered.length <= 5 && after == null;
+      searchField.hidden = ordered.length <= 5 && after == null;
       const query = search.value.trim().toLocaleLowerCase();
       const matches = ordered.filter(item =>
         [item.title, item.id].some(value => value.toLocaleLowerCase().includes(query)));
       picker.replaceChildren(...matches.map(item => {
         const current = item.id === project;
         return el("button", {type:"button", class:"chat-project-choice", title:item.title,
-          "data-project":item.id, "aria-current":current ? "true" : null,
-          onclick: () => { if (!current) chooseProject(item.id); }},
+          "data-project":item.id, "aria-current":current ? "true" : null, autofocus:current && searchField.hidden,
+          onclick: () => {
+            if (current) projectMenu.hidePopover();
+            else chooseProject(item.id);
+          }},
+          lineIcon(folderIcon),
           el("bdi", {dir:"auto"}, item.title),
           current ? lineIcon("m5 12 4 4L19 6") : null);
       }));
@@ -313,7 +335,8 @@ export function conversationsPage(
       pattern: "[a-zA-Z0-9][a-zA-Z0-9_\\-]{0,47}",
       value: selectedProject ? "" : project,
     });
-    const title = el("input", { required: true, maxlength: 100, dir: "auto" });
+    const title = el("input", { required: true, maxlength: 100, dir: "auto",
+      autofocus: !selectedProject && searchField.hidden });
     const submit = submitButton("Create project", "יצירת פרויקט");
     const create = el(
       "details",
@@ -344,23 +367,20 @@ export function conversationsPage(
       ),
     );
     projects.replaceChildren(
-      search, picker, noMatches,
-      actions(moreProjects),
+      searchField, picker, noMatches,
+      moreProjects,
       create,
     );
     projectTools.hidden = !selectedProject || !(application || environment);
-    if (!selectedProject) projectMenu.open = true;
     if (selectedProject) await loadConversations();
     else
       thread.replaceChildren(
         el("div", {class:"project-setup"}, empty(
           "Save this project to start a conversation.",
           "יש לשמור את הפרויקט כדי להתחיל שיחה.",
-        ), button(t("Set up project", "הגדרת פרויקט"), () => {
-          projectMenu.open = create.open = true;
-          openSidebar();
-          title.focus();
-        })),
+        ), el("button", {type:"button", class:"primary", popovertarget:"chat-project-picker",
+          onclick: () => { create.open = true; }},
+          t("Set up project", "הגדרת פרויקט"))),
       );
   }
 
@@ -476,14 +496,10 @@ export function conversationsPage(
       }),
     );
     const chooseProjectLabel = t("Switch project", "החלפת פרויקט");
-    const projectDescription = projectName.textContent;
     const currentProject = el("button", {class:"chat-compose-project", type:"button",
-      "aria-label":chooseProjectLabel, "aria-description":projectDescription,
-      title:`${chooseProjectLabel} · ${projectDescription}`, onclick:() => {
-        openSidebar();
-        projectMenu.open = true;
-        projectMenu.querySelector("summary").focus();
-      }}, lineIcon(folderIcon), el("bdi", {dir:"auto"}, project === "default" ? t("Project", "פרויקט") : projectDescription));
+      popovertarget:"chat-project-picker", "aria-label":chooseProjectLabel, "aria-description":projectName,
+      title:`${chooseProjectLabel} · ${projectName}`},
+      lineIcon(folderIcon), el("bdi", {dir:"auto"}, projectName));
     const welcome = el("header", { class: "chat-welcome" },
       el("h1", {}, t("How can I help?", "במה אפשר לעזור?")));
     const title = el("h1", { class: "chat-title", dir: "auto" }, conversation.title ?? "");
@@ -552,61 +568,71 @@ export function conversationsPage(
           draft.setSelectionRange(prompt.length, prompt.length);
         },
       }, lineIcon(icon), label)));
-    const mode = el(
-      "select",
-      { "aria-label": t("Execution mode", "מצב ביצוע") },
-      availableModes(session.features)
-        .map(([value, label]) => el("option", { value }, label)),
-    );
-    if ([...mode.options].some(option => option.value === draftState.mode)) mode.value = draftState.mode;
+    const modes = new Map(chatModeChoices(session.features));
+    let executionMode = modes.has(draftState.mode) ? draftState.mode : "auto";
     const strengthPolicy = session.execution_strength;
     const strength = strengthPolicy ? depthSlider(t, strengthPolicy,
       draftState.strength ?? conversation.runs.at(-1)?.strength) : null;
     const paths = el("textarea", { dir: "ltr", rows: 2 });
     paths.value = draftState.paths;
     paths.addEventListener("input", () => { draftState.paths = paths.value; drafts.set(id, draftState); });
-    const repositoryOptions = el("div", { class: "stack chat-repository-options", hidden: mode.value !== "repository" },
+    const repositoryOptions = el("div", { class: "stack chat-repository-options", hidden: executionMode !== "repository" },
       field(t("Permitted paths (optional, one per line)", "נתיבים מותרים (אופציונלי, נתיב בכל שורה)"), paths),
       el("small", { class: "muted" }, t(
         "Leave blank to use eligible existing modules. List up to 24 exact paths to restrict edits or permit a new file.",
         "אפשר להשאיר ריק כדי להשתמש במודולים המותרים הקיימים. ניתן לציין עד 24 נתיבים מדויקים להגבלת עריכות או להוספת קובץ.",
       )), projectInstructions(project, request.signal));
     const optionsLabel = t("Chat options", "אפשרויות שיחה");
-    const selection = el("span", {class:"chat-mode-label"});
     const optionsToggle = el("button", {type:"button", class:"chat-options-toggle",
-      "aria-label":optionsLabel, title:optionsLabel, "aria-expanded":"false", "aria-controls":"chat-options"},
-      lineIcon("M4 7h5m4 0h7M4 17h10m4 0h2M9 4v6m5 4v6"), selection);
-    const options = el("div", {id:"chat-options", class:"chat-options-popover", hidden:true},
-      strength?.element,
-      el("details", {class:"chat-routing-options", open:mode.value !== "auto"},
-        el("summary", {}, t("Choose a specific mode", "בחירת מצב ביצוע ידני")),
-        field(t("Execution mode", "מצב ביצוע"), mode),
-        el("p", {class:"muted"}, t("Automatic lets Relay choose how to handle each message.",
-          "במצב אוטומטי Relay בוחר איך לטפל בכל הודעה."))));
-    const optionsGroup = el("div", {class:"chat-options-group"}, optionsToggle, options);
+      "aria-label":optionsLabel, "aria-expanded":"false", "aria-controls":"chat-options"},
+      lineIcon("M4 7h5m4 0h7M4 17h10m4 0h2M9 4v6m5 4v6"));
+    const modeLabel = t("Execution mode", "מצב ביצוע");
+    const modeCurrent = el("span", {class:"chat-mode-current"});
+    const modeHelp = el("p", {class:"chat-mode-help"});
+    const showModeHelp = (value) => { modeHelp.textContent = modes.get(value)[1]; };
+    const modeChoices = el("div", {class:"chat-mode-choices", role:"radiogroup", "aria-label":modeLabel},
+      [...modes].map(([value, [label, description, icon]]) => {
+        const labelId = `chat-mode-${value}`;
+        return el("label", {class:"chat-mode-choice",
+          onpointerenter:event => { if (event.pointerType !== "touch") showModeHelp(value); },
+          onpointerleave:() => showModeHelp(executionMode),
+          onfocusin:() => showModeHelp(value),
+          onfocusout:() => showModeHelp(executionMode)},
+          el("input", {type:"radio", name:"chat-execution-mode", value, checked:value === executionMode,
+            "aria-labelledby":labelId, "aria-describedby":labelId + "-description",
+            onchange:() => {
+              executionMode = draftState.mode = value;
+              drafts.set(id, draftState);
+              repositoryOptions.hidden = value !== "repository";
+              showMode();
+            }}),
+          lineIcon(icon),
+          el("span", {id:labelId}, label),
+          el("span", {id:labelId + "-description", hidden:true}, description));
+      }));
+    const optionsContent = el("div", {class:"chat-options-content"}, strength?.element,
+      el("details", {class:"chat-routing-options", open:executionMode !== "auto"},
+        el("summary", {}, el("span", {}, modeLabel), modeCurrent), modeChoices, modeHelp));
+    const options = el("div", {id:"chat-options", class:"chat-options-panel", role:"group",
+      "aria-label":optionsLabel, inert:true}, el("div", {class:"chat-options-reveal"}, optionsContent));
+    const optionsGroup = el("div", {class:"chat-options-group"}, optionsToggle);
     function setOptions(open, focusTarget) {
-      options.hidden = !open;
+      options.inert = !open;
       optionsToggle.setAttribute("aria-expanded", String(open));
       focusTarget?.focus({preventScroll:true});
     }
-    optionsToggle.onclick = () => setOptions(options.hidden, options.hidden ? (strength?.control ?? options.querySelector("summary")) : optionsToggle);
-    optionsGroup.addEventListener("keydown", event => {
-      if (event.key === "Escape" && !options.hidden) {
-        event.preventDefault();
-        event.stopPropagation();
-        setOptions(false, optionsToggle);
-      }
-    });
-    document.addEventListener("pointerdown", event => {
-      if (!options.hidden && !optionsGroup.contains(event.target)) setOptions(false);
-    }, {signal:request.signal});
-    optionsGroup.addEventListener("focusout", event => {
-      if (event.relatedTarget && !optionsGroup.contains(event.relatedTarget)) setOptions(false);
-    });
+    optionsToggle.onclick = () => {
+      const opening = options.inert;
+      setOptions(opening, opening ? (strength?.control ?? options.querySelector("summary")) : optionsToggle);
+    };
+    currentProject.addEventListener("click", () => setOptions(false));
     function showMode() {
-      const settings = [mode.value !== "auto" && mode.selectedOptions[0].textContent,
+      const [modeName] = modes.get(executionMode);
+      modeCurrent.textContent = modeName;
+      showModeHelp(executionMode);
+      const settings = [executionMode !== "auto" && modeName,
         strength && depthLabel(t, strength.value())].filter(Boolean);
-      selection.textContent = [optionsLabel, ...settings].join(" · ");
+      optionsToggle.title = [optionsLabel, ...settings].join(" · ");
       optionsToggle.setAttribute("aria-description", settings.join(" · "));
     }
     showMode();
@@ -614,13 +640,6 @@ export function conversationsPage(
       draftState.strength = strength.value();
       drafts.set(id, draftState);
       showMode();
-    });
-    mode.addEventListener("change", () => {
-      draftState.mode = mode.value;
-      drafts.set(id, draftState);
-      repositoryOptions.hidden = mode.value !== "repository";
-      showMode();
-      setOptions(false, draft);
     });
     const sendLabel = t("Send message", "שליחת הודעה");
     const send = el("button", { type: "submit", class: "chat-send", "aria-label": sendLabel, title: sendLabel },
@@ -777,7 +796,6 @@ export function conversationsPage(
       thread.classList.toggle("is-fresh", isFresh);
       welcome.hidden = !isFresh;
       starters.hidden = !isFresh;
-      currentProject.hidden = !isFresh;
       scroller.hidden = isFresh;
       title.textContent = conversation.title ?? "";
       title.hidden = !id;
@@ -794,7 +812,7 @@ export function conversationsPage(
       send.disabled = pending || busy || !deliveryChoices.hidden || (!draft.value.trim() && !completeReplies);
       retrySend.disabled = pending || (!reloadNeeded && !draftState.receipt && (failedSubmission ? busy : send.disabled));
       send.hidden = busy;
-      mode.disabled = pending || busy;
+      for (const choice of modeChoices.querySelectorAll("input")) choice.disabled = pending || busy;
       optionsToggle.disabled = pending || busy;
       if (strength) strength.control.disabled = pending || busy;
       if (pending || busy) setOptions(false);
@@ -900,7 +918,7 @@ export function conversationsPage(
       const receipt = {resend:Boolean(resend), after:conversation.messages.at(-1)?.id ?? 0, typedText, prompt, originalReplies, submitted};
       let posted = false;
       const editablePaths = paths.value.split("\n").map((path) => path.trim()).filter(Boolean);
-      if (!resend && mode.value === "repository" && editablePaths.length > 24)
+      if (!resend && executionMode === "repository" && editablePaths.length > 24)
         throw Error(t("Choose up to 24 paths.", "אפשר לבחור עד 24 נתיבים."));
       failedSubmission = resend;
       pending = true;
@@ -914,10 +932,10 @@ export function conversationsPage(
       const priorMode = resend?.run.strategy === "research" ? "auto" : resend?.run.strategy ?? resend?.run.mode;
       const selectedStrength = resend ? resend.run.strength : strength?.value();
       const payload = {
-        prompt, mode: priorMode ?? mode.value,
+        prompt, mode: priorMode ?? executionMode,
         ...(selectedStrength ? {strength: selectedStrength} : {}),
         ...(submitted.length ? {replies:submitted} : {}),
-        ...(!resend && mode.value === "repository" && editablePaths.length ? { editable_paths: editablePaths } : {}),
+        ...(!resend && executionMode === "repository" && editablePaths.length ? { editable_paths: editablePaths } : {}),
       };
       async function submit() {
         if (draftState.receipt) {
@@ -995,9 +1013,17 @@ export function conversationsPage(
       {class: "form conversation-composer", onsubmit: safe(() => submitMessage())},
       replyEditor.list, draft,
       el("div", { class: "chat-compose-controls" },
-        el("div", {class:"chat-compose-settings"}, currentProject, optionsGroup), sendingStatus, send, stop),
+        el("div", {class:"chat-compose-settings", role:"group",
+          "aria-label":t("Composer settings", "הגדרות כתיבה")}, currentProject, optionsGroup), sendingStatus, send, stop),
+      options,
       session.features?.repository ? repositoryOptions : null,
     );
+    composer.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || event.defaultPrevented || options.inert) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOptions(false, optionsToggle);
+    });
     draft.addEventListener("keydown", event => {
       if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229 ||
           event.altKey || event.ctrlKey || event.metaKey) return;
@@ -1023,13 +1049,22 @@ export function conversationsPage(
       const plan = el("div", { class: "run-plan" });
       const candidatePanel = el("div", {});
       const reviewHint = el("span", { class: "chat-plan-review-hint", hidden: true });
-      const planSummary = el("summary", {}, el("span", {}, t("Execution plan", "תוכנית ביצוע")), reviewHint);
-      const runDetails = el("details", { class: "chat-run-details" }, planSummary, plan, candidatePanel);
+      const planSummary = el("summary", { class: "chat-plan-toggle" },
+        el("span", { class: "chat-plan-title" }, lineIcon("M5 5h3v3H5z M12 6.5h7 M5 12h3v3H5z M12 13.5h7 M6.5 18.5h12.5"),
+          t("Thinking process", "תהליך החשיבה")),
+        reviewHint,
+      );
+      const planBody = el("div", { class: "chat-plan-body" },
+        el("p", { class: "chat-plan-description" },
+          t("The response plan and actions recorded during the run.", "תכנון המענה והפעולות שתועדו בהרצה.")),
+        plan, candidatePanel,
+      );
+      const runDetails = el("details", { class: "chat-run-details" }, planSummary, planBody);
       const streamIssue = el("div", { role: "status" });
       const runError = el("p", { class: "run-error", role: "status", hidden: true });
       const reviewNotice = button(t("Review candidate", "סקירת ההצעה"), () => {
         runDetails.open = true;
-        runDetails.querySelector("summary").focus();
+        planSummary.focus();
       }, "chat-review-notice");
       reviewNotice.hidden = true;
       const resend = button(t("Send again", "שליחה שוב"), safe(async () => {
@@ -1084,10 +1119,11 @@ export function conversationsPage(
         if (answerText) paintFrame = requestAnimationFrame(paintAnswer);
       }
       restoreAnswer(run);
-      let wasActive = active(run);
       const latest = () => conversation.runs.at(-1)?.id === runId;
-      progress.classList.toggle("chat-plan-outcome", !wasActive);
-      if (!wasActive) planSummary.insertBefore(progress, reviewHint);
+      if (!active(run)) {
+        progress.classList.add("chat-plan-outcome");
+        planSummary.insertBefore(progress, reviewHint);
+      }
       function updateActions() {
         resume.hidden = !latest() || !runRecord.resumable || active(runRecord);
         resume.disabled = pending;
@@ -1139,11 +1175,6 @@ export function conversationsPage(
           restoreAnswer(runRecord);
           if (preview) interrupted.hidden = executing || runRecord.status === "completed";
           updateWebReview(webReview, runRecord, project, session.role === "admin", request.signal);
-          if (executing !== wasActive) {
-            if (!executing && runDetails.contains(document.activeElement)) planSummary.focus({preventScroll:true});
-            runDetails.open = false;
-            wasActive = executing;
-          }
           progress.dataset.active = String(executing);
           if (executing && progress.parentElement !== liveRow) liveRow.prepend(progress);
           if (!executing && progress.parentElement !== planSummary) planSummary.insertBefore(progress, reviewHint);

@@ -124,8 +124,6 @@ async (page) => {
   const copy = block.getByRole("button", {name: "העתקת קוד", exact: true});
   const screenshot = FIXTURE_CODE_SCREENSHOT_PATH;
   if (screenshot) {
-    const projectMenu = page.locator(".chat-project-menu[open] > summary");
-    if (await projectMenu.isVisible()) await projectMenu.click();
     await page.screenshot({path: screenshot});
   }
   await page.setViewportSize({width: 390, height: 844});

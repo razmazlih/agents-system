@@ -31,42 +31,36 @@ async (page) => {
   await button("כניסה לסביבת העבודה").click();
   await page.setViewportSize({width: 472, height: 904});
   await page.emulateMedia({reducedMotion:"no-preference"});
-  await button("החלפת פרויקט").click();
-  ensure(await page.locator(".chat-project-menu > summary").evaluate(node =>
-    node.parentElement.open && node === document.activeElement), "The welcome project action did not open and focus the project picker");
-  const projectFilter = page.getByRole("searchbox", {name:"סינון הפרויקטים שנטענו", exact:true});
+  const switchProject = button("החלפת פרויקט");
+  const projectPicker = page.locator("#chat-project-picker");
+  const projectFilter = projectPicker.getByRole("searchbox", {name:"סינון הפרויקטים שנטענו", exact:true});
+  await switchProject.press("Enter");
+  await projectFilter.waitFor();
+  ensure(await projectFilter.evaluate(node => node === document.activeElement),
+    "The composer project action did not focus the project search");
+  ensure(!await page.locator(".drawer-open").count() && !await page.locator("#relay-sidebar .chat-project-choices").count(),
+    "Project selection still opens or lives in the sidebar");
+  ensure(await projectPicker.evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    return bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight
+      && getComputedStyle(node).animationName !== "none";
+  }), "The animated project picker does not fit the phone viewport");
   await projectFilter.fill("לא קיים");
   await page.getByText("לא נמצאו פרויקטים תואמים ברשימה.", {exact:true}).waitFor();
   await projectFilter.fill(first);
-  await shell.savedProject(first);
-  await shell.projects();
-  ensure(await page.locator(".chat-project-choice[aria-current=true]").getAttribute("data-project") === first,
-    "The active project is missing from the picker");
-  const projectSummary = page.locator(".chat-project-menu > summary");
-  async function checkProjectMotion(open, animated) {
-    const [isOpen, positions] = await projectSummary.evaluate(async node => {
-      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-      const menu = node.parentElement;
-      const animations = () => menu.getAnimations({subtree:true});
-      await Promise.allSettled(animations().map(animation => animation.finished));
-      const position = () => document.querySelector(".rail-history").getBoundingClientRect().top;
-      const samples = [position()];
-      node.click();
-      do {
-        await frame();
-        samples.push(position());
-      } while (animations().some(animation => animation.pending || animation.playState === "running"));
-      return [menu.open, samples];
-    });
-    const start = positions[0], end = positions.at(-1);
-    const intermediate = positions.slice(1, -1).some(y => y > Math.min(start, end) + 1 && y < Math.max(start, end) - 1);
-    ensure(isOpen === open && (open ? end > start : end < start), "Toggling projects did not reflow the chat history");
-    ensure(intermediate === animated, animated ? "Projects jumped between layouts" : "Projects animated with reduced motion");
-  }
-  await checkProjectMotion(false, true);
-  await checkProjectMotion(true, true);
+  await projectFilter.press("Enter");
+  await projectPicker.waitFor({state:"hidden"});
+  await switchProject.filter({hasText:"היסטוריית שיחות"}).waitFor();
   await page.emulateMedia({reducedMotion:"reduce"});
-  await checkProjectMotion(false, false);
+  await shell.projects();
+  ensure(await projectPicker.locator("[aria-current=true]").getAttribute("data-project") === first,
+    "The active project is missing from the picker");
+  ensure(await projectPicker.evaluate(node => getComputedStyle(node).animationName === "none"),
+    "Reduced motion animated project selection");
+  await page.keyboard.press("Escape");
+  await projectPicker.waitFor({state:"hidden"});
+  ensure(await switchProject.evaluate(node => node === document.activeElement),
+    "Escape did not return focus to the composer project button");
   await page.emulateMedia({reducedMotion:"no-preference"});
   await page.setViewportSize({width: 1440, height: 900});
   await filter.waitFor();
@@ -138,6 +132,7 @@ async (page) => {
   await shell.savedProject(first);
   await filter.waitFor();
   ensure(await filter.inputValue() === "טיוטה לעיון", "Returning to the project lost its history query");
+  ensure(await composer.inputValue() === unsent, "Switching projects from the composer lost the original draft");
   await filter.fill("");
 
   for (const viewport of [

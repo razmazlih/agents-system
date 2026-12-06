@@ -244,6 +244,55 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 messages = (await get(path))["messages"]
                 self.assertEqual([(m["role"], m["content"]) for m in messages[1:]], [("assistant", first + last)])
 
+    async def test_automatic_answer_retry_keeps_first_preview_until_final_answer(self):
+        retry_started = asyncio.Event()
+        release_retry = asyncio.Event()
+        first = "הנה תשובה שהגיעה למגבלת האורך"
+        corrected = "תשובה קצרה ושלמה"
+        calls = 0
+
+        class Reply(httpx.AsyncByteStream):
+            def __init__(self, retry):
+                self.retry = retry
+
+            async def __aiter__(self):
+                text, finish = (corrected, "stop") if self.retry else (first, "length")
+                frame = {"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}]}
+                yield ("data: " + json.dumps(frame) + "\n\n").encode()
+                if self.retry:
+                    retry_started.set()
+                    await release_retry.wait()
+                yield b"data: [DONE]\n\n"
+
+        def answer(request):
+            nonlocal calls
+            calls += 1
+            self.assertTrue(json.loads(request.content)["stream"])
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Reply(calls > 1))
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(answer))
+        with patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with self.server() as client, asyncio.timeout(5):
+                path = await self.new_conversation(client)
+                headers = self.auth()
+                sent = (await client.post(path + "/messages", headers=headers,
+                                          json={"prompt": "כתוב ברכה קצרה", "mode": "direct"})).raise_for_status().json()
+                run_path = path + "/runs/" + sent["id"]
+                try:
+                    await retry_started.wait()
+                    snapshot = (await client.get(run_path, headers=headers)).raise_for_status().json()
+                    self.assertEqual((snapshot["status"], snapshot["partial_answer"]), ("running", first))
+                finally:
+                    release_retry.set()
+                stream = (await client.get(run_path + "/stream", headers=headers)).raise_for_status()
+                events = [json.loads(line[6:]) for line in stream.text.splitlines() if line.startswith("data: ")]
+                self.assertIn("node.retry", [event["kind"] for event in events])
+                self.assertEqual([(e["kind"], e["detail"]) for e in events
+                                  if e["kind"] in {"answer_delta", "answer_reset"}],
+                                 [("answer_delta", {"text": first})])
+                messages = (await client.get(path, headers=headers)).raise_for_status().json()["messages"]
+                self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], [corrected])
+
     async def test_chat_run_deadline_remains_resumable_when_local_provider_stalls(self):
         self.env.update(MODEL_PROVIDER="local", TASK_TIMEOUT_SECONDS=".2", MODEL_TIMEOUT_SECONDS="2")
         calls = 0

@@ -62,6 +62,11 @@ async (page) => {
   await login();
   await shell.conversation(prompt);
   await verifyPreview();
+  const process = page.locator(".chat-run-details");
+  const processToggle = process.locator(":scope > summary");
+  await processToggle.focus();
+  await processToggle.press("Enter");
+  await process.getByText("תכנון המענה והפעולות שתועדו בהרצה.", {exact:true}).waitFor();
   await preview.evaluate(node => { window.firstAnswerBubble = node.parentElement; });
   const finishAnswer = async () => {
     const released = await page.request.post(new URL("/fixture/release", page.url()).href,
@@ -71,6 +76,9 @@ async (page) => {
   await finishAnswer();
   const final = page.locator(".assistant-message:not([data-streaming-answer]) .reply-markdown");
   await final.locator("strong").filter({hasText:/^עולם$/}).waitFor();
+  await processToggle.locator(".badge.completed").waitFor();
+  if (!await processToggle.evaluate(node => node.parentElement.open && node === document.activeElement))
+    throw Error("Finishing the reply closed the open thinking process or displaced keyboard focus");
   if (await final.locator("li").innerText() !== "יתרון עם עולם" || await page.locator(".assistant-message").count() !== 1 ||
       !await final.evaluate(node => node.parentElement === window.firstAnswerBubble))
     throw Error("Completed answer must replace its partial content in the same bubble");
@@ -113,8 +121,21 @@ async (page) => {
   if (transcriptReads < 2) throw Error("The previous watcher and the follow-up must both refresh the conversation");
   await page.unroute(conversationUrl);
   await page.unroute(previousRun);
+  await preview.evaluate(node => { window.retryAnswerBubble = node.parentElement; });
+  await finishAnswer();
+  const retryStarted = await page.request.get(new URL("/fixture/retry-started", page.url()).href,
+    {headers:{Authorization:"Bearer " + FIXTURE_ROLE_KEY}});
+  if (!retryStarted.ok()) throw Error("Fixture did not start correcting the second answer");
+  await preview.locator("strong").filter({hasText:/^עולם$/}).waitFor();
+  await verifyPreview();
+  if (!await preview.evaluate(node => node.parentElement === window.retryAnswerBubble))
+    throw Error("The in-place preview must survive an automatic correction");
   await finishAnswer();
   await final.nth(1).locator("strong").filter({hasText:/^עולם$/}).waitFor();
+  await final.nth(1).getByRole("heading", {name:"תיקון", level:4}).waitFor();
+  if (!await final.nth(1).evaluate(node => node.parentElement === window.retryAnswerBubble) ||
+      await page.locator(".assistant-message").count() !== 2)
+    throw Error("The verified correction must appear once in the original answer bubble");
   await composer.fill("כתוב פעם נוספת");
   await composer.press("Enter");
   await verifyPreview();

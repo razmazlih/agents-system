@@ -151,17 +151,24 @@ function workTools(t, titles, page, choose) {
     el("div", { class: "work-tools-search" }, icon("research"), search)),
     nav, noMatches);
 
-  const header = el("button", {
-    type: "button", class: "tool-launch", "aria-label": label, "aria-haspopup": "dialog", "aria-controls": dialog.id,
-    onclick: event => {
-      search.value = "";
-      filterTools();
-      event.currentTarget.focus({ preventScroll: true });
-      dialog.showModal();
-      dialog.scrollTop = 0;
-    },
-  }, icon("tools"), el("span", {}, label));
-  return { dialog, header };
+  function launcher(className, name) {
+    return el("button", {
+      type: "button", class: className, "aria-label": name,
+      "aria-haspopup": "dialog", "aria-controls": dialog.id,
+      onclick: event => {
+        search.value = "";
+        filterTools();
+        event.currentTarget.focus({ preventScroll: true });
+        dialog.showModal();
+        dialog.scrollTop = 0;
+      },
+    }, icon("tools"), el("span", {}, name));
+  }
+  return {
+    dialog,
+    header: launcher("tool-launch", label),
+    sidebar: launcher("rail-action rail-tools", t("Browse work tools", "עיון בכלי העבודה")),
+  };
 }
 
 function areaNavigation({t,titles,page,project,hosted,choose,showProjectInput}) {
@@ -323,7 +330,7 @@ export function createShell({
   );
   sidebar.append(
     el("div", { class: "rail-head" }, brand(), close),
-    el("div", { class: "rail-body" }, rail, chatLink,
+    el("div", { class: "rail-body" }, rail, chatLink, tools.sidebar,
       page === "conversations" ? el("details",{class:"chat-mobile-areas"},
         el("summary",{},t("Main areas","אזורים ראשיים")),
         areaNavigation({t,titles,page,project,hosted,choose,showProjectInput})) : null),
@@ -413,7 +420,7 @@ export function createShell({
         "button",
         {
           type: "button",
-          class: "icon-button mobile-new-chat",
+          class: "icon-button header-new-chat",
           "aria-label": label,
           title: label,
           onclick: () => choose("conversations", null),
@@ -467,7 +474,7 @@ export function createShell({
   function setSidebar(visible) {
     cancelMotion();
     const mobile = narrow.matches;
-    const width = sidebar.offsetWidth || (innerWidth <= 1000 ? 218 : 260);
+    const width = sidebar.offsetWidth || parseFloat(getComputedStyle(shell).getPropertyValue("--rail-width"));
     if (mobile) drawer = visible;
     else {
       collapsed = !visible;

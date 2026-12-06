@@ -23,6 +23,7 @@ async (page) => {
   ];
   const button = name => page.getByRole("button", {name, exact: true});
   let views = 0;
+  let navigationChecks = 0;
 
   const previewContext = await page.context().browser().newContext();
   try {
@@ -111,6 +112,57 @@ async (page) => {
     }
   }
 
+  async function verifySidebarNavigation(lang) {
+    const names = lang === "en"
+      ? {open: "Open sidebar", close: "Close sidebar", sidebar: "Sidebar",
+          newChat: "Start new chat", tools: "Work tools", browse: "Browse work tools"}
+      : {open: "פתיחת סרגל הצד", close: "סגירת סרגל הצד", sidebar: "סרגל הצד",
+          newChat: "פתיחת שיחה חדשה", tools: "כלי עבודה", browse: "עיון בכלי העבודה"};
+    const sidebar = page.locator("#relay-sidebar");
+    const open = button(names.open);
+    const close = button(names.close);
+    const newChat = page.locator(".top").getByRole("button", {name: names.newChat, exact: true});
+    await page.emulateMedia({reducedMotion: "reduce"});
+    try {
+      await page.setViewportSize({width: 1440, height: 960});
+      await close.waitFor();
+      await close.press("Enter");
+      await sidebar.waitFor({state: "hidden"});
+      await newChat.waitFor();
+      await newChat.press("Enter");
+      await page.locator(".chat-welcome h1").waitFor();
+      await open.press("Enter");
+      await sidebar.waitFor();
+
+      await page.setViewportSize({width: 320, height: 568});
+      await open.waitFor();
+      await open.press("Enter");
+      const drawer = page.getByRole("dialog", {name: names.sidebar, exact: true});
+      const fromSidebar = drawer.getByRole("button", {name: names.browse, exact: true});
+      if (!await fromSidebar.evaluate(node => {
+        const {left, right, top, bottom} = node.getBoundingClientRect();
+        return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight;
+      })) throw Error(`Work tools launcher extends beyond the ${lang} phone drawer viewport`);
+      await fromSidebar.press("Enter");
+      const tools = page.getByRole("dialog", {name: names.tools, exact: true});
+      await tools.waitFor();
+      if (!await tools.evaluate(node => node.contains(document.activeElement)))
+        throw Error(`Opening work tools from the ${lang} drawer lost focus`);
+      await page.keyboard.press("Escape");
+      await tools.waitFor({state: "hidden"});
+      await drawer.waitFor();
+      if (!await fromSidebar.evaluate(node => node === document.activeElement))
+        throw Error(`Closing work tools did not return focus to the ${lang} drawer launcher`);
+      await page.keyboard.press("Escape");
+      await drawer.waitFor({state: "hidden"});
+      if (!await open.evaluate(node => node === document.activeElement))
+        throw Error(`Closing the ${lang} drawer did not return focus to the header`);
+      navigationChecks++;
+    } finally {
+      await page.emulateMedia({reducedMotion: "no-preference"});
+    }
+  }
+
   for (const lang of ["he", "en"]) {
     if (lang === "en") await button("English").click();
     await page.locator("#access-key").waitFor();
@@ -139,6 +191,7 @@ async (page) => {
       if (current !== id) await shell.navigate(lang === "en" ? en : he);
       const main = page.locator(`.shell[data-page="${id}"] main`);
       await main.locator(selector).first().waitFor();
+      if (id === "conversations") await verifySidebarNavigation(lang);
       if (id === "agents") await main.locator(selector).first().click();
       if (id === "integrations" || id === "recipes") await main.locator(selector).click();
       if (id === "automations") await shell.details(/^(New workflow|תהליך חדש)$/);
@@ -152,5 +205,5 @@ async (page) => {
     }
   }
   if (errors.length) throw Error(errors.join(" | "));
-  return `RELAY_APPEARANCE_PASS · ${views} rendered views`;
+  return `RELAY_APPEARANCE_PASS · ${views} rendered views · ${navigationChecks} sidebar navigation checks`;
 }

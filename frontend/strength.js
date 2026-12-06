@@ -11,20 +11,22 @@ export function depthSlider(t, policy, saved) {
     "aria-label":t("Depth level", "רמת העמקה")});
   control.value = String(levels.indexOf(levels.includes(saved) ? saved : policy.default));
   const value = () => levels[control.valueAsNumber];
-  const current = el("strong");
+  const labels = levels.map(level => el("span", {}, depthLabel(t, level)));
   const rail = el("div", {class:"depth-rail", "aria-hidden":true},
     el("span", {class:"depth-fill"}),
     el("div", {class:"depth-stops"}, levels.map(() => el("i"))),
     el("span", {class:"depth-thumb"}));
-  const track = el("div", {class:"depth-track"}, rail, control);
+  const track = el("div", {class:"depth-track"}, rail,
+    el("div", {class:"depth-labels", "aria-hidden":"true"}, labels), control);
+  track.style.setProperty("--depth-count", levels.length);
   function position(fraction) {
     rail.style.setProperty("--depth-position", (fraction * 100) + "%");
   }
   function render() {
     position(control.valueAsNumber / Math.max(1, levels.length - 1));
     const label = depthLabel(t, value());
-    current.textContent = label;
     control.setAttribute("aria-valuetext", label);
+    labels.forEach((node, index) => node.toggleAttribute("data-selected", index === control.valueAsNumber));
   }
   render();
   control.addEventListener("input", render);
@@ -76,8 +78,8 @@ export function depthSlider(t, policy, saved) {
     wheelDistance = 0;
     control.dispatchEvent(new Event("input", {bubbles:true}));
   }, {passive:false});
-  const element = el("div", {class:"depth-picker"}, el("div", {class:"depth-heading"},
-    el("span", {}, t("Depth", "העמקה")), current), track);
+  const element = el("div", {class:"depth-picker"},
+    el("div", {class:"depth-heading"}, t("Depth", "העמקה")), track);
   return {element, control, value};
 }
 

@@ -395,18 +395,21 @@ class ConversationRuns:
 
         job = self._jobs[run_id]
         visible_partial = False
+        correcting_answer = False
 
         def emit(kind, detail):
-            nonlocal visible_partial
+            nonlocal correcting_answer
             if kind == "node.retry" and visible_partial:
-                self.store.event(run_id, "answer_reset", {})
-                visible_partial = False
+                correcting_answer = True
             self.store.event(run_id, kind, detail)
             job.progress.set()
             job.progress = asyncio.Event()
 
         async def publish(fragment):
             nonlocal visible_partial
+            # Keep the visible draft in place while retries produce the final transcript answer.
+            if correcting_answer:
+                return
             # Bound escaped JSON size even for a provider delivering a large single frame.
             for start in range(0, len(fragment), 2048):
                 emit("answer_delta", {"text": fragment[start:start + 2048]})
@@ -452,6 +455,8 @@ class ConversationRuns:
             if record["plan"] is None:
                 emit("run.stage", {"stage": "plan"})
                 options = {"strength": record["strength"]} if record.get("strength") else {}
+                if not engineering and reference:
+                    options["has_replies"] = True
                 if assignment:
                     options["strategy"] = DynamicStrategy.from_data(assignment["settings"])
                 proposed = await runner.prepare(goal, context, record["mode"], budget, emit, **options)
@@ -572,6 +577,8 @@ class ConversationRuns:
                     retrieved = {"memory": memory} if memory and memory["items"] else {}
                     if runner is self.orchestrator and step.id == plan.nodes[-1].id:
                         retrieved["on_delta"] = publish
+                        if record.get("strength"):
+                            retrieved["strength"] = record["strength"]
                     result = await runner.execute_step(
                         step, plan=plan, goal=goal, context=context, prior=prior, budget=budget,
                         project=record["project"], run_id=run_id, emit=emit, **retrieved, **reference)

@@ -128,6 +128,31 @@ export function availableModes(features) {
   });
 }
 
+export function chatModeChoices(features) {
+  const choices = {
+    auto: [t("Automatic", "אוטומטי"), t("Relay chooses how to handle the request.", "Relay בוחר דרך עבודה לפי הבקשה."),
+      "M4 12h4m0 0c4 0 3-5 7-5h5m-5 10h5c-4 0-3-5-7-5m4-8 3 3-3 3m0 4 3 3-3 3"],
+    direct: [t("Direct", "ישיר"), t("Answer in one step.", "מענה בשלב אחד."), "m13 2-8 12h6l-1 8 9-12h-6l1-8z"],
+    specialist: [t("Specialist", "מומחה"), t("One specialist agent handles the task.", "סוכן מומחה אחד מטפל במשימה."),
+      "M15 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM5 20v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2"],
+    multi_agent: [t("Team", "צוות"), t("Agents work in parallel and combine their findings.", "כמה סוכנים עובדים במקביל ומשלבים תוצאות."),
+      "M13 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM3 20v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2m0-16a3 3 0 0 1 0 6m1 4a4 4 0 0 1 3 4v2"],
+    workflow: [t("Step by step", "שלבים"), t("Work through ordered, dependent steps.", "ביצוע בשלבים מסודרים שתלויים זה בזה."),
+      "M9 5h11M9 12h11M9 19h11M4 5h1m-1 7h1m-1 7h1"],
+    dynamic: [t("Adaptive", "אדפטיבי"), t("Adjust the plan based on intermediate results.", "התכנון מתעדכן לפי תוצאות הביניים."),
+      "M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5"],
+    engineering: [t("Build software", "פיתוח תוכנה"), t("Build and test a new software project.", "בנייה ובדיקה של פרויקט תוכנה חדש."),
+      "m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18"],
+    repository: [t("Edit repository", "עריכת מאגר"), t("Change code and verify it in an existing repository.", "עריכת קוד ובדיקתו במאגר קיים."),
+      "M8 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm0 14a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM20 5a2 2 0 1 1-4 0 2 2 0 0 1 4 0ZM6 7v10m12-10v2a5 5 0 0 1-5 5H6"],
+    application: [t("Managed app", "יישום מנוהל"), t("Build or update a managed application.", "בנייה או עדכון של יישום מנוהל."),
+      "M4 4h16v16H4zM4 9h16m-10 0v11"],
+    skill: [t("Saved skill", "מיומנות שמורה"), t("Use a reviewed and approved workflow.", "הרצת תהליך שמור שנבדק ואושר."),
+      "M6 3h12v18l-6-4-6 4zM9 9l2 2 4-4"],
+  };
+  return availableModes(features).map(([value, label]) => [value, choices[value] ?? [label, "", "M5 5h14v14H5z"]]);
+}
+
 const stageLabels = () => ({
   understand: t("Understanding", "הבנת הבקשה"),
   plan: t("Planning", "תכנון"),

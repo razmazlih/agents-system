@@ -26,9 +26,11 @@ _METADATA = frozenset({
 class RouteRequest:
     capability: str
     prefer_quality: bool = True
+    reasoning: bool | None = None
 
     def __post_init__(self):
-        if self.capability not in CAPABILITIES or type(self.prefer_quality) is not bool:
+        if (self.capability not in CAPABILITIES or type(self.prefer_quality) is not bool
+                or self.reasoning is not None and type(self.reasoning) is not bool):
             raise ValueError("Invalid model routing requirements")
 
 

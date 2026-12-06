@@ -69,6 +69,8 @@ The chat-first interface includes task-specific team selection, three delegation
 
 Prioritize the target host and recovery gates before enabling unattended workloads. Measure model quality and capacity with tasks that reflect the owner's work. Keep candidate adoption review-bound. [Platform acceptance](docs/PLATFORM_ACCEPTANCE.md) · [Server runbook](docs/SERVER_ACCEPTANCE.md)
 
+Validate the RABEN workbench with the software keyboard and touch navigation on a physical handset. [Browser coverage](TESTING.md#chat-interface)
+
 Continue measuring real workloads before adopting a distributed queue, vector database or additional infrastructure. [Current acceptance ledger](TASKS.md)
 
 ## Foundation milestones

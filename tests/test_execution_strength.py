@@ -1,11 +1,26 @@
+import asyncio
+import json
+import tempfile
 import unittest
+from contextlib import closing
+from pathlib import Path
+
+import httpx
 
 from agents import AgentRegistry
+from backend.conversation_runs import ConversationRuns
+from memory.conversations import ACTIVE
+from memory.store import Store
 from models import Gateway, RunBudget
 from orchestration.adaptive import AdaptiveRun
 from orchestration.engineering import EngineeringRun
 from orchestration.goals import GoalPlan
 from orchestration.planning import EngineLimits, InvalidTask
+from tests.test_adaptive import response
+
+
+EXHIBIT_GOAL = ("How can a small museum redesign a sound exhibit to serve visitors with different access needs "
+                "while preserving the original experience and working within a small budget?")
 
 
 class ExecutionStrengthTests(unittest.IsolatedAsyncioTestCase):
@@ -16,6 +31,136 @@ class ExecutionStrengthTests(unittest.IsolatedAsyncioTestCase):
 
     async def prepare(self, goal, mode, strength):
         return await self.runner.prepare(goal, [], mode, RunBudget(), lambda *_: None, strength=strength)
+
+    async def stored_chat(self, goal, strength, handler):
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(handler))
+        runner = AdaptiveRun(self.registry, gateway, None, self.limits)
+        with tempfile.TemporaryDirectory() as directory, closing(Store(Path(directory) / "chat.db")) as store:
+            scheduler = ConversationRuns(store, runner, self.limits)
+            await scheduler.start()
+            try:
+                project = "default"
+                conversation = store.conversations.create_conversation(project, "Depth", actor="tester")["id"]
+                run_id = (await scheduler.submit(project, conversation, goal, mode="auto", strength=strength,
+                                                 actor="tester"))["id"]
+                async with asyncio.timeout(5):
+                    while store.conversations.status(project, conversation, run_id) in ACTIVE:
+                        await asyncio.sleep(0.01)
+                record = store.conversations.run(project, conversation, run_id)
+                self.assertEqual(record["status"], "completed", record["error"])
+                events = store.conversations.events(project, conversation, run_id)
+                return record, events
+            finally:
+                await scheduler.close()
+
+    async def test_same_question_uses_one_quick_answer_or_two_independent_contributions(self):
+        work = [
+            {"role": "Exhibit Access Reviewer", "objective": "Identify the access barriers in the sound exhibit."},
+            {"role": "Museum Budget Reviewer", "objective": "Find low-cost changes that preserve the exhibit."},
+        ]
+        findings = {
+            work[0]["role"]: "Provide written captions for the exhibit audio.",
+            work[1]["role"]: "Reuse the existing labels to keep costs low.",
+        }
+        final_answer = "Reuse the existing exhibit labels to display written captions."
+        stages = []
+        started = set()
+        both_started = asyncio.Event()
+
+        async def handler(request):
+            messages = json.loads(request.content)["messages"]
+            system, prompt = (message["content"] for message in messages)
+            if system.startswith("Return one JSON object with mode"):
+                stages.append("planner")
+                self.assertEqual(json.loads(prompt)["max_workers"], 4)
+                return response(json.dumps({"mode": "multi_agent", "rationale": "Access and cost benefit from separate work.",
+                                            "work": work}))
+            if prompt == EXHIBIT_GOAL:
+                stages.append("direct")
+                return response("Add written captions.")
+            data = json.loads(prompt)
+            if role := data.get("assigned_role"):
+                stages.append("worker")
+                self.assertIn("only findings for your assigned objective", system)
+                started.add(role)
+                if started == findings.keys():
+                    both_started.set()
+                await asyncio.wait_for(both_started.wait(), 2)
+                if role == work[1]["role"] and "single short paragraph" not in system:
+                    return httpx.Response(200, json={"choices": [{"message": {"content": "Incomplete draft"},
+                                                                "finish_reason": "length"}],
+                                                     "usage": {"prompt_tokens": 8, "completion_tokens": 7}})
+                return response(findings[role])
+            stages.append("synthesis")
+            self.assertIn("Depth policy (strong)", system)
+            self.assertEqual({item["text"] for item in data["evidence"]}, set(findings.values()))
+            return response(final_answer)
+
+        quick, events = await self.stored_chat(EXHIBIT_GOAL, "instant", handler)
+        self.assertEqual(quick["plan"]["mode"], "direct")
+        self.assertEqual(quick["result"]["answer"], "Add written captions.")
+        self.assertTrue(any(event["kind"] == "answer_delta" for event in events))
+        self.assertEqual(stages, ["direct"])
+
+        strong, _ = await self.stored_chat(EXHIBIT_GOAL, "strong", handler)
+        self.assertEqual(strong["strength"], "strong")
+        self.assertEqual(strong["plan"]["mode"], "multi_agent")
+        workers = [node for node in strong["plan"]["nodes"] if node["kind"] == "specialist"]
+        self.assertEqual({node["assigned_role"]: node["objective"] for node in workers},
+                         {item["role"]: item["objective"] for item in work})
+        self.assertEqual(strong["result"]["answer"], final_answer)
+        self.assertEqual(stages, ["direct", "planner", "worker", "worker", "worker", "synthesis"])
+
+    async def test_strong_factual_lookup_still_makes_only_one_model_call(self):
+        async def handler(request):
+            payload = json.loads(request.content)
+            self.assertEqual(payload["messages"][-1]["content"], "What is a dataset?")
+            return response("A dataset is a collection of related data.")
+
+        record, _ = await self.stored_chat("What is a dataset?", "strong", handler)
+        self.assertEqual(record["plan"]["mode"], "direct")
+        self.assertEqual(record["usage"]["calls"], 1)
+
+    async def test_hebrew_constraint_can_plan_one_direct_stream_without_delegation(self):
+        goal = "איך אפשר לתכנן תערוכת סאונד נגישה תוך שמירה על התקציב ועל החוויה המקורית?"
+        answer = "אפשר לשמור על הצליל המקורי ולהוסיף תמלול לצד התצוגה."
+
+        async def handler(request):
+            payload = json.loads(request.content)
+            system, prompt = (row["content"] for row in payload["messages"])
+            if system.startswith("Return one JSON object with mode"):
+                self.assertEqual(json.loads(prompt)["task"], goal)
+                return response(json.dumps({"mode": "direct", "rationale": "הסבר קצר מספיק.", "work": []}))
+            self.assertIn("Depth policy (deep)", system)
+            self.assertTrue(payload["stream"])
+            return response(answer)
+
+        record, events = await self.stored_chat(goal, "deep", handler)
+        self.assertEqual(record["plan"]["mode"], "direct")
+        self.assertEqual(record["result"]["answer"], answer)
+        self.assertEqual(record["usage"]["calls"], 2)
+        self.assertTrue(any(event["kind"] == "answer_delta" for event in events))
+        self.assertFalse(any(event["kind"] == "plan.fallback" for event in events))
+
+    async def test_unusable_depth_plan_falls_back_to_a_deep_direct_answer(self):
+        answer_systems = []
+
+        async def handler(request):
+            messages = json.loads(request.content)["messages"]
+            system, prompt = (message["content"] for message in messages)
+            if system.startswith("Return one JSON object with mode"):
+                return response(json.dumps({"mode": "multi_agent", "rationale": "Invalid worker count.",
+                                            "work": [], "acceptance_criteria": []}))
+            self.assertEqual(prompt, EXHIBIT_GOAL)
+            answer_systems.append(system)
+            return response("Use captions and a tactile map to make the exhibit accessible.")
+
+        record, events = await self.stored_chat(EXHIBIT_GOAL, "deep", handler)
+        self.assertEqual(record["plan"]["mode"], "direct")
+        self.assertEqual(record["usage"]["calls"], 2)
+        self.assertEqual(len(answer_systems), 1)
+        self.assertIn("Depth policy (deep)", answer_systems[0])
+        self.assertTrue(any(event["kind"] == "plan.fallback" for event in events))
 
     async def test_four_domains_obey_tier_and_keep_remaining_work(self):
         tasks = ["Review the code", "Analyze the dataset", "Inspect server deployment", "Audit privacy"]

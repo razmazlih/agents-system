@@ -126,6 +126,28 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.text, "שלום עולם")
         self.assertFalse(result.simulated)
 
+    async def test_answer_depth_selects_a_quality_route_with_native_reasoning_when_available(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"]))
+
+        goal = "Which option should the museum choose given its limited budget?"
+        for strength, available in (("instant", 45_000), ("strong", 45_000), ("strong", 16_000)):
+            gateway = make_gateway(handler, available=available)
+            runner = AdaptiveRun(AgentRegistry.load(), gateway, None, EngineLimits())
+            budget = RunBudget()
+            def emit(*_):
+                pass
+            plan = await runner.prepare(goal, [], "direct", budget, emit, strength=strength)
+            await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+                                      project="test", run_id="fixture", emit=emit, strength=strength)
+
+        self.assertEqual([request["model"] for request in requests], [LIGHT, STRONG, LIGHT])
+        self.assertIs(requests[1]["think"], True)
+        self.assertNotIn("think", requests[2])
+
     async def test_failed_exact_check_escalates_through_normal_conversation_path(self):
         seen = []
 
