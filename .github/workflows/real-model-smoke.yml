@@ -27,8 +27,9 @@ jobs:
     env:
       OLLAMA_IMAGE: docker.io/ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
       MODEL_NAME: qwen2.5:1.5b
-      RECEIPT: ${{ runner.temp }}/relay-ci-model/receipt.json
     steps:
+      - name: Set disposable receipt location
+        run: echo "RECEIPT=$RUNNER_TEMP/relay-ci-model/receipt.json" >> "$GITHUB_ENV"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
