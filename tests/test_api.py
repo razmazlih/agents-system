@@ -504,6 +504,22 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertEqual([step["agent"] for step in nodes], ["manager"])
 
+    async def test_chat_persists_an_explicit_correction_without_inference(self):
+        async with self.server() as client:
+            path = await self.new_conversation(client)
+            goal = "תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד."
+            sent = await client.post(path + "/messages", headers=self.auth(), json={"prompt": goal})
+            self.assertEqual(sent.status_code, 202, sent.text)
+            run_path = path + "/runs/" + sent.json()["id"]
+            stream = await client.get(run_path + "/stream", headers=self.auth())
+            self.assertIn("event: answer_delta", stream.text)
+            run = (await client.get(run_path, headers=self.auth())).json()
+            self.assertEqual(run["status"], "completed", run)
+            self.assertEqual(run["usage"]["calls"], 0)
+            self.assertEqual(run["result"]["verification"]["basis"], "current_user")
+            transcript = (await client.get(path, headers=self.auth())).json()["messages"]
+            self.assertEqual(transcript[-1]["content"], "גפן")
+
     async def test_private_task_tree_followup_and_restart(self):
         async with self.server() as c:
             self.assertEqual((await c.get("/api/tasks")).status_code, 401)

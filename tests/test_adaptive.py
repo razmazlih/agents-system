@@ -83,6 +83,59 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fragments, ["42"])
         self.assertEqual(result["answer"]["verification"]["status"], "needs_review")
 
+    async def test_explicit_correction_takes_precedence_without_a_model_call(self):
+        def unexpected(_):
+            self.fail("An explicit correction and exact-field request should not infer a value")
+
+        history = [{"role": "user", "content": "שם הקובץ הוא ברוש."},
+                   {"role": "assistant", "content": "שם הקובץ הוא רותם."}]
+        budget = RunBudget()
+        _, result = await self.run_plan(
+            self.runtime(unexpected), "תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.",
+            "auto", history=history, budget=budget, strength="medium",
+        )
+        self.assertEqual(budget.calls, 0)
+        self.assertEqual(result["answer"]["answer"], "גפן")
+        self.assertEqual(result["answer"]["verification"]["basis"], "current_user")
+        self.assertEqual(result["answer"]["verification"]["status"], "passed")
+
+    async def test_scoped_note_lookup_returns_the_field_not_the_record_id(self):
+        def unexpected(_):
+            self.fail("A uniquely bound value in an authorized note does not need model inference")
+
+        note = self.store.create_note("phase1", "shared", "user", "Atlas calibration",
+                                      "The Atlas calibration label is ATLAS-314.")
+        budget = RunBudget()
+        _, result = await self.run_plan(
+            self.runtime(unexpected), "Search the shared notes for the Atlas calibration label. Return only the identifier.",
+            "auto", budget=budget, strength="medium",
+        )
+        result = result["answer"]
+        self.assertEqual(budget.calls, 0)
+        self.assertEqual(result["answer"], "ATLAS-314")
+        self.assertNotEqual(result["answer"], note["id"])
+        self.assertEqual(result["verification"]["basis"], "recorded_evidence")
+        self.assertEqual(result["verification"]["status"], "needs_review")
+        self.assertEqual(result["verification"]["criteria"][0]["source_ids"], [note["id"]])
+        self.assertEqual(sum(kind == "tool.receipt" for kind, _ in self.events), 1)
+
+    async def test_incompatible_shared_note_values_are_not_chosen_by_format(self):
+        def unexpected(_):
+            self.fail("Conflicting exact assignments should not ask the model to pick a value")
+
+        for value in ("ATLAS-314", "ATLAS-271"):
+            self.store.create_note("phase1", "shared", "user", "Atlas calibration",
+                                   f"The Atlas calibration label is {value}.")
+        _, result = await self.run_plan(
+            self.runtime(unexpected), "Search the shared notes for the Atlas calibration label. Return only the identifier.",
+            "auto", strength="medium",
+        )
+        result = result["answer"]
+        self.assertEqual(result["verification"]["basis"], "conflicting_evidence")
+        self.assertEqual(result["verification"]["status"], "needs_review")
+        self.assertEqual(result["verification"]["criteria"][0]["status"], "failed")
+        self.assertNotIn("ATLAS-", result["answer"])
+
     async def test_compact_multi_fact_answer_keeps_the_check_out_of_the_transcript(self):
         calls = []
         fragments = []

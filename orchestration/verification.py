@@ -53,6 +53,20 @@ def parse_assessment(raw: str, criterion_ids: list[str]) -> dict[str, str]:
     return data
 
 
+def bound_value_verification(bound) -> dict:
+    """Certify a scoped extraction, keeping source-backed values distinct from independent facts."""
+    current = bound.origin == "current_user"
+    conflict = bound.value is None
+    return {"status": "passed" if current else "needs_review", "fallback": False,
+            "basis": bound.origin,
+            "criteria": [{"id": "bound-value", "status": "failed" if conflict else "passed", "method": "evidence_value",
+                          "description": "Match the requested field to its explicit value.",
+                          "detail": ("Retrieved records disagree on this field." if conflict else
+                                     "Used the current user correction." if current else
+                                     "Used the matching value in retrieved evidence."),
+                          "source_ids": list(bound.source_ids)}]}
+
+
 def verification(goal: str, answer: str, criteria, assessment: dict, differences: dict | None,
                  simulated: bool, fallback: bool) -> dict:
     evaluations = []

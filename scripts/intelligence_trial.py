@@ -100,12 +100,15 @@ async def direct_turn(ollama, model, history):
                                 calls=1, tool_calls=0, input_tokens=frame.get("prompt_eval_count"),
                                 output_tokens=frame.get("eval_count"), estimated=False, mode="raw",
                                 load_seconds=frame["load_duration"] / 1e9 if "load_duration" in frame else None,
+                                provider_samples=[{key.removesuffix("_duration"): round(frame[key] / 1e6)
+                                                   for key in ("load_duration", "prompt_eval_duration", "eval_duration", "total_duration")
+                                                   if type(frame.get(key)) is int}],
                                 error=None if answer.strip() and frame.get("done_reason") == "stop" else "incomplete")
     raise RuntimeError("Ollama stream ended without a completion")
 
 
-async def relay_turn(api, conversation, prompt):
-    url = "/api/projects/default/conversations/" + conversation
+async def relay_turn(api, conversation, prompt, project="default"):
+    url = f"/api/projects/{project}/conversations/{conversation}"
     started = monotonic()
     wall_start = datetime.now(timezone.utc)
     job = json_response(await api.post(url + "/messages", json={"mode": "auto", "strength": "medium", "prompt": prompt}))
@@ -146,7 +149,11 @@ async def relay_turn(api, conversation, prompt):
     first = (datetime.fromisoformat(published["created_at"]) - wall_start).total_seconds() if published else (
         seconds if answer else None)
     usage = job.get("usage") or {}
-    return dict(answer=answer, seconds=seconds, ttft=first,
+    model_calls = [e["detail"] for e in events if e["kind"] == "model.call"]
+    provider_samples = [call["provider_ms"] for call in model_calls if call.get("provider_ms")]
+    return dict(provider_samples=provider_samples, dispatch_samples_ms=[
+                    call["dispatch_ms"] for call in model_calls if isinstance(call.get("dispatch_ms"), (int, float))],
+                answer=answer, seconds=seconds, ttft=first,
                 ttft_source="relay_answer_delta" if published else "final_result" if answer else None,
                 calls=usage.get("calls", 0), input_tokens=usage.get("input_tokens", 0),
                 output_tokens=usage.get("output_tokens", 0), uncertain_calls=usage.get("uncertain_calls", 0),
@@ -160,6 +167,27 @@ async def relay_turn(api, conversation, prompt):
 
 def deny_integration(request):
     raise httpx.ConnectError("Public network disabled in this evaluation", request=request)
+
+
+async def prepare_inputs(api, arm, task, index):
+    notes = task.get("notes", [])
+    if arm == "raw":
+        # A raw model has no retrieval API. Supply only eligible synthetic
+        # evidence, and label this informational advantage in the comparison.
+        records = [{"title": row["title"], "content": row["content"]} for row in notes if row["eligible"]]
+        history = [{"role": "user", "content": "Project notes: " + json.dumps(records, ensure_ascii=False)}] if notes else []
+        return "default", None, history
+    project = f"evaluation-{index}" if notes else "default"
+    if notes:
+        json_response(await api.post("/api/projects", json={"id": project, "title": "Synthetic note case"}))
+        for i, row in enumerate(notes):
+            json_response(await api.post(f"/api/projects/{project}/memory", json={
+                "title": row["title"], "content": row["content"], "model_context": row["eligible"],
+                "key": f"note-{i}", "category": "decision",
+            }))
+    conversation = json_response(await api.post(f"/api/projects/{project}/conversations",
+                                                json={"title": "Evaluation"}))["id"]
+    return project, conversation, []
 
 
 async def run(arm, model, tasks):
@@ -177,13 +205,11 @@ async def run(arm, model, tasks):
         ) as ollama, httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                       headers={"Authorization": "Bearer " + env["OPERATOR_TOKEN"]}) as api:
             initial, _ = await inventory(ollama, model)
-            for prompts in tasks:
+            for index, task in enumerate(tasks):
                 info, warm, hardware = await admission(probe, ollama, model, initial["digest"])
-                history = []
-                conversation = json_response(await api.post("/api/projects/default/conversations",
-                                                            json={"title": "Evaluation"}))["id"] if arm == "relay" else None
+                project, conversation, history = await prepare_inputs(api, arm, task, index)
                 turns = []
-                for prompt in prompts:
+                for prompt in task["prompts"]:
                     history.append({"role": "user", "content": prompt})
                     if arm == "raw":
                         began = monotonic()
@@ -194,7 +220,7 @@ async def run(arm, model, tasks):
                                        mode="raw", error="deadline", calls=1, uncertain_calls=1, tool_calls=0,
                                        input_tokens=None, output_tokens=None, estimated=False)
                     else:
-                        row = await relay_turn(api, conversation, prompt)
+                        row = await relay_turn(api, conversation, prompt, project)
                     turns.append(row)
                     history.append({"role": "assistant", "content": row["answer"]})
                     if row["error"]:

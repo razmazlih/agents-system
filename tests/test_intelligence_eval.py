@@ -1,12 +1,17 @@
 import json
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import httpx
 
-from scripts.intelligence_eval import CASES, aggregate, cohort_paths, load_cases, score, summarize
-from scripts.intelligence_trial import direct_turn, host_gate, inventory, relay_turn
+from scripts.intelligence_eval import CASES, aggregate, cohort_paths, load_cases, main, score, summarize
+from scripts.intelligence_trial import direct_turn, host_gate, inventory, prepare_inputs, relay_turn
+from scripts.intelligence_latency import seeded_transport
 from models.hardware import Hardware
 
 
@@ -47,6 +52,46 @@ class IntelligenceEvaluationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "outside"):
                 cohort_paths(CASES, previous)
 
+    def test_note_fixture_can_never_silently_omit_eligibility_or_coerce_text_to_true(self):
+        with TemporaryDirectory() as td:
+            path = Path(td) / "fixture.json"
+            case = {"id": "one", "family": "note", "prompts": ["find it"], "grade": {"exact": "it"}}
+            for row in ({"title": "a", "content": "b"}, {"title": "a", "content": "b", "eligible":"false"}):
+                path.write_text(json.dumps([{**case, "notes": [row]}]))
+                with self.assertRaisesRegex(ValueError, "note"):
+                    load_cases(path)
+
+    def test_evaluator_only_transcript_is_private_and_absent_from_shared_receipt(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            fixture, private, report = (folder / n for n in ("fixture.json", "evaluator.jsonl", "summary.json"))
+            fixture.write_text(json.dumps([{"id": "one", "family": "sample", "prompts": ["question"], "grade": {"exact": "ok"}}]))
+            row = {
+                "id": "one", "family": "sample", "correct": False, "mode": "direct", "residency": "warm",
+                "seconds": .4, "ttft_seconds": .2, "error": None, "input_tokens": 2, "output_tokens": 3,
+                "calls": 1, "uncertain_calls": 0, "tool_calls": 0, "node_retries": 0, "plan_fallbacks": 0,
+                "model_digest": "x", "observed_answer": "private-canary",
+            }
+            cli = ["eval", "--arms", "before", "--cohorts", "private", "--holdout", str(fixture),
+                   "--evaluator-answers", str(private), "--output", str(report)]
+            with patch.object(sys, "argv", cli), patch("scripts.intelligence_eval.git", return_value="test"), \
+                 patch("scripts.intelligence_eval.snapshot"), patch("scripts.intelligence_eval.run_arm", return_value=[row]), \
+                 redirect_stdout(StringIO()):
+                main()
+            self.assertNotIn("private-canary", report.read_text())
+            self.assertEqual(json.loads(private.read_text())["answer"], "private-canary")
+            self.assertEqual(private.stat().st_mode & 0o777, 0o600)
+
+    def test_private_transcript_cannot_alias_a_receipt_or_its_checkpoint(self):
+        with TemporaryDirectory() as directory:
+            receipt = Path(directory) / "summary.json"
+            for path in (receipt, receipt.with_suffix(".partial")):
+                cli = ["eval", "--evaluator-answers", str(path), "--output", str(receipt)]
+                with patch.object(sys, "argv", cli), patch("scripts.intelligence_eval.git", return_value="test"), \
+                     redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                    main()
+                self.assertFalse(path.exists())
+
     def test_partial_multiturn_run_and_unknown_inference_usage_do_not_get_credit(self):
         case = {"id": "test", "family": "context", "prompts": ["first", "second"], "grade": {"exact": "x"}}
         turn = dict(answer="x", seconds=.5, ttft=.1, ttft_source="ollama_content", calls=1,
@@ -83,6 +128,42 @@ class IntelligenceEvaluationTests(unittest.TestCase):
 
 
 class TrialObservationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_note_evidence_is_project_scoped_and_raw_context_excludes_private_rows(self):
+        task = {"prompts": ["return code"], "notes": [
+            {"title": "public", "content": "eligible", "eligible": True},
+            {"title": "hidden", "content": "guarded datum", "eligible": False},
+        ]}
+        calls = []
+        def handler(request):
+            calls.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(201, json={"id": "conversation"})
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handler)) as client:
+            project, _, history = await prepare_inputs(client, "relay", task, 7)
+            self.assertEqual(project, "evaluation-7")
+            self.assertEqual(history, [])
+            self.assertEqual([r["model_context"] for u,r in calls if u.endswith("/memory")], [True,False])
+            self.assertEqual([u for u,_ in calls], ["/api/projects", "/api/projects/evaluation-7/memory",
+                             "/api/projects/evaluation-7/memory", "/api/projects/evaluation-7/conversations"])
+            _, _, history = await prepare_inputs(client, "raw", task, 7)
+            self.assertIn("eligible", history[0]["content"])
+            self.assertNotIn("guarded datum", history[0]["content"])
+            self.assertEqual(len(calls), 4)
+
+    async def test_seeded_diagnostic_only_instruments_loopback_native_inference(self):
+        requests, samples = [], []
+        def handler(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json={"done": True, "eval_duration": 9000, "eval_count": 4})
+        with patch.object(httpx.AsyncClient, "send", seeded_transport(samples)):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as api:
+                for endpoint in ("http://127.0.0.1:11434/api/chat", "http://test/api/chat"):
+                    await api.post(endpoint, json={"options": {"num_predict": 32}})
+        self.assertEqual(requests[0]["options"], {"num_predict": 32, "temperature": 0, "seed": 7319})
+        self.assertEqual(requests[1]["options"], {"num_predict": 32})
+        self.assertEqual(len(samples), 1)
+        self.assertEqual(samples[0]["eval_duration"], 9000)
+        self.assertEqual(samples[0]["eval_count"], 4)
+
     async def test_raw_confirms_model_and_counts_only_content_as_ttft(self):
         def handler(request):
             frames = [

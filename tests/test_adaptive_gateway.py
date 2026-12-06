@@ -117,7 +117,9 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
             frames = [
                 dict(model=STRONG, message={"thinking": "private reasoning", "content": ""}, done=False),
                 dict(model=STRONG, message={"content": "שלום"}, done=False),
-                native(STRONG, " עולם"),
+                {**native(STRONG, " עולם"), "load_duration": 812_000_000,
+                 "prompt_eval_duration": 31_400_000, "eval_duration": 404_000_000,
+                 "total_duration": 1_300_000_000, "unused_counter": 2},
             ]
             return httpx.Response(200, content="\n".join(map(json.dumps, frames)).encode())
 
@@ -128,6 +130,7 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fragments, ["שלום", " עולם"])
         self.assertEqual(result.text, "שלום עולם")
         self.assertFalse(result.simulated)
+        self.assertEqual(result.provider_ms, {"load": 812, "prompt_eval": 31, "eval": 404, "total": 1300})
 
     async def test_answer_depth_selects_a_quality_route_with_native_reasoning_when_available(self):
         requests = []

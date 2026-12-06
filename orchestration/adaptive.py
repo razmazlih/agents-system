@@ -22,7 +22,8 @@ from orchestration.planning import InvalidTask
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS, Strength
 from orchestration.reports import InvalidReport, _valid_text
 from orchestration.exact_checks import arithmetic_result, has_result, missing_literals, response_format
-from orchestration.verification import evidence_differences, parse_assessment, verification
+from orchestration.evidence_values import bind_evidence_value, evidence_lookup_query
+from orchestration.verification import bound_value_verification, evidence_differences, parse_assessment, verification
 from orchestration.visual_responses import visual_response_instructions
 from orchestration.web_intent import needs_topic_context
 
@@ -151,6 +152,9 @@ class AdaptiveRun:
             decision = route_goal(goal, self.registry, needs_memory=memory_requested(goal))
             selected = decision.mode if mode == "auto" else mode
             objectives = decision.objectives
+            if (mode == "auto" and selected == "specialist" and not has_replies
+                    and evidence_lookup_query(goal, response_format(goal))):
+                objectives = (goal,)
             ranked = self.registry.ranked(goal)
         else:
             selected, ranked = planning_preferences(goal, self.registry, mode, planning_config=planning_config)
@@ -300,7 +304,8 @@ class AdaptiveRun:
         if "memory.search" in step.capabilities:
             if not memory_requested(goal):
                 raise InvalidTask("Goal does not authorize project note retrieval")
-            notes = await self._shared_notes(step, goal, project, run_id, budget, emit)
+            query = evidence_lookup_query(goal, response_format(goal)) if step.kind == "answer" and not replies else None
+            notes = await self._shared_notes(step, goal, project, run_id, budget, emit, query=query)
         notes.extend(project_notes)
         if isinstance(plan, DynamicGoalPlan):
             outcomes = {key: checkpoint_outcome(value) for key, value in prior.items()}
@@ -320,13 +325,26 @@ class AdaptiveRun:
     def _deduplicate(sources: list[dict]) -> list[dict]:
         return list({(item["kind"], item["id"]): item for item in sources}.values())
 
-    async def _shared_notes(self, step: Step, goal: str, project: str, run_id: str, budget, emit) -> list[dict]:
+    async def _shared_notes(self, step: Step, goal: str, project: str, run_id: str, budget, emit, *, query=None) -> list[dict]:
         agent = self.registry[step.agent]
         grants = tuple(set(agent.tools).intersection(step.capabilities))
         if "memory.search" not in grants:
             raise InvalidTask("Specialist capability is unavailable")
         call_id = f"{run_id[:12]}-{step.id}"
         default = {"version": 1, "id": call_id, "name": "memory.search", "arguments": {"query": goal[:320]}}
+
+        def notes(receipt, limit):
+            return [{"kind": "note", "id": item["id"], "title": item["title"], "text": item["content"],
+                     "truncated": item["truncated"]} for item in receipt["result"]["items"][:limit]]
+
+        if query:
+            exact_call = {**default, "arguments": {"query": query}}
+            receipt = await self._dispatch(step, project, grants, exact_call, emit)
+            if receipt["status"] != "ok":
+                raise InvalidTask(receipt["error"]["message"])
+            if receipt["result"]["items"]:
+                # Preserve all returned records, including any competing assignment.
+                return notes(receipt, 5)
         payload = default
         try:
             reply = await self._generate(step.id, step.agent, _TOOL_QUERY,
@@ -343,8 +361,7 @@ class AdaptiveRun:
             receipt = await self._dispatch(step, project, grants, default, emit)
         if receipt["status"] != "ok":
             raise InvalidTask(receipt["error"]["message"])
-        return [{"kind": "note", "id": item["id"], "title": item["title"], "text": item["content"],
-                 "truncated": item["truncated"]} for item in receipt["result"]["items"][:2]]
+        return notes(receipt, 2)
 
     async def _dispatch(self, step, project, grants, payload, emit):
         work = asyncio.create_task(asyncio.to_thread(
@@ -400,8 +417,20 @@ class AdaptiveRun:
         specialist = step.agent != "manager"
         agent = self.registry[step.agent]
         contract = response_format(goal)
-        provider = self.gateway.settings.routes.get(agent.model, self.gateway.settings.provider)
         hebrew_goal = any("א" <= character <= "ת" for character in goal)
+        if step.kind == "answer" and contract and not (replies or plan.acceptance_criteria):
+            bound = bind_evidence_value(goal, contract, sources)
+            if bound:
+                answer = bound.value
+                if answer is None:
+                    answer = ("המקורות שנשלפו מציינים ערכים סותרים."
+                              if hebrew_goal else "The retrieved records give conflicting values.")
+                emit("run.stage", {"stage": "verify", "node_id": step.id})
+                if on_delta is not None:
+                    await on_delta(answer)
+                return {"answer": answer, "simulated": False, "sources": sources,
+                        "verification": bound_value_verification(bound)}
+        provider = self.gateway.settings.routes.get(agent.model, self.gateway.settings.provider)
         # A single final value can hide the reasoning needed to check several facts.
         # Give these requests room for a short check within the same model call.
         missing_data_fallback = _MISSING_DATA.search(goal)
@@ -420,6 +449,8 @@ class AdaptiveRun:
             system += "\n" + contract.guidance
         if any(item["kind"] == "memory" for item in sources):
             system += "\n" + _MEMORY_RULES
+        if sources and contract:
+            system += "\nUse evidence text for requested values. Record IDs are for citation only."
         if synthesis:
             system = f"{system}\n{_SYNTHESIS}"
         if memory_requested(goal) and not any(item["kind"] in {"note", "memory"} for item in sources):
@@ -669,10 +700,13 @@ class AdaptiveRun:
             **({"strengthen_after": strengthen_after} if strengthen_after and self.gateway.resources else {}),
             **({"on_delta": on_delta} if on_delta is not None else {}),
         )
+        elapsed = round((time.monotonic() - started) * 1000)
         emit("model.call", {"node_id": node_id, "agent": agent_id, "provider": reply.provider,
                             "model": reply.model, "simulated": reply.simulated, "estimated": reply.estimated,
                             "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
-                            "cost_usd": reply.cost_usd, "latency_ms": round((time.monotonic() - started) * 1000),
+                            "cost_usd": reply.cost_usd, "latency_ms": elapsed,
                             "attempt": attempt, "capability": capability,
+                            **({"provider_ms": reply.provider_ms, "dispatch_ms": max(0, elapsed - reply.latency_ms)}
+                               if reply.provider_ms else {}),
                             **({"routing": list(reply.routing)} if reply.routing else {})})
         return reply

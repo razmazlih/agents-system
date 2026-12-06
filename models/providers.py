@@ -36,6 +36,7 @@ class Reply:
     output_tokens: int
     estimated: bool = False
     truncated: bool = False
+    provider_ms: dict[str, int] | None = None
 
 
 def _trim_utf8(text: str, size: int):
@@ -177,10 +178,15 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
                                           reason="thinking_exhausted")
             if finish not in {"stop", "length"} or not text.strip():
                 break
+            durations = {}
+            for key in ("load_duration", "prompt_eval_duration", "eval_duration", "total_duration"):
+                value = frame.get(key)
+                if type(value) is int and 0 <= value <= 86_400_000_000_000:
+                    durations[key.removesuffix("_duration")] = round(value / 1_000_000)
             if "prompt_eval_count" not in frame or "eval_count" not in frame:
-                return Reply(text, input_estimate, max_output, True, finish == "length")
+                return Reply(text, input_estimate, max_output, True, finish == "length", durations or None)
             return Reply(text, _token_value(frame["prompt_eval_count"]), _token_value(frame["eval_count"]),
-                         truncated=finish == "length")
+                         truncated=finish == "length", provider_ms=durations or None)
     raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output")
 
 

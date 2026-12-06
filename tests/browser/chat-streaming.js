@@ -163,5 +163,8 @@ async (page) => {
   await final.last().getByText("42", {exact:true}).waitFor();
   if (await page.getByText("התשובה היא 42.", {exact:true}).count())
     throw Error("The unchecked draft was rendered instead of the verified response format");
+  await composer.fill("תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.");
+  await composer.press("Enter");
+  await final.last().getByText("גפן", {exact:true}).waitFor();
   return "RELAY_CHAT_STREAMING_PASS";
 }

@@ -35,6 +35,7 @@ class Generation:
     estimated: bool
     truncated: bool = False
     routing: tuple[str, ...] = ()
+    provider_ms: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -563,7 +564,7 @@ class Gateway:
                 self._inferred_models.add(model)
             return Generation(reply.text, provider, model, reply.input_tokens, reply.output_tokens,
                               float(actual.cost), round((time.monotonic() - started) * 1_000),
-                              provider == "mock", reply.estimated, reply.truncated, reasons)
+                              provider == "mock", reply.estimated, reply.truncated, reasons, reply.provider_ms)
         except ProviderUnavailable as error:
             if cloud:
                 self.cloud.failure(cloud, error.status, error.retry_after)

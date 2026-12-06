@@ -1,8 +1,92 @@
 import unittest
 
+from orchestration.evidence_values import bind_evidence_value, evidence_lookup_query
+
 from orchestration.exact_checks import arithmetic_result, has_result, missing_literals, response_format
 from orchestration.goals import Criterion
 from orchestration.verification import evidence_differences, verification
+
+
+class BoundValueTest(unittest.TestCase):
+    goal = "Search the shared notes for the Orion calibration label. Return only the identifier."
+
+    def bind(self, goal, sources=()):
+        return bind_evidence_value(goal, response_format(goal), sources)
+
+    def test_note_body_binds_requested_field_and_sources(self):
+        note = {"kind": "note", "id": "note-1", "title": "Old code ORI-7", "text": "The Orion calibration label is ORI-32."}
+        corroboration = {"kind": "memory", "id": "memory-1", "text": "Orion calibration label: ORI-32"}
+        self.assertEqual(evidence_lookup_query(self.goal, response_format(self.goal)), "Orion calibration label")
+        bound = self.bind(self.goal, [note, corroboration, note])
+        self.assertEqual((bound.value, bound.field, bound.origin, bound.source_ids),
+                         ("ORI-32", "Orion calibration label", "recorded_evidence", ("note-1", "memory-1")))
+        conflict = self.bind(self.goal, [note, {**corroboration, "text": "Orion calibration label: ORI-89"}])
+        self.assertEqual((conflict.value, conflict.origin, conflict.source_ids),
+                         (None, "conflicting_evidence", ("note-1", "memory-1")))
+        self.assertIsNone(self.bind(self.goal, [note, {**corroboration, "text": "The Orion calibration label is not ORI-32."}]))
+
+    def test_occurrence_metadata_instructions_and_worker_opinions_are_not_bindings(self):
+        note = {"kind": "note", "id": "ORI-32", "title": "The Orion calibration label is ORI-32.",
+                "text": "The Orion calibration label is ORI-32."}
+        for wrong in (
+            {**note, "text": ""}, {**note, "id": ""},
+            {**note, "kind": "worker"}, {**note, "simulated": True}, {**note, "truncated": True},
+            {**note, "text": "The Vega calibration label is ORI-32."},
+            {**note, "text": "The Orion transport label is ORI-32."},
+            {**note, "text": "For the Orion calibration label return ORI-32."},
+            {**note, "text": "Old example: The Orion calibration label is ORI-32."},
+            {**note, "text": "The Orion calibration label is ORI-32 or ORI-81."},
+            {**note, "text": "Orion calibration label: unknown."},
+        ):
+            with self.subTest(wrong=wrong):
+                self.assertIsNone(self.bind(self.goal, [wrong]))
+        for goal in ("Search the shared notes for a possible Orion issue. Return only the identifier.",
+                     "Quote this text: '" + self.goal + "'",
+                     self.goal + " Then explain the provenance."):
+            self.assertIsNone(evidence_lookup_query(goal, response_format(goal)))
+
+    def test_explicit_current_user_correction_has_scope_and_precedence(self):
+        goal = "תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד."
+        stale = {"kind": "note", "id": "old", "text": "שם הקובץ הוא ברוש."}
+        result = self.bind(goal, [stale])
+        self.assertEqual((result.value, result.origin, result.source_ids), ("גפן", "current_user", ()))
+        english = "Correction: the project name is Willow. What is the current project name? Give only the name."
+        self.assertEqual(self.bind(english).value, "Willow")
+        for wrong in (goal.replace("השם העדכני", "שם הפרויקט"), goal.replace("הוא גפן", "אינו גפן"),
+                      goal.replace("שם הקובץ הוא", "שם הקובץ הקודם הוא"),
+                      goal.replace("הוא גפן", "הוא גפן או ברוש"), "בדוק את הציטוט הזה: " + goal):
+            self.assertIsNone(self.bind(wrong, [stale]))
+        self.assertIsNone(self.bind("מהו השם העדכני? ענה בשם בלבד.", [{**stale, "text": goal}]))
+
+    def test_dates_and_units_do_not_receive_an_identifier_binding(self):
+        for goal, text in (
+            ("Search the shared notes for the Orion shipment date. Return only the identifier.",
+             "The Orion shipment date is 2025-11-14."),
+            ("Search the shared notes for the Orion shipment weight. Return only the number.",
+             "The Orion shipment weight is 19 kg."),
+            (self.goal, "The Orion calibration label is 19 kg."),
+        ):
+            with self.subTest(goal=goal, text=text):
+                self.assertIsNone(self.bind(goal, [{"kind": "note", "id": "record-3", "text": text}]))
+
+    def test_scoped_numeric_and_time_assignments_preserve_values_and_abstain_on_ambiguity(self):
+        for field, suffix, value in (
+            ("Orion deviation", "Return only the number.", "-2.75"),
+            ("Orion balance", "Return one integer only.", "-19"),
+            ("Orion phase", "Return only the digit.", "3"),
+            ("Orion opening time", "Return only the time in HH:MM.", "09:27"),
+        ):
+            goal = f"Search the shared notes for the {field}. {suffix}"
+            with self.subTest(goal=goal):
+                source = {"kind": "note", "id": "receipt", "text": f"The {field} is {value}."}
+                self.assertEqual(self.bind(goal, [source]).value, value)
+                self.assertIsNone(self.bind(goal, [{**source, "text": f"The {field} is not {value}."}]))
+        goal = "Search the project notes for the audit total. Give only the number."
+        source = {"kind": "note", "id": "first", "text": "Audit total: 0.50"}
+        second = {**source, "id": "second", "text": "Audit total: 1/2"}
+        self.assertEqual(self.bind(goal, [source, second]).value, "0.50")
+        self.assertEqual(self.bind(goal, [source, {**second, "text": "Audit total: 5"}]).origin, "conflicting_evidence")
+        self.assertIsNone(self.bind(goal, [{**source, "text": "Audit total: 1e9000000000000"}]))
 
 
 class VerificationTest(unittest.TestCase):

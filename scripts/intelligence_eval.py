@@ -14,6 +14,7 @@ import sys
 import tarfile
 import tempfile
 from collections import Counter
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from fractions import Fraction
 from pathlib import Path
@@ -73,6 +74,14 @@ def load_cases(path):
                 or not set(row["grade"]) <= {"exact", "number", "calculation", "one_of", "json"}):
             raise ValueError("Invalid or duplicate evaluation task")
         keys.add(row["id"])
+    for row in rows:
+        notes = row.get("notes", [])
+        if not isinstance(notes, list) or len(notes) > 6 or not all(
+            isinstance(n, dict) and set(n) == {"title", "content", "eligible"} and type(n["eligible"]) is bool
+            and isinstance(n["title"], str) and 0 < len(n["title"]) <= 160
+            and isinstance(n["content"], str) and 0 < len(n["content"]) <= 2000 for n in notes
+        ):
+            raise ValueError("Invalid synthetic note fixture")
     return rows
 
 
@@ -122,7 +131,9 @@ def aggregate(case, trial):
     turns = trial["turns"]
     last = turns[-1]
     complete = len(turns) == len(case["prompts"]) and all(not t["error"] for t in turns)
-    return {"id": case["id"], "family": case["family"], "correct": complete and score(last["answer"], case["grade"]),
+    return {"provider_samples_ms": [item for t in turns for item in t.get("provider_samples", []) if item],
+            "dispatch_samples_ms": [item for t in turns for item in t.get("dispatch_samples_ms", [])],
+            "id": case["id"], "family": case["family"], "correct": complete and score(last["answer"], case["grade"]),
             "error": last["error"], "residency": trial["residency"], "model_digest": trial["digest"],
             "available_ram_mib": trial.get("available_ram_mib"), "thermal": trial.get("thermal"),
             "memory_pressure": trial.get("memory_pressure"), "power": trial.get("power"),
@@ -186,7 +197,8 @@ def run_arm(checkout, mode, model, cases, *, public_answers=False):
     command = [sys.executable, "-I", str(TRIAL), mode, model]
     with subprocess.Popen(command, cwd=checkout, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf-8") as child:
-        child.stdin.write(json.dumps([row["prompts"] for row in cases]))
+        child.stdin.write(json.dumps([{key: row[key] for key in ("prompts", "notes") if key in row}
+                                     for row in cases]))
         child.stdin.close()
         try:
             for index, line in enumerate(child.stdout):
@@ -226,6 +238,7 @@ def main():
                         help="Select a cohort to complete after an interrupted run")
     parser.add_argument("--holdout", type=Path, help="Evaluator-owned external JSON cohort, kept out of the repository")
     parser.add_argument("--regression-holdout", type=Path, help="External previously evaluated cohort, reported separately")
+    parser.add_argument("--evaluator-answers", type=Path, help="Optional new private answer file outside checkout for secondary review")
     parser.add_argument("--output", type=Path, default=ROOT / "output/intelligence" /
                         (datetime.now().strftime("%Y%m%d-%H%M%S") + ".json"))
     args = parser.parse_args()
@@ -245,10 +258,18 @@ def main():
               "case_hashes": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in cohorts.items()},
               "grades_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "runner_sha256": hashlib.sha256(TRIAL.read_bytes()).hexdigest(), "arms": {}}
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    save(report, args.output)
-    with tempfile.TemporaryDirectory(prefix="relay-intelligence-baseline-") as base_tree, \
+    private_file = nullcontext(None)
+    if args.evaluator_answers:
+        protected = args.evaluator_answers.resolve()
+        receipt_paths = {args.output.resolve(), args.output.with_suffix(".partial").resolve()}
+        if protected.is_relative_to(ROOT) or args.evaluator_answers.exists() or protected in receipt_paths:
+            parser.error("Use a distinct new file outside the checkout for evaluator-only answers")
+        fd = os.open(protected, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        private_file = os.fdopen(fd, "w", encoding="utf-8")
+    with private_file as private, tempfile.TemporaryDirectory(prefix="relay-intelligence-baseline-") as base_tree, \
          tempfile.TemporaryDirectory(prefix="relay-intelligence-candidate-") as current_tree:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        save(report, args.output)
         if "after" in args.arms:
             report["candidate_runtime_sha256"] = candidate_snapshot(current_tree, report["candidate_head"])
             save(report, args.output)
@@ -260,7 +281,11 @@ def main():
                 rows = []
                 data = report["arms"][arm][name] = {"planned": len(cases), "rows": rows, "complete": False}
                 for row in run_arm(current_tree if arm == "after" else base_tree, "raw" if arm == "raw" else "relay",
-                                   args.model, cases, public_answers=name == "dev"):
+                                   args.model, cases, public_answers=name == "dev" or bool(args.evaluator_answers)):
+                    if name != "dev" and private is not None:
+                        private.write(json.dumps({"arm": arm, "cohort": name, "id": row["id"],
+                                                  "answer": row.pop("observed_answer")}, ensure_ascii=False) + "\n")
+                        private.flush()
                     if report.setdefault("model_digest", row["model_digest"]) != row["model_digest"]:
                         raise ValueError("The installed model changed between benchmark arms")
                     rows.append(row)
