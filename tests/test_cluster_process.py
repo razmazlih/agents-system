@@ -289,6 +289,32 @@ class ClusterProcessTests(unittest.TestCase):
             second = run(2, followup, first)
             self.assertNotEqual(first, second)
             self.assertEqual({row["id"] for row in caller.get(tasks).raise_for_status().json()["tasks"]}, {first, second})
+            if os.environ.get("RELAY_HOSTED_CHAT_BROWSER_PROOF") == "1":
+                # Fetch an existing fixture-only header; never export a production credential.
+                member_key = caller.headers["Authorization"].removeprefix("Bearer ")
+                browser_env = {**env, "NODE_PATH": os.environ["NODE_PATH"],
+                               "RELAY_PILOT_CHROME": os.environ["RELAY_PILOT_CHROME"],
+                               "RELAY_PILOT_BROWSER_ORIGIN": origin,
+                               "RELAY_PILOT_BROWSER_KEY": member_key,
+                               "RELAY_PILOT_BROWSER_CODE": code}
+                result = subprocess.run(["node", "tests/browser/hosted-chat-real.cjs"], cwd=ROOT,
+                                        env=browser_env, text=True, capture_output=True, timeout=115)
+                self.assertEqual(result.returncode, 0, result.stderr[:250])
+                lines = [line for line in result.stdout.splitlines() if line.startswith("Hosted chat browser proof: ")]
+                self.assertEqual(len(lines), 1)
+                browser_record = json.loads(lines[0].removeprefix("Hosted chat browser proof: "))
+                browser_ids = browser_record["tasks"]
+                self.assertEqual(len(set(browser_ids) | {first, second}), 4)
+                listed = caller.get(tasks).raise_for_status().json()["tasks"]
+                self.assertEqual({row["id"] for row in listed}, set(browser_ids) | {first, second})
+                for identifier in browser_ids:
+                    self.assertRegex(identifier, r"^[0-9a-f]{32}$")
+                    entry = caller.get(tasks + "/" + identifier).raise_for_status().json()
+                    self.assertEqual(entry["status"], "succeeded")
+                    self.assertEqual(entry["worker_id"], node)
+                    self.assertEqual(entry["result"]["model_digest"], pin)
+                    self.assertEqual(entry["result"]["answer"].strip(), code)
+                print(lines[0])
             print("Hosted chat proof:", json.dumps({"tasks": [first, second], "model": MODEL,
                   "model_digest": pin, "worker": node, "duplicate_jobs": 0, "dependencies": 1},
                   sort_keys=True))

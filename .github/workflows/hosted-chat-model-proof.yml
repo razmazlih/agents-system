@@ -50,11 +50,18 @@ jobs:
             sudo apt-get install -y --no-install-recommends postgresql
           fi
           echo "RELAY_TEST_PG_BIN=$(pg_config --bindir)" >> "$GITHUB_ENV"
+      - name: Install locked Playwright for real Chromium interactions
+        run: |
+          npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
+          command -v google-chrome
+          echo "RELAY_PILOT_CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          echo "NODE_PATH=$GITHUB_WORKSPACE/tests/browser/node_modules" >> "$GITHUB_ENV"
       - name: Verify two hosted conversation turns with real Worker receipts
         env:
           RELAY_HOSTED_CHAT_MODEL_PROOF: "1"
+          RELAY_HOSTED_CHAT_BROWSER_PROOF: "1"
         run: |
-          timeout --kill-after=10s 155s .venv/bin/python -m scripts.cluster_test_database \
+          timeout --kill-after=10s 245s .venv/bin/python -m scripts.cluster_test_database \
             .venv/bin/python -m unittest -v tests.test_cluster_process.ClusterProcessTests.test_hosted_chat_two_real_prompt_turns
       - name: Remove the disposable engine
         if: always()
