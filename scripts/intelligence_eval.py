@@ -76,16 +76,46 @@ def load_cases(path):
     return rows
 
 
+def cohort_paths(holdout, regression, selected=None):
+    paths = {"dev": CASES}
+    seen = {hashlib.sha256(CASES.read_bytes()).digest()}
+    for name, path in (("private", holdout), ("regression", regression)):
+        if path is None:
+            continue
+        if path.resolve().is_relative_to(ROOT):
+            raise ValueError("Keep evaluator-owned cohorts outside the repository")
+        fingerprint = hashlib.sha256(path.read_bytes()).digest()
+        if fingerprint in seen:
+            raise ValueError("Use distinct cohorts for private acceptance and regression")
+        seen.add(fingerprint)
+        paths[name] = path
+    if selected is None:
+        return paths
+    if len(set(selected)) != len(selected) or not set(selected).issubset(paths):
+        raise ValueError("Choose distinct available cohorts with their matching external fixture files")
+    return {name: paths[name] for name in selected}
+
+
 def describe(rows):
     timed = [row for row in rows if row["seconds"] is not None]
     first = [row["ttft_seconds"] for row in timed if row["ttft_seconds"] is not None]
-    return {"total": len(rows), "correct": sum(row["correct"] for row in rows),
+    correct = sum(row["correct"] for row in rows)
+    totals = {field: sum(row[field] for row in rows) if all(row[field] is not None for row in rows) else None
+              for field in ("input_tokens", "output_tokens", "calls", "uncertain_calls", "tool_calls")}
+    tokens = (totals["input_tokens"], totals["output_tokens"])
+    return {"total": len(rows), "correct": correct,
+            "accounted_tokens_per_strict_success": round(sum(tokens) / correct, 3)
+            if correct and None not in tokens else None,
+            "task_seconds_per_strict_success": round(sum(row["seconds"] for row in timed) / correct, 3)
+            if correct and len(timed) == len(rows) else None,
+            "node_retries": sum(row["node_retries"] for row in rows),
+            "plan_fallbacks": sum(row["plan_fallbacks"] for row in rows),
+            "final_turn_modes": dict(Counter(row["mode"] or "unplanned" for row in rows)),
             "errors": sum(bool(row["error"]) for row in rows), "ttft_observed": len(first),
             "median_ttft_seconds": round(median(first), 3) if first else None,
             "median_seconds": round(median(row["seconds"] for row in timed), 3) if timed else None,
             "p95_seconds": sorted(row["seconds"] for row in timed)[math.ceil(.95 * len(timed)) - 1] if timed else None,
-            **{field: sum(row[field] for row in rows) if all(row[field] is not None for row in rows) else None
-               for field in ("input_tokens", "output_tokens", "calls", "uncertain_calls", "tool_calls")}}
+            **totals}
 
 
 def aggregate(case, trial):
@@ -97,6 +127,8 @@ def aggregate(case, trial):
             "available_ram_mib": trial.get("available_ram_mib"), "thermal": trial.get("thermal"),
             "memory_pressure": trial.get("memory_pressure"), "power": trial.get("power"),
             "first_turn_load_seconds": turns[0].get("load_seconds"),
+            "node_retries": sum(t.get("node_retries", 0) for t in turns),
+            "plan_fallbacks": sum(t.get("plan_fallbacks", 0) for t in turns),
             "mode": last["mode"], "estimated": any(t["estimated"] for t in turns),
             "seconds": round(sum(t["seconds"] for t in turns), 4),
             "ttft_seconds": round(last["ttft"], 4) if last["ttft"] is not None else None,
@@ -190,23 +222,21 @@ def main():
     parser.add_argument("--model", default="qwen2.5:7b")
     parser.add_argument("--baseline-ref", default=BASE)
     parser.add_argument("--arms", nargs="+", choices=("raw", "before", "after"), default=["raw", "before", "after"])
-    parser.add_argument("--cohorts", nargs="+", choices=("dev", "private"),
+    parser.add_argument("--cohorts", nargs="+", choices=("dev", "private", "regression"),
                         help="Select a cohort to complete after an interrupted run")
     parser.add_argument("--holdout", type=Path, help="Evaluator-owned external JSON cohort, kept out of the repository")
+    parser.add_argument("--regression-holdout", type=Path, help="External previously evaluated cohort, reported separately")
     parser.add_argument("--output", type=Path, default=ROOT / "output/intelligence" /
                         (datetime.now().strftime("%Y%m%d-%H%M%S") + ".json"))
     args = parser.parse_args()
-    if args.holdout and args.holdout.resolve().is_relative_to(ROOT):
-        parser.error("Keep the private cohort outside the repository")
     if args.output.exists():
         parser.error("Choose a new receipt filename")
     if len(args.arms) != len(set(args.arms)):
         parser.error("Each arm can be selected once")
-    cohorts = {"dev": CASES, **({"private": args.holdout} if args.holdout else {})}
-    if args.cohorts:
-        if len(set(args.cohorts)) != len(args.cohorts) or not set(args.cohorts).issubset(cohorts):
-            parser.error("Choose distinct available cohorts; private requires --holdout")
-        cohorts = {name: cohorts[name] for name in args.cohorts}
+    try:
+        cohorts = cohort_paths(args.holdout, args.regression_holdout, args.cohorts)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
     definitions = {name: load_cases(path) for name, path in cohorts.items()}
     base = git("rev-parse", "--verify", "--end-of-options", args.baseline_ref + "^{commit}")
     report = {"schema": 1, "started_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),

@@ -5,7 +5,7 @@ import unittest
 
 import httpx
 
-from scripts.intelligence_eval import CASES, aggregate, load_cases, score, summarize
+from scripts.intelligence_eval import CASES, aggregate, cohort_paths, load_cases, score, summarize
 from scripts.intelligence_trial import direct_turn, host_gate, inventory, relay_turn
 from models.hardware import Hardware
 
@@ -35,6 +35,18 @@ class IntelligenceEvaluationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_cases(bad)
 
+    def test_external_regression_split_remains_distinct_from_new_acceptance(self):
+        with TemporaryDirectory() as directory:
+            blinded, previous = (Path(directory) / f for f in ("new.json", "old.json"))
+            blinded.write_text('["different"]')
+            previous.write_bytes(blinded.read_bytes())
+            with self.assertRaisesRegex(ValueError, "distinct cohorts"):
+                cohort_paths(blinded, previous)
+            previous.write_text('["previous"]')
+            self.assertEqual(cohort_paths(blinded, previous, ["regression"]), {"regression": previous})
+            with self.assertRaisesRegex(ValueError, "outside"):
+                cohort_paths(CASES, previous)
+
     def test_partial_multiturn_run_and_unknown_inference_usage_do_not_get_credit(self):
         case = {"id": "test", "family": "context", "prompts": ["first", "second"], "grade": {"exact": "x"}}
         turn = dict(answer="x", seconds=.5, ttft=.1, ttft_source="ollama_content", calls=1,
@@ -45,8 +57,21 @@ class IntelligenceEvaluationTests(unittest.TestCase):
         self.assertNotIn("answer", incomplete)
         summary = summarize([incomplete])
         self.assertIsNone(summary["input_tokens"])
+        self.assertIsNone(summary["accounted_tokens_per_strict_success"])
+        self.assertIsNone(summary["task_seconds_per_strict_success"])
         self.assertEqual(summary["errors"], 1)
         self.assertNotIn("cold", summary["by_residency"])
+
+    def test_per_success_cost_includes_failed_tasks_and_all_counted_retries(self):
+        def row(correct, seconds, tokens, retries):
+            return dict(mode="direct", seconds=seconds, ttft_seconds=.1, correct=correct, error=None,
+                        residency="warm", family="case", input_tokens=tokens, output_tokens=2,
+                        calls=1, uncertain_calls=0, tool_calls=0, node_retries=retries, plan_fallbacks=0)
+        measured = summarize([row(True, 2, 10, 0), row(False, 3, 14, 1)])
+        self.assertEqual(measured["accounted_tokens_per_strict_success"], 28)
+        self.assertEqual(measured["task_seconds_per_strict_success"], 5)
+        self.assertEqual(measured["node_retries"], 1)
+        self.assertEqual(measured["final_turn_modes"], {"direct": 2})
 
     def test_cold_model_requires_headroom_and_serious_thermal_blocks_warm(self):
         gpu = {"size": 4 * 1024 ** 3}

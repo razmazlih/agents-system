@@ -151,6 +151,8 @@ async def relay_turn(api, conversation, prompt):
                 calls=usage.get("calls", 0), input_tokens=usage.get("input_tokens", 0),
                 output_tokens=usage.get("output_tokens", 0), uncertain_calls=usage.get("uncertain_calls", 0),
                 tool_calls=sum(e["kind"] == "tool.receipt" for e in events),
+                node_retries=sum(e["kind"] == "node.retry" for e in events),
+                plan_fallbacks=sum(e["kind"] == "plan.fallback" for e in events),
                 estimated=any(e["detail"].get("estimated") for e in events if e["kind"] == "model.call"),
                 mode=(job.get("plan") or {}).get("mode"), error=observation_error or (job.get("error") or {}).get("code")
                 or (None if job["status"] == "completed" and answer else job["status"]))

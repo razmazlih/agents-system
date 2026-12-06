@@ -158,5 +158,10 @@ async (page) => {
   const exactPlan = page.locator(".chat-run-details").last();
   await exactPlan.locator(":scope > summary").click();
   await exactPlan.getByText(/חישוב מדויק.*קריאות למודל 0.*טוקנים 0/).waitFor();
+  await composer.fill("מה המספר ברשומה? ענה במספר בלבד.");
+  await composer.press("Enter");
+  await final.last().getByText("42", {exact:true}).waitFor();
+  if (await page.getByText("התשובה היא 42.", {exact:true}).count())
+    throw Error("The unchecked draft was rendered instead of the verified response format");
   return "RELAY_CHAT_STREAMING_PASS";
 }

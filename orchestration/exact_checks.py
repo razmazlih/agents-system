@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import json
 import re
+import unicodedata
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from operator import add, mul, sub, truediv
 
@@ -82,3 +86,214 @@ def has_result(answer: str, expected: Fraction, goal: str | None = None) -> bool
         return Fraction(scalar.replace("−", "-")) == expected
     except ZeroDivisionError:
         return False
+
+
+_FORMAT_HINT = {
+    "number": "Return one numeric value only. Omit units and explanation.",
+    "integer": "Return one integer only, without a decimal point or units.",
+    "digit": "Return exactly one digit from 0 to 9.",
+    "word": "Return exactly one word without surrounding prose.",
+    "name": "Return just the requested name, with its original spelling.",
+    "identifier": "Return just the requested identifier.",
+    "time": "Return one 24-hour time in HH:MM format.",
+    "json": "Return one valid JSON value without Markdown or prose.",
+    "json_object": "Return one valid JSON object without Markdown or prose.",
+    "json_array": "Return one valid JSON array without Markdown or prose.",
+}
+_FIELD_NAME = r"[A-Za-z_][A-Za-z0-9_]{0,39}"
+_JSON_TYPES = {"array": list, "object": dict, "string": str, "boolean": bool,
+               "null": type(None), "integer": int, "number": (int, Decimal)}
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return result
+
+
+def _invalid_constant(value):
+    raise ValueError("invalid JSON constant")
+
+
+def _parse_json(text):
+    return json.loads(text, object_pairs_hook=_unique_object, parse_constant=_invalid_constant, parse_float=Decimal)
+
+
+def _matches_type(value, kind):
+    if kind == "integer" and type(value) is Decimal:
+        return value == value.to_integral_value()
+    return not (kind in {"number", "integer"} and type(value) is bool) and isinstance(value, _JSON_TYPES[kind])
+
+
+@dataclass(frozen=True)
+class ResponseFormat:
+    """A check of the requested presentation, independent of factual correctness."""
+    kind: str
+    fields: tuple[tuple[str, str], ...] = ()
+    required: tuple[str, ...] = ()
+    closed: bool = False
+    item_type: str = ""
+    filename: bool = False
+    references: tuple[str, ...] = ()
+
+    @property
+    def guidance(self) -> str:
+        parts = [_FORMAT_HINT[self.kind]]
+        if self.fields:
+            parts.append("Field names and types: " + ", ".join(
+                f"{key} ({kind})" if kind else key for key, kind in self.fields) + ".")
+        if self.required:
+            parts.append("Required keys: " + ", ".join(self.required) + ".")
+        if self.closed:
+            parts.append("Omit other keys.")
+        if self.item_type:
+            parts.append(f"Each array item must have type {self.item_type}.")
+        return " ".join(parts)
+
+    def check(self, text: str) -> tuple[str, str | None]:
+        candidate = text.strip()
+        if self.kind.startswith("json"):
+            fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n```", candidate, re.I | re.S)
+            if fence:
+                candidate = fence[1]
+            try:
+                value = _parse_json(candidate)
+            except (ValueError, RecursionError, InvalidOperation):
+                return text, "Return valid JSON with unique keys and no surrounding prose."
+            if self.kind == "json_array":
+                if not isinstance(value, list) or (self.item_type and any(
+                        not _matches_type(item, self.item_type) for item in value)):
+                    return text, self.guidance
+            if self.kind == "json_object":
+                if not isinstance(value, dict) or set(self.required).difference(value):
+                    return text, self.guidance
+                if self.closed and set(value).difference(dict(self.fields)):
+                    return text, self.guidance
+                for key, kind in self.fields:
+                    if key in value and kind and not _matches_type(value[key], kind):
+                        return text, f"JSON field {key} must have type {kind}."
+            return candidate, None
+
+        # Unwrap one whole assertion; never select one value out of an explanation or alternatives.
+        label = r"(?:the (?:answer|result|name) is|(?:התשובה|התוצאה) היא|השם הוא)"
+        if self.filename:
+            label = rf"(?:{label}|the (?:current |updated )?file\s?name is|שם הקובץ(?: העדכני| המעודכן)? הוא)"
+        statement = re.fullmatch(label + r"[ \t]+(.+?)\.?", candidate, re.I)
+        if statement:
+            candidate = statement[1]
+        candidate = _math_text(candidate)
+        if self.kind == "identifier" and candidate in self.references:
+            candidate = candidate[1:-1]
+        if self.kind == "name" and statement and " " in candidate:
+            # A prose clause after "the name is" can negate, qualify or compare several names.
+            return text, self.guidance
+        return (candidate, None) if _valid_scalar(self.kind, candidate) else (text, self.guidance)
+
+
+def _valid_scalar(kind: str, value: str) -> bool:
+    if kind == "word" or kind == "name":
+        words = value.split(" ") if kind == "name" else [value]
+        return bool(words) and all(
+            word and word[0].isalpha() and all(
+                char.isalpha() or unicodedata.category(char).startswith("M") or char in "'’׳״-־"
+                for char in word) for word in words)
+    patterns = {
+        "number": r"[+−-]?(?:[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?|[0-9]+/[1-9][0-9]*)",
+        "integer": r"[+−-]?[0-9]+",
+        "digit": r"[0-9]",
+        "identifier": r"[\w][\w.:-]{0,127}",
+        "time": r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",
+    }
+    return bool(re.fullmatch(patterns[kind], value))
+
+
+_COMMAND = re.compile(r"(?:^|(?<=[.!?,;\n]))[ \t]*(?:please\s+)?"
+                      r"(give|return|reply|answer|respond|output|express|classify|"
+                      r"ענה|עני|החזר|החזירי|כתוב|כתבי|השב|השיבי|סווג)\b", re.I)
+_QUOTED = re.compile(r'```[\s\S]*?(?:```|$)|"[^"\n]*"|“[^”\n]*”|`[^`\n]*`|(?<!\w)\'[^\'\n]*\'(?!\w)')
+_EXCLUSIVE = re.compile(r"\b(?:only|alone|just|exactly|without (?:any )?(?:prose|explanation))\b|"
+                        r"\b(?:one|a single) word\b|בלבד|(?:^|\s)רק\s|במילה אחת|ללא (?:הסבר|מלל)", re.I)
+_SHAPES = {
+    "time": r"\bHH:MM\b",
+    "digit": r"\bdigit\b|(?:ב|ה)?ספרה\b",
+    "integer": r"\binteger\b|(?:ב|ה)?מספר שלם\b",
+    "number": r"\b(?:number|numeric value)\b|(?:ב|ה)?מספר\b",
+    "identifier": r"\b(?:ID|identifier)\b|(?:ב|ה)?מזהה\b",
+    "name": r"\bname\b|(?:בשם|השם|שם)\b",
+    "word": r"\bword\b|(?:ב|ה)?מילה\b",
+}
+_FIELD_LIST = re.compile(r"(?:\bwith (?:exactly )?(?:the )?(?:keys?|fields?)|עם (?:בדיוק )?ה?(?:שדה|שדות|מפתח|מפתחות))"
+                         r"\s*:?\s+(.+)$", re.I)
+_SPOKEN_TYPE = {"כמספר": "number", "כמחרוזת": "string", "בעברית": "string", "כמספר שלם": "integer",
+                "in hebrew": "string", "as a string": "string", "as a number": "number", "as an integer": "integer",
+                "as a boolean": "boolean"}
+
+
+def _json_format(clause: str, kind: str) -> ResponseFormat:
+    schema_match = re.search(r"(?:schema|סכמה)\s*:\s*(\{.*\})\s*\.?$", clause, re.I | re.S)
+    if schema_match:
+        try:
+            schema = _parse_json(schema_match[1])
+        except (ValueError, RecursionError, InvalidOperation):
+            return ResponseFormat(kind)
+        if isinstance(schema, dict):
+            if schema.get("type") == "array":
+                item = schema.get("items")
+                if isinstance(item, dict) and isinstance(item.get("type"), str) and item["type"] in _JSON_TYPES:
+                    return ResponseFormat("json_array", item_type=item["type"])
+            if schema.get("type") == "object":
+                fields = schema.get("properties", {})
+                required = schema.get("required", [])
+                if (isinstance(fields, dict) and len(fields) <= 16 and isinstance(required, list)
+                        and all(isinstance(k, str) and k in fields for k in required)
+                        and all(re.fullmatch(_FIELD_NAME, k) and isinstance(v, dict)
+                                and isinstance(v.get("type"), str) and v["type"] in _JSON_TYPES for k, v in fields.items())):
+                    return ResponseFormat("json_object", tuple((k, v["type"]) for k, v in fields.items()),
+                                          tuple(required), schema.get("additionalProperties") is False)
+        return ResponseFormat(kind)
+    declared = _FIELD_LIST.search(clause.rstrip(" ."))
+    if kind in {"json", "json_object"} and declared:
+        kind = "json_object"
+        fields = []
+        for term in re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+|\s+ו[־-]?", declared[1], flags=re.I):
+            match = re.fullmatch(rf'["`]?({_FIELD_NAME})["`]?(?:\s+(.+))?', term)
+            if not match:
+                return ResponseFormat(kind)
+            annotation = (match[2] or "").casefold()
+            if annotation and annotation not in _SPOKEN_TYPE:
+                return ResponseFormat(kind)
+            fields.append((match[1], _SPOKEN_TYPE.get(annotation, "")))
+        if len(fields) <= 16:
+            return ResponseFormat(kind, tuple(fields), tuple(k for k, _ in fields),
+                                  bool(re.search(r"\bexactly\b|בדיוק", declared[0], re.I)))
+    return ResponseFormat(kind)
+
+
+def response_format(goal: str) -> ResponseFormat | None:
+    """Recognize an explicit final output directive, excluding quoted examples and conditional branches."""
+    masked = _QUOTED.sub(lambda m: " " * len(m[0]), goal)
+    commands = list(_COMMAND.finditer(masked))
+    if not commands:
+        return None
+    start = commands[-1].start(1)
+    clause = masked[start:].strip().rstrip(".").strip()
+    prefix = re.split(r"[.!?;\n]", masked[:start])[-1]
+    if (re.search(r"\b(?:if|unless|otherwise)\b|(?:^|\s)(?:אם|אחרת)\s", prefix + " " + clause, re.I)
+            or re.match(r"(?:give|return|write)\s+(?:(?:me|an?|the|three|some)\s+)*(?:examples?|explanation|description)\b",
+                        clause, re.I)
+            or not _EXCLUSIVE.search(clause)
+            or re.search(r"[.!?;]\s+\w|\b(?:and (?:explain|its|the|also)|then|followed by)\b|והסבר", clause, re.I)):
+        return None
+    if re.search(r"\bJSON\b", clause, re.I):
+        kind = ("json_array" if re.search(r"\barray\b|מערך", clause, re.I) else
+                "json_object" if re.search(r"\bobject\b|אובייקט", clause, re.I) else "json")
+        return _json_format(goal[start:].strip(), kind)
+    kinds = [kind for kind, pattern in _SHAPES.items() if re.search(pattern, clause, re.I)]
+    if "integer" in kinds and "number" in kinds:
+        kinds.remove("number")
+    if len(kinds) != 1:
+        return None
+    references = tuple(re.findall(r"\[[A-Za-z][\w:-]{0,39}\]", goal)) if kinds[0] == "identifier" else ()
+    return ResponseFormat(kinds[0], filename=bool(re.search(r"file\s?name|שם הקובץ", goal, re.I)),
+                          references=references)

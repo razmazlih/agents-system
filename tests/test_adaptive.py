@@ -39,15 +39,15 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
                                    transport=httpx.MockTransport(handler) if handler else None)
         return AdaptiveRun(self.registry, gateway, self.tools, self.limits)
 
-    async def run_plan(self, adapter, goal, mode, history=(), budget=None, on_delta=None):
+    async def run_plan(self, adapter, goal, mode, history=(), budget=None, on_delta=None, strength=None):
         budget = budget or RunBudget()
-        plan = await adapter.prepare(goal, list(history), mode, budget, self.emit)
+        plan = await adapter.prepare(goal, list(history), mode, budget, self.emit, strength=strength)
         done = {}
         for step in plan.nodes:
             done[step.id] = await adapter.execute_step(
                 step, plan=plan, goal=goal, context=list(history),
                 prior={key: done[key] for key in step.dependencies}, budget=budget,
-                project="phase1", run_id="abcdef", emit=self.emit, on_delta=on_delta,
+                project="phase1", run_id="abcdef", emit=self.emit, on_delta=on_delta, strength=strength,
             )
         return plan, done
 
@@ -65,6 +65,102 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["answer"]["answer"], "4")
         self.assertTrue(payloads)
         self.assertTrue(all(payload["stream"] is False for payload in payloads))
+
+    async def test_value_only_request_publishes_the_checked_value(self):
+        fragments = []
+
+        async def publish(text):
+            fragments.append(text)
+
+        def handler(request):
+            payload = json.loads(request.content)
+            self.assertFalse(payload["stream"])
+            return response("The answer is 42.")
+
+        _, result = await self.run_plan(self.runtime(handler), "What is the answer? Return only the number.",
+                                        "direct", on_delta=publish)
+        self.assertEqual(result["answer"]["answer"], "42")
+        self.assertEqual(fragments, ["42"])
+        self.assertEqual(result["answer"]["verification"]["status"], "needs_review")
+
+    async def test_compact_multi_fact_answer_keeps_the_check_out_of_the_transcript(self):
+        calls = []
+        fragments = []
+
+        async def publish(text):
+            fragments.append(text)
+
+        def handler(request):
+            payload = json.loads(request.content)
+            calls.append(payload)
+            self.assertFalse(payload["stream"])
+            self.assertEqual(payload["response_format"], {"type": "json_object"})
+            return response('{"check":"Two boxes and one loose unit.","answer":"7"}')
+
+        _, result = await self.run_plan(self.runtime(handler),
+                                        "There are two boxes with three units each. One unit is loose. Return only the number.",
+                                        "auto", on_delta=publish, strength="medium")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["answer"]["answer"], "7")
+        self.assertEqual(fragments, ["7"])
+        self.assertNotIn("Two boxes", json.dumps(result))
+
+    async def test_audited_hebrew_answer_still_checks_for_language_drift(self):
+        calls = []
+
+        def handler(request):
+            calls.append(json.loads(request.content))
+            answer = "价格信息缺失" if len(calls) == 1 else "מחיר"
+            return response(json.dumps({"check": "No quoted price.", "answer": answer}))
+
+        _, result = await self.run_plan(
+            self.runtime(handler), "נתוני ההזמנה כוללים מזהים בלבד. השווה בין המחירים. אם חסר מידע, ציין מה חסר.",
+            "direct", strength="medium",
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["answer"]["answer"], "מחיר")
+
+    async def test_json_retry_names_the_failed_requirement_without_streaming_invalid_draft(self):
+        requests = []
+        fragments = []
+
+        async def publish(text):
+            fragments.append(text)
+
+        def handler(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            if len(requests) == 1:
+                return response('{"שם":"רות"}')
+            return response('{"name":"רות"}')
+
+        _, result = await self.run_plan(
+            self.runtime(handler), "שם האורחת רות. החזר אובייקט JSON בלבד עם השדה name בעברית.",
+            "direct", on_delta=publish,
+        )
+        self.assertEqual(len(requests), 2)
+        self.assertTrue(all(not payload["stream"] for payload in requests))
+        self.assertIn("name", requests[1]["messages"][-1]["content"])
+        self.assertEqual(json.loads(result["answer"]["answer"]), {"name": "רות"})
+        self.assertEqual(fragments, ['{"name":"רות"}'])
+
+    async def test_a_repeated_format_failure_does_not_publish_a_candidate(self):
+        fragments = []
+
+        async def publish(text):
+            fragments.append(text)
+
+        calls = []
+
+        def handler(request):
+            calls.append(request)
+            return response("Maybe 42 or 43.")
+
+        with self.assertRaisesRegex(ValueError, "requested format"):
+            await self.run_plan(self.runtime(handler), "What is the answer? Return only the number.",
+                                "direct", on_delta=publish)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(fragments, [])
 
     async def test_optional_visual_instructions_do_not_block_a_short_answer(self):
         goal = ("בטבלה יש רק שני מזהי הזמנה: Q4 ו־T2. בחר את ההזמנה היקרה יותר. "
