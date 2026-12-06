@@ -28,6 +28,28 @@ class ControlAccess:
         return None
 
 
+_CHAT_PILOT_PROJECT = "relay-chat-pilot"
+
+
+def _hosted_chat_pilot(env, principal):
+    """Advertise only the synthetic, isolated Coordinator fixture."""
+    if (env.get("RELAY_HOSTED_CHAT_PILOT") != "1"
+            or env.get("RELAY_CLUSTER_LOCAL_DEV") != "1" or env.get("VERCEL") == "1"):
+        return None
+    from urllib.parse import urlsplit
+
+    try:
+        host = urlsplit(env.get("DATABASE_URL", "")).hostname
+    except ValueError:
+        return None
+    if host not in {"127.0.0.1", "::1"}:
+        return None
+    if (_CHAT_PILOT_PROJECT not in principal["projects"]
+            or "submit" not in principal["permissions"]):
+        return None
+    return {"project_id": _CHAT_PILOT_PROJECT, "synthetic_only": True}
+
+
 def create_control_plane(env):
     # Imports during Vercel's packaging run without a live database. Requests fail
     # closed until valid runtime credentials are installed by the operator.
@@ -84,8 +106,11 @@ def create_control_plane(env):
         if role == "hosted_member":
             secret = request.headers["authorization"].removeprefix("Bearer ")
             principal = request.app.state.control_identity.authenticate(secret)
-            return {"mode": "control", "role": "member", "actor": principal["user_id"],
-                    "features": {"cluster": False, "cluster_peer": True}}
+            features = {"cluster": False, "cluster_peer": True}
+            pilot = _hosted_chat_pilot(env, principal)
+            if pilot is not None:
+                features["hosted_chat_pilot"] = pilot
+            return {"mode": "control", "role": "member", "actor": principal["user_id"], "features": features}
         raise HTTPException(401, "A valid browser credential is required")
 
     @app.get("/api/projects")
