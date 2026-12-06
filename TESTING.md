@@ -59,6 +59,8 @@ Run `.venv/bin/python tests/browser/run.py --flow chat` for first-send recovery,
 
 The appearance flow checks the [RABEN palette](docs/RABEN_BRAND.md) at runtime, including the page and browser chrome on a reload before the app module starts. The chat flow checks project switching from the welcome screen, keyboard access to loaded history and keyboard selection in the tools directory. To refresh the README captures, use `--home-screenshot`, `--home-mobile-screenshot` and `--work-tools-screenshot` with the chat flow. Use `--chat-sources-screenshot`, `--chat-sources-mobile-screenshot` and `--source-preview-screenshot` with the chat-research flow. Each flag accepts an output path.
 
+The appearance flow also verifies that the header can start a new chat while the desktop sidebar is hidden. On a 320px viewport, it checks both languages, tools dialog focus recovery and keyboard dismissal of the sidebar.
+
 ## Phase 14 Cloud qualification
 
 Use the twelve-scenario matrix for commands and independent pass conditions. The component suites use disposable state. The website fixture also runs real Chromium against the actual static delivery frame. The live website gate grades the bytes returned from Relay independently. Managed application tests exercise private HTTP and actual SQLite with a scripted design. Only an independently graded output from an installed, identified model counts for autonomous delivery.

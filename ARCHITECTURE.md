@@ -78,7 +78,7 @@ Project memory combines local bilingual engineering concepts with the existing r
 
 ## Conversational execution
 
-The shell remembers the last chat project for the current session. Opening the tools directory keeps the chat mounted. Tool navigation can change its own project selection, and returning to chat restores the previous project and its conversation draft.
+The shell remembers the last chat project for the current session. The header and sidebar open the same role-filtered tools directory while keeping the chat mounted. The mobile sidebar keeps its history in a scroll region. Tool navigation can change its own project selection, and returning to chat restores the previous project and its conversation draft. [Frontend map](README.md#repository-map)
 
 The chat router recognizes explicit broker requests and reviewed skill triggers before adaptive planning. The planner assigns task-specific roles to individual work items and binds them to registered execution profiles and enforces the selected worker ceiling when creating and restoring the plan. The manager is outside the ceiling. SQLite v9 records the strength per conversation run. Task desk clients can pass the same ceiling to the standalone task planner.
 

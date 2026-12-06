@@ -12,9 +12,11 @@ Relay היא סביבת AI אישית ומבוזרת לעבודה בעברית �
 
 [התחלה מהירה](#run-locally) · [יכולות ואימות](#what-you-can-do) · [ארכיטקטורה](#architecture) · [מנוע השיפור](#continuous-learning) · [חיבור מחשבים](#distributed-workers) · [דוגמאות](#examples) · [פיתוח ומפת קוד](#repository-map) · [מגבלות ומפת דרך](#roadmap)
 
-![שיחה חדשה בממשק Relay בעברית, עם בורר פרויקטים בשדה הכתיבה וקיצור דרך לכלי העבודה](docs/screenshots/new-conversation-he.png)
+![שיחה חדשה ב־Relay בעברית, עם תיבת כתיבה, הצעות להתחלה וכלי עבודה](docs/screenshots/relay-workbench-he.png)
 
-מסך השיחה בעברית. [תצוגת מובייל](docs/screenshots/new-conversation-mobile-he.png) · [מדריך מלא בעברית](docs/OPERATOR_GUIDE_HE.md) · [English setup and operation](DEPLOYMENT.md)
+מסך השיחה מרכז את הכתיבה, בחירת הפרויקט והיסטוריית השיחות. כלי העבודה זמינים מהסרגל העליון ומסרגל הצד, וההגדרות מאפשרות לעבור בין מראה בהיר לכהה או להיצמד להגדרת המכשיר.
+
+[תצוגת מובייל](docs/screenshots/relay-workbench-mobile-he.png) · [מצב כהה בנייד](docs/screenshots/relay-workbench-dark-mobile-he.png) · [מרכז הבקרה במחשב](docs/screenshots/intelligence-en.png) · [מדריך מלא בעברית](docs/OPERATOR_GUIDE_HE.md) · [English setup and operation](DEPLOYMENT.md)
 
 <a id="run-locally"></a>
 
@@ -275,6 +277,7 @@ flowchart TD
 | --- | --- |
 | מרכז בקרה והמחשות | [סקירה](frontend/intelligence.js), [רכיבי תצוגה](frontend/visualization.js), [נתוני פרויקט](backend/project_insights.py), [מפת רכיבים](docs/VISUAL_INTELLIGENCE.md#code-map) |
 | שיחות, API והתקנה | [`backend/`](backend), [`frontend/`](frontend), [`scripts/setup`](scripts/setup) |
+| מעטפת ועיצוב | [ניווט והגדרות](frontend/shell.js), [פלטה ורכיבים משותפים](frontend/style.css), [עיצוב שיחה](frontend/chat-design.css), [סגנונות כלי עבודה](frontend/tools.css) |
 | תכנון, סוכנים, כלים וניתוב | [`orchestration/`](orchestration), [`agents/`](agents), [`tools/`](tools), [`models/`](models) |
 | ביצוע תוכנה והרשאות | [`execution/`](execution), [`security/`](security), [`integrations/`](integrations) |
 | תזמון, זיכרון ולמידה מקומית | [`automation/`](automation), [`memory/`](memory), [`lab/`](lab) |

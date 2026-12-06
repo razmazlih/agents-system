@@ -106,8 +106,10 @@ async (page) => {
   const toolsLauncher = page.locator(".top .tool-launch");
   const toolsDirectory = page.getByRole("dialog", {name: "כלי עבודה", exact: true});
   const closeTools = toolsDirectory.getByRole("button", {name: "סגירת כלי העבודה", exact: true});
-  const railTools = page.locator("#relay-sidebar button").filter({hasText: /^כלי עבודה$/});
-  ensure(!await railTools.count(), "The chat sidebar duplicated the header's work tools launcher");
+  const railTools = page.locator("#relay-sidebar").getByRole("button", {name: "עיון בכלי העבודה", exact: true});
+  await railTools.waitFor();
+  ensure(await railTools.getAttribute("aria-controls") === "work-tools",
+    "The chat sidebar did not expose the shared work tools directory");
   await toolsLauncher.press("Enter");
   await toolsDirectory.waitFor();
   ensure(await toolsDirectory.getByRole("button", {name: "סביבת עבודה", exact: true}).isVisible(),
@@ -199,7 +201,7 @@ async (page) => {
   await page.keyboard.press("Shift+Tab");
   ensure(await drawer.evaluate(node => node.contains(document.activeElement)), "Backward tab escaped the drawer");
   await page.waitForFunction(() => window.drawerMotions.length === 1);
-  ensure(!await railTools.count(), "The mobile drawer duplicated the header's work tools launcher");
+  ensure(await railTools.isVisible(), "The mobile drawer did not expose work tools");
   ensure(await drawer.evaluate(node => {
     const mark = node.querySelector(".brand .mark").getBoundingClientRect();
     const word = node.querySelector(".brand > span").getBoundingClientRect();

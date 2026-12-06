@@ -60,6 +60,7 @@ Open research acceptance work includes grading fresh answers against contemporan
 - [x] Exercise automatic team selection, delegation ceilings and recovery through the conversation API.
 - [ ] Qualify Hebrew final-answer fluency on a broader real-model workload.
 - [x] Exercise first-message creation, recovery, switching projects, desktop and mobile navigation and appearance in both languages.
+- [x] Verify keyboard access to a new chat with the desktop sidebar closed, and focus recovery when closing the tools directory from the mobile sidebar.
 - [ ] Verify touch and software-keyboard behavior on a physical handset.
 
 ## Phase 14 handoff
