@@ -168,6 +168,14 @@ jobs:
           docker --host "$RELAY_OCI_DOCKER_HOST" info --format 'Rootless gate: {{json .SecurityOptions}}, cgroup {{.CgroupVersion}}'
           docker --host "$RELAY_OCI_DOCKER_HOST" build --target execution --iidfile "$RUNNER_TEMP/relay-execution.iid" -f infrastructure/Execution.Dockerfile .
           echo "RELAY_EXECUTION_IMAGE=$(cat "$RUNNER_TEMP/relay-execution.iid")" >> "$GITHUB_ENV"
+      - name: Verify local Docker Compose restart and state
+        if: matrix.tier == 'oci'
+        env:
+          DOCKER_HOST: ${{ env.RELAY_OCI_DOCKER_HOST }}
+        run: |
+          test -n "$DOCKER_HOST"
+          docker compose version
+          .venv/bin/python -m scripts.test_compose_lifecycle
       - name: Run validation and write the sanitized receipt
         id: validate
         env:
