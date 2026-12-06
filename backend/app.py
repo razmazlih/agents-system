@@ -61,7 +61,7 @@ from strategy_contract import DynamicStrategy
 from tools.registry import ToolRegistry
 
 
-def create_app(env=None, *, integration_transport=None, integration_providers=None, mac_login_path=None):
+def create_app(env=None, *, integration_transport=None, integration_providers=None, mac_login_path=None, local_port=None):
     if env is None:
         if mac_login_path is None and sys.platform == "darwin":
             mac_login_path = ROOT / ".env.mac-login.sqlite3"
@@ -71,6 +71,10 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     from relay_cluster.db import Database
     from relay_cluster.peer import peer_config
     single_machine = env.get("RELAY_SINGLE_MACHINE") == "1"
+    require_key = env.get("RELAY_LOCAL_REQUIRE_KEY", "0")
+    if single_machine and require_key not in {"0", "1"}:
+        raise ValueError("RELAY_LOCAL_REQUIRE_KEY must be 0 or 1")
+    local_port = local_port if single_machine and require_key == "0" else None
     shared_config = None if single_machine else peer_config(env)
     cluster_database = None if single_machine else Database.from_env(env)
     data = Path(env.get("DATA_DIR", ".data")).resolve()
@@ -206,7 +210,8 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         openapi_url=None,
         lifespan=lifespan,
     )
-    app.add_middleware(Ingress, access=access, mac_login_path=mac_login_path, worker_api=cluster_database is not None)
+    app.add_middleware(Ingress, access=access, mac_login_path=mac_login_path,
+                       worker_api=cluster_database is not None, local_port=local_port)
     if cluster_database is not None:
         from backend.cluster import install
         from backend.cluster_members import install as install_members
@@ -277,7 +282,10 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     @app.get("/login-key-limit.js", include_in_schema=False)
     def login_key_limit():
         maximum = max(map(len, access.keys.values()))
-        return Response(f"export default {maximum};", media_type="text/javascript")
+        module = f"export default {maximum};"
+        if local_port is not None:
+            module += " export const localAccess = true;"
+        return Response(module, media_type="text/javascript")
 
     @app.get("/healthz")
     def health():

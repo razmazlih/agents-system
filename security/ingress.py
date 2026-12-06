@@ -104,9 +104,10 @@ def _secure_worker_transport(request):
 class Ingress:
     limit = 384 * 1024
 
-    def __init__(self, app, access, mac_login_path=None, *, worker_api=False, hosted=False):
+    def __init__(self, app, access, mac_login_path=None, *, worker_api=False, hosted=False, local_port=None):
         self.worker_api = worker_api
         self.hosted = hosted
+        self.local_port = None if hosted or worker_api else local_port
         self.app = app
         self.access = access
         self.windows = Windows()
@@ -189,6 +190,15 @@ class Ingress:
                 if (not role and self.mac_login_path is not None and len(auth) == 1
                         and auth[0].startswith("Bearer mac.") and mac_login.local_request(request)
                         and mac_login.valid_session(self.mac_login_path, auth[0], self.access.keys["operator"])):
+                    role = "operator"
+                if not auth and self.local_port is not None and request.headers.getlist("x-relay-local") == ["1"]:
+                    from .mac_login import canonical_loopback_request
+
+                    origin = f"http://127.0.0.1:{self.local_port}"
+                    if (not canonical_loopback_request(request, self.local_port)
+                            or request.headers.getlist("sec-fetch-site") != ["same-origin"]
+                            or request.headers.getlist("origin") not in ([], [origin])):
+                        return await reject(403, "Direct local browser connection required")
                     role = "operator"
             maximum = 20 if not role or role == "join" else 360
             if not self.windows.allowed((peer, role), maximum):

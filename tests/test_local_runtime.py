@@ -12,6 +12,8 @@ from threading import Thread
 from time import monotonic, sleep
 import unittest
 
+import httpx
+
 from models.settings import Settings
 from scripts.config import ROOT
 from scripts.local_runtime import control_home, runtime_environment
@@ -118,6 +120,15 @@ class RuntimeLifecycleTests(unittest.TestCase):
                 self.assertIn("Selected model: fixture:7b (installed)", report.stdout)
                 self.assertIn("Inference: not verified", report.stdout)
 
+                origin = f"http://127.0.0.1:{port}"
+                browser = {"X-Relay-Local": "1", "Sec-Fetch-Site": "same-origin"}
+                with httpx.Client(base_url=origin, headers=browser, trust_env=False, timeout=4) as client:
+                    self.assertIn("localAccess = true", client.get("/login-key-limit.js").text)
+                    self.assertEqual(client.get("/api/session").raise_for_status().json()["role"], "operator")
+                    project = client.post("/api/projects", headers={"Origin": origin},
+                                          json={"id": "keyless", "title": "Local browser"})
+                    self.assertEqual(project.status_code, 201, project.text)
+
                 duplicate = action("start")
                 self.assertNotEqual(duplicate.returncode, 0)
                 self.assertIn("in use", duplicate.stderr)
@@ -128,9 +139,13 @@ class RuntimeLifecycleTests(unittest.TestCase):
 
                 restart_log = Path(folder) / "restart.log"
                 with restart_log.open("w") as logfile:
-                    processes.append(subprocess.Popen(args + ["restart"], cwd=ROOT, env=env, stdout=logfile,
-                                                      stderr=subprocess.STDOUT))
+                    processes.append(subprocess.Popen(args + ["restart"], cwd=ROOT,
+                                                      env={**env, "RELAY_LOCAL_REQUIRE_KEY": "1"},
+                                                      stdout=logfile, stderr=subprocess.STDOUT))
                 wait_ready(processes[1], restart_log)
+                with httpx.Client(base_url=origin, headers=browser, trust_env=False, timeout=4) as client:
+                    self.assertNotIn("localAccess", client.get("/login-key-limit.js").text)
+                    self.assertEqual(client.get("/api/session").status_code, 401)
                 self.assertEqual(processes[0].wait(timeout=5), 0)
                 self.assertTrue((state / "workbench.sqlite3").is_file())
                 stopped = action("stop")

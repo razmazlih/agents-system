@@ -9,8 +9,11 @@ if the default endpoint is unavailable. It does not download weights.
 ## Installation and daily use
 
 From the repository root, run `./scripts/setup` once and then `./scripts/start`.
-Open [Relay on loopback](http://127.0.0.1:8780/) and use the existing operator
-key or Mac quick sign-in. Type a message to check end-to-end inference.
+Open [Relay on loopback](http://127.0.0.1:8780/) to enter the local workbench
+as an operator. Use **Settings → Sign in with a key** for a different role.
+To require a key on startup, set `RELAY_LOCAL_REQUIRE_KEY=1` in the runtime's
+private `.env` and restart. The automatic session is limited to the native
+launcher's direct loopback origin. Require keys before forwarding the port.
 
 | Operation | Command |
 | --- | --- |

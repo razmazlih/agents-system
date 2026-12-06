@@ -163,7 +163,7 @@ def print_shared(value):
 async def serve(env, mode, mac_path, port, path, listener):
     from backend.app import create_app
 
-    app = create_app(env, mac_login_path=mac_path)
+    app = create_app(env, mac_login_path=mac_path, local_port=port)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, workers=1,
                                           limit_concurrency=64, timeout_graceful_shutdown=5,
                                           access_log=False, proxy_headers=False))

@@ -1,6 +1,11 @@
 # Security model
 
-Single Machine binds the UI, API and model path to loopback. Authenticated operators can select only
+Single Machine binds the UI, API and model path to loopback. The native launcher
+allows direct same-origin browser access as operator by default. Configured and
+hosted servers require their existing credentials. Automatic access trusts local
+processes able to reach the listener. Browser request metadata limits access
+from foreign pages. Set `RELAY_LOCAL_REQUIRE_KEY=1`
+before exposing or forwarding the native port. Authenticated operators can select only
 local Ollama chat models. The launcher and gateway suppress cloud routes and Coordinator ingress in
 this mode. Shared PostgreSQL uses the existing TLS connection policy with read-only transactions and
 an explicit project allowlist. Retrieved material enters model prompts as untrusted evidence.
@@ -76,7 +81,7 @@ In repository mode the operator supplies a goal and optional exact paths. Root p
 
 Project suggestions and the return-to-chat destination live in the signed-in interface. Project selection is explicit. The API checks permissions on each action.
 
-Use the generated .env locally with mode 0600. Role keys are independent random bearer credentials. Rotate a compromised key in .env and restart (recreate the container if applicable). The browser keeps its key, unsent chat drafts and cached conversation titles in session memory and clears them at sign-out. Language, color preference and desktop sidebar visibility are stored locally across sessions. Requests use Authorization headers. The API returns no role keys or provider credentials. The console loads same-origin scripts, styles and images. The console maps Markdown tokens to allowed DOM elements. Raw HTML and code remain text, syntax annotations are spans, and remote image Markdown produces a label. HTTP(S) links open only through user interaction. The grammar bundle is served locally. A restrictive CSP, no CORS grants, origin checks on browser mutations and an authenticated schema protect browser entry points. The API enforces input, body, rate and worker limits. Failed authentication and successful traffic have separate per-peer limits. Behind Tailscale Serve clients may share the proxy's peer address.
+Use the generated .env locally with mode 0600. Role keys are independent random bearer credentials. Rotate a compromised key in .env and restart (recreate the container if applicable). The browser keeps its key, unsent chat drafts and cached conversation titles in session memory and clears them at sign-out. Language, color preference and desktop sidebar visibility are stored locally across sessions. Key-authenticated requests use Authorization headers. The API returns no role keys or provider credentials. The console loads same-origin scripts, styles and images. The console maps Markdown tokens to allowed DOM elements. Raw HTML and code remain text, syntax annotations are spans, and remote image Markdown produces a label. HTTP(S) links open only through user interaction. The grammar bundle is served locally. A restrictive CSP, no CORS grants, origin checks on browser mutations and an authenticated schema protect browser entry points. The API enforces input, body, rate and worker limits. Failed authentication and successful traffic have separate per-peer limits. Behind Tailscale Serve clients may share the proxy's peer address.
 
 The native launcher listens on 127.0.0.1. Successful top-level console HTML at the canonical `http://127.0.0.1:8780` origin permits inline stylesheets so the Codex browser can draw its annotation cursor. Inline style attributes and inline scripts are blocked. API responses, other hosts and requests identified as proxied keep the strict stylesheet policy. [Codex browser issue](https://github.com/openai/codex/issues/36222)
 

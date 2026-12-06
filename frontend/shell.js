@@ -203,6 +203,7 @@ export function createShell({
   hosted = false,
   reuse,
   languageButton,
+  localAccess,
   localModelStatus,
   requestLocalModels,
   logout,
@@ -239,7 +240,8 @@ export function createShell({
     field(t("Appearance", "מראה"), themeSelect),
     languageButton(),
     el("span", { class: "role" }, t("Access", "הרשאה"), " · ", role),
-    button(t("Sign out", "יציאה"), logout, "shell-sign-out"),
+    button(localAccess ? t("Sign in with a key", "כניסה עם מפתח") : t("Sign out", "יציאה"),
+      logout, "shell-sign-out"),
   );
   const settingsButton = el(
     "button",

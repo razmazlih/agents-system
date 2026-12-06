@@ -112,7 +112,7 @@ async function main() {
     ...(process.env.DYLD_LIBRARY_PATH ? { DYLD_LIBRARY_PATH: process.env.DYLD_LIBRARY_PATH } : {}),
   };
   const settings = {
-    RELAY_SINGLE_MACHINE: "1", DATA_DIR: path.join(privateDir, "state"),
+    RELAY_SINGLE_MACHINE: "1", RELAY_LOCAL_REQUIRE_KEY: "1", DATA_DIR: path.join(privateDir, "state"),
     MODEL_LOCAL_NAME: args.model, MODEL_CONTEXT_TOKENS: args.context, TASK_ACTIVE: "1",
     ADMIN_TOKEN: key, OPERATOR_TOKEN: randomBytes(32).toString("hex"), VIEWER_TOKEN: randomBytes(32).toString("hex"),
   };
