@@ -80,6 +80,7 @@ SELECTORS = {
         "test_dynamic_artifacts.DynamicArtifactTests.test_real_isolated_repair_rejects_unfixed_starter",
     },
     "cluster-model": {"test_cluster_process.ClusterProcessTests.test_control_plane_with_one_installed_model"},
+    "hosted-chat-model": {"test_cluster_process.ClusterProcessTests.test_hosted_chat_two_real_prompt_turns"},
 }
 
 
@@ -136,7 +137,7 @@ def discover_lanes():
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("lane", choices=["unit", "integration", "all", "container", "cluster-model"],
+    parser.add_argument("lane", choices=[*SELECTORS, "all"],
                         help="all runs both offline lanes; container requires two pinned local image IDs")
     parser.add_argument("--with-postgres", action="store_true",
                         help="Run integration against a freshly initialized local PostgreSQL")
