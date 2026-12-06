@@ -147,30 +147,35 @@ const scenarios = {
   },
 };
 
-function assumptionControl(key, spec, t, update) {
+function assumptionControl(key, spec, t, update, saved) {
   const { initial, min, max, sliderMin = min, sliderMax, digits, label, unit } = spec;
   const title = t(...label);
   const caption = unit ? title + " (" + unit + ")" : title;
   const step = digits ? "0." + "0".repeat(digits - 1) + "1" : "1";
   const numeric = el("input", {
-    type: "number", dir: "ltr", min, max, step, value: initial, required: true,
+    type: "number", dir: "ltr", min, max, step, value: saved[key] ?? initial, required: true,
     "data-decision-assumption": key,
   });
   const range = el("input", {
     type: "range", min: sliderMin, max: sliderMax, step, value: initial,
     "aria-label": caption + t(" slider", " — מחוון"),
   });
-  numeric.addEventListener("input", () => {
+  const syncSlider = () => {
     const value = numeric.valueAsNumber;
     if (validAssumption(value, spec)) {
       range.min = Math.min(sliderMin, value);
       range.max = Math.max(sliderMax, value);
       range.value = String(value);
     }
+  };
+  syncSlider();
+  numeric.addEventListener("input", () => {
+    saved[key] = numeric.value;
+    syncSlider();
     update();
   });
   range.addEventListener("input", () => {
-    numeric.value = range.value;
+    saved[key] = numeric.value = range.value;
     update();
   });
   return { numeric, element: el("div", { class: "decision-simulators__field" },
@@ -198,7 +203,7 @@ function resultFormatter(locale, t) {
   };
 }
 
-export function renderDecisionSimulator(id, { language = document.documentElement.lang } = {}) {
+export function renderDecisionSimulator(id, { language = document.documentElement.lang, saved = {} } = {}) {
   if (!Object.hasOwn(scenarios, id)) return null;
   const he = language === "he";
   const t = (en, hebrew) => he ? hebrew : en;
@@ -239,7 +244,7 @@ export function renderDecisionSimulator(id, { language = document.documentElemen
         ? t("Undefined at 0% success", "לא מוגדר ב־0% הצלחה") : undefined,
     }))));
   };
-  const controls = Object.entries(fields).map(([key, spec]) => [key, spec, assumptionControl(key, spec, t, update)]);
+  const controls = Object.entries(fields).map(([key, spec]) => [key, spec, assumptionControl(key, spec, t, update, saved)]);
   update();
   return el("section", { class: "panel decision-simulators__scenario", "data-decision-simulator": id,
     lang: he ? "he" : "en", dir: he ? "rtl" : "ltr" },
@@ -254,9 +259,10 @@ export function renderDecisionSimulator(id, { language = document.documentElemen
 
 export function mountDecisionSimulators(root, options) {
   const language = options?.language ?? document.documentElement.lang;
+  const saved = options?.saved ?? {};
   const section = el("section", { class: "decision-simulators" },
     el("h2", {}, language === "he" ? "סימולטורים לקבלת החלטות" : "Decision simulators"),
-    Object.keys(scenarios).map(id => renderDecisionSimulator(id, { language })));
+    Object.keys(scenarios).map(id => renderDecisionSimulator(id, { language, saved:(saved[id] ??= {}) })));
   root.append(section);
   return section;
 }

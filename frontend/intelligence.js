@@ -185,7 +185,7 @@ function diagnosticEvidence(project, signal) {
       "המעבדה דוגמת עד שמונה הרצות אחרונות שהסתיימו משולחן המשימות, משיחות ומתזמונים. זה מדגם נפרד מהסינון שלמעלה. כל תצפית יכולה לכלול כמה אותות.")),disclosure);
 }
 
-function overview(root, {project, session, navigate}) {
+function overview(root, {project, session, navigate, saved, revoke}) {
   const hosted = session.mode === "control", permitted = !hosted && session.features?.project_insights;
   const output = el("div",{class:"intelligence-stack"});
   if (!permitted) {
@@ -197,35 +197,65 @@ function overview(root, {project, session, navigate}) {
     return () => {};
   }
   const diagnostics = new AbortController();
-  const source = el("select",{"aria-label":t("Run source","מקור הרצות"),onchange:draw},
+  const source = el("select",{"aria-label":t("Run source","מקור הרצות"),onchange:() => { saved.source = source.value; draw(); }},
     el("option",{value:"conversation_runs"},t("Conversation runs","הרצות בשיחות")),
     el("option",{value:"tasks"},t("Task desk runs","הרצות משולחן המשימות")));
-  const days = el("select",{"aria-label":t("Period","תקופה"),onchange:load},
+  const days = el("select",{"aria-label":t("Period","תקופה"),onchange:() => { saved.days = days.value; load(); }},
     [7,30,90].map(value=>el("option",{value,selected:value===30},value+" "+t("days","ימים"))));
   const refresh = button(t("Refresh","רענון"),load,"secondary");
   const status = el("p",{role:"status",class:"intelligence-status"});
-  let request, recent;
+  source.value = saved.source ?? "conversation_runs";
+  days.value = saved.days ?? "30";
+  let request, recent = saved.receipt?.days === days.value ? saved.receipt.data : null;
+  let showing, freshness = recent ? "cached" : "initial";
   function draw() {
     if (!recent) return;
     const sampled = recent[source.value].sampled;
-    status.textContent = t("Local project ledger","יומן פרויקט מקומי")+" · "+count(sampled)+" "+t("run records","רשומות הרצה");
-    output.replaceChildren(...[sourceBody(recent, source.value)].flat().filter(Boolean));
+    const message = freshness === "cached"
+      ? t("Refreshing · showing previous evidence","מתעדכן · מוצגות הראיות הקודמות")
+      : freshness === "failed" ? t("Refresh failed · showing previous evidence","העדכון נכשל · מוצגות הראיות הקודמות")
+      : t("Local project ledger","יומן פרויקט מקומי");
+    status.textContent = message+" · "+count(sampled)+" "+t("run records","רשומות הרצה");
+    const key = JSON.stringify([days.value,source.value,recent[source.value],recent.more_threads]);
+    if (key !== showing) {
+      showing = key;
+      output.replaceChildren(...[sourceBody(recent, source.value)].flat().filter(Boolean));
+    }
   }
   async function load() {
     request?.abort();
     const controller = new AbortController();
     request = controller;
-    recent = null;
-    output.replaceChildren();
-    status.textContent = t("Loading project evidence…","ראיות הפרויקט בטעינה…");
+    const period = days.value;
+    recent = saved.receipt?.days === period ? saved.receipt.data : null;
+    freshness = recent ? "cached" : "initial";
+    if (recent) draw();
+    else {
+      showing = null;
+      output.replaceChildren();
+      status.textContent = t("Loading project evidence…","ראיות הפרויקט בטעינה…");
+    }
     refresh.disabled = true;
     try {
       const data = await api("projects/"+encodeURIComponent(project)+"/insights?days="+days.value,
         "GET",undefined,controller.signal,{localErrors:true});
-      if (!controller.signal.aborted) { recent = data; draw(); }
+      if (!controller.signal.aborted) {
+        saved.receipt = {days:period,data};
+        recent = data;
+        freshness = "current";
+        draw();
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
-      status.textContent = error.status === 403 ?
+      if ([401,403,404].includes(error.status)) {
+        delete saved.receipt;
+        if ([401,403].includes(error.status)) revoke();
+        recent = null;
+        showing = null;
+        output.replaceChildren();
+      }
+      if (recent) { freshness = "failed"; draw(); }
+      else status.textContent = error.status === 403 ?
         t("You do not have access to this evidence.","אין לך הרשאה לראיות האלה.") :
         t("Could not load project evidence. Check the connection and refresh.","טעינת ראיות הפרויקט נכשלה. יש לבדוק את החיבור ולרענן.");
     } finally {
@@ -240,7 +270,7 @@ function overview(root, {project, session, navigate}) {
   return () => { request?.abort(); diagnostics.abort(); };
 }
 
-function decision(root, navigate) {
+function decision(root, navigate, saved) {
   const topics = [
     [t("Agents, models and versions","סוכנים, מודלים וגרסאות"),
       t("Replay one frozen cohort with the same grader, tools, time cap and spend cap. Compare pass rates, regressions and cost.",
@@ -259,10 +289,10 @@ function decision(root, navigate) {
     panel(t("Decision checks","בדיקות לפני החלטה"),
       el("div",{class:"intelligence-topic-list"},topics.map(([name,why,page,cta])=>el("article",{},
         el("h3",{},name),paragraph(why),navigate(page,cta))))),
-    comparisonPanel(t)));
+    comparisonPanel(t,saved)));
 }
 
-export function intelligencePage(view, {session, project, titles, choose}) {
+export function intelligencePage(view, {session, project, titles, choose, saved, subview, setSubview}) {
   view.classList.add("intelligence");
   const tabs = el("div",{class:"intelligence-tabs",role:"group","aria-label":t("Intelligence views","תצוגות מרכז הבקרה")});
   const body = el("div",{class:"intelligence-stack",id:"intelligence-view"});
@@ -277,11 +307,18 @@ export function intelligencePage(view, {session, project, titles, choose}) {
         "סקירת ביצועים, חקירת ראיות ובדיקת הכדאיות של ההחלטה הבאה."))),sources),tabs,body);
   let dispose;
   const sections = [
-    [t("Overview","סקירה"),()=>overview(body,{project,session,navigate})],
-    [t("Decision center","מרכז החלטות"),()=>decision(body,navigate)],
-    [t("Simulators","סימולטורים"),()=>{ mountDecisionSimulators(body); }],
+    [t("Overview","סקירה"),()=>overview(body,{project,session,navigate,saved:(saved.overview ??= {}), revoke:() => {
+      delete saved.comparison;
+      delete saved.simulators;
+    }})],
+    [t("Decision center","מרכז החלטות"),()=>decision(body,navigate,(saved.comparison ??= {}))],
+    [t("Simulators","סימולטורים"),()=>{ mountDecisionSimulators(body,{saved:(saved.simulators ??= {})}); }],
   ];
-  const buttons = sections.map(([label],index)=>button(label,()=>show(index),"secondary"));
+  const keys = ["overview","decision","simulators"];
+  const buttons = sections.map(([label],index)=>button(label,()=>{
+    show(index);
+    setSubview(keys[index]);
+  },"secondary"));
   for (const tab of buttons) tab.setAttribute("aria-controls",body.id);
   function show(index) {
     if (buttons[index].getAttribute("aria-pressed")==="true") return;
@@ -292,6 +329,7 @@ export function intelligencePage(view, {session, project, titles, choose}) {
     dispose = sections[index][1]();
   }
   tabs.append(...buttons);
-  show(0);
-  return () => { if (typeof dispose === "function") dispose(); };
+  const select = value => show(Math.max(0,keys.indexOf(value ?? saved.subview)));
+  select(subview);
+  return {select, dispose:() => { if (typeof dispose === "function") dispose(); }};
 }

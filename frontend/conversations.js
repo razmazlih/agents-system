@@ -6,6 +6,7 @@ import { api, apiResponse, badge, notify, safe, t } from "./app.js";
 import { availableModes, currentStage, executionPlan, verificationSummary } from "./plan.js";
 import { memorySources } from "./knowledge-memory.js";
 import { projectInstructions, repositoryProgress, repositoryReview } from "./repository.js";
+import { engineeringDeliveryLinks } from "./engineering.js";
 import { developmentEnvironment } from "./development.js";
 import { managedApplication } from "./application.js";
 import { copyText, renderAnswer } from "./message-format.js";
@@ -130,7 +131,7 @@ const empty = (en, he) => el("p", { class: "muted" }, t(en, he));
 
 export function conversationsPage(
   view,
-  { project, chooseProject, agents, saved, session, rail, historyRail = rail, titleSlot, closeDrawer, openSidebar, isSessionCurrent },
+  { project, chooseProject, agents, saved, session, rail, historyRail = rail, titleSlot, closeDrawer, openSidebar, isSessionCurrent, routeConversation = () => {} },
 ) {
   if (session.role === "viewer") {
     view.append(
@@ -411,6 +412,7 @@ export function conversationsPage(
     turn = request;
     const visible = () => !page.signal.aborted && !request.signal.aborted;
     saved.conversation = id;
+    if (focus) routeConversation();
     renderConversationList(id);
     if (id || sending.has(id))
       thread.replaceChildren(empty("Loading conversation…", "השיחה נטענת…"));
@@ -422,7 +424,18 @@ export function conversationsPage(
       id = saved.conversation;
     }
     let url = id && base + "/" + route(id);
-    let conversation = id ? await read(url, request.signal) : { messages: [], runs: [], next_cursor: null };
+    let conversation;
+    try {
+      conversation = id ? await read(url, request.signal) : { messages: [], runs: [], next_cursor: null };
+    } catch (error) {
+      if (!visible()) return;
+      if (![403,404].includes(error.status)) throw error;
+      saved.conversation = null;
+      delete saved.conversationRecord;
+      routeConversation(true);
+      notify(t("That conversation is unavailable in this project.","השיחה אינה זמינה בפרויקט הזה."));
+      return showConversation(null);
+    }
     if (!visible()) return;
     if (id) saved.conversationRecord = { id, title: conversation.title, created_at:conversation.created_at };
     renderConversationList(id);
@@ -860,6 +873,7 @@ export function conversationsPage(
         if (saved.conversation == null) {
           saved.conversation = id;
           saved.conversationRecord = created;
+          if (!page.signal.aborted && isSessionCurrent()) routeConversation(true);
         }
         items.unshift(created);
         if (!page.signal.aborted) renderConversationList(saved.conversation);
@@ -1024,7 +1038,9 @@ export function conversationsPage(
       }));
       const runRow = el("div", {class:"chat-run-row"}, progress, resume, reviewNotice);
       const webReview = el("section", { hidden: true, "aria-label": t("Web research", "בדיקה באינטרנט") });
-      const runPanel = el("li", { class: "chat-run", "data-run-id": run.id }, webReview, runRow, runDetails, runError, resend, streamIssue);
+      const deliveryPanel = el("div", {hidden:true});
+      const runPanel = el("li", { class: "chat-run", "data-run-id": run.id }, webReview, runRow, deliveryPanel, runDetails, runError, resend, streamIssue);
+      let deliveryRecord;
       let runRecord = run;
       let controller;
       let preview = null;
@@ -1156,6 +1172,18 @@ export function conversationsPage(
           runError.hidden = !runRecord.error?.message;
           if (latest()) updateControls();
           else updateActions();
+          if (deliveryRecord !== runRecord) {
+            deliveryRecord = runRecord;
+            const hadFocus = deliveryPanel.contains(document.activeElement);
+            const focusedURL = hadFocus ? document.activeElement.href : null;
+            const delivery = runRecord.status === "completed" ? engineeringDeliveryLinks(runRecord.result) : null;
+            deliveryPanel.replaceChildren(...(delivery ? [delivery] : []));
+            deliveryPanel.hidden = !delivery;
+            if (hadFocus) {
+              const link = [...deliveryPanel.querySelectorAll("a")].find(item => item.href === focusedURL);
+              (link ?? planSummary).focus({preventScroll:true});
+            }
+          }
           if (!runDetails.open) return;
           const openSections = new Set(Array.from(plan.querySelectorAll("details[open][data-plan-section]"),
             section => section.dataset.planSection));

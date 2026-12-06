@@ -1,6 +1,7 @@
 // The shell owns navigation and presentation preferences. Session and project data
 // remain in the application controller and are discarded on sign-out.
 import { button, el, field } from "./dom.js";
+import { areaOf, areas } from "./routes.js";
 import { historyEntries } from "./chat-history.js";
 
 const narrow = matchMedia("(max-width: 960px)");
@@ -163,6 +164,30 @@ function workTools(t, titles, page, choose) {
   return { dialog, header };
 }
 
+function areaNavigation({t,titles,page,project,hosted,choose,showProjectInput}) {
+  const current = areaOf(page);
+  const labels = {
+    chat: t("Chat","שיחות"), work: t("Work","עבודה"),
+    decisions: t("Learning & decisions","למידה והחלטות"), management: t("Management","ניהול"),
+  };
+  const available = key => areas[key].filter(id => Object.hasOwn(titles,id));
+  const visibleAreas = Object.keys(areas).filter(key => available(key).length);
+  const scopeLabel = hosted ? t("Shared server","שרת משותף") : t("Local workspace","סביבת עבודה מקומית");
+  const context = el("span",{class:"workspace-scope",title:scopeLabel,"aria-label":scopeLabel},
+    el("span",{class:"scope-dot","aria-hidden":"true"}),
+    el("span",{class:"scope-caption"},hosted ? t("Shared","משותף") : t("Local","מקומי")),
+    !showProjectInput && page !== "conversations" ? el("bdi",{},project) : null);
+  return el("div",{class:"workspace-navigation"},
+    el("div",{class:"workspace-navigation-main"},
+      el("nav",{class:"workspace-areas","aria-label":t("Main areas","אזורים ראשיים")},
+        visibleAreas.map(key=>el("button",{type:"button","aria-current":key===current?"location":null,
+          onclick:()=>{ if(key!==current) choose(available(key)[0]); }},labels[key]))),context),
+    current && available(current).length > 1
+      ? el("nav",{class:"workspace-destinations","aria-label":t("Within this area","בתוך האזור")},
+        available(current).map(id=>el("button",{type:"button","aria-current":id===page?"page":null,
+          onclick:()=>{ if(id!==page) choose(id); }},titles[id]))) : null);
+}
+
 export function createShell({
   t,
   titles,
@@ -174,6 +199,8 @@ export function createShell({
   returnToChat,
   loadProjectChoices,
   showProjectInput = true,
+  hosted = false,
+  reuse,
   languageButton,
   logout,
   view,
@@ -296,7 +323,10 @@ export function createShell({
   );
   sidebar.append(
     el("div", { class: "rail-head" }, brand(), close),
-    el("div", { class: "rail-body" }, rail, chatLink),
+    el("div", { class: "rail-body" }, rail, chatLink,
+      page === "conversations" ? el("details",{class:"chat-mobile-areas"},
+        el("summary",{},t("Main areas","אזורים ראשיים")),
+        areaNavigation({t,titles,page,project,hosted,choose,showProjectInput})) : null),
     historyRail,
     el("div", { class: "rail-bottom" }, settingsButton, settings),
   );
@@ -392,21 +422,23 @@ export function createShell({
       ),
     );
   }
-  const stage = el("div", { class: "stage" }, top, view);
+  const stage = reuse?.querySelector(":scope > .stage") ?? el("div", {class:"stage"});
+  stage.style.removeProperty("--chat-visible-height");
+  stage.replaceChildren(top, areaNavigation({t,titles,page,project,hosted,choose,showProjectInput}), view);
   const overlay = el("div", {
     class: "sidebar-shade",
     hidden: true,
     "aria-hidden": "true",
     onclick: () => setSidebar(false),
   });
-  const shell = el(
-    "div",
-    { class: "shell", "data-page": page },
-    sidebar,
-    overlay,
-    stage,
-    tools.dialog,
-  );
+  const shell = reuse ?? el("div", {class:"shell"});
+  shell.dataset.page = page;
+  // Keep the stage attached across full routes; replace only its view and chrome.
+  if (reuse) {
+    reuse.querySelector(":scope > .sidebar").replaceWith(sidebar);
+    reuse.querySelector(":scope > .sidebar-shade").replaceWith(overlay);
+    reuse.querySelector(":scope > #work-tools").replaceWith(tools.dialog);
+  } else shell.append(sidebar,overlay,stage,tools.dialog);
   let drawer = false;
   let animations = [];
   function cancelMotion() {
@@ -513,7 +545,9 @@ export function createShell({
       (event.shiftKey ? elements.at(-1) : elements[0]).focus();
     }
   }
+  function motionPreferenceChanged() { cancelMotion(); update(); }
   narrow.addEventListener("change", resize);
+  reducedMotion.addEventListener("change", motionPreferenceChanged);
   document.addEventListener("keydown", keys);
   update();
   return {
@@ -530,6 +564,7 @@ export function createShell({
       if (tools.dialog.open) tools.dialog.close();
       cancelMotion();
       narrow.removeEventListener("change", resize);
+      reducedMotion.removeEventListener("change", motionPreferenceChanged);
       document.removeEventListener("keydown", keys);
     },
   };

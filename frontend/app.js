@@ -18,6 +18,7 @@ import { clusterPeerPage } from "./cluster-peer.js";
 import { skillsPage } from "./skills.js";
 import { projectTools } from "./project-tools.js";
 import { workspacePage } from "./workspace.js";
+import { readRoute, routeURL } from "./routes.js";
 import { intelligencePage } from "./intelligence.js";
 
 let language = localStorage.getItem("relay-language") || "he";
@@ -33,6 +34,8 @@ let token = "",
   disposePage;
 const conversationState = new Map();
 const goalDrafts = new Map();
+const intelligenceState = new Map();
+let routeSubview, intelligenceView;
 let sectionTarget;
 let lastChatProject = null;
 const main = document.querySelector("#app");
@@ -106,7 +109,7 @@ export async function apiResponse(path, method = "GET", body, signal, {allowMiss
     error.status = response.status;
     if (!signal?.aborted && token === activeToken) {
       const expired = response.status === 401 && session;
-      if (expired) logout();
+      if (expired) logout({preserveRoute:true});
       if (!localErrors && !(allowMissing && error.status === 404)) {
         const observation = expired ? {...diagnostic, epoch:undefined, facts:["The active session returned to sign-in"]} : diagnostic;
         reportError(error, "API response", {...observation, code:data?.code, accessKey:activeToken});
@@ -150,7 +153,7 @@ function langButton() {
     "lang",
   );
 }
-function logout() {
+function logout({preserveRoute = false} = {}) {
   clearReports();
   token = "";
   session = null;
@@ -158,6 +161,9 @@ function logout() {
   agents = [];
   conversationState.clear();
   goalDrafts.clear();
+  intelligenceState.clear();
+  routeSubview = null;
+  if (!preserveRoute) writeRoute({}, true);
   sectionTarget = null;
   lastChatProject = null;
   project = "default";
@@ -242,8 +248,7 @@ function login() {
           setReportSession(info);
           agents = info.mode === "control" ? [] : await api("agents");
           session = info;
-          page = isHosted() ? "clusterPeer" :
-            pages().conversations ? "conversations" : session.features?.workspace ? "workspace" : "tasks";
+          applyLocation();
           key.value = "";
           render();
         } catch (e) {
@@ -295,6 +300,8 @@ function login() {
     el("div", {class:"login-header"}, brand(), languageSwitch),
     el("section", {class:"entry"},
       el("h1", {}, t("Connect to Relay", "כניסה ל־Relay")),
+      el("p", {class:"muted"}, t("Use your access key to open the workbench.",
+        "כדי לפתוח את סביבת העבודה, הזינו את מפתח הגישה.")),
       form,
       el("details", {class:"login-help"}, el("summary", {}, t("Where can I find my key?", "איפה מוצאים את המפתח?")),
         el("p", {}, t("Ask the person who manages your Relay server for an access key. If you run the server, use the key for your role from its .env file.",
@@ -302,7 +309,52 @@ function login() {
       forget));
 
 }
+function fallbackPage() {
+  return isHosted() ? "clusterPeer" : pages().conversations ? "conversations" :
+    session.features?.workspace ? "workspace" : "tasks";
+}
+function writeRoute(route, replace = false) {
+  const url = routeURL(location.href, route);
+  if (url && url.href !== location.href) history[replace ? "replaceState" : "pushState"](null, "", url);
+}
+function currentRoute() {
+  return {view:page,project,
+    record:page === "tasks" ? selected : page === "conversations" ? conversationState.get(project)?.conversation : null,
+    tab:routeSubview};
+}
+function applyLocation() {
+  const route = readRoute(location.href,pages(),fallbackPage());
+  page = route.view;
+  project = route.project;
+  selected = page === "tasks" ? route.record : null;
+  routeSubview = route.tab;
+  sectionTarget = null;
+  if (page === "conversations") {
+    const saved = conversationState.get(project) ?? {};
+    if (saved.conversationRecord?.id !== route.record) delete saved.conversationRecord;
+    saved.conversation = route.record;
+    conversationState.set(project,saved);
+  }
+  if (route.unavailable) {
+    writeRoute(currentRoute(),true);
+    notify(t("That view is not available for this role.","התצוגה אינה זמינה להרשאה הנוכחית."));
+  }
+}
+window.addEventListener("popstate", () => {
+  if (!session) return;
+  const previous = currentRoute();
+  applyLocation();
+  if (intelligenceView && page === "intelligence" && previous.view === page && project === previous.project) {
+    intelligenceView.select(routeSubview ?? "overview");
+  } else {
+    render();
+    focusDestination();
+  }
+});
 function choose(next, target, goalSeed) {
+  if (!Object.hasOwn(pages(),next)) return;
+  if (next !== "intelligence") routeSubview = null;
+  else routeSubview = intelligenceState.get(project)?.subview ?? null;
   if (next === "tasks" && target) selected = target;
   if (next === "conversations" && target !== undefined) {
     const saved = conversationState.get(project) || {};
@@ -313,6 +365,7 @@ function choose(next, target, goalSeed) {
   }
   page = next;
   sectionTarget = (next === "operations" || next === "tools") ? target : null;
+  writeRoute(currentRoute());
   render();
   focusDestination();
 }
@@ -331,19 +384,23 @@ function chooseProject(next) {
   if (next === project) return;
   project = next;
   selected = null;
+  routeSubview = page === "intelligence" ? intelligenceState.get(project)?.subview ?? null : null;
+  writeRoute(currentRoute());
   render();
   focusDestination();
 }
-let disposeShell;
+let disposeShell, activeChrome;
 function render() {
   disposeShell?.();
   disposePage?.();
   disposePage = null;
+  intelligenceView = null;
   clearTimeout(timer);
   generation++;
   document.documentElement.lang = language;
   document.documentElement.dir = language === "he" ? "rtl" : "ltr";
   if (!session) {
+    activeChrome = null;
     main.replaceChildren(login());
     return;
   }
@@ -351,14 +408,18 @@ function render() {
     view = el("main", { class: "content", id: "workspace-content", tabindex:"-1", "aria-label":titles[page] });
   const {shell, rail, titleSlot, historyRail, closeDrawer, openSidebar, dispose} = createShell({
     t, titles, page, project, role:session.role, choose, chooseProject, languageButton:langButton, logout, view,
-    showProjectInput: !isHosted() || page === "cluster",
+    showProjectInput: !isHosted() || page === "cluster", hosted:isHosted(),
+    reuse:activeChrome?.session === session ? activeChrome.shell : null,
     recents:conversationState.get(project)?.recents ?? [],
     returnToChat,
     loadProjectChoices: titles.conversations || (isHosted() && page === "cluster")
       ? (signal) => api("projects", "GET", undefined, signal) : null,
   });
   disposeShell = dispose;
-  main.replaceChildren(el("a", { class: "skip-link", href: "#workspace-content" }, t("Skip to content", "דילוג לתוכן")), shell);
+  const skip = t("Skip to content", "דילוג לתוכן");
+  if (shell.isConnected) main.querySelector(".skip-link").textContent = skip;
+  else main.replaceChildren(el("a", { class: "skip-link", href: "#workspace-content" }, skip), shell);
+  activeChrome = {session,shell};
   if (page !== "conversations") view.append(el("h1", {class:"title", tabindex:"-1"}, titles[page]));
   const state = { session, agents, project, redraw: render, sectionTarget };
   const openConversations = titles.conversations ? () => choose("conversations") : null;
@@ -374,11 +435,21 @@ function render() {
     disposePage = conversationsPage(view, {
       ...state,
       chooseProject, rail, titleSlot, historyRail, closeDrawer, openSidebar, isSessionCurrent: () => session === state.session,
+      routeConversation: (replace = false) => { if (session === state.session && project === state.project && page === "conversations") writeRoute(currentRoute(),replace); },
       saved: conversationState.get(project),
     });
   }
   if (page === "agents") agentsPage(view);
-  if (page === "intelligence") disposePage = intelligencePage(view,{session,project,titles,choose});
+  if (page === "intelligence") {
+    if (!intelligenceState.has(project)) {
+      if (intelligenceState.size >= 8) intelligenceState.delete(intelligenceState.keys().next().value);
+      intelligenceState.set(project,{});
+    }
+    const saved = intelligenceState.get(project);
+    intelligenceView = intelligencePage(view,{session,project,titles,choose,saved,subview:routeSubview,
+      setSubview: tab => { saved.subview = routeSubview = tab; writeRoute(currentRoute()); }});
+    disposePage = intelligenceView.dispose;
+  }
   if (page === "laboratory") disposePage = laboratoryPage(view);
   if (page === "cluster") disposePage = clusterPage(view,project,{hosted:isHosted(),chooseProject});
   if (page === "clusterPeer") disposePage = clusterPeerPage(view,project,{hosted:isHosted(),admin:session.role==="admin"});
@@ -566,6 +637,7 @@ function taskPage(view) {
             "aria-pressed": j.id === selected,
             onclick: safe(async () => {
               selected = j.id;
+              writeRoute(currentRoute());
               layout.classList.add("show-task");
               await refresh();
             }),

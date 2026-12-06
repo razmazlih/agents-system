@@ -155,6 +155,8 @@ export function clusterPeerPage(view,localProject,{hosted=false,admin=false}={})
     const permissions=state.permissions || [];
     const canStage=!hosted && permissions.includes("share") && (available || state.status==="offline");
     connection.replaceChildren(!hosted ? panel(t("Shared coordinator","המתאם המשותף"),
+      el("p",{class:"muted"},t("This is the server connection. Whether this computer can accept work is shown separately below.",
+        "זה מצב החיבור לשרת. הזמינות של המחשב לקבלת משימות מופיעה בנפרד למטה.")),
       facts([pair("Connection","חיבור",statusLabel(state.status)),pair("Coordinator URL","כתובת המתאם",state.coordinator_url),
         pair("Cluster identifier","מזהה האשכול",state.cluster_id),
         ...(state.member_id ? [pair("Member","משתמש",state.member_id),pair("Worker","מחשב",state.worker_id),

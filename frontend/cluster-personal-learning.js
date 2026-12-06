@@ -1,8 +1,11 @@
 import { t } from "./app.js";
 import { button, el, facts } from "./dom.js";
+import { learningControlState } from "./learning-control-state.js";
 import { pairedRate } from "./cluster-visuals.js";
 
 const states = {
+  unreported: ["Status not reported", "לא דווח מצב"],
+  unknown: ["Unrecognized status", "מצב לא מזוהה"],
   off: ["Off", "כבויה"],
   stopping: ["Finishing the current task", "מסיימת את המשימה הנוכחית"],
   starting: ["Starting", "מתחילה"],
@@ -107,17 +110,20 @@ function progressCard(row) {
 
 export function personalLearning(data, update, confirmAction, resetOpen) {
   const {personal_control: control, policy, budget, experiments} = data;
-  const [en, he] = states[control.status] ?? states.idle;
+  const state = learningControlState(control, policy);
+  const [en, he] = states[state.status];
   const status = t(en, he);
   const quotaReason = control.reason === "shared_quota"
     ? t("Another check needs more room under the shared or ordinary token limit.", "בדיקה נוספת דורשת מקום במכסה המשותפת או בתקרת הטוקנים הרגילה.")
     : null;
   const stateClass = control.status === "running" ? "running" : control.status === "waiting_quota" ? "queued" : "";
-  const toggle = button(control.enabled ? t("Turn learning off", "כיבוי הלמידה") : t("Turn learning on", "הפעלת הלמידה"),
-    event => update(event.currentTarget, "PATCH", {generation: policy.generation, enabled: !control.enabled}, "/personal-control"),
-    control.enabled ? "" : "primary");
-  toggle.dataset.learningAction = "personal-toggle";
-  const explanation = control.enabled
+  const toggle = state.canChange ? button(state.enabled ? t("Turn learning off", "כיבוי הלמידה") : t("Turn learning on", "הפעלת הלמידה"),
+    event => update(event.currentTarget, "PATCH", {generation: policy.generation, enabled: !state.enabled}, "/personal-control"),
+    state.enabled ? "" : "primary") : null;
+  if (toggle) toggle.dataset.learningAction = "personal-toggle";
+  const explanation = !state.canChange
+    ? t("Refresh to check the current controls.", "יש לרענן כדי לבדוק אילו פעולות זמינות.")
+    : state.enabled
     ? t("The Mac can run checks while it is awake and connected.", "המק יכול להריץ בדיקות כשהוא ער ומחובר.")
     : t("The Mac checks for a start command about once a minute.", "המק בודק אם ביקשת להפעיל בערך פעם בדקה.");
   return el("section", {class:"learning-overview personal-learning", "data-personal-learning":""},
@@ -125,13 +131,13 @@ export function personalLearning(data, update, confirmAction, resetOpen) {
       el("div", {},
         el("h3", {}, t("My learning", "הלמידה שלי")),
         el("div", {class:"learning-heading"}, el("span", {class:"badge " + stateClass, role:"status"}, status),
-          el("bdi", {}, control.model ?? "qwen2.5:7b"))),
+          el("bdi", {}, state.model ?? t("Model not reported", "לא דווח מודל")))),
       toggle),
     el("p", {class:"muted"}, quotaReason ?? explanation),
     control.last_check_at ? el("p", {class:"muted"},
       t("Last Mac check", "בדיקה אחרונה מהמק"), " · ",
       el("time", {datetime:control.last_check_at}, new Date(control.last_check_at).toLocaleString(document.documentElement.lang))) : null,
     el("div", {class:"learning-comparisons"},
-      quotaCard(budget, control, confirmAction, resetOpen),
+      quotaCard(budget, {...control, can_reset: state.canChange && control.can_reset === true}, confirmAction, resetOpen),
       progressCard(experiments.find(row => row.state === "running") ?? experiments[0])));
 }

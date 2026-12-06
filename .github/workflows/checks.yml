@@ -134,7 +134,7 @@ jobs:
           fi
       - name: Check visual response and decision calculations
         if: matrix.tier == 'browser'
-        run: node --test tests/decision-comparison.test.mjs tests/decision-simulators.test.mjs tests/execution-trace.test.mjs tests/visual-response-data.test.mjs
+        run: node --test tests/decision-comparison.test.mjs tests/decision-simulators.test.mjs tests/execution-trace.test.mjs tests/visual-response-data.test.mjs tests/routes.test.mjs tests/learning-control-state.test.mjs
       - name: Install the locked Playwright CLI for hosted Chrome
         if: matrix.tier == 'browser'
         run: |

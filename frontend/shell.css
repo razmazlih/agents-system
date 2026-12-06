@@ -778,3 +778,84 @@ summary {
   .tool-launch > span { display: none; }
   .chat-header-title .chat-title { font-size: .87rem; }
 }
+
+/* Shared section navigation. Keep labels readable in either writing direction. */
+.workspace-navigation {
+  min-width: 0;
+  flex: none;
+  padding-inline: clamp(14px, 2.4vw, 32px);
+  background: var(--surface);
+  border-block-end: 1px solid var(--line);
+}
+.workspace-navigation-main {
+  min-height: 43px;
+  display: flex;
+  gap: .65rem;
+  justify-content: space-between;
+  align-items: center;
+}
+.workspace-areas, .workspace-destinations {
+  display: flex;
+  gap: .29rem;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  align-items: center;
+  padding: .25rem 2px;
+}
+.workspace-areas button, .workspace-destinations button {
+  border: 1px solid transparent;
+  white-space: nowrap;
+  background: transparent;
+  color: var(--muted);
+  font-size: .84rem;
+  padding: .32rem .65rem;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+.workspace-areas button:hover, .workspace-destinations button:hover,
+.workspace-areas button[aria-current], .workspace-destinations button[aria-current] {
+  color: var(--sea);
+  background: var(--tint);
+}
+.workspace-areas button[aria-current], .workspace-destinations button[aria-current] {
+  border-color: var(--line);
+}
+.workspace-destinations {
+  border-block-start: 1px solid var(--line);
+}
+.workspace-scope {
+  display: inline-flex;
+  gap: .38rem;
+  align-items: center;
+  white-space: nowrap;
+  font-size: .76rem;
+  color: var(--muted);
+}
+.workspace-scope bdi {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  max-inline-size: 11ch;
+  background: var(--soft);
+  padding-inline: .3rem;
+  border-radius: .3rem;
+}
+.scope-dot { inline-size: .43rem; block-size: .43rem; border-radius: 50%; background: var(--sea); }
+@media (max-width: 650px) {
+  .workspace-navigation-main { min-height: 37px; gap: .26rem; }
+  .workspace-areas, .workspace-destinations { max-inline-size: 100%; }
+  .workspace-areas button, .workspace-destinations button { padding-inline: .42rem; font-size: .76rem; }
+  .workspace-scope { font-size: .68rem; gap: .25rem; }
+  .workspace-scope bdi { display:none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-areas button, .workspace-destinations button { transition: none; }
+}
+.chat-mobile-areas { display: none; }
+@media (max-width: 960px), (max-height: 610px) {
+  .shell[data-page="conversations"] .stage > .workspace-navigation { display:none; }
+  .chat-mobile-areas { display:block; margin: .2rem .4rem; }
+  .chat-mobile-areas summary { cursor:pointer; font-size: .82rem; color: var(--muted); }
+  .chat-mobile-areas .workspace-navigation { padding-inline:.2rem; border-radius:var(--control-radius); }
+  .chat-mobile-areas .workspace-navigation-main { align-items:flex-start; flex-direction:column; gap:0; }
+  .chat-mobile-areas .workspace-areas { flex-wrap:wrap; }
+}
