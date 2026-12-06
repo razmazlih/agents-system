@@ -20,11 +20,12 @@ does not display it as a successful answer. Leaving the scope aborts polling
 and clears the displayed transcript; an already submitted coordinator task
 is not erased.
 
-This draft recognizes the proposed server field but does not configure it, add an endpoint, create a database, or change any tool or model access.
-Before activating it, confirm server-enforced isolation, wire the approved
-test project, and independently grade two linked answers with real Worker
-and model receipts. The checks below validate the frontend contract with
-simulated responses only.
+The coordinator exposes the flag only with both explicit local-development and
+pilot opt-ins, a loopback database, and a submit-capable member of
+`relay-chat-pilot`. Vercel sessions cannot receive the flag. Use disposable
+credentials and synthetic data. The frontend checks below use simulated
+responses. To exercise two linked turns with a disposable worker and a real
+local model, manually run **Relay isolated hosted-chat model proof** on `main`.
 
 ```sh
 node --test tests/hosted-chat-pilot-state.test.mjs

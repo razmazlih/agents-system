@@ -189,8 +189,11 @@ function areaNavigation({t,titles,page,project,hosted,choose,showProjectInput}) 
     el("div",{class:"workspace-navigation-main"},
       el("nav",{class:"workspace-areas","aria-label":t("Main areas","אזורים ראשיים")},
         visibleAreas.map(key=>el("button",{type:"button","aria-current":key===current?"location":null,
-          onclick:()=>{ if(key!==current) choose(available(key)[0]); }},labels[key]))),context),
-    current && available(current).length > 1
+          onclick:()=>{
+            const destination = available(key)[0];
+            if (key !== current || (key === "chat" && destination !== page)) choose(destination);
+          }},labels[key]))),context),
+    current && current !== "chat" && available(current).length > 1
       ? el("nav",{class:"workspace-destinations","aria-label":t("Within this area","בתוך האזור")},
         available(current).map(id=>el("button",{type:"button","aria-current":id===page?"page":null,
           onclick:()=>{ if(id!==page) choose(id); }},titles[id]))) : null);

@@ -1,15 +1,14 @@
 name: Relay isolated hosted-chat model proof
 
 on:
-  push:
-    branches: [razo/hosted-chat-proof-ci]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   hosted-chat-proof:
-    if: github.repository == 'razmazlih/agents-system' && github.ref == 'refs/heads/razo/hosted-chat-proof-ci'
+    if: github.repository == 'razmazlih/agents-system' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
