@@ -28,6 +28,11 @@ from strategy_contract import DynamicStrategy
 
 
 logger = logging.getLogger(__name__)
+_LOCAL_UNAVAILABLE = {
+    "ollama_offline": "Ollama is unavailable. Start the local Ollama service and retry.",
+    "model_not_installed": "The selected model is missing. Select an installed model and retry.",
+    "local_resources": "The selected model cannot run with the current context or available memory.",
+}
 
 
 class DurableBudget(RunBudget):
@@ -94,6 +99,8 @@ def _failure(error):
         return {"code": error.code, "message": str(error),
                 "retryable": error.code in {"broker_unavailable", "sandbox_unavailable", "sandbox_timeout", "review_expired",
                                               "dependency_approval_required"}}
+    if isinstance(error, ProviderUnavailable) and error.reason in _LOCAL_UNAVAILABLE:
+        return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason], "retryable": True}
     failures = (
         (ProviderUnavailable, "model_unavailable", "Requested model route is unavailable", True),
         (ProviderIdentityError, "model_identity_unconfirmed", "The local provider did not confirm the requested model", False),
@@ -118,6 +125,8 @@ class ConversationRuns:
         self.database = store
         self.store = store.conversations
         self.orchestrator = orchestrator
+        gateway = getattr(orchestrator, "gateway", None)
+        self.single_machine = getattr(getattr(gateway, "settings", None), "single_machine", False)
         self.engineering = engineering
         self.repository = repository
         self.application = application
@@ -178,7 +187,7 @@ class ConversationRuns:
             logger.error("Scheduler lost durable conversation state for %s. Restart required.", run_id)
 
     async def submit(self, project, conversation, prompt, *, mode="auto", actor, editable_paths=None, replies=None,
-                     strength=None, runtime_route=None):
+                     strength=None, runtime_route=None, submission=None):
         if not isinstance(prompt, str) or len(prompt) > self.limits.max_prompt_chars:
             raise InvalidTask("Task text is invalid or too long")
         if replies and not prompt.strip():
@@ -202,10 +211,12 @@ class ConversationRuns:
             if not self._started or not self.capacity.ready:
                 raise EngineUnavailable("Scheduler unavailable")
             query = await select_research_query(self.store, self.integrations.gateway, self.capacity,
-                                                project, conversation, prompt)
+                                                project, conversation, prompt,
+                                                allow_model_classifier=not self.single_machine)
             if query:
                 return await submit_research(self.store, self.integrations, project, conversation, prompt,
-                                             self.limits.max_tokens, actor, query=query, strength=strength, capacity=self.capacity)
+                                             self.limits.max_tokens, actor, query=query, strength=strength,
+                                             capacity=self.capacity, submission=submission)
         if repository:
             if self.repository is None:
                 raise ExecutionError("broker_unavailable", "Repository tasks require the local execution broker")
@@ -246,10 +257,14 @@ class ConversationRuns:
                     "acceptance_criteria": [{"id": "application-checks", "description": "Pass the declared application cases."}]}
         if engineering and self.engineering is None:
             raise ExecutionError("broker_unavailable", "Software engineering requires the local execution broker")
+        saved = self.store.submitted_run(project, conversation, submission) if submission else None
+        if saved is not None:
+            return saved
         self._admit()
         return self._dispatch(self.store.create_run(
             project, conversation, prompt, "workflow" if engineering or plan else mode, self.limits.max_tokens,
-            actor=actor, engineering=engineering, plan=plan, replies=replies, strength=strength),
+            actor=actor, engineering=engineering, plan=plan, replies=replies, strength=strength,
+            **({"submission": submission} if submission else {})),
             runtime_route=runtime_route)
 
     async def resume(self, project, conversation, run_id, *, actor, max_additional_tokens=None, timeout_seconds=None):
@@ -429,7 +444,8 @@ class ConversationRuns:
                 previous = next((row["content"] for row in reversed(context) if row["role"] == "user"), "")
                 query = goal[:390] + (" " + previous[:100] if previous else "")
                 remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens
-                memory = await self.memory.evidence(record["project"], query, (remaining - len(goal)) // 5)
+                options = {"shared_query": goal[:390]} if self.single_machine else {}
+                memory = await self.memory.evidence(record["project"], query, (remaining - len(goal)) // 5, **options)
             if memory and memory["items"]:
                 emit("memory.retrieved", {"method": memory["method"], "sources": [
                     {"id": row["id"], "revision": row["revision"]} for row in memory["items"]
@@ -448,7 +464,10 @@ class ConversationRuns:
         if previous and (not assignment or previous["id"] != assignment["id"]):
             raise InvalidTask("The saved runtime policy is no longer active or compatible")
         model = assignment["scope"]["model"] if assignment else None
-        with runner.gateway.pin_runtime_model(model) if assignment else nullcontext():
+        if self.single_machine and not assignment:
+            await runner.gateway.refresh_hardware()
+            model = runner.gateway.selected_model
+        with runner.gateway.pin_runtime_model(model) if model else nullcontext():
             if record["plan"] is None:
                 emit("run.stage", {"stage": "plan"})
                 options = {"strength": record["strength"]} if record.get("strength") else {}
@@ -482,8 +501,8 @@ class ConversationRuns:
         result = checkpoints[plan.nodes[-1].id]
         if not isinstance(result.get("answer"), str) or not result["answer"].strip():
             raise InvalidReport("Final step did not provide a verified answer")
-        if memory and memory["items"]:
-            result = dict(result, memory={"method": memory["method"], "items": [
+        if memory and (memory["items"] or memory.get("shared_status")):
+            result = dict(result, memory={**memory, "items": [
                 dict(item, referenced=f"[{item['reference']}]" in result["answer"]) for item in memory["items"]
             ]})
         if compaction:
@@ -583,6 +602,8 @@ class ConversationRuns:
                     checkpoints[step.id] = result
                     return
                 except ProviderUnavailable as error:
+                    if error.reason in _LOCAL_UNAVAILABLE:
+                        raise
                     if attempt >= MAX_NODE_ATTEMPTS:
                         raise AttemptLimit("This step reached its lifetime attempt limit") from None
                     if retry == self.limits.max_retries:

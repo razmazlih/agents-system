@@ -138,6 +138,22 @@ class LocalClassificationTests(unittest.IsolatedAsyncioTestCase):
         gateway.generate.assert_not_awaited()
         store.previous_public_search.assert_not_called()
 
+    async def test_single_machine_does_not_classify_before_saving_the_turn(self):
+        store = Mock()
+        capacity = JobCapacity(SimpleNamespace(max_active=1, max_queued=0))
+        gateway = SimpleNamespace(settings=SimpleNamespace(routes={}, provider="local"),
+                                  generate=AsyncMock(return_value=SimpleNamespace(
+                                      text='{"intent":"current"}', simulated=False)))
+
+        async def select(prompt):
+            return await select_research_query(store, gateway, capacity, "default", "chat", prompt,
+                                               allow_model_classifier=False)
+
+        self.assertIsNone(await select("Would the Louvre admit visitors on a Tuesday?"))
+        explicit = "Search the web for the latest election results in Brazil."
+        self.assertEqual(await select(explicit), explicit)
+        gateway.generate.assert_not_awaited()
+
     async def test_model_can_classify_but_cannot_supply_the_search_terms_or_bypass_privacy(self):
         store = Mock()
         capacity = JobCapacity(SimpleNamespace(max_active=1, max_queued=0))

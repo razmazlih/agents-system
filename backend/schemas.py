@@ -66,6 +66,7 @@ class ExcerptReply(Input):
 
 
 class ConversationMessage(Input):
+    request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
     strength: Strength = "medium"
     prompt: Annotated[str, Field(max_length=4000)]
     replies: list[ExcerptReply] = Field(default_factory=list, max_length=8)

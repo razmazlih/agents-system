@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+from hashlib import sha256
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -58,6 +59,16 @@ def conversation(request: Request, project: Project, conversation: RunID,
 
 @router.post("/{project}/conversations/{conversation}/messages", status_code=202)
 async def send_message(request: Request, project: Project, conversation: RunID, message: ConversationMessage):
+    store = request.app.state.store.conversations
+    submission = None
+    if message.request_id:
+        # The scoped key is stable across a browser retry and process restart.
+        run_id = sha256(f"{conversation}:{request.state.role}:{message.request_id}".encode()).hexdigest()[:32]
+        digest = sha256(message.model_dump_json().encode()).hexdigest()
+        submission = (run_id, digest)
+        saved = store.submitted_run(project, conversation, submission)
+        if saved is not None:
+            return saved
     broker = request.app.state.execution_broker
     mode = message.mode
     automatic = mode == "auto" and not message.replies
@@ -76,6 +87,7 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
     return await request.app.state.conversation_runs.submit(
         project, conversation, message.prompt, mode=mode, strength=message.strength, actor=request.state.role,
         editable_paths=message.editable_paths, replies=[reply.model_dump() for reply in message.replies],
+        **({"submission": submission} if submission else {}),
         **({"runtime_route": (message.runtime_family, message.runtime_language)}
            if message.runtime_family is not None or message.runtime_language is not None else {}))
 
@@ -149,4 +161,5 @@ async def stream(request: Request, project: Project, conversation: RunID, run_id
         finally:
             streams.discard(entry)
 
-    return StreamingResponse(progress(), media_type="text/event-stream", headers={"X-Accel-Buffering": "no"})
+    return StreamingResponse(progress(), media_type="text/event-stream",
+                             headers={"X-Accel-Buffering": "no", "Cache-Control": "no-store, no-transform"})

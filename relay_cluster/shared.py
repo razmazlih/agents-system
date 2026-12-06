@@ -420,11 +420,12 @@ class SharedStore:
     def _lookup(conn, project, terms, limit):
         patterns = [f"%{part}%" for part in terms]
         rows = conn.execute(
-            "SELECT id,body FROM relay_cluster.knowledge WHERE project=%s "
+            "SELECT id,version,body FROM relay_cluster.knowledge WHERE project=%s "
             "AND body->>'verification'='verified' "
             "AND (lower(body->>'title') LIKE ANY(%s) OR lower(body->>'body') LIKE ANY(%s)) "
             "ORDER BY updated_at DESC,id LIMIT %s",
             (project, patterns, patterns, limit),
         ).fetchall()
-        return [dict(id=row["id"], title=row["body"]["title"], body=row["body"]["body"],
+        return [dict(id=row["id"], version=row["version"], kind=row["body"]["kind"],
+                     title=row["body"]["title"], body=row["body"]["body"],
                      provenance=row["body"]["provenance"], scope=row["body"]["scope"]) for row in rows]

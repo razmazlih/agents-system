@@ -87,6 +87,29 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return prefix + "/" + response.json()["id"]
 
+    async def test_message_retry_reuses_the_saved_run_across_restart(self):
+        credentials = self.auth()
+        request = {"prompt": "A durable turn", "mode": "direct", "request_id": "a" * 32}
+        async with self.server() as client:
+            path = await self.new_conversation(client)
+            endpoint = path + "/messages"
+            outcomes = await asyncio.gather(*(client.post(endpoint, json=request, headers=credentials)
+                                              for _ in range(2)))
+            self.assertEqual([response.status_code for response in outcomes], [202, 202])
+            run_id = outcomes[0].json()["id"]
+            self.assertEqual(run_id, outcomes[1].json()["id"])
+        async with self.server() as client:
+            retry = await client.post(endpoint, json=request, headers=credentials)
+            self.assertEqual(retry.status_code, 202, retry.text)
+            self.assertEqual(retry.json()["id"], run_id)
+            conflict = await client.post(endpoint, json={**request, "prompt": "A different turn"},
+                                         headers=credentials)
+            self.assertEqual(conflict.status_code, 409)
+            transcript = (await client.get(path, headers=credentials)).raise_for_status().json()
+            self.assertEqual(len(transcript["runs"]), 1)
+            self.assertEqual([msg["content"] for msg in transcript["messages"] if msg["role"] == "user"],
+                             ["A durable turn"])
+
     async def test_static_demo_creation_cannot_fall_back_to_text_without_broker(self):
         prompt = ("בנה דמו מקומי בעברית לחנות מוצרי חשמל. אל תכתוב לי תוכנית בלבד: "
                   "צור קובץ index.html בתיקייה חדשה ומבודדת בשם relay-store-demo. "

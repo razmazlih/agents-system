@@ -62,7 +62,7 @@ REVOKE UPDATE, DELETE ON relay_cluster.audit FROM relay_control;
 
 1. באתר המרכזי היכנסו כמנהל ובחרו **אשכול מחשוב**. רשמו את הפרויקט ב־PostgreSQL. צרו שם מפתח דפדפן אישי לכל משתמש והעניקו הרשאות לפרויקטים המתאימים בלבד. המשתמש מזין את המפתח האישי באתר והוא נשמר בזיכרון הדף למשך ההפעלה. העבירו מפתחות בערוץ פרטי. פעולת רוטציה פוסלת את המפתח הקודם.
 2. מאותו מסך יוצרים הזמנה נפרדת לכל מחשב. השתמשו במזהי Worker ברורים, למשל `raz-mac` ו־`ben-laptop`, ובהרשאות למשימות `prompt`, `workflow` או `evaluation` לפי מדיניות בעל המחשב. `fixture` מיועדת לבדיקת קישור. העבירו במאובטח את קוד ההזמנה החד־פעמי, כתובת האתר ומזהה האשכול. מפתח הדפדפן האישי אינו קוד ההזמנה.
-3. בכל מחשב התקינו את גרסת Relay המאושרת. ב־macOS או Linux השתמשו ב־`./scripts/setup`; ב־Windows השתמשו ב־WSL2. הגדירו את הערכים הבאים בקובץ המקומי הפרטי או במנהל הסודות שמשמש את המחשב והפעילו `./scripts/start`.
+3. בכל מחשב התקינו את גרסת Relay המאושרת. ב־macOS או Linux השתמשו ב־`./scripts/setup`; ב־Windows השתמשו ב־WSL2. הגדירו את הערכים הבאים בקובץ המקומי הפרטי או במנהל הסודות שמשמש את המחשב והפעילו `./scripts/start --mode configured`.
 
 ```sh
 export RELAY_SHARED_URL='https://REPLACE_WITH_RELAY_ORIGIN'
@@ -70,7 +70,7 @@ export RELAY_SHARED_CLUSTER_ID='REPLACE_WITH_CLUSTER_ID'
 export RELAY_SHARED_WORKER=1
 export RELAY_WORKER_MODELS='REPLACE_WITH_INSTALLED_OLLAMA_MODEL_NAMES'
 export RELAY_WORKER_WORKFLOW=1
-./scripts/start
+./scripts/start --mode configured
 ```
 
 4. בדפדפן המקומי פתחו **Relay משותפת** והדביקו את קוד ההזמנה. Relay מאמתת את מזהה האשכול, שומרת זהות למחשב ומקימה Worker בהפעלות הבאות. `RELAY_WORKER_MODELS` מכיל רק שמות מותקנים, ויכול להיות שונה לחלוטין בין המחשבים. ברירת המחדל ל־Ollama היא `http://127.0.0.1:11434/v1`. הפעילו `RELAY_WORKER_WORKFLOW=1` רק במחשב שאת בעליו אישרתם למסלול סוכנים מקומי. הגדירו `RELAY_WORKER_EVALUATOR=1` רק במחשב שאושר להרצת הערכות. אין צורך בפורט נכנס או בחיבור ישיר מה־Worker ל־Render. [צירוף מלווה Relay](RABEN_SHARED_RELAY.md#צירוף-המחשב-שלך-והמחשב-של-בן) · [Worker עצמאי לשרת](DISTRIBUTED_RELAY.md#add-a-computer)

@@ -15,7 +15,7 @@ flowchart LR
 
 ## Coordinator setup
 
-Use one existing PostgreSQL database. The coordinator is the only runtime that needs its DSN. Run the coordinator where you control ingress and local SQLite persistence. Workers can run on separate machines and never need PostgreSQL credentials. On a fresh machine install the normal Relay dependencies first. The optional coordinator driver requires system libpq.
+Use one existing PostgreSQL database. In the distributed profile, the Coordinator alone needs the database DSN. The optional single-machine reader has its own read-only configuration. Run the coordinator where you control ingress and local SQLite persistence. Workers can run on separate machines and never need PostgreSQL credentials. On a fresh machine install the normal Relay dependencies first. The optional coordinator driver requires system libpq.
 
 ```sh
 ./scripts/setup
@@ -41,7 +41,7 @@ Run migration explicitly with the database owner before booting a coordinator in
 ```sh
 .venv/bin/python -m relay_cluster migrate
 .venv/bin/python -m relay_cluster ready
-./scripts/start
+./scripts/start --mode configured
 ```
 
 Run operations that alter the schema or restore archives as the schema owner. Grant the coordinator's separate database login `CONNECT` on the database, `USAGE` on `relay_cluster`, `SELECT, INSERT, UPDATE, DELETE` on its tables, and `USAGE, SELECT` on its sequences. Keep ownership and any role-creation grants with the migration identity. If the provider restricts role creation, use the provided identity only on the coordinator until an operator-scoped runtime role is available. Do not reuse the identity on Worker hosts.
@@ -75,6 +75,38 @@ The free plan currently has **1 GB**, expires **30 days** after creation, and su
 ```
 
 The Worker announces available CPU, memory, GPU capacity and the installed model digests it can verify. It can claim only appropriately scoped work while its heartbeat is fresh. The built-in worker process runs one job at a time. A policy can permit several independently started processes using the same identity. Client and central caps both apply.
+
+## Shared knowledge on one machine
+
+The native single-machine launcher runs the workbench and Ollama on the same host. It can query
+the existing Relay PostgreSQL schema directly for reviewed project knowledge. The hosted
+Coordinator and its Workers can keep using their existing roles and records.
+
+Configure the native launcher with the following values from the operator's private environment.
+The PostgreSQL owner can confirm which existing least-privilege credential is authorized.
+
+| Setting | Value |
+| --- | --- |
+| `DATABASE_URL` | Existing PostgreSQL external URL with a runtime reader credential |
+| `RELAY_CLUSTER_EXPECTED_DB_HOST` and `RELAY_CLUSTER_EXPECTED_DB_NAME` | Existing database host and name to pin as the connection target |
+| `RELAY_SHARED_KNOWLEDGE_PROJECTS` | Up to 16 comma-separated project IDs shared with this workbench. Each ID must match the existing shared project and its local project. |
+
+The reader checks the current schema version and requires schema `USAGE` plus `SELECT` on
+`relay_cluster.schema_version` and `relay_cluster.knowledge`. It uses PostgreSQL read-only
+transactions and the existing verified TLS policy. Relay reports readiness, absent configuration,
+a schema mismatch, missing privileges or an unavailable database without printing credentials.
+The launcher runs no migrations. Existing shared project data, evaluation receipts and learning
+records stay in PostgreSQL. Conversations, workbench configuration and private memory stay in
+the existing local SQLite database.
+
+In an authorized project, ask explicitly for project or shared knowledge. Relay searches
+bounded lexical terms from the current request using the exact allowlisted project ID.
+Only current verified records are presented to Ollama as evidence. The answer can cite each
+retrieved record's version, and the local transcript can retain its excerpt. Scope the allowlist
+to records that the local workbench administrators and operators are authorized to read. The
+viewer role cannot open workbench conversations. Other projects and ordinary chat do not perform
+this lookup. If a dependent turn loses access to PostgreSQL, the chat shows a degraded notice
+with that reply and continues using available local context.
 
 ## Routing and shared work
 

@@ -348,8 +348,26 @@ class ConversationStore:
             "UPDATE projects SET updated_at=? WHERE id=(SELECT project FROM conversations WHERE id=?)",
             (timestamp, conversation))
 
+    def submitted_run(self, project, conversation, submission):
+        """Resolve a scoped retry without inspecting the user's message text."""
+        if submission is None:
+            return None
+        run_id, digest = submission
+        with self._store._lock:
+            row = self._db.execute("""
+                SELECT e.detail FROM conversation_run_events e
+                JOIN conversation_runs r ON r.id=e.run_id
+                JOIN conversations c ON c.id=r.conversation
+                WHERE r.id=? AND c.id=? AND c.project=? AND e.kind='run.submitted'
+            """, (run_id, conversation, project)).fetchone()
+            if row is None:
+                return None
+            if json.loads(row["detail"])["digest"] != digest:
+                raise ConversationConflict("This request key belongs to a different message")
+            return self._run(project, conversation, run_id)
+
     def create_run(self, project, conversation, prompt, mode, max_tokens, *, actor, engineering=False, plan=None,
-                   replies=None, strength=None):
+                   replies=None, strength=None, submission=None):
         expire_review(self, project, conversation)
         if not replies or prompt:
             text_field(prompt, "prompt", 64_000)
@@ -372,7 +390,7 @@ class ConversationStore:
             encoded_replies = packed(replies, maximum=98_304)
         if mode not in MODES:
             raise ValueError("Unknown execution mode")
-        run_id, timestamp = uuid.uuid4().hex, now()
+        run_id, timestamp = submission[0] if submission else uuid.uuid4().hex, now()
         with self._store._write():
             self._conversation(project, conversation)
             if self._db.execute("""
@@ -401,6 +419,8 @@ class ConversationStore:
                 self._db.execute("DELETE FROM conversation_compactions WHERE conversation=?", (conversation,))
             self._touch(conversation, timestamp)
             self._event(run_id, "run.status", {"status": "queued"})
+            if submission:
+                self._event(run_id, "run.submitted", {"digest": submission[1]})
             action = "engineering.submit" if engineering else "conversation.submit"
             if plan:
                 self._event(run_id, "run.planned", {"mode": mode, "nodes": len(plan["nodes"])})

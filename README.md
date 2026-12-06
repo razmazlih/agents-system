@@ -20,7 +20,7 @@ Relay היא סביבת AI אישית ומבוזרת לעבודה בעברית �
 
 ## התחלה מהירה
 
-להתקנה מקומית נדרשים Git, דפדפן ו־Python 3.12 עם `venv`. ברירת המחדל היא **Mock** ואפשר לצפות בזרימת העבודה על CPU עם תשובות מדומות.
+המסלול הראשי מפעיל את Relay, מנוע הביצוע והמודלים על מחשב אחד. נדרשים Python 3.12 עם `venv`, דפדפן ו־Ollama עם מודל שיחה מותקן. ב־Apple Silicon השתמשו ב־Ollama Native.
 
 ```sh
 git clone https://github.com/razmazlih/agents-system.git
@@ -29,18 +29,11 @@ cd agents-system
 ./scripts/start
 ```
 
-1. פותחים את [Relay המקומית](http://127.0.0.1:8780/) כשהשרת פועל.
-2. מעתיקים את הערך של `OPERATOR_TOKEN` מתוך `.env` המקומי לשדה **מפתח גישה**. שמרו את הקובץ פרטי.
-3. שולחים ״הצע שלושה צעדים לארגון מסמכי הפרויקט״ ופותחים את **תוכנית ביצוע**. אפשר לחזור לשיחה מהיסטוריית הפרויקט גם אחרי הפעלה מחדש.
+1. פותחים את [Relay המקומית](http://127.0.0.1:8780/) ומתחברים עם מפתח הגישה המקומי `OPERATOR_TOKEN` מתוך `.env`, או עם כניסה מהירה שכבר הוגדרה ב־Mac.
+2. שולחים שאלה. Relay מציגה את מהלך ההרצה, מזרימה את התשובה ושומרת את השיחה ב־SQLite. אפשר לבחור מודל מותקן מתוך **הגדרות → מודל Ollama מקומי**.
+3. בטרמינל נוסף אפשר להריץ `./scripts/start status`, ‏`./scripts/start stop` או `./scripts/start restart`.
 
-בדקו מוכנות מהטרמינל השני בעזרת `.venv/bin/python -m scripts.check_server`. למענה ממודל אמיתי חברו שרת היסק עם מודל מותקן. `ollama list` מציגה את המלאי הקיים. [חיבור Ollama ובדיקת היסק](docs/OPERATOR_GUIDE_HE.md#models) · [התקנה ללא אינטרנט](DEPLOYMENT.md#choose-an-installation)
-
-### הפעלה וכיבוי עם Docker
-
-בפעם הראשונה בלבד, [בוחרים מודל ומגדירים את ההתקנה המקומית](docs/LOCAL_COMPOSE.md#one-time-setup). ההגדרה הזאת מקומית בלבד. מהתיקייה של Relay:
-
-1. **הפעלת Relay:** `docker compose up -d`, ואז פותחים את [Relay המקומית](http://127.0.0.1:8780/).
-2. **כיבוי Relay:** `docker compose down`
+גישה לידע מאומת ב־PostgreSQL הקיים זמינה לפרויקטים שהמפעיל הגדיר במפורש. [הפעלה ושימור התקנה קיימת](docs/SINGLE_MACHINE.md) · [Docker Compose כאפשרות נוספת](docs/LOCAL_COMPOSE.md) · [התקנה באנגלית](DEPLOYMENT.md)
 
 ### למידה מקומית על מחשב אחד
 
@@ -73,16 +66,12 @@ cd agents-system
 
 ```mermaid
 flowchart TD
-    UI["ממשק Relay"] --> Local["API מקומי ומנוע ביצוע"]
-    UI --> CP["Coordinator משותף"]
+    UI["ממשק Relay"] <-->|"HTTP ו־SSE בלולאה מקומית"| Local["API מקומי ותזמון"]
     Local --> SQLite[("SQLite פרטי · שיחות, ידע והרשאות")]
-    Local --> Gateway["Model Gateway"]
-    Local --> Broker["Broker מקומי · כלים ובידוד"]
-    CP --> PG[("PostgreSQL · תור, חכירות וראיות משותפות")]
-    CP <-->|"HTTPS · זהות מוגבלת"| Worker["Workers מורשים"]
-    Worker --> WModel["מודלים מקומיים במחשב העובד"]
-    CP <--> Learning["מנוע שיפור · מחקר וניסויים"]
-    Learning <--> Lab["המעבדה · הערכה, לקחים וגרסאות"]
+    Local --> Orch["אורקסטרציה מקומית"]
+    Orch --> Ollama["Ollama Native · מודל מותקן"]
+    Orch --> Broker["Broker מקומי אופציונלי · כלים ובידוד"]
+    Orch -->|"קריאת ידע מאומת לפרויקטים שאושרו"| PG[("PostgreSQL משותף קיים")]
 ```
 
 התקנה אישית כוללת ממשק, API, תזמון מקומי ו־SQLite. שירות הביצוע המקומי אוכף אילו כלים ופרופילי בידוד זמינים. ב־Relay משותפת ה־Coordinator מגיב לבקשות קצרות ושומר התקדמות ב־PostgreSQL. ה־Workers יוזמים חיבור לשרת ומבצעים את העבודה במחשב שלהם. מסדי הנתונים של פרויקטים פרטיים נשארים בהתקנות המקומיות. [פירוט ארכיטקטורה](ARCHITECTURE.md) · [גבולות אמון](SECURITY.md)

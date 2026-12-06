@@ -90,11 +90,13 @@ class Settings:
     cloud_endpoints: tuple[CloudEndpoint, ...] = ()
 
     hardware_policy: HardwarePolicy | None = None
+    single_machine: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None):
         env = os.environ if env is None else env
-        provider = env.get("MODEL_PROVIDER", "mock")
+        single_machine = env.get("RELAY_SINGLE_MACHINE") == "1"
+        provider = env.get("MODEL_PROVIDER", "local" if single_machine else "mock")
         fallback = env.get("MODEL_FALLBACK") or None
         routes = json.loads(env.get("MODEL_ROUTES") or "{}")
         if not isinstance(routes, dict) or not all(isinstance(v, str) and v in PROVIDERS for v in routes.values()):
@@ -103,7 +105,18 @@ class Settings:
             raise ValueError("Unknown model provider")
         local_url = _endpoint(env.get("MODEL_LOCAL_URL") or "http://127.0.0.1:11434/v1",
                               local=True, service=env.get("MODEL_LOCAL_SERVICE", ""))
-        local_model = _local_model(env.get("MODEL_LOCAL_NAME") or "qwen2.5:3b")
+        name = env.get("MODEL_LOCAL_NAME")
+        local_model = _local_model(name) if name else "" if single_machine else "qwen2.5:3b"
+        if single_machine:
+            if (provider != "local" or fallback or routes or env.get("MODEL_LOCAL_SERVICE")
+                    or env.get("MODEL_LOCAL_MODELS") not in {None, "", "{}"}):
+                raise ValueError("Single Machine requires one loopback Ollama model without routing overrides or fallback")
+            env = {**env, "MODEL_CLOUD_MODE": "local-only", "MODEL_CLOUD_ENDPOINTS": "",
+                   "MODEL_EXTERNAL_URL": "", "MODEL_EXTERNAL_NAME": "", "MODEL_EXTERNAL_KEY": "",
+                   "MODEL_EXTERNAL_INPUT_USD_PER_MTOK": "", "MODEL_EXTERNAL_OUTPUT_USD_PER_MTOK": "",
+                   "MODEL_LOCAL_REQUIRE_RESPONSE_MODEL": "1", "MODEL_LOCAL_ENGINE": "ollama",
+                   "MODEL_HARDWARE_MODE": env.get("MODEL_HARDWARE_MODE") or "auto",
+                   "MODEL_CONTEXT_TOKENS": env.get("MODEL_CONTEXT_TOKENS") or "8192"}
         local_overrides = json.loads(env.get("MODEL_LOCAL_MODELS") or "{}")
         if (not isinstance(local_overrides, dict) or len(local_overrides) > 128
                 or any(not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", key) for key in local_overrides)):
@@ -136,7 +149,7 @@ class Settings:
         if cloud_mode == "legacy" and "external" in {provider, fallback, *routes.values()}:
             if legacy is None or not legacy.key or legacy.price_basis in {"unknown", "unverified-zero"}:
                 raise ValueError("External provider requires an HTTPS endpoint, model, key and known token prices")
-        timeout = _bounded_number(env.get("MODEL_TIMEOUT_SECONDS", 45), 0.01, 3600)
+        timeout = _bounded_number((env.get("MODEL_TIMEOUT_SECONDS") or (120 if single_machine else 45)), 0.01, 3600)
         delay = _bounded_number(env.get("MODEL_MOCK_DELAY_MS", 0), 0, 60_000) / 1_000
         catalog = load_profiles(env.get("MODEL_LOCAL_CATALOG", ""), _local_model)
         memory = _integer(int(env.get("MODEL_LOCAL_MAX_MEMORY_MIB") or 1_000_000), 1, 1_000_000)
@@ -148,4 +161,4 @@ class Settings:
                    local_models=local_models, local_catalog=catalog, local_memory_mib=memory,
                    require_local_response_model=strict_identity == "1",
                    cloud_mode=cloud_mode, cloud_endpoints=cloud_endpoints + ((legacy,) if legacy else ()),
-                   hardware_policy=HardwarePolicy.from_env(env, local_url))
+                   hardware_policy=HardwarePolicy.from_env(env, local_url), single_machine=single_machine)

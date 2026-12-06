@@ -1,5 +1,11 @@
 # Security model
 
+Single Machine binds the UI, API and model path to loopback. Authenticated operators can select only
+local Ollama chat models. The launcher and gateway suppress cloud routes and Coordinator ingress in
+this mode. Shared PostgreSQL uses the existing TLS connection policy with read-only transactions and
+an explicit project allowlist. Retrieved material enters model prompts as untrusted evidence.
+[Shared knowledge scope](docs/DISTRIBUTED_RELAY.md#shared-knowledge-on-one-machine)
+
 The [visual evidence views](docs/VISUAL_INTELLIGENCE.md) reuse role and project scopes. The local evidence summary projects bounded counters and allowlisted failure codes. External comparison files stay in browser memory. [Structured chat visuals](docs/STRUCTURED_VISUAL_RESPONSES.md) require a bounded allowlisted schema, render labels as text and use the safe Markdown fallback.
 
 Personal learning power and quota reset use administrator authorization on the configured project. The control poll requires the dedicated learning-only Worker identity. Reset authorization is bound to the current quota snapshot. Shared and foreground limits continue to apply, and the model endpoint is pinned to loopback. [Personal learning controls](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)

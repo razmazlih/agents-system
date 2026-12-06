@@ -166,6 +166,20 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(manager.fits("small", 5_000, 4096))
         self.assertFalse(manager.fits("missing", 1500, 4096))
 
+    async def test_mlx_resident_max_context_does_not_inflate_requested_kv_reservation(self):
+        async def inventory():
+            return Inventory(("mlx:27b", "prealloc:27b"),
+                             (ResidentModel("mlx:27b", 18263, 18263, 262144, "mlx"),
+                              ResidentModel("prealloc:27b", 18263, 18263, 262144)),
+                             (("mlx:27b", 17915), ("prealloc:27b", 17915)))
+
+        manager = ResourceManager(probe=lambda: mac(available=32797), inventory=inventory,
+                                  context_limit=4096)
+        await manager.refresh()
+        self.assertTrue(manager.fits("mlx:27b", 21500, 2800, 192, execution="gpu"))
+        self.assertFalse(manager.fits("mlx:27b", 21500, 4097, 192, execution="gpu"))
+        self.assertFalse(manager.fits("prealloc:27b", 21500, 2800, 192, execution="gpu"))
+
     async def test_inventory_error_disallows_unverified_ollama_names(self):
         async def unavailable():
             return Inventory()
@@ -192,7 +206,8 @@ class EngineInventoryTests(unittest.IsolatedAsyncioTestCase):
                     {"name": "empty:latest", "size": 0},
                 ]})
             return httpx.Response(200, json={"models": [
-                {"name": "local:7b", "size": 6500 * MIB, "size_vram": 6500 * MIB, "context_length": 8192},
+                {"name": "local:7b", "size": 6500 * MIB, "size_vram": 6500 * MIB,
+                 "context_length": 8192, "runner": "mlx"},
                 {"name": "another:latest", "size": MIB, "remote_model": "foreign"},
             ]})
 
@@ -200,7 +215,7 @@ class EngineInventoryTests(unittest.IsolatedAsyncioTestCase):
         result = await inventory()
         self.assertEqual(routes, ["/api/tags", "/api/ps"])
         self.assertEqual(result.installed, ("local:7b",))
-        self.assertEqual(result.loaded, (ResidentModel("local:7b", 6500, 6500, 8192),))
+        self.assertEqual(result.loaded, (ResidentModel("local:7b", 6500, 6500, 8192, "mlx"),))
         self.assertEqual(result.weights, (("local:7b", 4500),))
         self.assertEqual(result.quantizations, (("local:7b", "Q4_K_M"),))
 

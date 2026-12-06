@@ -3,6 +3,7 @@
 import { button, el, field } from "./dom.js";
 import { areaOf, areas } from "./routes.js";
 import { historyEntries } from "./chat-history.js";
+import { localModelsControl } from "./local-models.js";
 
 const narrow = matchMedia("(max-width: 960px)");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -202,6 +203,8 @@ export function createShell({
   hosted = false,
   reuse,
   languageButton,
+  localModelStatus,
+  requestLocalModels,
   logout,
   view,
   recents,
@@ -226,9 +229,13 @@ export function createShell({
     ].map(([value, label]) => el("option", { value }, label)),
   );
   themeSelect.value = document.documentElement.dataset.themePreference;
+  const models = localModelStatus
+    ? localModelsControl(t, localModelStatus, requestLocalModels, lifetime.signal)
+    : null;
   const settings = el(
     "section",
     { id: "settings-menu", class: "shell-settings", hidden: true },
+    models?.element,
     field(t("Appearance", "מראה"), themeSelect),
     languageButton(),
     el("span", { class: "role" }, t("Access", "הרשאה"), " · ", role),
@@ -244,6 +251,7 @@ export function createShell({
       onclick: () => {
         settings.hidden = !settings.hidden;
         settingsButton.setAttribute("aria-expanded", String(!settings.hidden));
+        if (!settings.hidden) models?.refresh();
       },
     },
     icon("settings"),

@@ -143,7 +143,9 @@ async def _json_lines(response):
         yield json.loads(pending, object_pairs_hook=_strict_response_fields)
 
 
-async def _ollama_reply(response, model, max_output, input_estimate, on_delta):
+async def _ollama_reply(response, model, max_output, input_estimate, on_delta, on_status):
+    stage = None
+    saw_thinking = False
     parts = []
     size = 0
     async for frame in _json_lines(response):
@@ -151,9 +153,15 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta):
             raise ProviderUnavailable("Ollama interrupted the answer")
         if frame.get("model") != model:
             raise ProviderIdentityError("The local provider did not confirm the requested model identity")
-        fragment = frame["message"]["content"]
-        if not isinstance(fragment, str):
+        message = frame["message"]
+        fragment, thought = message.get("content", ""), message.get("thinking", "")
+        if not isinstance(fragment, str) or not isinstance(thought, str):
             raise ValueError("Invalid response text")
+        saw_thinking = saw_thinking or bool(thought)
+        next_stage = "model_generating" if fragment else "model_thinking" if thought else stage
+        if on_status is not None and next_stage != stage:
+            on_status(next_stage)
+        stage = next_stage
         size += len(fragment.encode("utf-8"))
         if size > 128 * max_output:
             raise ValueError("Invalid response text")
@@ -164,6 +172,9 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta):
         if frame.get("done") is True:
             text = "".join(parts)
             finish = frame.get("done_reason")
+            if finish == "length" and not text.strip() and saw_thinking and not parts:
+                raise ProviderUnavailable("The model used its allowance on thinking before answering",
+                                          reason="thinking_exhausted")
             if finish not in {"stop", "length"} or not text.strip():
                 break
             if "prompt_eval_count" not in frame or "eval_count" not in frame:
@@ -216,7 +227,8 @@ async def _stream_reply(response, model, require_response_model, max_output, inp
 
 async def chat_reply(*, url, model, key, system, prompt, max_output, input_estimate,
                      timeout, transport, external, json_object=False, require_response_model=False, on_delta=None,
-                     cloud_endpoint=None, reasoning_effort=None, ollama_context=None, ollama_keep_alive=None):
+                     cloud_endpoint=None, reasoning_effort=None, ollama_context=None, ollama_keep_alive=None,
+                     on_status=None):
     headers = {"Accept-Encoding": "identity"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
@@ -246,6 +258,10 @@ async def chat_reply(*, url, model, key, system, prompt, max_output, input_estim
                     reason = {408: "timeout", 429: "rate_limit", 504: "timeout", 507: "out_of_memory"}.get(
                         status, "provider"
                     )
+                    if status == 404 and ollama_context is not None:
+                        raise ProviderUnavailable(
+                            f"Local chat model {model!r} is unavailable. Choose an installed model in Settings.",
+                            reason="model_not_installed", status=status)
                     if status == 500 and not external and response.headers.get("content-encoding", "identity") == "identity":
                         async for chunk in response.aiter_bytes():
                             if any(marker in chunk[:4096].lower() for marker in
@@ -257,7 +273,7 @@ async def chat_reply(*, url, model, key, system, prompt, max_output, input_estim
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
                     raise ProviderUnavailable("Unexpected model response encoding")
                 if ollama_context is not None:
-                    return await _ollama_reply(response, model, max_output, input_estimate, on_delta)
+                    return await _ollama_reply(response, model, max_output, input_estimate, on_delta, on_status)
                 media_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
                 if on_delta is not None and media_type == "text/event-stream":
                     return await _stream_reply(response, model, require_response_model, max_output,
@@ -284,6 +300,11 @@ async def chat_reply(*, url, model, key, system, prompt, max_output, input_estim
         return Reply(text, _token_value(usage["prompt_tokens"]), _token_value(usage["completion_tokens"]), truncated=truncated)
     except httpx.TimeoutException:
         raise ProviderUnavailable("Model provider timed out", reason="timeout") from None
+    except httpx.ConnectError:
+        if ollama_context is not None:
+            raise ProviderUnavailable("Ollama is unavailable. Start the local Ollama service, then retry.",
+                                      reason="ollama_offline") from None
+        raise ProviderUnavailable("Model provider connection failed") from None
     except httpx.HTTPError:
         raise ProviderUnavailable("Model provider connection failed") from None
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):

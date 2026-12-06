@@ -189,6 +189,10 @@ class ResourceManager:
             count = min(count, 1)
         return min(count, self.parallel_limit or count, self.engine_parallel or count)
 
+    @property
+    def inventory(self):
+        return self._models
+
     def installed(self, model):
         return None if self._models.installed is None else model in self._models.installed
 
@@ -255,9 +259,11 @@ class ResourceManager:
         # Disk inventory is an observed lower bound, useful if a configured tag
         # has grown or points to a heavier quantization.
         weight = max(weight_mib, observed_weights)
-        resident_context = resident.context_tokens if resident else None
-        # Some runners pre-allocate Context x Parallel even with one active call.
-        # A larger observed context is also retained as a floor.
+        # Ollama MLX reports maximum model context in /api/ps. Its KV cache
+        # grows as tokens are processed, so reserve for the requested envelope.
+        resident_context = resident.context_tokens if resident and resident.runner != "mlx" else None
+        # Other runners can preallocate Context x Parallel even with one call.
+        # Retain their larger observed context as a reservation floor.
         context = max(max(context_tokens, self.context_limit or 0) * (self.engine_parallel or 1),
                       resident_context or 0)
         if resident:

@@ -676,10 +676,9 @@ export function conversationsPage(
     const sendError = el("div", {class:"chat-send-error", hidden:true}, errorText, retrySend, deliveryChoices);
     function checkReceipt(receipt) {
       const match = matchingMessage(receipt);
-      if (!match) {
-        delete draftState.receipt;
-        return false;
-      }
+      // The transcript can arrive before the original POST. Retain its key
+      // until a definitive response or an explicit draft decision.
+      if (!match) return false;
       // Matching text can also come from another operator. Only the user can resolve this draft.
       errorText.textContent = t("A matching message is already in this chat. Your draft is saved.",
         "הודעה זהה כבר מופיעה בשיחה. הטיוטה שלך שמורה.");
@@ -919,6 +918,10 @@ export function conversationsPage(
         ...(submitted.length ? {replies:submitted} : {}),
         ...(!resend && mode.value === "repository" && editablePaths.length ? { editable_paths: editablePaths } : {}),
       };
+      receipt.payload = JSON.stringify(payload);
+      const previousReceipt = draftState.receipt;
+      receipt.requestId = previousReceipt?.payload === receipt.payload ? previousReceipt.requestId
+        : Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
       async function submit() {
         if (draftState.receipt) {
           // Reconnect first when both a POST response and the subsequent transcript read were lost.
@@ -932,6 +935,7 @@ export function conversationsPage(
           const original = await read(url + "/runs/" + route(resend.run.id), request.signal);
           if (original.plan?.scope?.editable_paths) payload.editable_paths = original.plan.scope.editable_paths;
         }
+        payload.request_id = receipt.requestId;
         const result = await postMessage(payload, receipt);
         if (result) {
           failedSubmission = null;
@@ -1027,6 +1031,7 @@ export function conversationsPage(
       const runDetails = el("details", { class: "chat-run-details" }, planSummary, plan, candidatePanel);
       const streamIssue = el("div", { role: "status" });
       const runError = el("p", { class: "run-error", role: "status", hidden: true });
+      const sharedStatus = el("p", { class: "muted", role: "status", hidden: true });
       const reviewNotice = button(t("Review candidate", "סקירת ההצעה"), () => {
         runDetails.open = true;
         runDetails.querySelector("summary").focus();
@@ -1039,7 +1044,7 @@ export function conversationsPage(
       const runRow = el("div", {class:"chat-run-row"}, progress, resume, reviewNotice);
       const webReview = el("section", { hidden: true, "aria-label": t("Web research", "בדיקה באינטרנט") });
       const deliveryPanel = el("div", {hidden:true});
-      const runPanel = el("li", { class: "chat-run", "data-run-id": run.id }, webReview, runRow, deliveryPanel, runDetails, runError, resend, streamIssue);
+      const runPanel = el("li", { class: "chat-run", "data-run-id": run.id }, webReview, runRow, deliveryPanel, runDetails, runError, sharedStatus, resend, streamIssue);
       let deliveryRecord;
       let runRecord = run;
       let controller;
@@ -1170,6 +1175,12 @@ export function conversationsPage(
           runError.textContent = chatError(runRecord.error);
           runError.dir = "auto";
           runError.hidden = !runRecord.error?.message;
+          const sharedDegraded = runRecord.result?.memory?.shared_status === "degraded";
+          sharedStatus.hidden = !sharedDegraded;
+          if (sharedDegraded && !sharedStatus.textContent) sharedStatus.textContent = t(
+            "Shared project knowledge was unavailable when this reply was generated.",
+            "הידע המשותף של הפרויקט לא היה זמין בזמן יצירת התשובה.",
+          );
           if (latest()) updateControls();
           else updateActions();
           if (deliveryRecord !== runRecord) {

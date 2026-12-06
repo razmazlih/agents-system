@@ -92,8 +92,11 @@ class Database:
             return None
         return cls(env.get("DATABASE_URL", ""), env)
 
-    def __init__(self, url, env, *, serverless=False):
+    def __init__(self, url, env, *, serverless=False, read_only=False):
         options = connection_options(url, env)
+        if read_only:
+            options.update(connect_timeout=2, application_name="relay_local_knowledge")
+            options["options"] += " -c default_transaction_read_only=on -c statement_timeout=750 -c lock_timeout=500"
         self.tls_mode = options["sslmode"]
         if serverless and self.tls_mode == "require":
             raise ClusterError("invalid_configuration")
@@ -143,8 +146,9 @@ class Database:
         # A function instance can disappear without a shutdown hook. Return physical
         # connections after each transaction and enforce a ceiling at PostgreSQL.
         policy = {"configure": validate_runtime} if serverless and self.tls_mode == "verify-full" else {}
-        self.pool = pool_class(url, kwargs={**options, "row_factory": dict_row}, min_size=0, max_size=size,
-                               timeout=2, max_waiting=4 if serverless else 0, max_idle=45,
+        self.pool = pool_class(url, kwargs={**options, "row_factory": dict_row}, min_size=0,
+                               max_size=1 if read_only else size, timeout=1.5 if read_only else 2,
+                               max_waiting=4 if serverless or read_only else 0, max_idle=45,
                                reconnect_timeout=5, num_workers=1 if serverless else 2,
                                connection_class=RedactedConnection,
                                check=None if serverless else ConnectionPool.check_connection,

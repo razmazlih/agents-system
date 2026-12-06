@@ -408,6 +408,8 @@ function render() {
     view = el("main", { class: "content", id: "workspace-content", tabindex:"-1", "aria-label":titles[page] });
   const {shell, rail, titleSlot, historyRail, closeDrawer, openSidebar, dispose} = createShell({
     t, titles, page, project, role:session.role, choose, chooseProject, languageButton:langButton, logout, view,
+    localModelStatus: session.role === "viewer" ? null : session.models?.ollama,
+    requestLocalModels: (method, body, signal) => api("local-models", method, body, signal, {localErrors:true}),
     showProjectInput: !isHosted() || page === "cluster", hosted:isHosted(),
     reuse:activeChrome?.session === session ? activeChrome.shell : null,
     recents:conversationState.get(project)?.recents ?? [],
@@ -587,7 +589,7 @@ function taskPage(view) {
       t("Inference", "הסקת מודל"),
       facts([
         [t("Provider", "ספק"), provider],
-        [t("Model", "מודל"), session.models.models[provider]],
+        [t("Model", "מודל"), session.models.ollama?.selected_model ?? session.models.models[provider]],
         [t("Concurrent tasks", "משימות במקביל"), session.limits.max_active],
       ]),
       provider === "mock"

@@ -46,7 +46,7 @@ export RELAY_SHARED_URL='https://REPLACE_WITH_COORDINATOR_ORIGIN'
 export RELAY_SHARED_CLUSTER_ID='REPLACE_WITH_CLUSTER_ID'
 export RELAY_SHARED_WORKER=1
 export RELAY_WORKER_MODELS='REPLACE_WITH_INSTALLED_MODEL_NAMES'
-./scripts/start
+./scripts/start --mode configured
 ```
 
 החליפו את ערכי הדוגמה ושמרו אותם ב־`.env` המקומי של Relay או במנהל הסודות שטוען אותם בכל הפעלה. ב־Windows אפשר להשתמש בהתקנה דרך WSL2. להתקנה שמשמשת לעיון ולשיתוף בלבד הגדירו `RELAY_SHARED_WORKER=0`. `DATABASE_URL` נשאר בסביבת ה־Coordinator.

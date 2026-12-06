@@ -59,6 +59,7 @@ class ResidentModel:
     size_mib: int
     vram_mib: int | None
     context_tokens: int | None
+    runner: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,15 @@ class Inventory:
     loaded: tuple[ResidentModel, ...] | None = None
     weights: tuple[tuple[str, int], ...] = ()
     quantizations: tuple[tuple[str, str], ...] = ()
+    capabilities: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    contexts: tuple[tuple[str, int], ...] = ()
+
+    def chat_models(self):
+        """Installed text-model candidates sorted from smallest to largest."""
+        capabilities, weights = dict(self.capabilities), dict(self.weights)
+        return tuple(sorted((name for name in self.installed or ()
+                             if name not in capabilities or "completion" in capabilities[name]),
+                            key=lambda name: (weights.get(name, 0), name)))
 
 
 def _positive(value):
@@ -389,10 +399,10 @@ class OllamaInventory:
         self.endpoint = endpoint.removesuffix("/v1")
         self.transport = transport
 
-    async def _rows(self, client, path):
+    async def _json(self, client, method, path, **kwargs):
         try:
-            async with client.stream("GET", f"{self.endpoint}/api/{path}",
-                                     headers={"Accept-Encoding": "identity"}) as response:
+            async with client.stream(method, f"{self.endpoint}/api/{path}",
+                                     headers={"Accept-Encoding": "identity"}, **kwargs) as response:
                 if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
                     return None
                 payload = bytearray()
@@ -401,10 +411,28 @@ class OllamaInventory:
                         return None
                     payload.extend(chunk)
             data = json.loads(payload)
-            rows = data.get("models") if isinstance(data, dict) else None
-            return list(_local_inventory_rows(rows)) if isinstance(rows, list) and len(rows) <= 1024 else None
+            return data if isinstance(data, dict) else None
         except (httpx.HTTPError, ValueError, RecursionError):
             return None
+
+    async def _rows(self, client, path):
+        response = await self._json(client, "GET", path)
+        rows = response.get("models") if response is not None else None
+        return list(_local_inventory_rows(rows)) if isinstance(rows, list) and len(rows) <= 1024 else None
+
+    async def model_capabilities(self, name):
+        """Some Ollama versions advertise capabilities only on the show endpoint."""
+        async with httpx.AsyncClient(timeout=0.8, follow_redirects=False, trust_env=False,
+                                     transport=self.transport) as client:
+            data = await self._json(client, "POST", "show", json={"model": name})
+        if data is None:
+            return None
+        if data.get("remote_host") or data.get("remote_model"):
+            return ()  # Never submit prompts to an Ollama cloud alias.
+        capabilities = data.get("capabilities")
+        if isinstance(capabilities, list) and len(capabilities) <= 32:
+            return tuple(value for value in capabilities if isinstance(value, str) and len(value) <= 32)
+        return None
 
     async def __call__(self):
         async with httpx.AsyncClient(timeout=0.8, follow_redirects=False, trust_env=False,
@@ -417,7 +445,8 @@ class OllamaInventory:
             None if installed is None else tuple(dict(installed)),
             None if loaded is None else tuple(
                 ResidentModel(name, size, _mib(row.get("size_vram"), accept_zero=True),
-                              _positive(row.get("context_length")))
+                              _positive(row.get("context_length")),
+                              "mlx" if row.get("runner") == "mlx" else None)
                 for name, row in loaded if (size := _mib(row.get("size"))) is not None
             ),
             tuple((name, size) for name, row in installed or () if (size := _mib(row.get("size"))) is not None),
@@ -425,4 +454,11 @@ class OllamaInventory:
                   if isinstance(row.get("details"), dict)
                   and isinstance(quant := row["details"].get("quantization_level"), str)
                   and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", quant)),
+            tuple((name, tuple(value for value in raw if isinstance(value, str) and len(value) <= 32))
+                  for name, row in installed or ()
+                  if isinstance(raw := row.get("capabilities"), list) and len(raw) <= 32),
+            tuple((name, length) for name, row in installed or ()
+                  if isinstance(row.get("details"), dict)
+                  and (length := _positive(row["details"].get("context_length"))) is not None
+                  and 512 <= length <= 2_000_000),
         )
