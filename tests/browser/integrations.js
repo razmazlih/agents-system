@@ -21,6 +21,10 @@ async (page) => {
   await shell.account("English");
   await page.getByLabel("Access key", { exact: true }).fill(FIXTURE_ROLE_KEY);
   await button("Open workbench").click();
+  const mainAreas = page.getByRole("navigation", { name: "Main areas", exact: true });
+  const areaDestinations = page.getByRole("navigation", { name: "Within this area", exact: true });
+  await mainAreas.getByRole("button", { name: "Chat", exact: true }).waitFor();
+  ensure(!(await areaDestinations.count()), "Chat still shows a secondary navigation row");
   await page.setViewportSize({ width: 390, height: 844 });
   await shell.project("integration-lab");
   await shell.navigate("Integrations");
@@ -111,6 +115,12 @@ async (page) => {
   await webCard.waitFor();
   ensure((await button("Install disabled").count()) === 0 && (await button("Remove integration").count()) === 0,
     "Operator saw administrative controls");
+  ensure(await areaDestinations.isVisible(), "Management lost its secondary navigation row");
+  await shell.navigate("Research");
+  await page.getByText("Start research", { exact: true }).waitFor();
+  ensure(!(await areaDestinations.count()), "Research still shows the chat area's secondary navigation row");
+  await mainAreas.getByRole("button", { name: "Chat", exact: true }).click();
+  await page.waitForURL(url => url.searchParams.get("relay-view") === "conversations");
   await shell.navigate("Research");
   await shell.details(/^Start research$/);
   await input("Research question").fill("What did the brown bird census count?");
