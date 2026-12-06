@@ -32,7 +32,7 @@ const {chromium} = require('playwright');
     const input = panel.getByLabel('הודעת בדיקה', {exact: true});
     const assistant = panel.locator('.assistant-message');
     const path = '/api/cluster/member/projects/relay-chat-pilot/tasks';
-    async function send(prompt, count) {
+    async function send(prompt, count, previous = null) {
       await input.fill(prompt);
       await panel.getByRole('checkbox').check();
       const posted = page.waitForResponse(r => new URL(r.url()).pathname === path
@@ -43,25 +43,29 @@ const {chromium} = require('playwright');
       const id = (await response.json()).id;
       assert.match(id, /^[0-9a-f]{32}$/);
       const start = Date.now();
+      const body = response.request().postDataJSON();
+      const postDependencyMatches = previous
+        ? JSON.stringify(body.dependencies) === JSON.stringify([previous])
+          && body.payload.include_dependencies === true
+          && body.payload.prompt === prompt && !body.payload.prompt.includes(code)
+        : !body.dependencies?.length && body.payload.include_dependencies !== true;
       let rendered = false;
       try {
+        assert.equal(postDependencyMatches, true, 'Browser POST dependency does not match the prior turn');
         await assistant.nth(count - 1).getByText(code, {exact: true}).waitFor({timeout: 70000});
         rendered = true;
       } finally {
         console.log('Hosted chat browser turn: ' + JSON.stringify({
-          turn: count, id, rendered_exact: rendered, elapsed_ms: Date.now() - start
+          turn: count, id, rendered_exact: rendered, elapsed_ms: Date.now() - start,
+          post_dependency_matches: postDependencyMatches
         }));
       }
-      return {id, body: response.request().postDataJSON()};
+      return {id};
     }
     const first = await send(process.env.RELAY_PILOT_BROWSER_FIRST, 1);
     const followUp = process.env.RELAY_PILOT_BROWSER_FOLLOWUP;
-    const second = await send(followUp, 2);
+    const second = await send(followUp, 2, first.id);
     assert.notEqual(first.id, second.id);
-    assert.deepEqual(second.body.dependencies, [first.id]);
-    assert.equal(second.body.payload.include_dependencies, true);
-    assert.equal(second.body.payload.prompt, followUp);
-    assert.ok(!second.body.payload.prompt.includes(code));
     assert.equal(await assistant.count(), 2);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     // Only random fixture task IDs are emitted, never credentials or prompts.

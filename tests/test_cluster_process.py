@@ -198,6 +198,7 @@ class ClusterProcessTests(unittest.TestCase):
 
     @unittest.skipUnless(os.getenv("RELAY_HOSTED_CHAT_MODEL_PROOF") == "1", "Opt-in real hosted chat proof")
     def test_hosted_chat_two_real_prompt_turns(self):
+        from relay_cluster.queue import Queue
         from scripts.ci_real_model_smoke import MODEL, MODEL_DIGEST
 
         dsn = os.environ["RELAY_CLUSTER_TEST_DSN"]
@@ -213,7 +214,7 @@ class ClusterProcessTests(unittest.TestCase):
         followup = "Give the five digit reference from the previous answer. Reply only with the five digits."
         # Match the default Prompt envelope submitted by the browser. The queue
         # cannot claim a 4000-token task with a worker enrolled for only 1024.
-        chat_tokens, chat_timeout, chat_attempts = 4000, 60, 2
+        chat_tokens, chat_timeout, chat_attempts = 4000, 60, 1
         with ExitStack() as stack:
             db = Database(dsn, {"RELAY_CLUSTER_LOCAL_DEV": "1"})
             stack.callback(db.close)
@@ -267,7 +268,7 @@ class ClusterProcessTests(unittest.TestCase):
                 if previous is not None:
                     payload["include_dependencies"] = True
                 request = {"request_key": f"synthetic-turn-{turn}", "kind": "prompt", "payload": payload,
-                           "requirements": {"model_name": MODEL, "model_digest": pin, "worker_id": node},
+                           "requirements": {"model_digest": pin, "worker_id": node},
                            "dependencies": [previous] if previous else [],
                            "max_tokens": chat_tokens, "timeout_seconds": chat_timeout, "max_attempts": chat_attempts}
                 identifier = caller.post(tasks, json=request).raise_for_status().json()["id"]
@@ -305,6 +306,7 @@ class ClusterProcessTests(unittest.TestCase):
                                "RELAY_PILOT_BROWSER_FOLLOWUP": followup}
                 result = subprocess.run(["node", "tests/browser/hosted-chat-real.cjs"], cwd=ROOT,
                                         env=browser_env, text=True, capture_output=True, timeout=158)
+                prior_browser_id = None
                 for line in result.stdout.splitlines():
                     if not line.startswith("Hosted chat browser turn: "):
                         continue
@@ -313,12 +315,28 @@ class ClusterProcessTests(unittest.TestCase):
                     self.assertRegex(identifier, r"^[0-9a-f]{32}$")
                     entry = caller.get(tasks + "/" + identifier).raise_for_status().json()
                     answer = entry.get("result") or {}
+                    raw_answer = answer.get("answer") or ""
+                    # Disposable DB only: recompute the same context builder used
+                    # at claim. This is not a capture of the actual model input.
+                    with db.transaction() as conn:
+                        row = conn.execute("SELECT * FROM tasks WHERE id=%s AND project=%s",
+                                           (identifier, project)).fetchone()
+                        self.assertIsNotNone(row)
+                        context = Queue(db)._context(conn, row).get("context", [])
+                    context_matches = (len(context) == 1
+                                       and context[0].get("kind") == "upstream_result"
+                                       and context[0].get("id") == prior_browser_id
+                                       and context[0].get("text", "").strip() == code) if prior_browser_id else not context
                     print("Hosted chat turn receipt:", json.dumps({
                         "turn": event["turn"], "id": identifier, "status": entry["status"],
-                        "rendered_exact": event["rendered_exact"], "elapsed_ms": event["elapsed_ms"],
+                        "rendered_exact": event["rendered_exact"], "ui_wait_ms": event["elapsed_ms"],
                         "pinned_receipt": entry.get("worker_id") == node and answer.get("model_digest") == pin,
-                        "answer_exact": str(answer.get("answer", "")).strip() == code,
+                        "answer_exact": raw_answer.strip() == code, "answer_contains_expected": code in raw_answer,
+                        "post_dependency_matches": event["post_dependency_matches"],
+                        "claim_context_recomputed_matches": context_matches, "attempt": row["attempt"],
                     }, sort_keys=True))
+                    self.assertTrue(context_matches, "Disposable DB dependency context differs from expected")
+                    prior_browser_id = identifier
                 self.assertEqual(result.returncode, 0, result.stderr[:250])
                 lines = [line for line in result.stdout.splitlines() if line.startswith("Hosted chat browser proof: ")]
                 self.assertEqual(len(lines), 1)
