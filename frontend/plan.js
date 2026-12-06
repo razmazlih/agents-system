@@ -128,6 +128,22 @@ export function availableModes(features) {
   });
 }
 
+export function chatModeChoices(features) {
+  const choices = {
+    auto: [t("Automatic", "אוטומטי"), t("Relay chooses how to handle the request.", "Relay בוחר דרך עבודה לפי הבקשה.")],
+    direct: [t("Direct", "ישיר"), t("Answer in one step.", "מענה בשלב אחד.")],
+    specialist: [t("Specialist", "מומחה"), t("One specialist agent handles the task.", "סוכן מומחה אחד מטפל במשימה.")],
+    multi_agent: [t("Team", "צוות"), t("Agents work in parallel and combine their findings.", "כמה סוכנים עובדים במקביל ומשלבים תוצאות.")],
+    workflow: [t("Step by step", "שלבים"), t("Work through ordered, dependent steps.", "ביצוע בשלבים מסודרים שתלויים זה בזה.")],
+    dynamic: [t("Adaptive", "אדפטיבי"), t("Adjust the plan based on intermediate results.", "התכנון מתעדכן לפי תוצאות הביניים.")],
+    engineering: [t("Build software", "פיתוח תוכנה"), t("Build and test a new software project.", "בנייה ובדיקה של פרויקט תוכנה חדש.")],
+    repository: [t("Edit repository", "עריכת מאגר"), t("Change code and verify it in an existing repository.", "עריכת קוד ובדיקתו במאגר קיים.")],
+    application: [t("Managed app", "יישום מנוהל"), t("Build or update a managed application.", "בנייה או עדכון של יישום מנוהל.")],
+    skill: [t("Saved skill", "מיומנות שמורה"), t("Use a reviewed and approved workflow.", "הרצת תהליך שמור שנבדק ואושר.")],
+  };
+  return availableModes(features).map(([value, label]) => [value, choices[value] ?? [label, ""]]);
+}
+
 const stageLabels = () => ({
   understand: t("Understanding", "הבנת הבקשה"),
   plan: t("Planning", "תכנון"),
