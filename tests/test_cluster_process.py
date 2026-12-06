@@ -196,6 +196,103 @@ class ClusterProcessTests(unittest.TestCase):
             print("Local model workflow:", {"model": record["model"], "usage": record["result"]["usage"],
                   "elapsed_seconds": round(42 - (deadline - monotonic()), 3)})
 
+    @unittest.skipUnless(os.getenv("RELAY_HOSTED_CHAT_MODEL_PROOF") == "1", "Opt-in real hosted chat proof")
+    def test_hosted_chat_two_real_prompt_turns(self):
+        from scripts.ci_real_model_smoke import MODEL, MODEL_DIGEST
+
+        dsn = os.environ["RELAY_CLUSTER_TEST_DSN"]
+        address = urlsplit(dsn)
+        self.assertIn(address.hostname, {"127.0.0.1", "::1"})
+        self.assertEqual(address.path, "/relay_cluster_test")
+        env = {key: os.environ[key] for key in ("PATH", "DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH") if key in os.environ}
+        project, node = "relay-chat-pilot", "synthetic-chat-worker"
+        admin_key = secrets.token_urlsafe(32)
+        pin = "sha256:" + MODEL_DIGEST
+        code = str(10000 + secrets.randbelow(90000))
+        with ExitStack() as stack:
+            db = Database(dsn, {"RELAY_CLUSTER_LOCAL_DEV": "1"})
+            stack.callback(db.close)
+            db.migrate()
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+                coordinator = subprocess.Popen([sys.executable, "-c", CONTROL_APP, str(listener.fileno())],
+                    cwd=ROOT, pass_fds=(listener.fileno(),), stdout=subprocess.DEVNULL,
+                    env={**env, "DATABASE_URL": dsn, "RELAY_CONTROL_ADMIN_TOKEN": admin_key,
+                         "RELAY_CLUSTER_LOCAL_DEV": "1", "RELAY_HOSTED_CHAT_PILOT": "1"})
+                stack.callback(_stop, coordinator)
+            admin = stack.enter_context(httpx.Client(base_url=origin, trust_env=False, timeout=5,
+                                                       headers={"Authorization": "Bearer " + admin_key}))
+            deadline = monotonic() + 10
+            while True:
+                try:
+                    admin.get("/api/ready").raise_for_status()
+                    break
+                except httpx.TransportError:
+                    if coordinator.poll() is not None or monotonic() >= deadline:
+                        raise
+                    sleep(.05)
+
+            for fixture_project in (project, "isolated-other-project"):
+                admin.put("/api/cluster/projects/" + fixture_project).raise_for_status()
+
+            def member(user_id, fixture_project):
+                response = admin.post("/api/cluster/users", json={"user_id": user_id,
+                    "projects": [fixture_project], "permissions": ["read", "submit"]}).raise_for_status().json()
+                return stack.enter_context(httpx.Client(base_url=origin, trust_env=False, timeout=5,
+                    headers={"Authorization": "Bearer " + response["token"]}))
+
+            caller = member("synthetic-chat-member", project)
+            other = member("synthetic-other-member", "isolated-other-project")
+            self.assertEqual(caller.get("/api/session").raise_for_status().json()["features"]["hosted_chat_pilot"],
+                             {"project_id": project, "synthetic_only": True})
+            self.assertNotIn("hosted_chat_pilot", other.get("/api/session").raise_for_status().json()["features"])
+            issued = admin.post("/api/cluster/workers", json={"worker_id": node, "projects": [project],
+                "kinds": ["prompt"], "max_tokens": 1024}).raise_for_status().json()
+            worker = subprocess.Popen([sys.executable, "-m", "relay_cluster.worker"], cwd=ROOT,
+                stdout=subprocess.DEVNULL, env={**env, "RELAY_COORDINATOR_URL": origin, "RELAY_WORKER_ID": node,
+                    "RELAY_WORKER_TOKEN": issued["token"], "RELAY_WORKER_MODELS": MODEL,
+                    "RELAY_WORKER_MODEL_URL": "http://127.0.0.1:11434/v1", "RELAY_WORKER_POLL_SECONDS": "1"})
+            stack.callback(_stop, worker)
+            tasks = "/api/cluster/member/projects/" + project + "/tasks"
+
+            def run(turn, prompt, previous=None):
+                payload = {"prompt": prompt}
+                if previous is not None:
+                    payload["include_dependencies"] = True
+                request = {"request_key": f"synthetic-turn-{turn}", "kind": "prompt", "payload": payload,
+                           "requirements": {"model_name": MODEL, "model_digest": pin, "worker_id": node},
+                           "dependencies": [previous] if previous else [],
+                           "max_tokens": 1024, "timeout_seconds": 35, "max_attempts": 1}
+                identifier = caller.post(tasks, json=request).raise_for_status().json()["id"]
+                self.assertEqual(caller.post(tasks, json=request).raise_for_status().json()["id"], identifier)
+                self.assertIn(other.get(tasks + "/" + identifier).status_code, {403, 404})
+                until = monotonic() + 55
+                while True:
+                    record = caller.get(tasks + "/" + identifier).raise_for_status().json()
+                    if record["status"] in {"succeeded", "failed", "cancelled"}:
+                        break
+                    if worker.poll() is not None or monotonic() >= until:
+                        self.fail(f"Synthetic turn {turn} did not finish")
+                    sleep(.2)
+                self.assertEqual(record["status"], "succeeded", record.get("error"))
+                self.assertEqual(record["worker_id"], node)
+                self.assertEqual(record["selected_model"]["digest"], pin)
+                self.assertEqual(record["result"]["model_digest"], pin)
+                self.assertEqual(record["result"]["answer"].strip(), code)
+                return identifier
+
+            first = run(1, "Reply with only these five digits and no punctuation: " + code)
+            followup = "Give the five digit reference from the previous answer. Reply only with the five digits."
+            self.assertNotIn(code, followup)
+            second = run(2, followup, first)
+            self.assertNotEqual(first, second)
+            self.assertEqual({row["id"] for row in caller.get(tasks).raise_for_status().json()["tasks"]}, {first, second})
+            print("Hosted chat proof:", json.dumps({"tasks": [first, second], "model": MODEL,
+                  "model_digest": pin, "worker": node, "duplicate_jobs": 0, "dependencies": 1},
+                  sort_keys=True))
+
     def _run_two_workers(self, *, hosted):
         dsn = os.environ["RELAY_CLUSTER_TEST_DSN"]
         address = urlsplit(dsn)
