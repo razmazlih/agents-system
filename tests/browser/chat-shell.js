@@ -217,7 +217,12 @@ async (page) => {
   }), "Chat options should expand inside the composer on the smallest phone viewport");
   const routingSummary = chatOptions.locator("summary");
   await routingSummary.press("Enter");
-  await chatOptions.getByRole("radiogroup", {name:"מצב ביצוע"}).waitFor();
+  const smallModeGrid = chatOptions.getByRole("radiogroup", {name:"מצב ביצוע"});
+  await smallModeGrid.waitFor();
+  ensure(await smallModeGrid.evaluate(grid => [...grid.children].every(choice => {
+    const item = choice.getBoundingClientRect();
+    return item.top >= 0 && item.bottom <= innerHeight && item.left >= 0 && item.right <= innerWidth;
+  })), "The full execution grid should fit on the smallest phone viewport");
   ensure(await chatOptions.evaluate(node => matchMedia("(prefers-reduced-motion: reduce)").matches &&
     [getComputedStyle(node), getComputedStyle(node.querySelector("details"), "::details-content"),
       getComputedStyle(node.querySelector("summary"), "::after")].every(style => style.transitionDuration === "0s")),
@@ -316,7 +321,15 @@ async (page) => {
   const direct = modeChoices.getByRole("radio", {name:"Direct", exact:true});
   ensure(await automatic.isChecked() && await direct.getAttribute("aria-describedby"),
     "Mode choices should expose the selection and an explanation");
-  await modeChoices.getByText("Answer in one step.", {exact:true}).waitFor();
+  await direct.hover();
+  await chatOptions.locator(".chat-mode-help").filter({hasText:"Answer in one step."}).waitFor();
+  ensure(await modeChoices.evaluate(grid => {
+    const icons = [...grid.querySelectorAll("svg path")].map(path => path.getAttribute("d"));
+    const bounds = grid.getBoundingClientRect();
+    return icons.length >= 6 && icons.length === new Set(icons).size &&
+      grid.scrollHeight <= grid.clientHeight &&
+      [...grid.children].every(choice => choice.getBoundingClientRect().bottom <= bounds.bottom);
+  }), "Every execution mode should show its own icon in the grid without scrolling");
   await automatic.focus();
   await automatic.press("ArrowDown");
   ensure(await direct.isChecked() && (await options.getAttribute("aria-description")).startsWith("Direct"),

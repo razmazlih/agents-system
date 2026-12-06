@@ -588,10 +588,16 @@ export function conversationsPage(
       lineIcon("M4 7h5m4 0h7M4 17h10m4 0h2M9 4v6m5 4v6"));
     const modeLabel = t("Execution mode", "מצב ביצוע");
     const modeCurrent = el("span", {class:"chat-mode-current"});
+    const modeHelp = el("p", {class:"chat-mode-help"});
+    const showModeHelp = (value) => { modeHelp.textContent = modes.get(value)[1]; };
     const modeChoices = el("div", {class:"chat-mode-choices", role:"radiogroup", "aria-label":modeLabel},
-      [...modes].map(([value, [label, description]]) => {
+      [...modes].map(([value, [label, description, icon]]) => {
         const labelId = `chat-mode-${value}`;
-        return el("label", {class:"chat-mode-choice"},
+        return el("label", {class:"chat-mode-choice",
+          onpointerenter:event => { if (event.pointerType !== "touch") showModeHelp(value); },
+          onpointerleave:() => showModeHelp(executionMode),
+          onfocusin:() => showModeHelp(value),
+          onfocusout:() => showModeHelp(executionMode)},
           el("input", {type:"radio", name:"chat-execution-mode", value, checked:value === executionMode,
             "aria-labelledby":labelId, "aria-describedby":labelId + "-description",
             onchange:() => {
@@ -600,13 +606,13 @@ export function conversationsPage(
               repositoryOptions.hidden = value !== "repository";
               showMode();
             }}),
-          el("span", {class:"chat-mode-copy"},
-            el("strong", {id:labelId}, label),
-            el("span", {id:labelId + "-description"}, description)));
+          lineIcon(icon),
+          el("span", {id:labelId}, label),
+          el("span", {id:labelId + "-description", hidden:true}, description));
       }));
     const optionsContent = el("div", {class:"chat-options-content"}, strength?.element,
       el("details", {class:"chat-routing-options", open:executionMode !== "auto"},
-        el("summary", {}, el("span", {}, modeLabel), modeCurrent), modeChoices));
+        el("summary", {}, el("span", {}, modeLabel), modeCurrent), modeChoices, modeHelp));
     const options = el("div", {id:"chat-options", class:"chat-options-panel", role:"group",
       "aria-label":optionsLabel, inert:true}, el("div", {class:"chat-options-reveal"}, optionsContent));
     const optionsGroup = el("div", {class:"chat-options-group"}, optionsToggle);
@@ -623,6 +629,7 @@ export function conversationsPage(
     function showMode() {
       const [modeName] = modes.get(executionMode);
       modeCurrent.textContent = modeName;
+      showModeHelp(executionMode);
       const settings = [executionMode !== "auto" && modeName,
         strength && depthLabel(t, strength.value())].filter(Boolean);
       optionsToggle.title = [optionsLabel, ...settings].join(" · ");
