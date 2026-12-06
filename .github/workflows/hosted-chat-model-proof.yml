@@ -1,0 +1,68 @@
+name: Relay isolated hosted-chat model proof
+
+on:
+  push:
+    branches: [razo/hosted-chat-proof-ci]
+
+permissions:
+  contents: read
+
+jobs:
+  hosted-chat-proof:
+    if: github.repository == 'razmazlih/agents-system' && github.ref == 'refs/heads/razo/hosted-chat-proof-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      OLLAMA_IMAGE: docker.io/ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+      MODEL_NAME: qwen2.5:1.5b
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install Relay's locked Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -r infrastructure/pip-bootstrap.txt -r requirements.txt -r requirements-cluster.txt
+          .venv/bin/python -m pip check
+      - name: Verify the pinned local engine and provision one public model
+        run: |
+          docker pull --platform linux/amd64 "$OLLAMA_IMAGE"
+          docker run --pull=never -d --name relay-ci-ollama --platform linux/amd64 \
+            --memory=5g --memory-swap=5g --cpus=2 --pids-limit=512 --cap-drop=ALL \
+            --security-opt=no-new-privileges --publish 127.0.0.1:11434:11434 \
+            -e OLLAMA_HOST=0.0.0.0:11434 -e OLLAMA_NO_CLOUD=1 -e OLLAMA_NUM_PARALLEL=1 \
+            -e OLLAMA_MAX_LOADED_MODELS=1 -e OLLAMA_CONTEXT_LENGTH=4096 "$OLLAMA_IMAGE"
+          for attempt in {1..20}; do
+            if curl --noproxy '*' --fail --silent --max-time 2 http://127.0.0.1:11434/api/version >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl --noproxy '*' --fail --silent --max-time 2 http://127.0.0.1:11434/api/version >/dev/null
+          timeout --kill-after=10s 240s docker exec relay-ci-ollama ollama pull "$MODEL_NAME" >/dev/null 2>&1
+      - name: Prepare disposable PostgreSQL
+        run: |
+          if ! test -x "$(pg_config --bindir 2>/dev/null)/initdb"; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql
+          fi
+          echo "RELAY_TEST_PG_BIN=$(pg_config --bindir)" >> "$GITHUB_ENV"
+      - name: Install locked Playwright for real Chromium interactions
+        run: |
+          npm ci --prefix tests/browser --ignore-scripts --no-audit --no-fund
+          command -v google-chrome
+          echo "RELAY_PILOT_CHROME=$(command -v google-chrome)" >> "$GITHUB_ENV"
+          echo "NODE_PATH=$GITHUB_WORKSPACE/tests/browser/node_modules" >> "$GITHUB_ENV"
+      - name: Verify two hosted conversation turns with real Worker receipts
+        env:
+          RELAY_HOSTED_CHAT_MODEL_PROOF: "1"
+          RELAY_HOSTED_CHAT_BROWSER_PROOF: "1"
+        run: |
+          timeout --kill-after=10s 245s .venv/bin/python -m scripts.cluster_test_database \
+            .venv/bin/python -m unittest -v tests.test_cluster_process.ClusterProcessTests.test_hosted_chat_two_real_prompt_turns
+      - name: Remove the disposable engine
+        if: always()
+        run: docker rm --force --volumes relay-ci-ollama >/dev/null 2>&1 || true

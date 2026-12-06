@@ -1,5 +1,7 @@
 import { api, t } from "./app.js";
 import { actions, button, el, facts, field, panel } from "./dom.js";
+import { hostedChatPilot } from "./hosted-chat-pilot.js";
+import { authorizedHostedChatProject } from "./hosted-chat-pilot-state.js";
 import { shareLocalRecord } from "./cluster-peer-sharing.js";
 
 const makeKey = () => crypto.randomUUID?.() ?? Date.now()+"-"+Math.random().toString(16).slice(2);
@@ -34,7 +36,7 @@ const progressStages = {
 };
 const selectionKey = project => "projects/"+escapePath(project);
 
-export function clusterPeerPage(view,localProject,{hosted=false,admin=false}={}) {
+export function clusterPeerPage(view,localProject,{hosted=false,admin=false,hostedChatFlag}={}) {
   const life = new AbortController();
   const status = el("p",{role:"status","aria-live":"polite"});
   const connection = el("div",{class:"stack"});
@@ -225,8 +227,14 @@ export function clusterPeerPage(view,localProject,{hosted=false,admin=false}={})
         const taskList=el("div",{class:"stack"});
         const pollStatus=el("p",{class:"muted",role:"status",hidden:true});
         const polling=taskPolling(path,tasks.tasks,permissions,taskList,pollStatus,valid);
-        stopPolling=polling.stop;
+        const pilotLife = new AbortController();
+        stopPolling=()=>{polling.stop();pilotLife.abort();};
+        const isolatedProject = authorizedHostedChatProject({hosted,admin,pilot:hostedChatFlag,project,permissions});
+        const chat = isolatedProject && hostedChatPilot({t,call:(path,method,body,signal)=>
+          api(path,method,body,signal,{localErrors:true}),project,isolatedProject,admin,canSubmit:true,
+          workers:workers.workers,signal:pilotLife.signal});
         content.replaceChildren(
+          ...(chat ? [chat] : []),
           ...(permissions.includes("submit") ? [panel(t("Send a task","שליחת משימה"),
             queueForm(project,path,workers.workers,polling.refresh,valid))] : []),
           panel(t("Task queue and results","תור משימות ותוצאות"),pollStatus,taskList),

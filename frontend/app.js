@@ -452,7 +452,9 @@ function render() {
   }
   if (page === "laboratory") disposePage = laboratoryPage(view);
   if (page === "cluster") disposePage = clusterPage(view,project,{hosted:isHosted(),chooseProject});
-  if (page === "clusterPeer") disposePage = clusterPeerPage(view,project,{hosted:isHosted(),admin:session.role==="admin"});
+  if (page === "clusterPeer") disposePage = clusterPeerPage(view,project,{
+    hosted:isHosted(),admin:session.role==="admin",hostedChatFlag:session.features?.hosted_chat_pilot,
+  });
   if (page === "skills") disposePage = skillsPage(view,state);
   if (page === "knowledge") disposePage = knowledgePage(view, state);
   if (page === "recipes") safe(() => recipesPage(view, state))();

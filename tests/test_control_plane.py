@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -23,6 +24,36 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ControlPlaneConfigTests(unittest.TestCase):
+    def test_hosted_chat_pilot_is_only_advertised_to_the_isolated_project_member(self):
+        env = {"RELAY_CONTROL_ADMIN_TOKEN": "a" * 43,
+               "DATABASE_URL": "postgresql://fixture:fixture@127.0.0.1:5432/fixture",
+               "RELAY_CLUSTER_LOCAL_DEV": "1", "RELAY_HOSTED_CHAT_PILOT": "1"}
+        principal = {"user_id": "fixture-user", "projects": ["relay-chat-pilot"],
+                     "permissions": ["read", "submit"]}
+        member_key = {"Authorization": "Bearer web_" + "b" * 43}
+        with patch.object(control_plane, "Database"):
+            for config, member, expected in (
+                (env, principal, True),
+                ({**env, "RELAY_HOSTED_CHAT_PILOT": ""}, principal, False),
+                ({**env, "VERCEL": "1", "RELAY_CLUSTER_LOCAL_DEV": "0"}, principal, False),
+                ({**env, "RELAY_CLUSTER_LOCAL_DEV": "0"}, principal, False),
+                ({**env, "DATABASE_URL": "postgresql://fixture@remote.invalid/fixture"}, principal, False),
+                (env, {**principal, "projects": ["different-project"]}, False),
+                (env, {**principal, "permissions": ["read"]}, False),
+            ):
+                with self.subTest(expected=expected, config=list(config), member=member["projects"]):
+                    application = create_control_plane(config)
+                    with patch.object(application.state.control_identity, "authenticate", return_value=member):
+                        with TestClient(application, base_url="https://relay.example") as client:
+                            response = client.get("/api/session?project=relay-chat-pilot", headers=member_key)
+                            self.assertEqual(response.status_code, 200)
+                            expected_value = ({"project_id": "relay-chat-pilot", "synthetic_only": True}
+                                              if expected else None)
+                            self.assertEqual(response.json()["features"].get("hosted_chat_pilot"), expected_value)
+                            self.assertEqual(client.get("/api/session").status_code, 401)
+                            admin = client.get("/api/session", headers={"Authorization": "Bearer " + "a" * 43})
+                            self.assertNotIn("hosted_chat_pilot", admin.json()["features"])
+
     def test_annotation_styles_are_scoped_to_hosted_shell(self):
         config = json.loads((ROOT / "vercel.json").read_text())
         edge_csp_sources = [
