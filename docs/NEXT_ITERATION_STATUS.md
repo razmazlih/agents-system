@@ -1,5 +1,11 @@
 # Engineering checkpoint
 
+## Answer quality and output contracts · 2026-12-07
+
+The follow-up started from `1df575a9e64015ebd821b1495083cea3104a9f7d` on the existing feature branch. It preserves the deterministic arithmetic fast path and extends the existing answer loop and exact checks. The comparison separates the repeated public cohort, the previous private cases and 12 newly registered hidden cases. A general uplift and a matched cold-start speed claim remain open. [Follow-up results](INTELLIGENCE_FOLLOWUP_EVALUATION.md)
+
+The implementation is `b5849c337aabbc6c7f8f661317c729284ec567e6`. Its complete offline Linux suite passed on the final source tree. A separate evaluator registered the new tasks before runtime changes and kept their prompts and keys from the runtime authors. Start the next quality iteration from the paired decline, the observed format failure and the feasibility examples. Keep the current blind results fixed as regression evidence.
+
 ## Native chat decisions and verification · 2026-12-07
 
 Feature base and fetched upstream `main` matched at `902ca67f5ea4dc973df95e6f7cd3074372d3959c`. The native chat upgrade reuses the saved conversation plan, resource manager, retrieval and verification paths. The experiment replays the baseline from its recorded commit, uses disposable SQLite state and grades the three model and Relay paths with a common workload. [Evaluation, reproduction and limits](INTELLIGENCE_EVALUATION.md)

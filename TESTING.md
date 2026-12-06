@@ -2,6 +2,10 @@
 
 The [native intelligence comparison](docs/INTELLIGENCE_EVALUATION.md) evaluates three arms on a pinned installed Ollama model. Unit and transport fixtures cover routing, context and verification behavior separately.
 
+The [answer quality follow-up](docs/INTELLIGENCE_FOLLOWUP_EVALUATION.md) compares the previous and new response paths on identical public and evaluator-controlled workloads. The streaming browser scenario checks that a value-only answer skips the unchecked preview while a regular response remains streamable and cancellable.
+
+The full Linux unit and integration suite passed 1,202 tests on the exact follow-up implementation tree `632402781b30eab89e73fcfa12625fb74d3ffd66`, using the installed test image, disposable PostgreSQL, two CPU cores and an offline container. The macOS commit hook independently passed 377 unit tests on `b5849c337aabbc6c7f8f661317c729284ec567e6`. Chrome 158 with scripted model transport verified the final chat streaming, value-only normalization, reconnect and cancellation.
+
 For the December 7 change, the offline Linux suite with disposable PostgreSQL passed 1,190 tests on candidate tree `9c48d28ad48bb196a39b29df6a49962151904e1d`. After the final visual admission fix and evaluator provider guard, 101 affected tests passed on implementation tree `b82ebbf9b50de833fd5595d95a0e66bb91307268` in the same local Linux image. The Mac commit hook verified all 372 unit tests on the final implementation commit. Chrome 158 and Playwright CLI 0.1.25 passed the chat streaming, plan and research flows through isolated servers with scripted model or web inputs. The Mac baseline suite reported 13 failures and 14 errors in its native full run with disposable PostgreSQL. Linux is the full-suite gate for this change.
 
 ## Single Machine real chat

@@ -1,5 +1,9 @@
 # Status
 
+## Relay answer quality follow-up · 2026-12-07
+
+The follow-up checks explicit output contracts before publication and runs a short structured check inside the direct inference for bounded multi-fact requests. Qwen2.5 7B improved from 8/20 to 13/20 on the repeated public cohort and from 2/6 to 4/6 on the reused private regression cohort. The new blinded cohort stayed at 4/12 against the preceding Relay revision and scored 3/12 on raw Ollama. The final public run used fewer tokens per passing case, took longer, and recorded a terminal format-validation failure on one previously completed response. The branch needs review of the quality–latency tradeoff and the format failure before merge. [Paired results](docs/INTELLIGENCE_FOLLOWUP_EVALUATION.md) · [Failure analysis](docs/INTELLIGENCE_FAILURE_ANALYSIS.md)
+
 ## Native chat intelligence · 2026-12-07
 
 The feature adds exact arithmetic in Auto, relevance-based bounded history, lower-cost planning for clear roles, hardware-aware fixed scheduling, and separate independent and model-review receipts. Ordinary chat keeps supplied corrections local and can omit optional visuals to preserve the answer budget. Chrome exercised streaming, saved plans and the research approval flow using disposable state.

@@ -5,6 +5,7 @@
 - Repeat the [native chat comparison](INTELLIGENCE_EVALUATION.md) with an independently controlled holdout, including real research, code execution and project delivery receipts.
 - Compare single and multiple workers with equal context, time and token ceilings. Compare selected and resident models separately from decision-engine changes.
 - Measure cold starts and foreground/background contention on authorized local hardware before changing resident model selection or resource limits. Require exact-policy approval and a matched ordinary-chat benefit before adopting learned strategies more widely.
+- The answer-quality follow-up improved the familiar cases and held 4/12 on the new blind set. Qualify strict output under repeated draws, investigate its terminal failure mode, and compare the added check against native reasoning where the installed model supports it. Start from the [paired answers and failures](INTELLIGENCE_FOLLOWUP_EVALUATION.md).
 
 ## Continuous Learning gates
 

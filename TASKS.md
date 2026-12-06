@@ -6,6 +6,8 @@
 
 - [x] Expose scoped execution and experiment evidence, decision simulators and safe structured visual replies. [Visual Intelligence](docs/VISUAL_INTELLIGENCE.md)
 - [x] Execute supported literal arithmetic in Auto with a durable independent check, reuse clear registered roles and apply the local hardware limit to fixed execution batches.
+- [x] Check explicit answer formats before publication and qualify the single-call evidence check against the previous chat revision.
+- [ ] Independently verify feasibility, dependency order and missing factual premises when the request supplies a general natural-language description.
 - [ ] Independently qualify strategy and model selection on protected tasks. [Native chat comparison](docs/INTELLIGENCE_EVALUATION.md)
 - [ ] Capture independently graded, project-scoped ordinary-run outcomes with model, evidence-lane and policy provenance so an active policy can earn a verified runtime-effect label.
 

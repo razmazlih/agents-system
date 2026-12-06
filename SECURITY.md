@@ -15,6 +15,8 @@ The arithmetic route evaluates a fully matched expression using bounded integer 
 
 The public research classifier treats declarative corrections as local data. A freshness cue after a supplied value cannot send that correction into the web search flow.
 
+Response-format checks parse bounded text and JSON locally. They never evaluate code or translate a model's field names into requested keys. The bounded model-side check stays out of streamed output and saved answer text. User instructions, matched format and checked presentation cannot expand tool permissions or certify unsupported facts.
+
 The [visual evidence views](docs/VISUAL_INTELLIGENCE.md) reuse role and project scopes. The local evidence summary projects bounded counters and allowlisted failure codes. External comparison files stay in browser memory. [Structured chat visuals](docs/STRUCTURED_VISUAL_RESPONSES.md) require a bounded allowlisted schema, render labels as text and use the safe Markdown fallback.
 
 Personal learning power and quota reset use administrator authorization on the configured project. The control poll requires the dedicated learning-only Worker identity. Reset authorization is bound to the current quota snapshot. Shared and foreground limits continue to apply, and the model endpoint is pinned to loopback. [Personal learning controls](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)

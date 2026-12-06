@@ -34,6 +34,10 @@ When optional visual instructions cause an otherwise admissible answer to exceed
 
 The chat research boundary in `orchestration/web_intent.py` recognizes a correction that supplies a value as conversation context. A current-value question following that correction stays local. A public question that opens the corrected request still uses the existing search and approval policy.
 
+`orchestration/exact_checks.py` detects explicitly restricted final formats such as a number, a name, a clock time or JSON. The answer loop gives the model the recognized contract, checks the candidate and publishes the checked value through the existing conversation. A single unambiguous presentation wrapper can be removed locally. A mismatched JSON key or value type gets a targeted correction. Format validation establishes presentation only.
+
+When a local model must return a short value after checking multiple statements, the direct answer can use one bounded structured generation with a short internal calculation or evidence check and a separate final field. Only the final value enters the transcript. Straightforward chat streams normally. Explicit compact formats bypass optional visual instructions, and clearly direct Auto/Medium requests can skip the separate semantic planning call.
+
 ## Adaptive inference
 
 The gateway shares one resource controller across agents in a serving process. `models/hardware.py` probes the host and trusted local inventory, `models/resources.py` selects limits and admits leases, and `models/routing.py` reads capability and artifact profiles. Native Ollama requests carry explicit context and output limits. Role selection and verification remain in the orchestrator. `models/cloud.py` gates the approved destination, price class, account-origin quota and circuit state before dispatch. [Configuration and provider boundaries](docs/ADAPTIVE_HARDWARE.md)

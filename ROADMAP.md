@@ -11,6 +11,8 @@ The [Intelligence center](docs/VISUAL_INTELLIGENCE.md) connects operational run 
 
 Use the [native chat comparison](docs/INTELLIGENCE_EVALUATION.md) to identify workloads where preparation, tools or delegation pay for their cost. Repeat on the protected holdout and measure admission under representative foreground and learning load before expanding automatic strategy or model selection.
 
+The [answer quality follow-up](docs/INTELLIGENCE_FOLLOWUP_EVALUATION.md) measures explicit presentation checks and one-call reasoning. Qualify independent correctness for cases that need constraint checks, a grounded source or an essential missing fact.
+
 Personal learning controls bring power, quota and paired progress into the browser for one explicitly configured project. The hosted cutover includes a schema upgrade and one-time Mac installation. [Operator setup](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
 
 ## Continuous Learning acceptance
