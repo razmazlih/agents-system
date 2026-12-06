@@ -1,0 +1,78 @@
+name: Relay real-model smoke
+
+on:
+  push:
+    branches: [razo/real-model-ci]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/real-model-smoke.yml'
+      - 'scripts/ci_real_model_smoke.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-model-smoke-owned
+  cancel-in-progress: true
+
+jobs:
+  real-model-smoke:
+    # Never execute this privileged-by-Docker fixture for a fork or other PR.
+    if: github.repository == 'razmazlih/agents-system' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'razo/real-model-ci'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OLLAMA_IMAGE: docker.io/ollama/ollama:0.40.19@sha256:7e8c7ba387b11b09dcce1eff1118b1ab433564ed263434a7730c209f2ee346f4
+      MODEL_NAME: qwen2.5:1.5b
+    steps:
+      - name: Set disposable receipt location
+        run: echo "RECEIPT=$RUNNER_TEMP/relay-ci-model/receipt.json" >> "$GITHUB_ENV"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Install Relay's locked Python dependencies
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check -r infrastructure/pip-bootstrap.txt -r requirements.txt
+          .venv/bin/python -m pip check
+      - name: Verify the pinned local engine and provision one public model
+        run: |
+          docker pull --platform linux/amd64 "$OLLAMA_IMAGE"
+          docker run --pull=never -d --name relay-ci-ollama --platform linux/amd64 \
+            --memory=5g --memory-swap=5g --cpus=2 --pids-limit=512 --cap-drop=ALL \
+            --security-opt=no-new-privileges --publish 127.0.0.1:11434:11434 \
+            -e OLLAMA_HOST=0.0.0.0:11434 -e OLLAMA_NO_CLOUD=1 -e OLLAMA_NUM_PARALLEL=1 \
+            -e OLLAMA_MAX_LOADED_MODELS=1 -e OLLAMA_CONTEXT_LENGTH=4096 "$OLLAMA_IMAGE"
+          for attempt in {1..20}; do
+            if curl --noproxy '*' --fail --silent --max-time 2 http://127.0.0.1:11434/api/version >/dev/null; then
+              break
+            fi
+            sleep 2
+          done
+          curl --noproxy '*' --fail --silent --max-time 2 http://127.0.0.1:11434/api/version >/dev/null
+          timeout --kill-after=10s 240s docker exec relay-ci-ollama ollama pull "$MODEL_NAME" >/dev/null 2>&1
+      - name: Exercise Relay with the real loopback model
+        run: timeout --kill-after=10s 155s .venv/bin/python -m scripts.ci_real_model_smoke --output "$RECEIPT"
+      - name: Remove the disposable engine
+        if: always()
+        run: docker rm --force --volumes relay-ci-ollama >/dev/null 2>&1 || true
+      - name: Record sanitized setup blocker when inference could not start
+        if: always()
+        run: |
+          if [[ ! -f "$RECEIPT" ]]; then
+            mkdir -p "$(dirname "$RECEIPT")"
+            printf '%s\n' '{"schema":1,"suite":"small-model-smoke","quality_qualified":false,"status":"blocked","reason":"setup_or_outer_timeout","cases":[]}' > "$RECEIPT"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: relay-real-model-smoke
+          path: ${{ runner.temp }}/relay-ci-model/receipt.json
+          retention-days: 7
+          if-no-files-found: error
