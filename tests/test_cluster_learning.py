@@ -75,6 +75,40 @@ class LearningPostgresTests(unittest.TestCase):
     def finish(self, worker, job, result):
         return self.queue.finish(worker, job["id"], job["lease_token"], True, result)
 
+    def test_pinned_learning_only_http_worker_claims_and_finishes_in_central_database(self):
+        node = "docker-learning"
+        token = self.queue.enroll(node, ["lab"], ["learning"], max_tokens=TOKENS)["token"]
+        self.queue.heartbeat(node, HOST, [MODEL], REVISION)
+        self.learning.configure("lab", 0, True, True)
+        app = create_control_plane({**ENV, "RELAY_CONTROL_ADMIN_TOKEN": secrets.token_urlsafe(32),
+                                    "DATABASE_URL": self.url})
+        worker = {"Authorization": "Bearer " + token, "X-Relay-Worker": node}
+        with self.db.transaction() as conn:
+            cluster_id = conn.execute("SELECT id FROM cluster_identity").fetchone()["id"]
+        endpoint = "/api/cluster/worker/learning-claim"
+        with TestClient(app, base_url="https://relay.test") as client:
+            self.assertEqual(client.post(endpoint, headers=worker, json={}).status_code, 403)
+            wrong = client.post(endpoint, headers={**worker, "X-Relay-Cluster-ID": "0" * 32}, json={})
+            self.assertEqual(wrong.status_code, 403)
+            worker["X-Relay-Cluster-ID"] = cluster_id
+            first = client.post(endpoint, headers=worker, json={})
+            self.assertEqual(first.status_code, 200, first.text)
+            second = first if first.json()["task"] else client.post(endpoint, headers=worker, json={})
+            self.assertEqual(second.status_code, 200, second.text)
+            job = second.json()["task"]
+            self.assertIsNotNone(job)
+            self.assertEqual(job["kind"], "learning")
+            self.assertEqual(job["model"]["digest"], MODEL["digest"])
+            self.assertIsNone(client.post(endpoint, headers=worker, json={}).json()["task"])
+            finish = client.post("/api/cluster/worker/finish", headers=worker, json={
+                "task_id": job["id"], "lease_token": job["lease_token"], "success": True,
+                "result": self.result(job),
+            })
+            self.assertEqual(finish.status_code, 200, finish.text)
+            stored = self.queue.task("lab", job["id"])
+            self.assertTrue(stored["result"]["scores"][0]["passed"])
+            self.assertNotIn("answer", stored["result"]["scores"][0])
+
     def test_real_queue_http_pause_provenance_restore_and_automatic_research_champion(self):
         self.enroll("node-a")
         self.enroll("node-b")

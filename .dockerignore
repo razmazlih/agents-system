@@ -6,6 +6,7 @@
 !relay_cluster/*.sql
 !lab/*.py
 !lab/dynamic/*.py
+!lab/dynamic/artifacts/*.py
 !infrastructure/pip-bootstrap.txt
 !agents/*.py
 !agents/profiles.json

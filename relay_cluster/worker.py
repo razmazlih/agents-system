@@ -50,6 +50,7 @@ class Settings:
     workflow: bool = False
     context_tokens: int | None = None
     learning_profile: str = "off"
+    learning_only: bool = False
 
     @classmethod
     def from_env(cls, env=None):
@@ -280,13 +281,15 @@ class Worker:
         if not heartbeat["active"]:
             return False
         requested_at = monotonic()
-        reply = await self._call("claim")
+        reply = await self._call("learning-claim" if self.settings.learning_only else "claim")
         if type(reply) is not dict or "task" not in reply:
             raise CoordinatorUnavailable("Coordinator claim response is incompatible")
         task = reply["task"]
         if task is None:
             return False
         lease = self._lease(task)
+        if self.settings.learning_only and task["kind"] != "learning":
+            raise CoordinatorDenied("Coordinator offered a non-learning task to a learning-only worker")
         try:
             await self._acknowledge("checkpoint", {**lease, "checkpoint": {"phase": "running"}})
         except LeaseLost:
@@ -365,9 +368,9 @@ class Worker:
                     pass
 
 
-async def _run(settings, once):
-    async with CoordinatorClient(settings.coordinator_url, settings.worker_id, settings.token) as client:
-        worker = Worker(settings, client, _checkout_revision(), revision_probe=_checkout_revision)
+async def _run(settings, once, *, cluster_id=None, revision_probe=_checkout_revision, worker_class=Worker):
+    async with CoordinatorClient(settings.coordinator_url, settings.worker_id, settings.token, cluster_id=cluster_id) as client:
+        worker = worker_class(settings, client, revision_probe(), revision_probe=revision_probe)
         stop = asyncio.Event()
         loop = asyncio.get_running_loop()
         try:

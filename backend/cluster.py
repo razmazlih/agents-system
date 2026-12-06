@@ -353,6 +353,14 @@ def claim(request: Request, _empty: Input, worker_id: str = Depends(_identity)):
     return {"task": asdict(task) if is_dataclass(task) else task}
 
 
+@worker.post("/learning-claim")
+def learning_claim(request: Request, _empty: Input, worker_id: str = Depends(_identity)):
+    if not request.headers.get("x-relay-cluster-id"):
+        raise HTTPException(403, "Coordinator identity pin is required")
+    task = _queue(request).claim(worker_id, learning_only=True)
+    return {"task": asdict(task) if is_dataclass(task) else task}
+
+
 @worker.post("/personal-learning-control")
 def personal_learning_poll(request: Request, body: LearningControllerPoll, worker_id: str = Depends(_identity)):
     from relay_cluster.personal_learning import controller_poll

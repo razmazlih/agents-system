@@ -1,6 +1,7 @@
 import { api, t } from "./app.js";
 import { actions, button, el, facts, field, panel } from "./dom.js";
 import { clusterInvitations } from "./cluster-invitations.js";
+import { learningWorkerEnrollment } from "./cluster-learning-enrollment.js";
 import { clusterLearning } from "./cluster-learning.js";
 import { clusterUsers } from "./cluster-users.js";
 import { reportedVram, workerComparison, workerEvaluationComparison } from "./cluster-visuals.js";
@@ -249,6 +250,7 @@ export function clusterPage(view, project,{hosted=false,chooseProject}={}) {
     workerEvidence,
     el("div",{class:"schedule-dashboard"},
       panel(t("Workers","מחשבים"),machines,
+        learningWorkerEnrollment(project,life.signal,()=>load({quiet:true})),
         el("details",{class:"note"},el("summary",{},t("Enroll worker","רישום מחשב")),
           enrollment(project,update,credentials,hosted)),credentials),
       panel(t("Distributed tasks","משימות מבוזרות"),tasks,
