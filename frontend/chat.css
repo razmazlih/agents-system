@@ -1313,6 +1313,11 @@ details.plan-criteria > summary { padding-block: .4rem; }
   .chat-welcome:has(+ .chat-dock .chat-starters.has-input) { display:none; }
   .conversation-composer > textarea { max-height:max(2.5rem,21cqh); }
 }
+@container chat (max-width: 380px) and (max-height: 560px) {
+  .is-fresh:has(.chat-options-panel:not([inert])) :is(.chat-welcome, .chat-starters) {
+    display:none;
+  }
+}
 @container chat (max-width:350px) {
   .chat-starters .chat-icon { display:none; }
   .chat-compose-project bdi { max-inline-size:4rem; }
