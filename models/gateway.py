@@ -276,8 +276,9 @@ class Gateway:
         policy = self.settings.hardware_policy
         native = bool(self.resources is not None and profile and policy.engine == "ollama")
         if native and profile.reasoning in {"ollama_qwen", "ollama_boolean"}:
-            deep = policy.mode == "maximum-intelligence" or (requirements and requirements.prefer_quality
-                   and requirements.capability in {"analysis", "reasoning", "coding", "synthesis"})
+            deep = requirements.reasoning if requirements and requirements.reasoning is not None else (
+                policy.mode == "maximum-intelligence" or (requirements and requirements.prefer_quality
+                and requirements.capability in {"analysis", "reasoning", "coding", "synthesis"}))
             effort = "medium" if deep and policy.mode != "eco" and output >= 768 else "none"
         kwargs = dict(json_object=json_object, on_delta=on_delta, cloud=route.cloud,
                       reasoning_effort=effort, reasons=reasons)

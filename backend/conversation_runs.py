@@ -455,6 +455,8 @@ class ConversationRuns:
             if record["plan"] is None:
                 emit("run.stage", {"stage": "plan"})
                 options = {"strength": record["strength"]} if record.get("strength") else {}
+                if not engineering and reference:
+                    options["has_replies"] = True
                 if assignment:
                     options["strategy"] = DynamicStrategy.from_data(assignment["settings"])
                 proposed = await runner.prepare(goal, context, record["mode"], budget, emit, **options)
@@ -575,6 +577,8 @@ class ConversationRuns:
                     retrieved = {"memory": memory} if memory and memory["items"] else {}
                     if runner is self.orchestrator and step.id == plan.nodes[-1].id:
                         retrieved["on_delta"] = publish
+                        if record.get("strength"):
+                            retrieved["strength"] = record["strength"]
                     result = await runner.execute_step(
                         step, plan=plan, goal=goal, context=context, prior=prior, budget=budget,
                         project=record["project"], run_id=run_id, emit=emit, **retrieved, **reference)

@@ -54,9 +54,12 @@ class PlanProposal(BaseModel):
     acceptance_criteria: list[str] = Field(max_length=5)
 
     @classmethod
-    def parse(cls, raw: str) -> PlanProposal:
+    def parse(cls, raw: str, *, use_model_criteria: bool = True) -> PlanProposal:
+        fields = read_object(raw, 8_000)
+        if not use_model_criteria:
+            fields["acceptance_criteria"] = []
         try:
-            proposal = cls.model_validate(read_object(raw, 8_000))
+            proposal = cls.model_validate(fields)
         except ValidationError:
             raise InvalidReport("Invalid plan proposal fields") from None
         if any(len(work.model_fields_set & {"assigned_role", "specialist"}) != 1 for work in proposal.work):
