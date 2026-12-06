@@ -58,6 +58,8 @@ Open research acceptance work includes grading fresh answers against contemporan
 - [x] Exercise bilingual local-only chat, dated news, approved Open-Meteo rain and search exhaustion through the chat API with fixture providers.
 - [ ] Qualify live DuckDuckGo, Open-Meteo and eligible Wikipedia recovery across additional topics on the target network.
 - [x] Exercise automatic team selection, delegation ceilings and recovery through the conversation API.
+- [x] Exercise depth-dependent planning, parallel contributions, invalid-proposal fallback and hardware-aware answer routing with synthetic local transports.
+- [ ] Independently grade paired Quick and High answers across a representative set of installed-model chat tasks.
 - [ ] Qualify Hebrew final-answer fluency on a broader real-model workload.
 - [x] Exercise first-message creation, recovery, switching projects, desktop and mobile navigation and appearance in both languages.
 - [x] Verify keyboard access to a new chat with the desktop sidebar closed, and focus recovery when closing the tools directory from the mobile sidebar.

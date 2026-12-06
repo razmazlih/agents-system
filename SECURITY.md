@@ -54,6 +54,8 @@ The operator and admin act for the same owner. Projects organize that owner's wo
 
 A parent supplies a bounded role and follow-up objective as untrusted text for an already scheduled child. The runtime validates both fields before dispatch. Application code selects the execution profile and its tool grants. Execution strength bounds the number of delegated workers. The application validates saved conversation plans against their recorded ceiling. Each tool and broker action still requires its registered capability and any applicable approval.
 
+Automatic depth planning uses the local model route and the conversation's shared execution budget. Model proposals supply text and a suggested work shape. Existing runtime checks assign capabilities, admit the graph and validate its saved form. Higher depth uses the same provider authorization and hardware admission rules.
+
 ## Skill and workflow permissions
 
 Only administrators can save, validate, test, enable, disable, derive or roll back skill definitions. An operator can run an enabled revision in the selected project. Definitions can reference earlier typed results, declared inputs and four reviewed local operations. Instructions, source text and retrieved content remain data. A skill has no shell, package installer, browser credentials or network authority. Global skills execute with the invoking project's data scope. The application rechecks authorization when a scheduled run claims a pinned version. Audit and receipt metadata identify the action and revision. Treat conversation output as private project data.
