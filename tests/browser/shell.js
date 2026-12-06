@@ -48,11 +48,14 @@
     await input.press("Enter");
   }
   async function projects() {
-    await openRail();
-    // Loading an unsaved project automatically expands this section.
-    await page.locator(".chat-project-choices").waitFor({state: "attached"});
-    const summary = page.locator(".chat-project-menu > summary");
-    if (!await summary.evaluate(node => node.parentElement.open)) await summary.click();
+    const picker = page.locator("#chat-project-picker");
+    if (!await picker.isVisible()) {
+      const closeSidebar = page.locator(".drawer-open .rail-head .icon-button");
+      if (await closeSidebar.isVisible()) await closeSidebar.click();
+      const trigger = page.locator(".chat-compose-project, .project-setup button[popovertarget]");
+      await trigger.click();
+    }
+    await picker.locator(".chat-project-choices").waitFor();
   }
   async function savedProject(value) {
     await projects();
@@ -74,11 +77,14 @@
     await details(/^(Project tools|כלי הפרויקט)$/);
   }
   async function mode(value) {
-    const picker = page.getByRole("combobox", {name: /^(Execution mode|מצב ביצוע)$/});
     const menu = page.locator("#chat-options");
-    if (!await menu.isVisible()) await button(/^(Chat options|אפשרויות שיחה)$/).click();
-    if (!await picker.isVisible()) await menu.locator("summary").click();
-    await picker.selectOption(value);
+    const toggle = button(/^(Chat options|אפשרויות שיחה)$/);
+    if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+    const disclosure = menu.locator("details");
+    if (!await disclosure.evaluate(node => node.open)) await disclosure.locator("summary").click();
+    const picker = menu.locator(`input[type="radio"][value="${value}"]`);
+    await picker.check();
+    await picker.press("Escape");
   }
   return { openRail, navigate, account, project, projects, savedProject, conversation, details, plan, projectTools, mode };
 }

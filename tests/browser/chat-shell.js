@@ -53,8 +53,30 @@ async (page) => {
   await page.getByLabel("מפתח גישה", {exact: true}).fill(FIXTURE_ROLE_KEY);
   await button("כניסה לסביבת העבודה").click();
   await message.waitFor();
-  ensure((await button("אפשרויות שיחה").innerText()).trim() === "אפשרויות שיחה · בינוני", "The composer should name the settings action and show the current depth");
+  ensure(await button("אפשרויות שיחה").getAttribute("aria-description") === "בינוני",
+    "The settings action should announce the current depth");
+  const chatOptions = page.locator("#chat-options");
+  async function checkOptionsMotion(open) {
+    const motion = await chatOptions.evaluate(async panel => {
+      const trigger = document.querySelector('[aria-controls="chat-options"]');
+      const height = () => panel.getBoundingClientRect().height;
+      const start = height();
+      trigger.click();
+      height();
+      const samples = [];
+      for (let frame = 0; frame < 45 && panel.getAnimations().some(animation => animation.playState === "running"); frame++) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        samples.push(height());
+      }
+      return {expanded: !panel.inert, start, end: height(), samples};
+    });
+    const {start, end, samples, expanded} = motion;
+    const intermediate = samples.some(height => height > Math.min(start, end) + 1 && height < Math.max(start, end) - 1);
+    ensure(expanded === open && (open ? end > start : end < start) && intermediate,
+      "Chat options jumped between sizes");
+  }
   async function checkDepthDrag(slider, rtl) {
+    await page.waitForFunction(() => !document.getElementById("chat-options").getAnimations().length);
     const box = await slider.boundingBox();
     const x = fraction => box.x + box.width * (rtl ? 1 - fraction : fraction);
     const y = box.y + box.height / 2;
@@ -77,8 +99,21 @@ async (page) => {
       return Math.abs(rect.x + rect.width / 2 - center) < 2;
     }, x(.5));
   }
+  await checkOptionsMotion(true);
+  await checkOptionsMotion(false);
+  ensure(await chatOptions.evaluate(panel => {
+    const trigger = document.querySelector('[aria-controls="chat-options"]');
+    trigger.click();
+    trigger.click();
+    return panel.inert && trigger.getAttribute("aria-expanded") === "false";
+  }), "Rapid toggling left the options in an inconsistent state");
   await button("אפשרויות שיחה").click();
   const hebrewDepth = page.getByRole("slider", {name:"רמת העמקה", exact:true});
+  const depthScale = page.locator(".depth-labels");
+  ensure((await depthScale.locator("span").allTextContents()).join(" · ") === "מהיר · קל · בינוני · מעמיק · גבוה",
+    "The depth scale should show every available setting");
+  ensure(await depthScale.locator("[data-selected]").textContent() === "בינוני",
+    "The depth scale should highlight the current setting");
   await checkDepthDrag(hebrewDepth, true);
   await hebrewDepth.press("Escape");
   const screenshot = FIXTURE_HOME_SCREENSHOT_PATH;
@@ -171,13 +206,33 @@ async (page) => {
   await button("הגדרות").click();
 
   await page.setViewportSize({width: 320, height: 568});
+  await page.emulateMedia({reducedMotion: "reduce"});
   await button("אפשרויות שיחה").click();
-  ensure(await page.locator("#chat-options").evaluate(node => {
+  ensure(await chatOptions.evaluate(node => {
     const bounds = node.getBoundingClientRect();
-    return bounds.left >= 0 && bounds.right <= innerWidth;
-  }), "Composer options overflowed the smallest phone viewport");
+    const composer = node.closest(".conversation-composer").getBoundingClientRect();
+    return bounds.left >= composer.left && bounds.right <= composer.right &&
+      bounds.top >= composer.top && bounds.bottom <= composer.bottom &&
+      bounds.left >= 0 && bounds.right <= innerWidth && bounds.bottom <= innerHeight;
+  }), "Chat options should expand inside the composer on the smallest phone viewport");
+  const routingSummary = chatOptions.locator("summary");
+  await routingSummary.press("Enter");
+  await chatOptions.getByRole("radiogroup", {name:"מצב ביצוע"}).waitFor();
+  ensure(await chatOptions.evaluate(node => matchMedia("(prefers-reduced-motion: reduce)").matches &&
+    [getComputedStyle(node), getComputedStyle(node.querySelector("details"), "::details-content"),
+      getComputedStyle(node.querySelector("summary"), "::after")].every(style => style.transitionDuration === "0s")),
+    "Reduced motion animated the chat options or execution controls");
+  await routingSummary.press("Enter");
   await page.keyboard.press("Escape");
+  await page.emulateMedia({reducedMotion: "no-preference"});
   await page.setViewportSize({width: 390, height: 844});
+  ensure(await page.getByRole("group", {name:"הגדרות כתיבה", exact:true}).evaluate(node => {
+    const project = node.querySelector(".chat-compose-project bdi");
+    const options = node.querySelector(".chat-options-toggle");
+    const seam = Math.abs(project.closest("button").getBoundingClientRect().left - options.getBoundingClientRect().right);
+    return node.getBoundingClientRect().width <= 140 && project.scrollWidth <= project.clientWidth &&
+      options.getBoundingClientRect().width >= 44 && !options.textContent.trim() && seam <= 1;
+  }), "The composer settings lost their compact layout or their touch target");
   // Observe motion in both directions. The visual state changes before keyboard focus is handed back.
   await page.evaluate(() => {
     window.drawerMotions = [];
@@ -247,18 +302,27 @@ async (page) => {
     if (index) await strength.press("ArrowRight");
     ensure(await strength.inputValue() === String(index) && await strength.getAttribute("aria-valuetext") === label,
       `Keyboard selection should announce depth ${label}`);
+    ensure(await depthScale.locator("[data-selected]").textContent() === label,
+      `Keyboard selection should highlight depth ${label}`);
   }
   await strength.hover();
   await page.mouse.wheel(0, 100);
   await page.waitForFunction(() => document.querySelector(".depth-picker input").getAttribute("aria-valuetext") === "Deep");
-  ensure((await options.innerText()).trim() === "Chat options · Deep", "Wheel selection did not update the composer");
+  ensure(await options.getAttribute("aria-description") === "Deep", "Wheel selection did not update the composer");
   await strength.press("End");
-  await page.getByText("Choose a specific mode", {exact:true}).click();
-  const picker = page.getByRole("combobox", {name: "Execution mode", exact: true});
-  await picker.focus();
-  // Native select type-ahead commits the visible Direct response option on macOS and Linux.
-  await picker.press("d");
-  ensure(await options.getAttribute("aria-expanded") === "false", "Selecting a mode kept the menu open");
+  await chatOptions.locator("summary").click();
+  const modeChoices = chatOptions.getByRole("radiogroup", {name:"Execution mode", exact:true});
+  const automatic = modeChoices.getByRole("radio", {name:"Automatic", exact:true});
+  const direct = modeChoices.getByRole("radio", {name:"Direct", exact:true});
+  ensure(await automatic.isChecked() && await direct.getAttribute("aria-describedby"),
+    "Mode choices should expose the selection and an explanation");
+  await modeChoices.getByText("Answer in one step.", {exact:true}).waitFor();
+  await automatic.focus();
+  await automatic.press("ArrowDown");
+  ensure(await direct.isChecked() && (await options.getAttribute("aria-description")).startsWith("Direct"),
+    "Keyboard selection did not update the execution mode");
+  await direct.press("Escape");
+  ensure(await options.getAttribute("aria-expanded") === "false", "Escape did not close execution choices");
   await shell.account("עברית");
   const line = "מה אפשר לעשות כאן?";
   const prompt = line + "\nסכם בקצרה";
@@ -305,7 +369,7 @@ async (page) => {
     await page.locator(".user-message").count() === 1, "Retry duplicated a conversation or message");
   ensure(modes.length === 2 && modes.every(mode => mode === "direct"), "Keyboard-selected mode did not reach both submissions");
   ensure(strengths.length === 2 && strengths.every(value => value === "strong"), "Retry lost its chosen strength");
-  const details = page.locator("summary").filter({hasText: /^תוכנית ביצוע/});
+  const details = page.locator("summary").filter({hasText: /^תהליך החשיבה/});
   await details.waitFor();
   ensure(!await details.evaluate(node => node.parentElement.open), "Run details were open by default");
   await details.click();
@@ -325,7 +389,7 @@ async (page) => {
   ensure(await activity.evaluate(node => getComputedStyle(node, "::before").animationName === "none"),
     "Reduced motion left the active status pulsing");
   await savedAnswers.nth(1).waitFor();
-  ensure(!await activePlan.evaluate(node => node.open), "Execution plan stayed open after the reply arrived");
+  ensure(!await activePlan.evaluate(node => node.open), "The thinking process opened when the reply arrived");
   const panels = page.locator(".transcript > .chat-run");
   ensure(await panels.count() === 2 && await panels.evaluateAll(nodes => nodes.every(node =>
     node.nextElementSibling?.matches(".assistant-message") && node.previousElementSibling?.matches(".user-message"))),
