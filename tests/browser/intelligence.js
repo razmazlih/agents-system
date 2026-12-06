@@ -28,8 +28,13 @@ async page => {
   const path = "**/api/projects/fixture-visual/insights?days=7";
   await page.route(path,route=>route.abort());
   await button("Refresh").click();
+  await main.getByText("Refresh failed · showing previous evidence · 12 run records",{exact:true}).waitFor();
+  check(await main.locator(".visual-kpi").count()>0,"Same-scope refresh discarded previously marked evidence");
+  await main.getByLabel("Period",{exact:true}).selectOption("90");
+  await main.getByText("Local project ledger · 13 run records",{exact:true}).waitFor();
+  await main.getByLabel("Period",{exact:true}).selectOption("7");
   await main.getByText("Could not load project evidence. Check the connection and refresh.",{exact:true}).waitFor();
-  check(await main.locator(".visual-kpi").count()===0,"Stale evidence survived a failed refresh");
+  check(await main.locator(".visual-kpi").count()===0,"Different period displayed stale evidence");
   await page.unroute(path);
   await button("Refresh").click();
   await main.getByText("Local project ledger · 12 run records",{exact:true}).waitFor();
@@ -79,8 +84,25 @@ async page => {
   const before = await results.innerText();
   await learning.locator('input[type="number"][data-decision-assumption="experimentCost"]').fill("0");
   check(before !== await results.innerText(),"Simulator did not recalculate");
+  await page.goBack();
+  await main.getByRole("table",{name:"Imported alternatives"}).waitFor();
+  await page.goForward();
+  await learning.waitFor();
+  check(await learning.locator('input[type="number"][data-decision-assumption="experimentCost"]').inputValue()==="0",
+    "Simulator assumptions disappeared across browser history");
+  await button("Decision center").click();
+  await main.getByRole("table",{name:"Imported alternatives"}).waitFor();
+  await shell.project("default");
+  await button("Decision center").click();
+  check(await main.getByRole("table",{name:"Imported alternatives"}).count()===0,
+    "Imported evidence leaked into a different project");
+  await shell.project("fixture-visual");
+  await button("Decision center").click();
+  await main.getByRole("table",{name:"Imported alternatives"}).waitFor();
+  await button("Clear comparison").click();
+  check(await main.getByRole("table",{name:"Imported alternatives"}).count()===0,"Clear did not remove imported evidence");
   await button("Overview").click();
-  await main.getByText("No runs in this sample",{exact:true}).waitFor();
+  await main.getByText("Local project ledger · 12 run records",{exact:true}).waitFor();
 
   for (const lang of ["en","he"]) {
     if (lang === "he") await shell.account("עברית");
@@ -103,10 +125,35 @@ async page => {
     }
   }
   await page.setViewportSize({width:390,height:1510});
+  await main.locator('[data-decision-simulator=learning] input[type="number"][data-decision-assumption="experimentCost"]').fill("100");
   await page.evaluate(()=>{document.activeElement?.blur();window.scrollTo(0,0);});
   if (FIXTURE_INTELLIGENCE_MOBILE_SCREENSHOT) {
     await page.screenshot({path:FIXTURE_INTELLIGENCE_MOBILE_SCREENSHOT,animations:"disabled",style:".skip-link{visibility:hidden}"});
   }
+
+  await button("מרכז החלטות").click();
+  await main.getByLabel("קובץ השוואה JSON",{exact:true}).setInputFiles({
+    name:"private-comparison.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(data)),
+  });
+  await main.getByRole("table",{name:"חלופות מיובאות"}).waitFor();
+  check(new URL(page.url()).searchParams.get("relay-tab")==="decision","Selected view is missing from the URL");
+  check(!await page.evaluate(()=>JSON.stringify([Object.entries(localStorage),Object.entries(sessionStorage)])
+    .includes("public-fixture")),"Imported comparison leaked into browser storage");
+  const deepLink = page.url();
+  await shell.account("יציאה");
+  await page.goto(deepLink);
+  await page.getByLabel("מפתח גישה",{exact:true}).fill(FIXTURE_OPERATOR_KEY);
+  await button("כניסה לסביבת העבודה").click();
+  await main.getByLabel("קובץ השוואה JSON",{exact:true}).waitFor();
+  check(await main.getByRole("table",{name:"חלופות מיובאות"}).count()===0,
+    "Signing out did not remove the imported evidence");
+  await shell.account("יציאה");
+  await page.goto(deepLink);
+  await page.getByLabel("מפתח גישה",{exact:true}).fill(FIXTURE_VIEWER_KEY);
+  await button("כניסה לסביבת העבודה").click();
+  await page.getByText("התצוגה אינה זמינה להרשאה הנוכחית.",{exact:true}).waitFor();
+  check(await main.getByLabel("קובץ השוואה JSON",{exact:true}).count()===0,
+    "Viewer navigated to a restricted destination");
   check(errors.length===0,"Uncaught browser errors");
   return "RELAY_INTELLIGENCE_BROWSER_PASS";
 }

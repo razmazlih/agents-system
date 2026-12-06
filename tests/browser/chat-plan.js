@@ -15,7 +15,9 @@ async (page) => {
   const completed = {id: "a".repeat(32), status: "completed", strategy: "specialist", strength:"medium",
     steps: {weather: {checkpoint: {}}}, plan: {nodes: [step], acceptance_criteria: criteria,
       rationale: "The goal is to find the current temperature in Ashdod. This requires data retrieval from a reliable weather source."},
-    result: {verification: {status: "needs_review", criteria}}};
+    result: {verification: {status: "needs_review", criteria}, engineering: {}, delivery: {
+      download_url: "http://127.0.0.1:8783/d/" + "z".repeat(43) + "/project.zip",
+    }}};
   const failed = {id: "b".repeat(32), status: "failed", strategy: "workflow",
     steps: completed.steps, plan: {acceptance_criteria: [], nodes: [step, {
       id: "source", agent: "research", objective: "בדיקת מועד העדכון מול המקור",
@@ -126,6 +128,13 @@ async (page) => {
   ensure(await panelFor(completed).evaluate(node => node.nextElementSibling?.classList.contains("assistant-message") &&
     node.previousElementSibling?.classList.contains("user-message")), "Saved plan did not appear within its turn");
   ensure(!await isOpen(plan), "Plan should be collapsed on opening a conversation");
+  const delivery = panelFor(completed).getByRole("region", {name:"תוצר הפרויקט"});
+  const download = delivery.getByRole("link", {name:"הורדת הפרויקט כ־ZIP"});
+  await download.waitFor();
+  ensure(await download.getAttribute("href") === completed.result.delivery.download_url,
+    "Completed delivery must be available outside the collapsed plan");
+  await download.focus();
+  ensure(await download.evaluate(node => document.activeElement === node), "Delivery link is not keyboard focusable");
   await summary.getByText("4 תנאים לבדיקה", {exact: true}).waitFor();
   await summary.locator(".run-status .badge.completed").waitFor();
   ensure(await page.locator(".chat-run .run-status .badge.completed:visible").count() === 1 &&

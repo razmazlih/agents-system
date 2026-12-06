@@ -6,6 +6,21 @@ export function engineeringRequest(project, endpoint, operation, args, signal, a
     "POST", { operation, arguments: args, ...(approval ? { approval } : {}) }, signal);
 }
 
+export function engineeringDeliveryLinks(result) {
+  const delivery = result?.delivery;
+  if (!delivery || !result?.engineering) return null;
+  const links = [
+    brokerLink(delivery.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
+    brokerLink(delivery.preview_url, "p", t("Open local preview", "פתיחת תצוגה מקומית")),
+  ].filter(Boolean);
+  if (!links.length) return null;
+  return el("section", {class:"chat-delivery", "aria-label":t("Project delivery", "תוצר הפרויקט")},
+    el("strong", {}, t("Project delivery", "תוצר הפרויקט")),
+    el("div", {class:"row"}, links),
+    el("small", {class:"muted"}, t("Open on the computer running the execution service.",
+      "הקישורים נפתחים במחשב שמריץ את שירות הביצוע.")));
+}
+
 export function engineeringDelivery(result) {
   const delivery = result?.delivery;
   const evidence = result?.engineering;

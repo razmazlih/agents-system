@@ -35,11 +35,11 @@ export function visualFlow({label, steps}) {
       step.detail == null ? null : el("p", {dir:"auto"}, text(step.detail)))));
 }
 
-export function visualTable({label, columns, rows}) {
+export function visualTable({label, columns, rows, sortState = {}}) {
   const body = el("tbody");
   const sortButtons = [];
-  let sortKey;
-  let descending = false;
+  let sortKey = sortState.key;
+  let descending = sortState.descending === true;
   function draw() {
     const column = columns.find(item => item.key === sortKey);
     const sorted = column ? [...rows].sort((left, right) => {
@@ -60,6 +60,7 @@ export function visualTable({label, columns, rows}) {
     const header = el("th", {scope:"col"}, el("button", {type:"button", onclick:() => {
       descending = sortKey === key && !descending;
       sortKey = key;
+      Object.assign(sortState,{key,descending});
       draw();
     }}, text(title), el("span", {"aria-hidden":"true"}, "↕")));
     sortButtons.push([key, header]);

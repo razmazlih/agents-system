@@ -69,7 +69,7 @@ async function check(input) {
     stage = "signin_after_reopening";
     context = await openProfile(chromium, input, "paired");
     page = await context.newPage();
-    await page.goto(origin);
+    await page.goto(origin + "/?relay-view=tasks");
     stage = "retry_after_network_failure";
     await page.route(origin + "/api/session", route => route.abort("connectionfailed"), {times: 1});
     await page.locator("#mac-quick-login").click();
@@ -83,6 +83,8 @@ async function check(input) {
     ]);
     assert.equal((await sessionReply.json()).role, "operator");
     await page.locator("#workspace-content").waitFor();
+    assert.equal(new URL(page.url()).searchParams.get("relay-view"), "tasks");
+    assert.equal(await page.locator(".shell").getAttribute("data-page"), "tasks");
 
     stage = "forget_profile";
     await page.reload();

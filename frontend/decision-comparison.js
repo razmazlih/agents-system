@@ -87,7 +87,7 @@ export function recordedComparison(input, qualityFloor = 0.8) {
   return {summaries, budget, exceeded, paired, cheapest, eligible, evidence:input.evidence, sample:cases.size};
 }
 
-export function comparisonPanel(t) {
+export function comparisonPanel(t, saved = {}) {
   const status = el("p", {role:"status", class:"muted"});
   const result = el("div", {class:"intelligence-stack"});
   const file = el("input", {type:"file", accept:".json,application/json"});
@@ -95,7 +95,8 @@ export function comparisonPanel(t) {
   const count = value => typeof value === "number" ? new Intl.NumberFormat(document.documentElement.lang,
     {maximumSignificantDigits:6}).format(value) : "—";
   const percent = value => value == null ? "—" : count(value*100) + "%";
-  let current = null;
+  quality.value = saved.quality ?? "80";
+  let current = saved.current ?? null;
   let revision = 0;
   const evidenceTypes = {
     recorded: t("Recorded · operator import", "מדידה מתועדת · ייבוא מפעיל"),
@@ -104,9 +105,14 @@ export function comparisonPanel(t) {
     mock: t("Mock", "הדמיית Mock"),
     estimate: t("Estimate", "הערכה"),
   };
+  const clear = el("button",{type:"button",class:"secondary",onclick:() => {
+    ++revision; current = null; delete saved.current; delete saved.sort; file.value = ""; draw();
+  }},t("Clear comparison","ניקוי ההשוואה"));
   function draw() {
+    saved.quality = quality.value;
+    clear.disabled = !current && !file.value;
     result.replaceChildren();
-    if (!current) return;
+    if (!current) { status.textContent = ""; return; }
     if (quality.value === "" || !quality.validity.valid) {
       status.textContent = t("Enter a quality threshold from 0 to 100.", "יש להזין סף איכות בין 0 ל־100.");
       return;
@@ -152,7 +158,7 @@ export function comparisonPanel(t) {
           "להמלצת עלות נדרשות תוצאות מתועדות על אותן משימות במסגרת מגבלות תקציב זהות ומתועדות.")),
     sample < 20 ? el("p",{class:"muted"},t("Small cohort. Repeat on new tasks before generalizing.",
       "המדגם קטן. יש לחזור על ההשוואה במשימות חדשות לפני הכללה.")) : null,
-    visualTable({label:t("Imported alternatives","חלופות מיובאות"),columns,rows:summaries}),
+    visualTable({label:t("Imported alternatives","חלופות מיובאות"),columns,rows:summaries,sortState:(saved.sort ??= {})}),
     el("details",{class:"visual-details"},el("summary",{},t("Protocol, versions and tasks","פרוטוקול, גרסאות ומשימות")),
       el("dl",{class:"facts"},[
         [t("Reference","אסמכתה"),current.reference], [t("Protocol","פרוטוקול"),current.protocol],
@@ -172,6 +178,9 @@ export function comparisonPanel(t) {
   file.addEventListener("change", async () => {
     const requested = ++revision, selected = file.files[0];
     current = null;
+    delete saved.current;
+    delete saved.sort;
+    clear.disabled = !selected;
     result.replaceChildren();
     if (!selected) { status.textContent = ""; return; }
     if (selected.size > comparisonFileLimit) {
@@ -182,19 +191,23 @@ export function comparisonPanel(t) {
     try {
       const parsed = JSON.parse(await selected.text());
       if (requested !== revision || !file.isConnected) return;
-      current = parsed;
-      if (!parsed) throw new Error("schema");
+      if (recordedComparison(parsed).error) {
+        status.textContent = t("Invalid comparison file. Check the documented schema and unique task IDs.", "קובץ ההשוואה אינו תקין. יש לבדוק את הסכמה ואת מזהי המשימות.");
+        return;
+      }
+      saved.current = current = parsed;
       draw();
     } catch {
       if (requested === revision && file.isConnected) status.textContent = t("Could not read the comparison JSON.", "לא ניתן לקרוא את קובץ ההשוואה.");
     }
   });
   quality.addEventListener("input", draw);
+  draw();
   return panel(t("Compare external systems", "השוואה למערכות חיצוניות"),
-    el("p",{class:"muted"},t("Import a documented comparison with Relay, Codex, a direct model or another system. The file stays in this view.",
-      "אפשר לייבא השוואה מתועדת של Relay, ‏Codex, מודל ישיר או מערכת אחרת. הקובץ נשאר בתצוגה הזו.")),
+    el("p",{class:"muted"},t("Import a documented comparison with Relay, Codex, a direct model or another system. The file stays in memory for this project until cleared or signed out.",
+      "אפשר לייבא השוואה מתועדת של Relay, ‏Codex, מודל ישיר או מערכת אחרת. הקובץ נשאר בזיכרון של הפרויקט עד לניקוי או ליציאה.")),
     el("div",{class:"intelligence-filters"},field(t("Comparison JSON","קובץ השוואה JSON"),file),
-      field(t("Minimum pass rate (%)","שיעור מעבר מינימלי (%)"),quality)),
+      field(t("Minimum pass rate (%)","שיעור מעבר מינימלי (%)"),quality),clear),
     el("details",{class:"visual-details"},el("summary",{},t("Import format","פורמט הייבוא")),
       el("p",{},t("Version 1 accepts 2–8 alternatives and up to 256 unique task IDs. Use one protocol, grader and tool set for all arms. Use null for unknown measurements and limits.",
         "גרסה 1 כוללת 2–8 חלופות ועד 256 מזהי משימות ייחודיים. יש להשתמש באותו פרוטוקול, בודק וכלים לכל החלופות. ערך null מציין מדידה או מגבלה חסרה.")),

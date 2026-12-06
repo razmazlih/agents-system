@@ -1,8 +1,14 @@
 // A local launcher pairs one browser profile on the canonical loopback origin.
-const localPage = location.href.split("#")[0] === "http://127.0.0.1:8780/" && window.top === window;
+import { areaOf } from "./routes.js";
+
+const localPage = location.origin === "http://127.0.0.1:8780" && location.pathname === "/" && window.top === window;
+const canonicalPairingPage = localPage && location.search === "";
+const routeQuery = new URLSearchParams(location.search);
+const quickLoginPage = canonicalPairingPage || (localPage && !!areaOf(routeQuery.get("relay-view")) &&
+  [...routeQuery.keys()].every(key => ["relay-view","relay-project","relay-item","relay-tab"].includes(key)));
 
 async function withCredentials(mode, operation) {
-  if (!localPage) throw new Error("Pairing unavailable");
+  if (!quickLoginPage) throw new Error("Pairing unavailable");
   const db = await new Promise((resolve, reject) => {
     const open = indexedDB.open("relay-mac-login", 1);
     open.onupgradeneeded = () => open.result.createObjectStore("credentials");
@@ -25,7 +31,7 @@ async function pairFromFragment() {
   if (!location.hash.startsWith("#relay-pair=")) return null;
   const match = /^#relay-pair=([A-Za-z0-9_-]{43})$/.exec(location.hash);
   history.replaceState(history.state, "", location.pathname + location.search);
-  if (!localPage || !match) return "failed";
+  if (!canonicalPairingPage || !match) return "failed";
   try {
     const response = await fetch("/mac-login/pair", {
       method: "POST",
@@ -53,7 +59,7 @@ function readCredential() {
 }
 
 export async function hasMacLogin() {
-  if (!localPage) return false;
+  if (!quickLoginPage) return false;
   try {
     return Boolean(await readCredential());
   } catch {
