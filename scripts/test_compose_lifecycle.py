@@ -27,7 +27,10 @@ def main():
             port = sock.getsockname()[1]
         path = root / ".env"
         update_env(path, {"RELAY_PORT": str(port), "RELAY_AUTOMATIONS_DISABLED": "1"})
-        key = read_env(path)["ADMIN_TOKEN"]
+        role_keys = {role: read_env(path)[setting] for role, setting in (
+            ("admin", "ADMIN_TOKEN"), ("operator", "OPERATOR_TOKEN"), ("viewer", "VIEWER_TOKEN")
+        )}
+        key = role_keys["admin"]
         compose = ["docker", "compose", "--project-name", project, "--env-file", str(path),
                    "--file", str(ROOT / "compose.yaml")]
         env = {key: value for key, value in os.environ.items()
@@ -49,6 +52,12 @@ def main():
             except HTTPError as error:
                 return error.code, None
 
+        def verify_roles():
+            for role, token in role_keys.items():
+                status, session = request("/api/session", key=token)
+                if status != 200 or session.get("role") != role:
+                    raise RuntimeError(f"Saved {role} key did not retain its scope")
+
         def ready():
             deadline = monotonic() + 80
             while monotonic() < deadline:
@@ -66,6 +75,7 @@ def main():
         try:
             run("up", "-d", "--build", "app")
             ready()
+            verify_roles()
             before = run("ps", "-q", "app", capture=True)
             created, _ = request("/api/projects", body={"id": "compose-fixture", "title": "Synthetic fixture"})
             if created not in {200, 201}:
@@ -77,6 +87,7 @@ def main():
                 raise RuntimeError("App still running after Compose down")
             run("up", "-d", "app")
             ready()
+            verify_roles()
             after = run("ps", "-q", "app", capture=True)
             if not before or not after or before == after:
                 raise RuntimeError("Compose did not create a new container")
@@ -85,8 +96,6 @@ def main():
                 raise RuntimeError("Synthetic project was not retained across restart")
             if request("/api/readiness", key="wrong-fixture-key")[0] != 401:
                 raise RuntimeError("Wrong local key was not rejected after restart")
-            if read_env(path)["ADMIN_TOKEN"] != key:
-                raise RuntimeError("Local administrator key changed")
             print("PASS: simulated local model, Compose restart, preserved project and key, wrong key rejected")
         finally:
             # Only this uniquely named disposable test project is ever removed.
