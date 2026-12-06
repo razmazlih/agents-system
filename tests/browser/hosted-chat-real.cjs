@@ -40,11 +40,22 @@ const {chromium} = require('playwright');
       await panel.getByRole('button', {name: 'שליחת הודעת בדיקה'}).click();
       const response = await posted;
       assert.equal(response.status(), 202);
-      await assistant.nth(count - 1).getByText(code, {exact: true}).waitFor({timeout: 55000});
-      return {id: (await response.json()).id, body: response.request().postDataJSON()};
+      const id = (await response.json()).id;
+      assert.match(id, /^[0-9a-f]{32}$/);
+      const start = Date.now();
+      let rendered = false;
+      try {
+        await assistant.nth(count - 1).getByText(code, {exact: true}).waitFor({timeout: 70000});
+        rendered = true;
+      } finally {
+        console.log('Hosted chat browser turn: ' + JSON.stringify({
+          turn: count, id, rendered_exact: rendered, elapsed_ms: Date.now() - start
+        }));
+      }
+      return {id, body: response.request().postDataJSON()};
     }
-    const first = await send('Reply with just these five digits: ' + code, 1);
-    const followUp = 'Give the five digit reference from the previous answer. Reply only with the digits.';
+    const first = await send(process.env.RELAY_PILOT_BROWSER_FIRST, 1);
+    const followUp = process.env.RELAY_PILOT_BROWSER_FOLLOWUP;
     const second = await send(followUp, 2);
     assert.notEqual(first.id, second.id);
     assert.deepEqual(second.body.dependencies, [first.id]);

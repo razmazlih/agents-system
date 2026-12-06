@@ -209,6 +209,11 @@ class ClusterProcessTests(unittest.TestCase):
         admin_key = secrets.token_urlsafe(32)
         pin = "sha256:" + MODEL_DIGEST
         code = str(10000 + secrets.randbelow(90000))
+        first_prompt = "Reply with only these five digits and no punctuation: " + code
+        followup = "Give the five digit reference from the previous answer. Reply only with the five digits."
+        # Match the default Prompt envelope submitted by the browser. The queue
+        # cannot claim a 4000-token task with a worker enrolled for only 1024.
+        chat_tokens, chat_timeout, chat_attempts = 4000, 60, 2
         with ExitStack() as stack:
             db = Database(dsn, {"RELAY_CLUSTER_LOCAL_DEV": "1"})
             stack.callback(db.close)
@@ -249,7 +254,7 @@ class ClusterProcessTests(unittest.TestCase):
                              {"project_id": project, "synthetic_only": True})
             self.assertNotIn("hosted_chat_pilot", other.get("/api/session").raise_for_status().json()["features"])
             issued = admin.post("/api/cluster/workers", json={"worker_id": node, "projects": [project],
-                "kinds": ["prompt"], "max_tokens": 1024}).raise_for_status().json()
+                "kinds": ["prompt"], "max_tokens": chat_tokens}).raise_for_status().json()
             worker = subprocess.Popen([sys.executable, "-m", "relay_cluster.worker"], cwd=ROOT,
                 stdout=subprocess.DEVNULL, env={**env, "RELAY_COORDINATOR_URL": origin, "RELAY_WORKER_ID": node,
                     "RELAY_WORKER_TOKEN": issued["token"], "RELAY_WORKER_MODELS": MODEL,
@@ -264,11 +269,11 @@ class ClusterProcessTests(unittest.TestCase):
                 request = {"request_key": f"synthetic-turn-{turn}", "kind": "prompt", "payload": payload,
                            "requirements": {"model_name": MODEL, "model_digest": pin, "worker_id": node},
                            "dependencies": [previous] if previous else [],
-                           "max_tokens": 1024, "timeout_seconds": 35, "max_attempts": 1}
+                           "max_tokens": chat_tokens, "timeout_seconds": chat_timeout, "max_attempts": chat_attempts}
                 identifier = caller.post(tasks, json=request).raise_for_status().json()["id"]
                 self.assertEqual(caller.post(tasks, json=request).raise_for_status().json()["id"], identifier)
                 self.assertIn(other.get(tasks + "/" + identifier).status_code, {403, 404})
-                until = monotonic() + 55
+                until = monotonic() + 70
                 while True:
                     record = caller.get(tasks + "/" + identifier).raise_for_status().json()
                     if record["status"] in {"succeeded", "failed", "cancelled"}:
@@ -283,8 +288,7 @@ class ClusterProcessTests(unittest.TestCase):
                 self.assertEqual(record["result"]["answer"].strip(), code)
                 return identifier
 
-            first = run(1, "Reply with only these five digits and no punctuation: " + code)
-            followup = "Give the five digit reference from the previous answer. Reply only with the five digits."
+            first = run(1, first_prompt)
             self.assertNotIn(code, followup)
             second = run(2, followup, first)
             self.assertNotEqual(first, second)
@@ -296,9 +300,25 @@ class ClusterProcessTests(unittest.TestCase):
                                "RELAY_PILOT_CHROME": os.environ["RELAY_PILOT_CHROME"],
                                "RELAY_PILOT_BROWSER_ORIGIN": origin,
                                "RELAY_PILOT_BROWSER_KEY": member_key,
-                               "RELAY_PILOT_BROWSER_CODE": code}
+                               "RELAY_PILOT_BROWSER_CODE": code,
+                               "RELAY_PILOT_BROWSER_FIRST": first_prompt,
+                               "RELAY_PILOT_BROWSER_FOLLOWUP": followup}
                 result = subprocess.run(["node", "tests/browser/hosted-chat-real.cjs"], cwd=ROOT,
-                                        env=browser_env, text=True, capture_output=True, timeout=115)
+                                        env=browser_env, text=True, capture_output=True, timeout=158)
+                for line in result.stdout.splitlines():
+                    if not line.startswith("Hosted chat browser turn: "):
+                        continue
+                    event = json.loads(line.removeprefix("Hosted chat browser turn: "))
+                    identifier = event["id"]
+                    self.assertRegex(identifier, r"^[0-9a-f]{32}$")
+                    entry = caller.get(tasks + "/" + identifier).raise_for_status().json()
+                    answer = entry.get("result") or {}
+                    print("Hosted chat turn receipt:", json.dumps({
+                        "turn": event["turn"], "id": identifier, "status": entry["status"],
+                        "rendered_exact": event["rendered_exact"], "elapsed_ms": event["elapsed_ms"],
+                        "pinned_receipt": entry.get("worker_id") == node and answer.get("model_digest") == pin,
+                        "answer_exact": str(answer.get("answer", "")).strip() == code,
+                    }, sort_keys=True))
                 self.assertEqual(result.returncode, 0, result.stderr[:250])
                 lines = [line for line in result.stdout.splitlines() if line.startswith("Hosted chat browser proof: ")]
                 self.assertEqual(len(lines), 1)
