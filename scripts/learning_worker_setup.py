@@ -68,6 +68,13 @@ def local_docker(environment):
     return info
 
 
+def enrollment_volume_exists(environment):
+    name = PROJECT + "_enrollment"
+    volumes = run(["docker", "volume", "ls", "--filter", "name=" + name, "--format", "{{.Name}}"],
+                  env=environment, capture_output=True, text=True, timeout=15).stdout
+    return name in volumes.splitlines()
+
+
 def clean_archive(root, target):
     revision = git(root, "rev-parse", "HEAD")
     if not re.fullmatch(r"[a-f0-9]{40}", revision) or git(root, "status", "--porcelain"):
@@ -143,6 +150,9 @@ def main(argv=None):
                        if not k.startswith(("COMPOSE_", "RELAY_")) and k not in {"DATABASE_URL", "ADMIN_TOKEN",
                                                                                  "OPERATOR_TOKEN", "VIEWER_TOKEN"}}
         info = local_docker(environment)
+        if args.action == "install" and enrollment_volume_exists(environment):
+            raise ValueError("Saved enrollment exists or setup was interrupted. Use start or update; "
+                             "install will not replace the existing image or registration.")
         if args.action in {"install", "start", "update"}:
             resources = docker_resources(info)
             environment.update(resources)

@@ -44,7 +44,7 @@ COPY tools tools
 COPY integrations integrations
 COPY frontend frontend
 # Native checkouts can have owner-only permissions (umask 077).
-ARG RELAY_SOURCE_REVISION
+ARG RELAY_SOURCE_REVISION=
 RUN set -eu; chmod -R a+rX /app; \
     if [ -n "$RELAY_SOURCE_REVISION" ]; then \
         printf '%s\n' "$RELAY_SOURCE_REVISION" | grep -Ex '[a-f0-9]{40}' > /app/.relay-source-revision; \

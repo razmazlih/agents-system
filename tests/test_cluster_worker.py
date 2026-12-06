@@ -31,6 +31,22 @@ def task(**fields):
 
 
 class DockerLearningSetupTests(unittest.TestCase):
+    def test_existing_enrollment_refuses_install_before_build_or_key_entry(self):
+        from scripts import learning_worker_setup as setup
+
+        for existing, expected in (("relay-learning_enrollment\n", True),
+                                   ("relay-learning_enrollment-copy\n", False)):
+            with self.subTest(existing=existing), patch.object(
+                setup, "run", return_value=SimpleNamespace(stdout=existing)
+            ):
+                self.assertIs(setup.enrollment_volume_exists({}), expected)
+        with patch.object(setup, "local_docker", return_value={}), patch.object(
+            setup, "enrollment_volume_exists", return_value=True
+        ), patch.object(setup, "build") as build, patch.object(setup, "enrollment") as enroll:
+            self.assertEqual(setup.main(["install"]), 1)
+        build.assert_not_called()
+        enroll.assert_not_called()
+
     def test_private_credentials_are_not_overwritten_or_read_through_links(self):
         from relay_cluster.docker_learning_worker import configure, read_connection
 
@@ -127,6 +143,7 @@ class DockerLearningSetupTests(unittest.TestCase):
         self.assertIn("!lab/dynamic/artifacts/*.py", allowlist)
         self.assertNotIn("!lab/dynamic/**", allowlist)
         dockerfile = (root / "infrastructure/Dockerfile").read_text()
+        self.assertIn("ARG RELAY_SOURCE_REVISION=\n", dockerfile)
         self.assertLess(dockerfile.index("USER relay"), dockerfile.index("from lab.dynamic.artifacts.verify"))
 
 
