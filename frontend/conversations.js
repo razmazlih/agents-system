@@ -1040,22 +1040,17 @@ export function conversationsPage(
           t("Thinking process", "תהליך החשיבה")),
         reviewHint,
       );
-      const planSections = el("details", { class: "chat-plan-sections" },
-        el("summary", {}, t("Steps and activity", "שלבים ופעולות")),
-        el("div", { class: "chat-plan-sections-body" }, plan, candidatePanel),
-      );
       const planBody = el("div", { class: "chat-plan-body" },
         el("p", { class: "chat-plan-description" },
           t("The response plan and actions recorded during the run.", "תכנון המענה והפעולות שתועדו בהרצה.")),
-        planSections,
+        plan, candidatePanel,
       );
       const runDetails = el("details", { class: "chat-run-details" }, planSummary, planBody);
       const streamIssue = el("div", { role: "status" });
       const runError = el("p", { class: "run-error", role: "status", hidden: true });
       const reviewNotice = button(t("Review candidate", "סקירת ההצעה"), () => {
-        planSections.open = true;
         runDetails.open = true;
-        planSections.firstElementChild.focus();
+        planSummary.focus();
       }, "chat-review-notice");
       reviewNotice.hidden = true;
       const resend = button(t("Send again", "שליחה שוב"), safe(async () => {

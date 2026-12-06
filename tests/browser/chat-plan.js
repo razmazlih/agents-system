@@ -126,12 +126,16 @@ async (page) => {
   ensure(await panelFor(completed).evaluate(node => node.nextElementSibling?.classList.contains("assistant-message") &&
     node.previousElementSibling?.classList.contains("user-message")), "Saved plan did not appear within its turn");
   ensure(!await isOpen(plan), "Plan should be collapsed on opening a conversation");
+  const description = plan.getByText("תכנון המענה והפעולות שתועדו בהרצה.", {exact: true});
+  await summary.getByText("תהליך החשיבה", {exact: true}).waitFor();
+  ensure(!await description.isVisible(), "Collapsed plan exposed its description");
   await summary.getByText("4 תנאים לבדיקה", {exact: true}).waitFor();
   await summary.locator(".run-status .badge.completed").waitFor();
   ensure(await page.locator(".chat-run .run-status .badge.completed:visible").count() === 1 &&
     !await page.locator(".chat-run-row .run-status:visible").count(),
     "Completed status should only appear in the plan summary");
   await keyboardOpen(plan, summary);
+  await description.waitFor();
   await plan.locator('.plan-steps > li[data-state="completed"]').getByText("הושלם", {exact: true}).waitFor();
   await plan.locator(".plan-step-heading").getByText(step.assigned_role, {exact:true}).waitFor();
   await plan.getByText("גודל הצוות · 1 מתוך 2 תתי־סוכנים · בינוני", {exact:true}).waitFor();
@@ -159,8 +163,8 @@ async (page) => {
     await plan.locator(".plan-mode").click();
     await page.screenshot({path: screenshot, animations: "disabled"});
   }
-  await page.setViewportSize({width: 390, height: 844});
-  for (const theme of ["dark", "light"]) {
+  await page.setViewportSize({width: 320, height: 844});
+  for (const theme of ["light", "dark"]) {
     await page.emulateMedia({colorScheme: theme});
     await page.waitForFunction(value => document.documentElement.dataset.theme === value, theme);
     await fits();
@@ -169,8 +173,9 @@ async (page) => {
   ensure(!await isOpen(checks), "Space did not collapse verification");
   const mobileScreenshot = FIXTURE_MOBILE_PLAN_SCREENSHOT;
   if (mobileScreenshot) {
-    await summary.click();
+    await page.setViewportSize({width: 390, height: 844});
     await page.locator(".assistant-message").scrollIntoViewIfNeeded();
+    await description.click();
     await page.screenshot({path: mobileScreenshot});
   }
   runs.push(reviewed, dynamic, failed);

@@ -33,7 +33,7 @@ cd agents-system
 
 1. פותחים את [Relay המקומית](http://127.0.0.1:8780/) כשהשרת פועל.
 2. מעתיקים את הערך של `OPERATOR_TOKEN` מתוך `.env` המקומי לשדה **מפתח גישה**. שמרו את הקובץ פרטי.
-3. שולחים ״הצע שלושה צעדים לארגון מסמכי הפרויקט״ ופותחים את **תוכנית ביצוע**. אפשר לחזור לשיחה מהיסטוריית הפרויקט גם אחרי הפעלה מחדש.
+3. שולחים ״הצע שלושה צעדים לארגון מסמכי הפרויקט״. מעל תשובת Relay פותחים את **תהליך החשיבה** כדי לראות את התכנון והשלבים. הפעילות שתועדה ופרטי האימות נפתחים לפי הצורך. החלונית נשארת פתוחה אם פתחתם אותה במהלך ההרצה. אפשר לחזור לשיחה מהיסטוריית הפרויקט גם אחרי הפעלה מחדש.
 
 בדקו מוכנות מהטרמינל השני בעזרת `.venv/bin/python -m scripts.check_server`. למענה ממודל אמיתי חברו שרת היסק עם מודל מותקן. `ollama list` מציגה את המלאי הקיים. [חיבור Ollama ובדיקת היסק](docs/OPERATOR_GUIDE_HE.md#models) · [התקנה ללא אינטרנט](DEPLOYMENT.md#choose-an-installation)
 
@@ -263,7 +263,9 @@ flowchart TD
 <details>
 <summary>צילומי המסכים של תוכנית ריצה והערכה</summary>
 
-![תוכנית ביצוע פתוחה בשיחת בדיקה בעברית עם תוצאות האימות](docs/screenshots/execution-plan-he.png)
+![תהליך החשיבה פתוח בשיחת בדיקה בעברית עם תוצאות האימות](docs/screenshots/execution-plan-he.png)
+
+[תהליך החשיבה בנייד במצב כהה](docs/chat-plan-mobile-he.png)
 
 דוגמאות ממסכי Relay עם נתוני בדיקה. [גרף עבודה אדפטיבי](docs/screenshots/adaptive-workflow-he.png) · [הערכה דינמית במובייל](docs/screenshots/dynamic-evaluation-mobile-he.png) · [Coordinator במובייל](docs/screenshots/vercel-control-plane-mobile-he.png)
 

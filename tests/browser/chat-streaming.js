@@ -62,6 +62,11 @@ async (page) => {
   await login();
   await shell.conversation(prompt);
   await verifyPreview();
+  const process = page.locator(".chat-run-details");
+  const processToggle = process.locator(":scope > summary");
+  await processToggle.focus();
+  await processToggle.press("Enter");
+  await process.getByText("תכנון המענה והפעולות שתועדו בהרצה.", {exact:true}).waitFor();
   await preview.evaluate(node => { window.firstAnswerBubble = node.parentElement; });
   const finishAnswer = async () => {
     const released = await page.request.post(new URL("/fixture/release", page.url()).href,
@@ -71,6 +76,9 @@ async (page) => {
   await finishAnswer();
   const final = page.locator(".assistant-message:not([data-streaming-answer]) .reply-markdown");
   await final.locator("strong").filter({hasText:/^עולם$/}).waitFor();
+  await processToggle.locator(".badge.completed").waitFor();
+  if (!await processToggle.evaluate(node => node.parentElement.open && node === document.activeElement))
+    throw Error("Finishing the reply closed the open thinking process or displaced keyboard focus");
   if (await final.locator("li").innerText() !== "יתרון עם עולם" || await page.locator(".assistant-message").count() !== 1 ||
       !await final.evaluate(node => node.parentElement === window.firstAnswerBubble))
     throw Error("Completed answer must replace its partial content in the same bubble");
