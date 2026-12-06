@@ -13,24 +13,35 @@ from models import Gateway
 
 def create_streaming_fixture(settings):
     release = asyncio.Event()
+    retry_started = asyncio.Event()
+    calls = 0
     config = dict(settings, MODEL_PROVIDER="local", MODEL_LOCAL_NAME="stream-fixture",
                   MODEL_LOCAL_URL="http://127.0.0.1:1/v1", RELAY_AUTOMATIONS_DISABLED="1")
 
     class HeldResponse(httpx.AsyncByteStream):
+        def __init__(self, turn):
+            self.turn = turn
+
         async def __aiter__(self):
-            for text, finish in (("### שלום\n\n* **יתרון** עם **", None), ("עולם**", "stop")):
+            # The second answer reaches its output limit. The third call corrects it.
+            first = "### תיקון\n\n* **יתרון** עם **" if self.turn == 3 else "### שלום\n\n* **יתרון** עם **"
+            for text, finish in ((first, None), ("עולם**", "length" if self.turn == 2 else "stop")):
                 frame = {"model": "stream-fixture", "choices": [{"index": 0, "delta": {"content": text},
                                                                  "finish_reason": finish}]}
                 yield ("data: " + json.dumps(frame) + "\n\n").encode()
                 if finish is None:
+                    if self.turn == 3:
+                        retry_started.set()
                     await asyncio.wait_for(release.wait(), timeout=45)
             yield b"data: [DONE]\n\n"
 
     def respond(request):
+        nonlocal calls
         payload = json.loads(request.content)
         assert payload["stream"] is True
+        calls += 1
         release.clear()
-        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=HeldResponse())
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=HeldResponse(calls))
 
     gateway = Gateway.from_env(config, transport=httpx.MockTransport(respond))
     with patch("backend.app.Gateway.from_env", return_value=gateway):
@@ -43,6 +54,14 @@ def create_streaming_fixture(settings):
         release.set()
         return {"released": True}
 
-    # Match the test-only control before the static UI mounted at the root.
+    @app.get("/fixture/retry-started")
+    async def wait_for_retry(authorization: str = Header()):
+        if authorization != "Bearer " + settings["ADMIN_TOKEN"]:
+            raise HTTPException(status_code=403)
+        await asyncio.wait_for(retry_started.wait(), timeout=10)
+        return {"started": True}
+
+    # Match the test-only controls before the static UI mounted at the root.
+    app.router.routes.insert(0, app.router.routes.pop())
     app.router.routes.insert(0, app.router.routes.pop())
     return app

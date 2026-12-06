@@ -395,18 +395,21 @@ class ConversationRuns:
 
         job = self._jobs[run_id]
         visible_partial = False
+        correcting_answer = False
 
         def emit(kind, detail):
-            nonlocal visible_partial
+            nonlocal correcting_answer
             if kind == "node.retry" and visible_partial:
-                self.store.event(run_id, "answer_reset", {})
-                visible_partial = False
+                correcting_answer = True
             self.store.event(run_id, kind, detail)
             job.progress.set()
             job.progress = asyncio.Event()
 
         async def publish(fragment):
             nonlocal visible_partial
+            # Keep the visible draft in place while retries produce the final transcript answer.
+            if correcting_answer:
+                return
             # Bound escaped JSON size even for a provider delivering a large single frame.
             for start in range(0, len(fragment), 2048):
                 emit("answer_delta", {"text": fragment[start:start + 2048]})

@@ -113,8 +113,21 @@ async (page) => {
   if (transcriptReads < 2) throw Error("The previous watcher and the follow-up must both refresh the conversation");
   await page.unroute(conversationUrl);
   await page.unroute(previousRun);
+  await preview.evaluate(node => { window.retryAnswerBubble = node.parentElement; });
+  await finishAnswer();
+  const retryStarted = await page.request.get(new URL("/fixture/retry-started", page.url()).href,
+    {headers:{Authorization:"Bearer " + FIXTURE_ROLE_KEY}});
+  if (!retryStarted.ok()) throw Error("Fixture did not start correcting the second answer");
+  await preview.locator("strong").filter({hasText:/^עולם$/}).waitFor();
+  await verifyPreview();
+  if (!await preview.evaluate(node => node.parentElement === window.retryAnswerBubble))
+    throw Error("The in-place preview must survive an automatic correction");
   await finishAnswer();
   await final.nth(1).locator("strong").filter({hasText:/^עולם$/}).waitFor();
+  await final.nth(1).getByRole("heading", {name:"תיקון", level:4}).waitFor();
+  if (!await final.nth(1).evaluate(node => node.parentElement === window.retryAnswerBubble) ||
+      await page.locator(".assistant-message").count() !== 2)
+    throw Error("The verified correction must appear once in the original answer bubble");
   await composer.fill("כתוב פעם נוספת");
   await composer.press("Enter");
   await verifyPreview();
