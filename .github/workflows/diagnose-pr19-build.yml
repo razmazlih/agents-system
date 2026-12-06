@@ -1,0 +1,31 @@
+name: Diagnose PR 19 container build
+on:
+  pull_request:
+    branches: [razo/docker-learning-worker-install]
+permissions:
+  contents: read
+jobs:
+  image:
+    if: github.head_ref == 'razo/diagnose-pr19-building' && github.event.pull_request.head.repo.full_name == github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [546dae40543f12ad759930acc261a172a196c0f0, 6416ee4022fe94e699ad80474680976e23795305]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ matrix.revision }}
+          persist-credentials: false
+      - name: Build exactly as the container lane and surface the failing instruction
+        shell: bash
+        run: |
+          set -uo pipefail
+          export BUILDX_CONFIG="$RUNNER_TEMP/pr19-buildx"
+          log="$RUNNER_TEMP/relay-build.log"
+          result=0
+          docker build --progress plain --iidfile "$RUNNER_TEMP/image" -f infrastructure/Dockerfile --secret id=build_ca,src=/etc/ssl/certs/ca-certificates.crt . > "$log" 2>&1 || result=$?
+          grep -E 'ERROR:|failed to solve|ModuleNotFoundError|Required Debian patch missing|ERROR: Could not|returned a non-zero code' "$log" | tail -16 || true
+          printf 'build_exit=%s\n' "$result"
+          exit "$result"
