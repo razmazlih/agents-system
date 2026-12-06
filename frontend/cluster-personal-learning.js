@@ -1,5 +1,6 @@
 import { t } from "./app.js";
 import { button, el, facts } from "./dom.js";
+import { pairedRate } from "./cluster-visuals.js";
 
 const states = {
   off: ["Off", "כבויה"],
@@ -66,17 +67,20 @@ function progressCard(row) {
   if (!row?.phases?.length) return el("section", {class:"learning-cohort"},
     el("h4", {}, title), el("p", {class:"muted"}, t("No checks recorded yet.", "עדיין אין בדיקות מתועדות.")));
   const stage = row.phases.find(phase => phase.status !== "succeeded")?.stage ?? row.phases.at(-1).stage;
-  const baseline = row.phases.find(p => p.stage === stage && p.arm === "baseline");
-  const candidate = row.phases.find(p => p.stage === stage && p.arm === "candidate");
   const totals = row.paired_progress?.find(item => item.stage === stage) ?? row.metrics?.[stage];
   const pairs = (row.observations ?? []).filter(item => item.phase === stage &&
-    item.baseline?.outcome === "answered" && item.candidate?.outcome === "answered");
-  const complete = totals?.paired ?? pairs.length;
-  const baselinePassed = totals?.baseline_passed ?? pairs.filter(item => item.baseline.passed).length;
-  const candidatePassed = totals?.candidate_passed ?? pairs.filter(item => item.candidate.passed).length;
-  const target = totals?.total ?? baseline?.total ?? candidate?.total ?? 0;
+    item.baseline?.outcome === "answered" && item.candidate?.outcome === "answered" &&
+    typeof item.baseline.passed === "boolean" && typeof item.candidate.passed === "boolean");
+  const complete = totals ? totals.paired : pairs.length;
+  const baselinePassed = totals ? totals.baseline_passed : pairs.filter(item => item.baseline.passed).length;
+  const candidatePassed = totals ? totals.candidate_passed : pairs.filter(item => item.candidate.passed).length;
+  const target = totals?.total ?? totals?.planned_pairs;
+  const hasPlan = pairedRate(complete, target) !== null;
+  const ratioOrUnknown = count => pairedRate(count, complete) === null
+    ? t("No paired score","אין ציון מזווג") : ratio(count, complete);
   const stageName = stages[stage] ? t(...stages[stage]) : stage;
-  const progressLabel = totals ? t("Paired cases completed", "זוגות שהושלמו") : t("Recent paired cases recorded", "זוגות אחרונים שנשמרו");
+  const progressLabel = totals ? t("Paired cases scored", "זוגות שקיבלו ציון")
+    : t("Recent answered pairs recorded", "זוגות אחרונים עם תשובה שנשמרו");
   const unit = t("tokens", "טוקנים");
   const seconds = t("s", "שנ׳");
   const receiptFacts = pairs.length ? [
@@ -90,12 +94,14 @@ function progressCard(row) {
   }) : [];
   return el("section", {class:"learning-cohort personal-learning-progress", "data-personal-progress":""},
     el("h4", {}, title),
-    el("div", {class:"personal-learning-meter-label"}, el("strong", {}, stageName), ratio(complete, target)),
-    meter(progressLabel, complete, target),
+    el("div", {class:"personal-learning-meter-label"}, el("strong", {}, stageName),
+      hasPlan ? ratio(complete, target)
+        : Number.isSafeInteger(complete) && complete >= 0 ? format(complete) : "—"),
+    hasPlan ? meter(progressLabel, complete, target) : null,
     el("p", {class:"muted"}, progressLabel),
     el("div", {class:"personal-learning-scores"},
-      el("div", {}, el("span", {}, t("Baseline passed", "גרסת הבסיס עברה")), el("strong", {}, ratio(baselinePassed, complete))),
-      el("div", {}, el("span", {}, t("Candidate passed", "המועמד עבר")), el("strong", {}, ratio(candidatePassed, complete)))),
+      el("div", {}, el("span", {}, t("Baseline passed", "גרסת הבסיס עברה")), el("strong", {}, ratioOrUnknown(baselinePassed))),
+      el("div", {}, el("span", {}, t("Candidate passed", "המועמד עבר")), el("strong", {}, ratioOrUnknown(candidatePassed)))),
     receiptFacts.length ? facts(receiptFacts) : null);
 }
 

@@ -100,12 +100,14 @@ def paired(before, after):
     if baseline.keys() != candidate.keys():
         raise ValueError("Incomparable evaluation runs: case IDs")
     regressions, gains = [], []
-    paired_n = 0
+    paired_n = baseline_passed = candidate_passed = 0
     for key, incumbent in baseline.items():
         new = candidate[key]
         if incumbent["outcome"] not in SCORED or new["outcome"] not in SCORED:
             continue
         paired_n += 1
+        baseline_passed += incumbent["outcome"] == "pass"
+        candidate_passed += new["outcome"] == "pass"
         if incumbent["outcome"] == "pass" and new["outcome"] != "pass":
             regressions.append(key)
         if incumbent["outcome"] != "pass" and new["outcome"] == "pass":
@@ -115,5 +117,6 @@ def paired(before, after):
     probability = (min(1.0, 2 * sum(comb(discordant, k) for k in range(min(len(regressions), len(gains)) + 1))
                        / 2**discordant) if discordant else 1.0)
     return {"paired": paired_n, "unpaired": len(baseline) - paired_n, "regressions": regressions, "gains": gains,
+            "baseline_paired_passed": baseline_passed, "candidate_paired_passed": candidate_passed,
             "exact_mcnemar_p": probability if paired_n else None, "baseline": metrics(before["rows"]), "candidate": metrics(after["rows"]),
             "baseline_config": before["inputs"]["config"], "candidate_config": after["inputs"]["config"]}

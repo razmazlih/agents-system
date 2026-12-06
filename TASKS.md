@@ -1,5 +1,8 @@
 # Task ledger
 
+- [x] Expose scoped execution and experiment evidence, decision simulators and safe structured visual replies. [Visual Intelligence](docs/VISUAL_INTELLIGENCE.md)
+- [ ] Capture independently graded, project-scoped ordinary-run outcomes with model, evidence-lane and policy provenance so an active policy can earn a verified runtime-effect label.
+
 - [ ] After release authorization, migrate the hosted Coordinator, apply the new table grants and verify browser control with the managed Mac Worker. [Operator setup](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
 
 ## Continuous Learning

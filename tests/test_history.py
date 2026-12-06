@@ -2,6 +2,7 @@ import json
 import secrets
 import sqlite3
 import unittest
+from datetime import UTC, datetime
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -81,6 +82,59 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((metrics["cost_records"], metrics["cost_usd"]), (1, 0))
         self.assertEqual((metrics["uncertain_records"], metrics["uncertain_calls"]), (2, 3))
         self.assertEqual((metrics["elapsed_records"], metrics["median_elapsed_ms"]), (2, 10))
+
+    async def test_insights_window_scopes_runs_and_preserves_operational_denominators(self):
+        repo = self.store.conversations
+        repo.create_project("other", "Other", actor="operator")
+
+        def chat(project, stamp, status, *, resumed=False, code=None):
+            with patch("memory.conversations.now", return_value=stamp):
+                conversation = repo.create_conversation(project, "private thread", actor="operator")["id"]
+                run = repo.create_run(project, conversation, "private request", "direct", 100, actor="operator")["id"]
+                repo.start(run)
+                if resumed:
+                    repo.finish(run, "interrupted")
+                    repo.resume(project, conversation, run, actor="operator")
+                    repo.start(run)
+                repo.finish(run, status, result={"answer": "private answer"} if status == "completed" else None,
+                            error={"code": code, "message": "private diagnostic"} if code else None,
+                            usage={"elapsed_ms": 0, "total_tokens": 0, "cost_usd": 0, "calls": 0})
+
+        with patch("backend.project_insights.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 1, 30, 1, tzinfo=UTC)
+            for task_id, stamp in (("new", "2026-01-30T00:00:00.000000+00:00"),
+                                   ("old", "2026-01-15T00:00:00.000000+00:00"),
+                                   ("future", "2026-01-31T00:00:00.000000+00:00")):
+                with patch("memory.store.now", return_value=stamp):
+                    self.completed(task_id)
+            chat("lab", "2026-01-30T00:00:00.000000+00:00", "completed", resumed=True)
+            chat("lab", "2026-01-29T00:00:00.000000+00:00", "failed", code="deadline")
+            chat("lab", "2026-01-28T00:00:00.000000+00:00", "failed", code="private-failure")
+            chat("lab", "2026-01-27T00:00:00.000000+00:00", "cancelled")
+            chat("lab", "2026-01-15T00:00:00.000000+00:00", "completed")
+            chat("other", "2026-01-30T00:00:00.000000+00:00", "completed")
+            path = "/api/projects/lab/insights"
+            narrow = (await self.client.get(path, params={"days": 7}, headers=self.auth())).raise_for_status()
+            wide = (await self.client.get(path, params={"days": 30}, headers=self.auth())).raise_for_status().json()
+            self.assertEqual((await self.client.get(path, params={"days": 365}, headers=self.auth())).status_code, 422)
+            self.assertEqual((await self.client.get(path, params={"days": 7}, headers=self.auth("viewer"))).status_code, 403)
+
+        data = narrow.json()
+        self.assertNotIn("private", narrow.text)
+        self.assertEqual(data["source"], "local_workbench")
+        self.assertEqual(data["window"], {"days": 7, "from": "2026-01-23T01:00:00.000000+00:00",
+                                         "to": "2026-01-30T01:00:00.000000+00:00"})
+        self.assertEqual((data["tasks"]["sampled"], wide["tasks"]["sampled"]), (1, 2))
+        runs = data["conversation_runs"]
+        self.assertEqual((runs["sampled"], runs["decided"], runs["cancelled"], runs["completion_rate"]), (4, 3, 1, 1 / 3))
+        self.assertEqual((runs["manual_retries"], runs["resumed_runs"], runs["completed_after_resume"]), (1, 1, 1))
+        self.assertEqual((runs["model_call_records"], runs["model_calls"], runs["cost_usd"]), (4, 0, 0))
+        self.assertEqual(runs["failure_codes"], [{"code": "deadline", "count": 1}])
+        self.assertEqual(runs["by_day"][-1], {"date": "2026-01-30", "completed": 1, "failed": 0,
+                                              "cancelled": 0, "interrupted": 0, "active": 0})
+        self.assertEqual(runs["requested_modes"], [{"mode": "direct", "sampled": 4, "completed": 1,
+                                                   "failed": 2, "cancelled": 1, "interrupted": 0, "active": 0}])
+        self.assertEqual(wide["conversation_runs"]["sampled"], 5)
 
     async def test_stream_reconnect_drains_more_than_a_page_of_recorded_events(self):
         repo = self.store.conversations

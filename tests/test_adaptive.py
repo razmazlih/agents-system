@@ -66,6 +66,27 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payloads)
         self.assertTrue(all(payload["stream"] is False for payload in payloads))
 
+    async def test_final_conversation_offers_visuals_only_for_relevant_requests(self):
+        systems = []
+        plain = "A is 0 and B is 3."
+        visual = plain + '\n\n```relay-visual\n{"version":1,"type":"bars","title":"Counts","items":[{"label":"A","value":0}]}\n```'
+
+        def handler(request):
+            system = json.loads(request.content)["messages"][0]["content"]
+            systems.append(system)
+            return response(visual if "fenced relay-visual" in system else plain)
+
+        for goal, expected in (("Compare A and B in a chart.", visual),
+                               ("הצג גרף של התוצאות", visual),
+                               ("Describe the status in one sentence.", plain)):
+            with self.subTest(goal=goal):
+                _, result = await self.run_plan(self.runtime(handler), goal, "direct")
+                self.assertEqual(result["answer"]["answer"], expected)
+        self.assertEqual(len(systems), 3)
+        self.assertIn("complete ordinary Markdown first", systems[0])
+        self.assertIn("Omit the block if the data are inadequate", systems[1])
+        self.assertNotIn("relay-visual", systems[2])
+
     async def test_direct_rewrites_length_limited_answer(self):
         requests = []
 

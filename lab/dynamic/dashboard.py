@@ -33,8 +33,16 @@ def snapshot(ledger):
                     report = paired(previous, result)
                 except ValueError:
                     continue
-                comparable = {"before": previous["run_id"], "count": report["paired"],
-                              "regressions": len(report["regressions"]), "gains": len(report["gains"])}
+                comparable = {
+                    "before": previous["run_id"], "count": report["paired"],
+                    "regressions": len(report["regressions"]), "gains": len(report["gains"]),
+                    "matched": {
+                        **{key: report[key] for key in ("baseline_paired_passed", "candidate_paired_passed",
+                                                       "unpaired", "exact_mcnemar_p")},
+                        "host_metadata_match": (previous["inputs"]["host"] == inputs["host"]
+                                                if previous["inputs"].get("host") and inputs.get("host") else None),
+                    },
+                }
                 break
             completed.append(result)
         issues = [row for row in result.get("rows", []) if row["outcome"] != "pass"]
@@ -48,6 +56,7 @@ def snapshot(ledger):
                                                    for key, values in metrics.get("groups", {}).items()},
             "seconds": result.get("wall_seconds", 0), "calls": overall.get("calls", 0), "tokens": overall.get("tokens", 0),
             "cost_usd": overall.get("cost_usd", 0), "paired": comparable,
+            "limits": inputs["budget"], "revision_dirty": inputs["revision"].get("dirty"),
             "issues": [{key: row[key] for key in ("id", "family", "slug", "outcome", "reason")} for row in issues[:20]],
         })
     return validate({"version": 1, "runs": exported[::-1], "strategies": _strategies(ledger)})

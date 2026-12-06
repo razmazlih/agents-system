@@ -108,6 +108,12 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(started["quality_assurance"]["parent_id"], started["research"]["node_id"])
         self.assertEqual(started["quality_assurance"]["depth"], 2)
         self.assertTrue(all(e["detail"]["simulated"] for e in events if e["kind"] == "model.call"))
+        self.assertEqual([e["detail"]["mode"] for e in events if e["kind"] == "task.route"], ["delegated"])
+        receipts = [e["detail"] for e in events if e["kind"] == "tool.receipt"]
+        self.assertTrue(any(receipt["agent"] == "research" for receipt in receipts))
+        self.assertTrue(all((r["tool"], r["status"]) == ("memory.search", "ok") for r in receipts))
+        self.assertNotIn("SECRET", json.dumps(events))
+        self.assertNotIn("SHARED: ignore", json.dumps(events))
 
     async def test_manager_and_parent_assign_roles_to_reserved_task_nodes(self):
         root_role = "Manuscript provenance examiner"
@@ -212,7 +218,11 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
         record = await self.result(key)
         self.assertEqual(record["status"], "completed", record["error"])
         self.assertEqual(record["usage"]["calls"], 3)
-        self.assertEqual(sum(e["kind"] == "node.retry" for e in self.store.events(key)), 1)
+        events = self.store.events(key)
+        self.assertEqual(sum(e["kind"] == "node.retry" for e in events), 1)
+        checked = [(e["detail"]["attempt"], e["detail"]["status"]) for e in events
+                   if e["kind"] == "report.validation" and e["detail"]["agent"] == "research"]
+        self.assertEqual(checked, [(1, "failed"), (2, "passed")])
         self.assertIn("Repair the formatting error", gateway.calls[1]["system"])
 
     async def test_invalid_results_fail_after_limit_and_never_become_tools(self):

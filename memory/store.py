@@ -354,9 +354,10 @@ class Store:
                     self._audit(actor, "task.followup", {"id": task_id, "previous_task": previous_task_id})
             return self.task(task_id)
 
-    def task(self, task_id):
+    def task(self, task_id, *, project=None):
         with self._lock:
-            row = self._db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            row = self._db.execute("SELECT * FROM tasks WHERE id=? AND (? IS NULL OR project=?)",
+                                   (task_id, project, project)).fetchone()
             return decoded(row, "result", "usage")
 
     def tasks(self, project=None, limit=100):
@@ -468,11 +469,12 @@ class Store:
         with self._write():
             self._add_event(task_id, kind, detail)
 
-    def events(self, task_id, after=0, limit=200):
+    def events(self, task_id, after=0, limit=200, *, project=None):
         if type(after) is not int or not 0 <= after <= (1 << 63) - 1:
             raise ValueError("Invalid event cursor")
         with self._lock:
-            if not self._db.execute("SELECT 1 FROM tasks WHERE id=?", (task_id,)).fetchone():
+            if not self._db.execute("SELECT 1 FROM tasks WHERE id=? AND (? IS NULL OR project=?)",
+                                    (task_id, project, project)).fetchone():
                 raise KeyError("Resource unavailable")
             rows = self._db.execute(
                 "SELECT * FROM events WHERE task_id=? AND id>? ORDER BY id LIMIT ?",

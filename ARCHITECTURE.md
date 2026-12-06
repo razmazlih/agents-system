@@ -1,5 +1,7 @@
 # Architecture
 
+The [visual evidence surfaces](docs/VISUAL_INTELLIGENCE.md) read the existing local project ledger, sanitized lab export and authorized Coordinator receipts. Shared renderers accept text and typed values. The browser performs deterministic comparison and simulation without a new store or model call.
+
 The personal learning LaunchAgent polls an authenticated Coordinator instruction and supervises one local Worker. The Coordinator owns project power and quota accounting, and PostgreSQL persists the reset boundary separately from usage. [Personal learning controls](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
 
 ## Background research

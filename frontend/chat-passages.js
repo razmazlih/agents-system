@@ -6,7 +6,7 @@ function textRuns(answer) {
   let offset = 0;
   let group = 0;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (node.parentElement.closest(".code-toolbar")) {
+    if (node.parentElement.closest(".code-toolbar, .chat-response-visual")) {
       group++;
       continue;
     }

@@ -215,6 +215,7 @@ class _Run:
 
     async def execute(self, graph: tuple[Node, ...]) -> str:
         manager = Node("manager", self.engine.registry["manager"], None, 0)
+        self.event("task.route", manager, mode="delegated" if graph else "direct")
         self.event("node.started", manager, workers=[node.agent.id for node in graph])
         try:
             if graph and graph[0].assigned_role:
@@ -245,7 +246,8 @@ class _Run:
                              "max_workers": min(len(graph), 4),
                              "conversation": [self.history] if self.history else []}, ensure_ascii=False)
         try:
-            generated = await self.generate(manager, _PLANNER, prompt, 1, min(540, manager.agent.max_output_tokens))
+            generated = await self.generate(manager, _PLANNER, prompt, 1, min(540, manager.agent.max_output_tokens),
+                                            stage="plan")
             if generated.simulated:
                 return graph
             proposal = PlanProposal.parse(generated.text)
@@ -289,6 +291,7 @@ class _Run:
         return reports
 
     async def shared_excerpts(self, node: Node) -> list[dict]:
+        started = time.monotonic()
         read = asyncio.create_task(asyncio.to_thread(
             self.engine.tools.invoke, node.agent.id, self.project, "memory.search",
             {"query": self.prompt, "scope": "shared"}, node.agent.tools,
@@ -300,6 +303,12 @@ class _Run:
             # Keep its capacity slot and the Store alive until both have returned.
             await asyncio.gather(read, return_exceptions=True)
             raise
+        except Exception:
+            self.event("tool.receipt", node, tool="memory.search", status="failed",
+                       latency_ms=round((time.monotonic() - started) * 1000))
+            raise
+        self.event("tool.receipt", node, tool="memory.search", status="ok",
+                   latency_ms=round((time.monotonic() - started) * 1000))
         return [
             {"id": item["id"], "title": item["title"], "text": item["content"][:600]}
             for item in response["items"][:3] if item["scope"] == "shared"
@@ -340,21 +349,25 @@ class _Run:
         for attempt in range(self.engine.limits.max_retries + 1):
             generated = await self.generate(node, system, prompt, attempt + 1, node.agent.max_output_tokens)
             try:
-                return Report.parse(generated.text, require_handoff=require_handoff)
+                report = Report.parse(generated.text, require_handoff=require_handoff)
             except InvalidReport as error:
+                self.event("report.validation", node, status="failed", attempt=attempt + 1)
                 if attempt >= self.engine.limits.max_retries:
                     raise
                 self.event("node.retry", node, reason=str(error), attempt=attempt + 2)
                 system = f"{role_prompt}\nRepair the formatting error: {error}."
+            else:
+                self.event("report.validation", node, status="passed", attempt=attempt + 1)
+                return report
         raise RuntimeError("Report attempt limit exhausted")
 
-    async def generate(self, node: Node, system: str, prompt: str, attempt: int, limit: int):
+    async def generate(self, node: Node, system: str, prompt: str, attempt: int, limit: int, *, stage="report"):
         started = time.monotonic()
         generated = await self.engine.gateway.generate(
             agent=node.agent.model, system=system, prompt=prompt, budget=self.budget,
             allow_external=False, max_output_tokens=limit,
         )
-        self.event("model.call", node, provider=generated.provider, model=generated.model,
+        self.event("model.call", node, provider=generated.provider, model=generated.model, stage=stage,
                    simulated=generated.simulated, estimated=generated.estimated,
                    input_tokens=generated.input_tokens,
                    output_tokens=generated.output_tokens, cost_usd=float(generated.cost_usd),

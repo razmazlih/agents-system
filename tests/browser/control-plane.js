@@ -159,6 +159,9 @@ async page => {
   await experiment.getByText(reviewable.hypothesis,{exact:true}).click();
   await experiment.getByText("5 / 8",{exact:true}).waitFor();
   await experiment.getByText("7 / 8",{exact:true}).waitFor();
+  const lifecycle=experiment.locator("[data-learning-lifecycle]");
+  await lifecycle.getByText("Synthetic results recorded",{exact:true}).waitFor();
+  await lifecycle.getByText("Needs matched outcomes from ordinary tasks",{exact:true}).waitFor();
   await experiment.getByText("Worker responses graded by the coordinator",{exact:true}).waitFor();
   const regression=learning.locator(`[data-experiment="${rejected.id}"]`);
   await regression.getByText(rejected.hypothesis,{exact:true}).click();
@@ -207,13 +210,22 @@ async page => {
   check(retirementBody?.generation===paused.policy.generation+2 && retirementBody.experiment_id===inFlight.id,
     "Retirement omitted the active experiment or current policy generation");
   const runtimeUrl=learningUrl+"/runtime-policies";
-  await page.route(runtimeUrl,route=>route.fulfill({json:{policies:[{id:"runtime-fixture",state:"active",version:1,
+  await page.route(runtimeUrl,route=>route.fulfill({json:{policies:[{id:"runtime-fixture",experiment:reviewable.id,state:"active",version:1,
     scope:{family:2,language:"he",model:"scoped-test-model",revision:"f".repeat(40)},candidate:{max_agents:1,max_parallel:1},
     review_digest:"e".repeat(64)}]}}));
   await button("Refresh").click();
   const applied=learning.locator('[data-learning-detail="runtime-runtime-fixture"]');
   await applied.getByText("scoped-test-model · Active",{exact:true}).click();
   await applied.getByText("Family 2",{exact:true}).waitFor();
+  await lifecycle.getByText("Approved by operator",{exact:true}).waitFor();
+  await lifecycle.getByText("Active within approved scope",{exact:true}).waitFor();
+  await lifecycle.getByText("Needs matched outcomes from ordinary tasks",{exact:true}).waitFor();
+  if (FIXTURE_LIFECYCLE_SCREENSHOT) {
+    await page.emulateMedia({colorScheme:"dark"});
+    await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
+    await experiment.screenshot({path:FIXTURE_LIFECYCLE_SCREENSHOT,animations:"disabled"});
+    await page.emulateMedia({colorScheme:"light"});
+  }
   await page.unroute(runtimeUrl);
 
   // Transport projection for the Mac control and quota actions.
@@ -443,6 +455,23 @@ async page => {
   check(trial?.payload?.strategy?.mode==="dynamic" && trial.payload.strategy.settings.max_parallel===1
         && trial.payload.seed==="shared-cohort" && trial.max_tokens===14000 && trial.model.digest===expected.digest,
         "The shared strategy did not preserve the selected limits, cohort or installed model");
+
+  await shell.navigate("Compute cluster");
+  await shell.project(project);
+  const sharedResult = page.locator(`details[data-task="${id}"]`);
+  await sharedResult.locator(":scope > summary").click();
+  const detailUrl = url(`cluster/projects/${project}/tasks/${id}`);
+  await page.route(detailUrl,async route=>{
+    const response = await route.fetch();
+    const body = await response.json();
+    body.result.execution = {runtime_policy:{id:"fixture-policy",version:1,applied:true}};
+    await route.fulfill({response,json:body});
+  },{times:1});
+  await sharedResult.getByRole("button",{name:"Read result",exact:true}).click();
+  await sharedResult.getByText("fixture-policy",{exact:true}).waitFor();
+  check(await sharedResult.getByText("Applied in this run",{exact:true}).locator("+ dd").innerText()==="Yes",
+    "A recorded policy application was omitted");
+  await sharedResult.getByText("The receipt records policy use. Its effect requires comparable graded outcomes.",{exact:true}).waitFor();
 
   return "RELAY_CONTROL_PLANE_BROWSER_PASS";
 };

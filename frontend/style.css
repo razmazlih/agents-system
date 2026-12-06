@@ -322,7 +322,7 @@ textarea {
   display: none !important;
 }
 .execution,
-.execution ul {
+.execution-children {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -334,7 +334,7 @@ textarea {
   margin: 12px 0 16px;
   border-radius: 9px;
 }
-.execution ul {
+.execution-children {
   margin-inline-start: 5px;
   padding-inline-start: 18px;
   border-inline-start: 1px solid var(--line);
@@ -354,9 +354,24 @@ textarea {
   margin-inline-start: auto;
   color: var(--muted);
 }
+.execution-visualizer { min-inline-size: 0; }
+.trace-scope { margin: .1rem 0 .4rem; font-size: .87rem; }
+.execution-trace {
+  margin-block: .35rem .45rem;
+  overflow-wrap: anywhere;
+  font-size: .86rem;
+}
+.execution-trace > summary { color: var(--sea); cursor: pointer; font-weight: 600; }
+.execution-trace > .visual-flow { margin-block-start: .45rem; }
+.execution-trace > .visual-flow li { padding-block: .32rem; }
+.execution-trace > .visual-flow p { text-align: match-parent; }
+.execution-trace > p { margin: .35rem 0; }
+.plan-capability-set { margin-block-start: .3rem; }
+.trace-pairs { margin-block: .2rem .5rem; padding-inline-start: 1.35rem; }
 .dot {
   width: 8px;
   height: 8px;
+  flex: 0 0 8px;
   background: #859687;
   border-radius: 100%;
 }

@@ -9,6 +9,7 @@ let collapsed = localStorage.getItem("relay-sidebar") === "collapsed";
 
 const paths = {
   workspace: "M3 9l9-6 9 6v11h-6v-7H9v7H3z",
+  intelligence: "M3 3v18h18 M7 17v-4 M12 17V9 M17 17V5",
   tasks: "M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5",
   agents:
     "M3 19v-2c0-4 12-4 12 0v2 M6 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M16 5c4 0 4 5 1 6 M18 14q3 0 3 5",
@@ -91,6 +92,7 @@ function workTools(t, titles, page, choose) {
   });
   const groups = [
     [t("Project work", "עבודה בפרויקט"), {
+      intelligence: t("Review execution evidence and compare decisions.", "סקירת ראיות ביצוע והשוואת חלופות."),
       workspace: t("Plan work and follow the project’s progress.", "תכנון העבודה ומעקב אחר התקדמות הפרויקט."),
       tools: t("Manage the project’s development environment and application.", "ניהול סביבת הפיתוח והיישום של הפרויקט."),
       tasks: t("Review tasks, results, and approvals.", "סקירת משימות, תוצאות ואישורים."),

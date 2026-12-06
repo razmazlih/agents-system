@@ -3,6 +3,7 @@ import { actions, button, el, facts, field, panel } from "./dom.js";
 import { clusterInvitations } from "./cluster-invitations.js";
 import { clusterLearning } from "./cluster-learning.js";
 import { clusterUsers } from "./cluster-users.js";
+import { reportedVram, workerComparison, workerEvaluationComparison } from "./cluster-visuals.js";
 
 const statusNames = {
   queued: ["Queued", "בתור"],
@@ -21,7 +22,7 @@ const time = value => value ? new Date(value).toLocaleString(document.documentEl
 const number = value => new Intl.NumberFormat(document.documentElement.lang).format(value);
 const leftToRight = value => "\u2066" + value + "\u2069";
 const ratio = (value, limit) => leftToRight(number(value) + " / " + number(limit));
-const mib = value => typeof value === "number" ? leftToRight(number(value) + " MiB") : "—";
+const mib = value => Number.isFinite(value) && value >= 0 ? leftToRight(number(value) + " MiB") : "—";
 const short = value => typeof value === "string" ? value.slice(0, 12) : "—";
 const pair = (en, he, value) => [t(en, he), value];
 const choices = options => options.map(([value, label]) => el("option", {value}, label));
@@ -29,22 +30,25 @@ const numeric = (min, max, value) => el("input", {type:"number",min,max,value,re
 const privateToken = token => el("input", {type:"password",value:token,readonly:true,autocomplete:"off",spellcheck:"false",
   "aria-label":t("Worker key", "מפתח מחשב")});
 
+const availability = worker => !worker.active ? t("Paused","מושהה")
+  : worker.available ? t("Online","מחובר") : t("Offline","מנותק");
+
 function inventory(worker, update, credentials, hosted) {
   const hardware = worker.hardware || {};
-  const availability = !worker.active ? t("Paused","מושהה") : worker.available ? t("Online","מחובר") : t("Offline","מנותק");
   const control = button(worker.active ? t("Pause","השהיה") : t("Resume","המשך"),
     event => update(event.currentTarget, "workers/" + encodeURIComponent(worker.id), "PATCH", {active:!worker.active}));
   return el("details",{class:"note","data-worker":worker.id},
-    el("summary",{},el("bdi",{},worker.id)," · ",availability),
+    el("summary",{},el("bdi",{},worker.id)," · ",availability(worker)),
     facts([
       pair("System","מערכת",[hardware.os,hardware.arch].filter(Boolean).join(" / ") || "—"),
       pair("CPU cores","ליבות CPU",hardware.cpu_cores),
-      pair("RAM","זיכרון RAM",mib(hardware.ram_mib)),pair("VRAM","זיכרון VRAM",mib(hardware.vram_mib)),
+      pair("RAM","זיכרון RAM",mib(hardware.ram_mib)),pair("VRAM","זיכרון VRAM",reportedVram(hardware.vram_mib)),
       pair("Available RAM","זיכרון RAM פנוי",mib(hardware.available_ram_mib)),
       pair("Available VRAM","זיכרון VRAM פנוי",mib(hardware.available_vram_mib)),
       pair("Reported CPU load","עומס מעבד מדווח",typeof hardware.load_percent === "number" ?
-        number(hardware.load_percent) + "%" : null),
-      pair("Active / allowed tasks","משימות פעילות / מותרות",ratio(worker.active_leases ?? 0,worker.max_parallel)),
+        number(hardware.load_percent) + "%" + (worker.available ? "" : " · " + t("last heartbeat","אות חיים אחרון")) : null),
+      pair("Active / allowed tasks","משימות פעילות / מותרות",Number.isFinite(worker.active_leases) && Number.isFinite(worker.max_parallel)
+        ? ratio(worker.active_leases,worker.max_parallel) : null),
       pair("Token ceiling","תקרת טוקנים",worker.max_tokens),
       pair("Last heartbeat","אות חיים אחרון",time(worker.last_seen)),
       pair("Projects","פרויקטים",(worker.projects || []).join(", ")),
@@ -209,10 +213,12 @@ export function clusterPage(view, project,{hosted=false,chooseProject}={}) {
   const status = el("p",{role:"status","aria-live":"polite"});
   const health = el("div",{class:"stack"});
   const machines = el("div",{class:"stack"});
+  const workerEvidence = el("div", {hidden:true});
   const tasks = el("div",{class:"stack"});
   const records = el("div",{class:"stack"});
   const credentials = el("div",{class:"stack"});
-  const scope = el("select",{"aria-label":t("Cluster scope","היקף האשכול"),onchange:load},
+  let overviewData;
+  const scope = el("select",{"aria-label":t("Cluster scope","היקף האשכול"),onchange:renderScope},
     choices([["project",t("Current project","הפרויקט הנוכחי")],["all",t("All projects","כל הפרויקטים")]]));
   const projectPath = "projects/" + encodeURIComponent(project);
   const learning = clusterLearning(projectPath, life.signal);
@@ -235,18 +241,19 @@ export function clusterPage(view, project,{hosted=false,chooseProject}={}) {
         else status.textContent=t("Shared project is ready.","הפרויקט המשותף זמין.");
       }},field(t("Project identifier","מזהה פרויקט"),id),actions(submit)));
   };
-  view.append(actions(refresh,!hosted && register,field(t("Cluster scope","היקף האשכול"),scope)),status,health,
+  view.append(...[actions(refresh,!hosted && register,field(t("Cluster scope","היקף האשכול"),scope)),status,health,
     hosted && panel(t("Shared projects","פרויקטים משותפים"),createProject()),
     learning.section,
     hosted && clusterUsers(project,life.signal),
     clusterInvitations(project,life.signal,load,{hosted}),
+    workerEvidence,
     el("div",{class:"schedule-dashboard"},
       panel(t("Workers","מחשבים"),machines,
         el("details",{class:"note"},el("summary",{},t("Enroll worker","רישום מחשב")),
           enrollment(project,update,credentials,hosted)),credentials),
       panel(t("Distributed tasks","משימות מבוזרות"),tasks,
         !hosted && el("details",{class:"note"},el("summary",{},t("Queue task","שליחה לתור")),enqueue(project,update,status)))),
-    panel(t("Shared evaluation and knowledge","הערכה וידע משותפים"),records));
+    panel(t("Shared evaluation and knowledge","הערכה וידע משותפים"),records)].filter(Boolean));
 
   async function inspect(task,control,output) {
     if (control.disabled) return;
@@ -257,6 +264,14 @@ export function clusterPage(view, project,{hosted=false,chooseProject}={}) {
       if (life.signal.aborted) return;
       output.replaceChildren(el("pre",{class:"break"},
         typeof detail.result?.text === "string" ? detail.result.text : JSON.stringify(detail.result,null,2)));
+      const policy = detail.result?.execution?.runtime_policy;
+      if (typeof policy?.id === "string" && typeof policy.applied === "boolean") {
+        output.append(facts([
+          pair("Runtime policy receipt","קבלת מדיניות שימוש שוטף",policy.id),
+          pair("Applied in this run","הופעלה בהרצה הזאת",policy.applied ? t("Yes","כן") : t("No","לא")),
+        ]), el("p",{class:"muted"},t("The receipt records policy use. Its effect requires comparable graded outcomes.",
+          "הקבלה מתעדת שימוש במדיניות. כדי לבדוק את השפעתה נדרשות תוצאות בנות השוואה שקיבלו ציון.")));
+      }
       if (detail.review_digest) output.append(actions(button(t("Publish reviewed evaluation","פרסום הערכה שנבדקה"),async event=>{
         const published = await update(event.currentTarget,"projects/"+encodeURIComponent(task.project)+"/tasks/"+
           encodeURIComponent(task.id)+"/publish-evaluation","POST",{digest:detail.review_digest});
@@ -290,7 +305,10 @@ export function clusterPage(view, project,{hosted=false,chooseProject}={}) {
       const [overview] = await Promise.allSettled([request("overview")]);
       if (life.signal.aborted) return;
       if (overview.status==="rejected") {
+        overviewData = undefined;
         health.replaceChildren();
+        workerEvidence.hidden = true;
+        workerEvidence.replaceChildren();
         machines.replaceChildren();tasks.replaceChildren();records.replaceChildren();
         learning.unavailable();
         status.textContent=t("Coordinator database is unavailable.","מסד הנתונים של המתאם אינו זמין.");
@@ -314,18 +332,8 @@ export function clusterPage(view, project,{hosted=false,chooseProject}={}) {
           ...(budget ? [pair("Project tokens reserved today","טוקנים שהוקצו היום לפרויקט",ratio(budgets[project] ?? 0,budget))] : [])]),
         db.expiry_warning ? el("p",{role:"status"},t("Database expiry is less than a week away.","נותר פחות משבוע עד תפוגת המסד.")) : null,
         db.storage_warning ? el("p",{role:"status"},t("Storage is nearing its configured ceiling.","נפח האחסון מתקרב לתקרה שהוגדרה.")) : null));
-      const shownWorkers = scope.value==="all" ? data.workers : data.workers.filter(row=>(row.projects || []).includes(project));
-      const shownTasks = scope.value==="all" ? data.tasks : data.tasks.filter(row=>row.project===project);
-      const openWorkers = new Set([...machines.querySelectorAll("details[open]")].map(row=>row.dataset.worker));
-      const openTasks = new Set([...tasks.querySelectorAll("details[open]")].map(row=>row.dataset.task));
-      machines.replaceChildren(...(shownWorkers.length ? shownWorkers.map(row=>{
-        const detail=inventory(row,update,credentials,hosted);detail.open=openWorkers.has(row.id);return detail;
-      }) :
-        [el("p",{class:"muted"},t("No enrolled workers.","טרם נרשמו מחשבים."))]));
-      tasks.replaceChildren(...(shownTasks.length ? shownTasks.map(row=>{
-        const detail=taskRow(row,update,inspect);detail.open=openTasks.has(row.id);return detail;
-      }) :
-        [el("p",{class:"muted"},t("No distributed tasks.","אין משימות מבוזרות."))]));
+      overviewData = data;
+      renderScope();
       if (!hosted || registered) {
         const [evaluation,knowledge,pending]=await Promise.allSettled([
           request(projectPath+"/evaluations"),request(projectPath+"/knowledge"),
@@ -340,26 +348,56 @@ export function clusterPage(view, project,{hosted=false,chooseProject}={}) {
     } finally { if (!life.signal.aborted) refresh.disabled=false; }
   }
 
+  function renderScope() {
+    if (!overviewData) return;
+    const data = overviewData;
+    const shownWorkers = scope.value==="all" ? data.workers : data.workers.filter(row=>(row.projects || []).includes(project));
+    const shownTasks = scope.value==="all" ? data.tasks : data.tasks.filter(row=>row.project===project);
+    const openWorkers = new Set([...machines.querySelectorAll("details[open]")].map(row=>row.dataset.worker));
+    const openTasks = new Set([...tasks.querySelectorAll("details[open]")].map(row=>row.dataset.task));
+    const comparison = workerComparison(shownWorkers, shownTasks, scope.value, availability);
+    workerEvidence.hidden = !comparison;
+    workerEvidence.replaceChildren(...(comparison ? [comparison] : []));
+    machines.replaceChildren(...(shownWorkers.length ? shownWorkers.map(row=>{
+      const detail=inventory(row,update,credentials,hosted);detail.open=openWorkers.has(row.id);return detail;
+    }) :
+      [el("p",{class:"muted"},t("No enrolled workers.","טרם נרשמו מחשבים."))]));
+    tasks.replaceChildren(...(shownTasks.length ? shownTasks.map(row=>{
+      const detail=taskRow(row,update,inspect);detail.open=openTasks.has(row.id);return detail;
+    }) :
+      [el("p",{class:"muted"},t("No distributed tasks.","אין משימות מבוזרות."))]));
+  }
+
   function renderShared(evaluation,knowledge,pending) {
     const evaluations = evaluation.status==="fulfilled" ? evaluation.value.evaluations : [];
     const items = knowledge.status==="fulfilled" ? knowledge.value.knowledge : [];
     const submissions = pending.status==="fulfilled" ? pending.value.evaluations : [];
     records.replaceChildren(facts([
-      pair("Project","פרויקט",project), pair("Recorded evaluations","הערכות שנשמרו",evaluations.length),
-      pair("Shared knowledge records","רשומות ידע משותפות",items.length),
-      pair("Member evaluations awaiting review","הערכות משתמשים הממתינות לבדיקה",submissions.length),
+      pair("Project","פרויקט",project),
+      pair("Recorded evaluations","הערכות שנשמרו",evaluation.status==="fulfilled" ? evaluations.length : null),
+      pair("Shared knowledge records","רשומות ידע משותפות",knowledge.status==="fulfilled" ? items.length : null),
+      pair("Member evaluations awaiting review","הערכות משתמשים הממתינות לבדיקה",pending.status==="fulfilled" ? submissions.length : null),
     ]),
+    evaluation.status==="fulfilled" ? workerEvaluationComparison(evaluations) : "",
     ...evaluations.map(row=>el("details",{class:"note"},el("summary",{},el("bdi",{},short(row.id)),
       " · ",row.body.model || t("Evaluator controls","בקרות הבודק")," · ",row.summary.passed+"/"+row.summary.scored),
       facts([pair("Worker","מחשב",row.body.node),pair("Mode","אופן ביצוע",row.body.mode),
         pair("Evidence","סוג ראיות",row.body.evidence),
-        pair("Git revision","גרסת Git",short(row.body.revision)),pair("Completed","הושלמה",time(row.body.ended_at))]))),
+        pair("Git revision","גרסת Git",short(row.body.revision)),pair("Completed","הושלמה",time(row.body.ended_at)),
+        pair("Model version","גרסת מודל",row.body.model_digest),pair("Test cohort","קבוצת מבחנים",row.body.cohort),
+        pair("Evaluator","מעריך",row.body.evaluator),pair("Generator","מחולל מבחנים",row.body.generator),
+        pair("Case token limit","מגבלת טוקנים למבחן",row.body.budget?.case_tokens),
+        pair("Case time limit (s)","מגבלת זמן למבחן (שנ׳)",row.body.budget?.case_seconds),
+        pair("Total token limit","מגבלת טוקנים כוללת",row.body.budget?.tokens),
+        pair("Total time limit (s)","מגבלת זמן כוללת (שנ׳)",row.body.budget?.seconds),
+        pair("Parallelism limit","מגבלת מקביליות",row.body.budget?.parallel)]))),
     ...submissions.map(memberSubmission),
     ...items.map(row=>el("p",{},row.body?.title || row.id," · ",
       row.body?.verification==="verified" ? t("Verified","מאומת") : row.body?.verification==="stale" ?
         t("Stale","לא עדכני") : t("Unverified","טרם אומת"))),
-    ...(evaluation.status==="rejected" || knowledge.status==="rejected" ?
-      [el("p",{class:"muted"},t("Shared records for this project are not available.","הרשומות המשותפות לפרויקט אינן זמינות."))] : []));
+    ...([evaluation,knowledge,pending].some(result=>result.status==="rejected") ?
+      [el("p",{class:"muted"}, t("Some shared records for this project are unavailable.",
+        "חלק מהרשומות המשותפות לפרויקט אינן זמינות."))] : []));
   }
 
   function memberSubmission(row) {

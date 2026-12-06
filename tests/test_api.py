@@ -452,6 +452,17 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 )
             ).json()
             self.assertIn(2, [e["detail"].get("depth") for e in events])
+            scoped = f"/api/projects/lab/history/{key}"
+            viewer = self.auth("viewer")
+            self.assertEqual((await c.get(scoped)).status_code, 401)
+            self.assertEqual((await c.get(scoped + "/events")).status_code, 401)
+            self.assertEqual((await c.get(scoped, headers=viewer)).json(), job)
+            self.assertEqual((await c.get(scoped + "/events?limit=2", headers=viewer)).json(), events[:2])
+            replay = await c.get(scoped + f"/events?after={events[1]['id']}", headers=viewer)
+            self.assertEqual(replay.json(), events[2:])
+            for extension in ("", "/events"):
+                self.assertEqual((await c.get(scoped.replace("/lab/", "/default/") + extension,
+                                              headers=viewer)).status_code, 404)
             follow = await c.post(
                 f"/api/tasks/{key}/followup",
                 headers=self.auth(),

@@ -176,6 +176,12 @@ export function runtimePanel(policies) {
   return el("section",{},el("h3",{},title), policies.length ? policies.map(p => group("runtime-" + p.id,
     [textValue(p.scope?.model) || unknown(),adaptiveLabel(p.state)].join(" · "),facts([
       pair("Policy version","גרסת המדיניות",p.version),pair("Model","מודל",p.scope?.model || unknown()),
+      ...option("Originating experiment","ניסוי מקור",p.experiment?.slice(0,12)),
+      ...option("Runtime path","מסלול שימוש שוטף",p.scope?.path === "conversation"
+        ? t("Conversation","שיחה") : p.scope?.path === "worker" ? t("Distributed worker","מחשב באשכול") : null),
+      ...option("Approved at","מועד אישור",p.approved_at && new Date(p.approved_at).toLocaleString(document.documentElement.lang)),
+      ...option("Protected evaluation pairs","זוגות בהערכה מוגנת",p.evidence?.pairs),
+      ...option("Protected evaluation gains","שיפורים בהערכה מוגנת",p.evidence?.gains),
       pair("Family","משפחה",familyName(p.scope?.family)),pair("Language","שפה",adaptiveLabel(p.scope?.language)),
       pair("Agent limit","מגבלת סוכנים",number(p.candidate?.max_agents)),
       pair("Parallel limit","מגבלת מקביליות",number(p.candidate?.max_parallel)),
