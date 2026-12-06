@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# Only a newer run for the same PR supersedes in-flight PR validation.
+# Pushes must still validate each pushed revision; manual runs stay independent.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('relay-validation-pr-{0}', github.event.pull_request.number) || format('relay-validation-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   host:
     name: Repository inputs and host installer

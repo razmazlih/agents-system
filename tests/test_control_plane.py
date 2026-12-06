@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import subprocess
@@ -22,6 +23,30 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ControlPlaneConfigTests(unittest.TestCase):
+    def test_annotation_styles_are_scoped_to_hosted_shell(self):
+        config = json.loads((ROOT / "vercel.json").read_text())
+        edge_csp_sources = [
+            rule["source"] for rule in config["headers"]
+            if any(header["key"].lower() == "content-security-policy" for header in rule["headers"])
+        ]
+        with TestClient(create_control_plane({}), base_url="https://relay.example") as client:
+            for path in ("/", "/index.html", "/app.js", "/api/session", "/missing"):
+                with self.subTest(path=path):
+                    document = path in ("/", "/index.html")
+                    edge_csp = any(re.fullmatch(source, path) for source in edge_csp_sources)
+                    self.assertEqual(edge_csp, not document)
+                    response = client.get(path)
+                    policy = response.headers.get("content-security-policy", "")
+                    self.assertEqual("style-src-elem 'self' 'sha256-" in policy, document)
+                    self.assertNotIn("unsafe-inline", policy)
+                    if document:
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(policy.count("'sha256-"), 3)
+                        self.assertIn("style-src-attr 'none'", policy)
+                        self.assertIn("script-src 'self';", policy)
+                        self.assertIn("frame-ancestors 'none'", policy)
+                        self.assertNotIn("sha256-", client.post(path).headers["content-security-policy"])
+
     def test_unconfigured_build_can_serve_shell_but_api_fails_closed(self):
         with TestClient(create_control_plane({})) as client:
             self.assertEqual(client.get("/healthz").json(), {"status": "ok", "mode": "control"})

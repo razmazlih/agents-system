@@ -12,21 +12,31 @@ from starlette.responses import JSONResponse
 from .credentials import Access
 
 
+# Codex 26.1201.41126 annotation overlay and its two selection-mode stylesheets.
+_CODEX_ANNOTATION_STYLES = (
+    b"'sha256-62lPaUtpvg47KrxPOXYc0Ki8fkE6PNsbY5I9DpyEwZ4=' "
+    b"'sha256-6ddE/BE/E7OfXOyznfBSKxo7Dfm3OMuxy0O5a2y6TqI=' "
+    b"'sha256-OUoShR0c3lqWNHEaHdorwfYnp/0EJHI/7QhTEUtan9w='"
+)
+
+
 def _content_security_policy(request, path, response, *, hosted):
     styles = b"style-src 'self'; "
-    if not hosted and path in {"/", "/index.html"} and request.method in {"GET", "HEAD"}:
+    shell = (path in {"/", "/index.html"}
+             and request.method in {"GET", "HEAD"}
+             and response["status"] == 200
+             and any(name == b"content-type" and value.split(b";", 1)[0] == b"text/html"
+                     for name, value in response["headers"]))
+    if hosted and shell:
+        # Codex injects a stylesheet element for its annotation overlay.
+        styles += b"style-src-elem 'self' " + _CODEX_ANNOTATION_STYLES + b"; style-src-attr 'none'; "
+    elif shell:
         from . import mac_login
-    else:
-        mac_login = None
-    if (mac_login is not None
-            and response["status"] == 200
-            and mac_login.canonical_loopback_request(request)
-            and request.headers.getlist("sec-fetch-site") in ([], ["none"], ["same-origin"])
-            and request.headers.getlist("sec-fetch-dest") in ([], ["document"])
-            and any(name == b"content-type" and value.split(b";", 1)[0] == b"text/html"
-                    for name, value in response["headers"])):
-        # Codex injects its annotation stylesheet into the local document.
-        styles = b"style-src 'self' 'unsafe-inline'; style-src-attr 'none'; "
+
+        if (mac_login.canonical_loopback_request(request)
+                and request.headers.getlist("sec-fetch-site") in ([], ["none"], ["same-origin"])
+                and request.headers.getlist("sec-fetch-dest") in ([], ["document"])):
+            styles = b"style-src 'self' 'unsafe-inline'; style-src-attr 'none'; "
     return (b"default-src 'self'; script-src 'self'; " + styles
             + b"connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 
