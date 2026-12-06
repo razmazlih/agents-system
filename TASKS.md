@@ -5,6 +5,8 @@
 - [ ] Verify the existing shared database with its authorized runtime credential and qualify real-model learning under foreground load. [Single Machine](docs/SINGLE_MACHINE.md)
 
 - [x] Expose scoped execution and experiment evidence, decision simulators and safe structured visual replies. [Visual Intelligence](docs/VISUAL_INTELLIGENCE.md)
+- [x] Execute supported literal arithmetic in Auto with a durable independent check, reuse clear registered roles and apply the local hardware limit to fixed execution batches.
+- [ ] Independently qualify strategy and model selection on protected tasks. [Native chat comparison](docs/INTELLIGENCE_EVALUATION.md)
 - [ ] Capture independently graded, project-scoped ordinary-run outcomes with model, evidence-lane and policy provenance so an active policy can earn a verified runtime-effect label.
 
 - [ ] After release authorization, migrate the hosted Coordinator, apply the new table grants and verify browser control with the managed Mac Worker. [Operator setup](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)

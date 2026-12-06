@@ -9,6 +9,8 @@ measure contention between authorized learning and interactive work on the targe
 
 The [Intelligence center](docs/VISUAL_INTELLIGENCE.md) connects operational run records, controlled evaluation, and shared policy evidence. The next measurement milestone is comparable, independently graded ordinary-task outcomes with evidence lane, model version and active policy provenance.
 
+Use the [native chat comparison](docs/INTELLIGENCE_EVALUATION.md) to identify workloads where preparation, tools or delegation pay for their cost. Repeat on the protected holdout and measure admission under representative foreground and learning load before expanding automatic strategy or model selection.
+
 Personal learning controls bring power, quota and paired progress into the browser for one explicitly configured project. The hosted cutover includes a schema upgrade and one-time Mac installation. [Operator setup](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
 
 ## Continuous Learning acceptance

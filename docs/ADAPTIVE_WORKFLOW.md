@@ -25,6 +25,8 @@ The adaptive conversation limits model calls to 24, including planning and corre
 
 The Laboratory accepts a typed strategy candidate with an explicit hypothesis and runs the baseline and candidate on paired development, fresh and regression queues. The comparison pins the model digest, Relay revision, constraints and resource budget. Changing the agent, parallelism, replanning or reviewer settings enables controlled ablations, including a one-agent arm. Candidate inputs stay with the local evaluator. Protected task keys and grading remain independent. A positive finding is offered for review and can be projected into the existing Laboratory. See the commands and admission criteria in [Dynamic Evaluation](DYNAMIC_EVALUATION.md).
 
+The historical six-task Direct versus Adaptive pilot recorded zero complete successes in each arm. Direct used 2,982 tokens and Adaptive used 9,191. Treat it as a measurement of those six tasks when deciding whether additional agents justify their cost. The native chat comparison tests a different workload and keeps the number of workers as a separate experiment. [Historical pilot](validation/adaptive-workflow-2026-12-03.md) · [Native chat evaluation](INTELLIGENCE_EVALUATION.md)
+
 On a shared project, choose an enrolled evaluator Worker, its installed model and a seed. The Worker runs the requested variant locally. The Coordinator records sanitized counts, mode actually observed, budget, hardware and revision. Its comparison shows matching conditions and coverage separately. An explicitly published lesson is available to authorized installations on the same project. Sharing a lesson or publishing a result never activates a candidate. Runtime policy changes use existing operator controls.
 
 | Responsibility | Files |

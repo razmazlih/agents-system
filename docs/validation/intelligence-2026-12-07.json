@@ -1,0 +1,665 @@
+{
+  "schema": 1,
+  "tested_local_date": "2026-12-07",
+  "evidence": "local_installed_model_and_authenticated_in_process_chat",
+  "baseline_commit": "902ca67f5ea4dc973df95e6f7cd3074372d3959c",
+  "candidate_runtime_sha256": "976e60e3ecc6e91bd29b104fa3675b95cbac51520be402dd0cd34b8d79b4971e",
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python": "3.12.12",
+  "model": "qwen2.5:7b",
+  "ollama_version": "0.40.21",
+  "model_sha256": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+  "case_sha256": {
+    "dev": "ac3dcb168c7cf0870cf48ea0f255dc9cc4d2fd4b96892c459c7506549e1ce05d",
+    "private": "c076d3eafec0c76025ad2cf6e67195ccd5e62e169e8415b480b7d26500c8e93a"
+  },
+  "context_tokens": 4096,
+  "deadline_seconds_per_turn": 50,
+  "relay_turn_budget_tokens": 12000,
+  "raw_response_cap_tokens": 512,
+  "cohorts": {
+    "dev": {
+      "raw": {
+        "total": 20,
+        "correct": 7,
+        "errors": 0,
+        "ttft_observed": 20,
+        "median_ttft_seconds": 0.049,
+        "median_seconds": 0.294,
+        "p95_seconds": 8.6747,
+        "input_tokens": 1593,
+        "output_tokens": 879,
+        "calls": 22,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 20,
+            "correct": 7,
+            "errors": 0,
+            "ttft_observed": 20,
+            "median_ttft_seconds": 0.049,
+            "median_seconds": 0.294,
+            "p95_seconds": 8.6747,
+            "input_tokens": 1593,
+            "output_tokens": 879,
+            "calls": 22,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          }
+        },
+        "by_family": {
+          "arithmetic": {
+            "correct": 0,
+            "total": 2
+          },
+          "reasoning": {
+            "correct": 0,
+            "total": 2
+          },
+          "grounding": {
+            "correct": 2,
+            "total": 2
+          },
+          "uncertainty": {
+            "correct": 1,
+            "total": 2
+          },
+          "planning": {
+            "correct": 0,
+            "total": 2
+          },
+          "code_reasoning": {
+            "correct": 0,
+            "total": 2
+          },
+          "structured_output": {
+            "correct": 1,
+            "total": 2
+          },
+          "decision": {
+            "correct": 0,
+            "total": 2
+          },
+          "continuity": {
+            "correct": 2,
+            "total": 2
+          },
+          "attribution": {
+            "correct": 1,
+            "total": 2
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "ollama_content": 20
+        },
+        "task_seconds_per_strict_success": 5.39,
+        "accounted_tokens_per_strict_success": 353.143
+      },
+      "before": {
+        "total": 20,
+        "correct": 9,
+        "errors": 2,
+        "ttft_observed": 18,
+        "median_ttft_seconds": 0.242,
+        "median_seconds": 0.645,
+        "p95_seconds": 1.8263,
+        "input_tokens": 4292,
+        "output_tokens": 200,
+        "calls": 23,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "cold": {
+            "total": 1,
+            "correct": 1,
+            "errors": 0,
+            "ttft_observed": 1,
+            "median_ttft_seconds": 1.254,
+            "median_seconds": 1.254,
+            "p95_seconds": 1.2542,
+            "input_tokens": 106,
+            "output_tokens": 4,
+            "calls": 1,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          },
+          "warm": {
+            "total": 19,
+            "correct": 8,
+            "errors": 2,
+            "ttft_observed": 17,
+            "median_ttft_seconds": 0.238,
+            "median_seconds": 0.597,
+            "p95_seconds": 2.3765,
+            "input_tokens": 4186,
+            "output_tokens": 196,
+            "calls": 22,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          }
+        },
+        "by_family": {
+          "arithmetic": {
+            "correct": 2,
+            "total": 2
+          },
+          "reasoning": {
+            "correct": 0,
+            "total": 2
+          },
+          "grounding": {
+            "correct": 2,
+            "total": 2
+          },
+          "uncertainty": {
+            "correct": 1,
+            "total": 2
+          },
+          "planning": {
+            "correct": 0,
+            "total": 2
+          },
+          "code_reasoning": {
+            "correct": 1,
+            "total": 2
+          },
+          "structured_output": {
+            "correct": 1,
+            "total": 2
+          },
+          "decision": {
+            "correct": 0,
+            "total": 2
+          },
+          "continuity": {
+            "correct": 1,
+            "total": 2
+          },
+          "attribution": {
+            "correct": 1,
+            "total": 2
+          }
+        },
+        "errors_by_code": {
+          "local_resources": 1,
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "final_result": 2,
+          "relay_answer_delta": 16,
+          "unavailable": 2
+        },
+        "host_admission": {
+          "minimum_available_ram_mib": 15945,
+          "maximum_available_ram_mib": 26715,
+          "thermal": [
+            "fair"
+          ],
+          "pressure": [
+            "normal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "task_seconds_per_strict_success": 1.99,
+        "accounted_tokens_per_strict_success": 499.111
+      },
+      "after": {
+        "total": 20,
+        "correct": 9,
+        "errors": 0,
+        "ttft_observed": 20,
+        "median_ttft_seconds": 0.234,
+        "median_seconds": 0.692,
+        "p95_seconds": 2.1015,
+        "input_tokens": 4452,
+        "output_tokens": 199,
+        "calls": 23,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "cold": {
+            "total": 3,
+            "correct": 2,
+            "errors": 0,
+            "ttft_observed": 3,
+            "median_ttft_seconds": 0.004,
+            "median_seconds": 0.006,
+            "p95_seconds": 3.3949,
+            "input_tokens": 456,
+            "output_tokens": 27,
+            "calls": 2,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          },
+          "warm": {
+            "total": 17,
+            "correct": 7,
+            "errors": 0,
+            "ttft_observed": 17,
+            "median_ttft_seconds": 0.234,
+            "median_seconds": 0.696,
+            "p95_seconds": 2.1015,
+            "input_tokens": 3996,
+            "output_tokens": 172,
+            "calls": 21,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          }
+        },
+        "by_family": {
+          "arithmetic": {
+            "correct": 2,
+            "total": 2
+          },
+          "reasoning": {
+            "correct": 0,
+            "total": 2
+          },
+          "grounding": {
+            "correct": 2,
+            "total": 2
+          },
+          "uncertainty": {
+            "correct": 1,
+            "total": 2
+          },
+          "planning": {
+            "correct": 0,
+            "total": 2
+          },
+          "code_reasoning": {
+            "correct": 1,
+            "total": 2
+          },
+          "structured_output": {
+            "correct": 1,
+            "total": 2
+          },
+          "decision": {
+            "correct": 0,
+            "total": 2
+          },
+          "continuity": {
+            "correct": 1,
+            "total": 2
+          },
+          "attribution": {
+            "correct": 1,
+            "total": 2
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "relay_answer_delta": 20
+        },
+        "host_admission": {
+          "minimum_available_ram_mib": 18644,
+          "maximum_available_ram_mib": 22672,
+          "thermal": [
+            "fair"
+          ],
+          "pressure": [
+            "normal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "task_seconds_per_strict_success": 2.18,
+        "accounted_tokens_per_strict_success": 516.778
+      },
+      "paired": {
+        "lost": 0,
+        "gained": 0,
+        "losses": [],
+        "gains": []
+      },
+      "previous_candidate": {
+        "total": 20,
+        "correct": 8,
+        "errors": 1,
+        "ttft_observed": 19,
+        "median_ttft_seconds": 0.148,
+        "median_seconds": 0.462,
+        "p95_seconds": 1.2776,
+        "input_tokens": 4256,
+        "output_tokens": 198,
+        "calls": 22,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 20,
+            "correct": 8,
+            "errors": 1,
+            "ttft_observed": 19,
+            "median_ttft_seconds": 0.148,
+            "median_seconds": 0.462,
+            "p95_seconds": 1.2776,
+            "input_tokens": 4256,
+            "output_tokens": 198,
+            "calls": 22,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          }
+        },
+        "by_family": {
+          "arithmetic": {
+            "correct": 2,
+            "total": 2
+          },
+          "reasoning": {
+            "correct": 0,
+            "total": 2
+          },
+          "grounding": {
+            "correct": 2,
+            "total": 2
+          },
+          "uncertainty": {
+            "correct": 1,
+            "total": 2
+          },
+          "planning": {
+            "correct": 0,
+            "total": 2
+          },
+          "code_reasoning": {
+            "correct": 0,
+            "total": 2
+          },
+          "structured_output": {
+            "correct": 1,
+            "total": 2
+          },
+          "decision": {
+            "correct": 0,
+            "total": 2
+          },
+          "continuity": {
+            "correct": 1,
+            "total": 2
+          },
+          "attribution": {
+            "correct": 1,
+            "total": 2
+          }
+        },
+        "errors_by_code": {
+          "local_resources": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 19,
+          "unavailable": 1
+        },
+        "host_admission": {
+          "minimum_available_ram_mib": 16573,
+          "maximum_available_ram_mib": 19212,
+          "thermal": [
+            "nominal"
+          ],
+          "pressure": [
+            "normal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "task_seconds_per_strict_success": 1.48,
+        "accounted_tokens_per_strict_success": 556.75
+      },
+      "previous_candidate_paired": {
+        "gained": 0,
+        "lost": 1,
+        "losses": [
+          "loop"
+        ],
+        "gains": []
+      }
+    },
+    "private": {
+      "raw": {
+        "total": 6,
+        "correct": 3,
+        "errors": 0,
+        "ttft_observed": 6,
+        "median_ttft_seconds": 0.048,
+        "median_seconds": 0.458,
+        "p95_seconds": 2.7595,
+        "input_tokens": 485,
+        "output_tokens": 118,
+        "calls": 7,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 6,
+            "correct": 3,
+            "errors": 0,
+            "ttft_observed": 6,
+            "median_ttft_seconds": 0.048,
+            "median_seconds": 0.458,
+            "p95_seconds": 2.7595,
+            "input_tokens": 485,
+            "output_tokens": 118,
+            "calls": 7,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          }
+        },
+        "errors_by_code": {},
+        "ttft_sources": {
+          "ollama_content": 6
+        },
+        "task_seconds_per_strict_success": 1.66,
+        "accounted_tokens_per_strict_success": 201.0
+      },
+      "before": {
+        "total": 6,
+        "correct": 1,
+        "errors": 1,
+        "ttft_observed": 5,
+        "median_ttft_seconds": 0.171,
+        "median_seconds": 0.875,
+        "p95_seconds": 2.6886,
+        "input_tokens": 1482,
+        "output_tokens": 109,
+        "calls": 8,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 6,
+            "correct": 1,
+            "errors": 1,
+            "ttft_observed": 5,
+            "median_ttft_seconds": 0.171,
+            "median_seconds": 0.875,
+            "p95_seconds": 2.6886,
+            "input_tokens": 1482,
+            "output_tokens": 109,
+            "calls": 8,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 5,
+          "unavailable": 1
+        },
+        "host_admission": {
+          "minimum_available_ram_mib": 9841,
+          "maximum_available_ram_mib": 12676,
+          "thermal": [
+            "fair",
+            "nominal"
+          ],
+          "pressure": [
+            "normal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "task_seconds_per_strict_success": 8.01,
+        "accounted_tokens_per_strict_success": 1591.0
+      },
+      "after": {
+        "total": 6,
+        "correct": 2,
+        "errors": 1,
+        "ttft_observed": 5,
+        "median_ttft_seconds": 0.237,
+        "median_seconds": 1.126,
+        "p95_seconds": 2.812,
+        "input_tokens": 1484,
+        "output_tokens": 121,
+        "calls": 8,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 6,
+            "correct": 2,
+            "errors": 1,
+            "ttft_observed": 5,
+            "median_ttft_seconds": 0.237,
+            "median_seconds": 1.126,
+            "p95_seconds": 2.812,
+            "input_tokens": 1484,
+            "output_tokens": 121,
+            "calls": 8,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 5,
+          "unavailable": 1
+        },
+        "host_admission": {
+          "minimum_available_ram_mib": 19435,
+          "maximum_available_ram_mib": 19780,
+          "thermal": [
+            "fair"
+          ],
+          "pressure": [
+            "normal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "task_seconds_per_strict_success": 4.27,
+        "accounted_tokens_per_strict_success": 802.5
+      },
+      "paired": {
+        "lost": 0,
+        "gained": 1
+      },
+      "previous_candidate": {
+        "total": 6,
+        "correct": 2,
+        "errors": 1,
+        "ttft_observed": 5,
+        "median_ttft_seconds": 0.289,
+        "median_seconds": 0.929,
+        "p95_seconds": 1.5693,
+        "input_tokens": 1481,
+        "output_tokens": 120,
+        "calls": 8,
+        "uncertain_calls": 0,
+        "tool_calls": 0,
+        "by_residency": {
+          "warm": {
+            "total": 6,
+            "correct": 2,
+            "errors": 1,
+            "ttft_observed": 5,
+            "median_ttft_seconds": 0.289,
+            "median_seconds": 0.929,
+            "p95_seconds": 1.5693,
+            "input_tokens": 1481,
+            "output_tokens": 120,
+            "calls": 8,
+            "uncertain_calls": 0,
+            "tool_calls": 0
+          }
+        },
+        "errors_by_code": {
+          "approval_required": 1
+        },
+        "ttft_sources": {
+          "relay_answer_delta": 5,
+          "unavailable": 1
+        },
+        "host_admission": {
+          "minimum_available_ram_mib": 16427,
+          "maximum_available_ram_mib": 22498,
+          "thermal": [
+            "nominal"
+          ],
+          "pressure": [
+            "normal"
+          ],
+          "power": [
+            "ac"
+          ]
+        },
+        "task_seconds_per_strict_success": 2.69,
+        "accounted_tokens_per_strict_success": 800.5
+      },
+      "previous_candidate_paired": {
+        "gained": 1,
+        "lost": 0
+      }
+    }
+  },
+  "complete_receipts": [
+    {
+      "filename": "comparison-20261207.json",
+      "sha256": "a63a9f64116d8fe4084845d30e72653967652b6f41514c7801863bd7a086ed1e"
+    },
+    {
+      "filename": "relay-final-20261207.json",
+      "sha256": "b3246de3aa4669a5a6a43c4b4f332d447dc93f7737ca097471ce2eb0fb7aa64c"
+    },
+    {
+      "filename": "before-private-20261207.json",
+      "sha256": "6d59da7130d77d90baae372d7694e7f8afcb36637f6ca8ea828fd4bbf6c275ee"
+    },
+    {
+      "filename": "candidate-20261207.json",
+      "sha256": "69792d01757f38896cd20deb9d8d023ad2ce32998a2027fd8c8afd2d575aece6"
+    },
+    {
+      "filename": "candidate-visual-20261207.json",
+      "sha256": "d8f9a33bebc5be3adc793c811a0fe39aa1beb3c70f4c89840cfab925d333cc8c"
+    }
+  ],
+  "initial_attempts": [
+    {
+      "filename": "baseline-20261207.json",
+      "outcome": "API rate limit; raw complete, baseline dev 12/20"
+    },
+    {
+      "filename": "comparison-20261207.json",
+      "outcome": "Raw complete; early Relay observer timed out on a pending operator review after 17/20 dev cases"
+    },
+    {
+      "filename": "relay-final-20261207.json",
+      "outcome": "Baseline dev complete; memory admission blocked private cohort before dispatch; private completed in a separate run"
+    }
+  ],
+  "previous_candidate_runtime_sha256": "a5c97b94afceaa6048e4166970edd73c498601d85d7dcafdb2441725fb696472"
+}

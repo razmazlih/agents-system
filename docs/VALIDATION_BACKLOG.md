@@ -1,5 +1,11 @@
 # Validation backlog for phases 8–14
 
+## Native chat intelligence
+
+- Repeat the [native chat comparison](INTELLIGENCE_EVALUATION.md) with an independently controlled holdout, including real research, code execution and project delivery receipts.
+- Compare single and multiple workers with equal context, time and token ceilings. Compare selected and resident models separately from decision-engine changes.
+- Measure cold starts and foreground/background contention on authorized local hardware before changing resident model selection or resource limits. Require exact-policy approval and a matched ordinary-chat benefit before adopting learned strategies more widely.
+
 ## Continuous Learning gates
 
 | Capability | Status | Next observation |

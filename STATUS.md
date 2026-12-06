@@ -1,5 +1,11 @@
 # Status
 
+## Native chat intelligence · 2026-12-07
+
+The feature adds exact arithmetic in Auto, relevance-based bounded history, lower-cost planning for clear roles, hardware-aware fixed scheduling, and separate independent and model-review receipts. Ordinary chat keeps supplied corrections local and can omit optional visuals to preserve the answer budget. Chrome exercised streaming, saved plans and the research approval flow using disposable state.
+
+On the pinned Qwen2.5 7B comparison, both Relay revisions scored 9/20 on the public tasks. The final revision closed two public execution failures and moved from 1/6 to 2/6 on the small private screen. Both arithmetic tasks remained correct with zero model calls after the change. Overall task latency did not improve in the final replay. [Cohort results, measurements and limitations](docs/INTELLIGENCE_EVALUATION.md)
+
 ## RABEN workbench
 
 The updated workbench applies the RABEN palette to sign-in, chat, the sidebar, the tools directory and dashboards. Chrome covered 416 language, theme and viewport combinations and verified sidebar keyboard navigation in both languages. The chat, workspace, Intelligence, integrations, skills and automations flows used disposable data and Mock or fixture responses. Physical handset and software keyboard validation remain open. [Browser checks](TESTING.md#chat-interface)

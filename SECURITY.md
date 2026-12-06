@@ -11,6 +11,10 @@ this mode. Shared PostgreSQL uses the existing TLS connection policy with read-o
 an explicit project allowlist. Retrieved material enters model prompts as untrusted evidence.
 [Shared knowledge scope](docs/DISTRIBUTED_RELAY.md#shared-knowledge-on-one-machine)
 
+The arithmetic route evaluates a fully matched expression using bounded integer operands and a fixed set of rational operations. It acquires no model, tool, file or network grant. Model review and matching anchors cannot attest independent correctness or authorize new work.
+
+The public research classifier treats declarative corrections as local data. A freshness cue after a supplied value cannot send that correction into the web search flow.
+
 The [visual evidence views](docs/VISUAL_INTELLIGENCE.md) reuse role and project scopes. The local evidence summary projects bounded counters and allowlisted failure codes. External comparison files stay in browser memory. [Structured chat visuals](docs/STRUCTURED_VISUAL_RESPONSES.md) require a bounded allowlisted schema, render labels as text and use the safe Markdown fallback.
 
 Personal learning power and quota reset use administrator authorization on the configured project. The control poll requires the dedicated learning-only Worker identity. Reset authorization is bound to the current quota snapshot. Shared and foreground limits continue to apply, and the model endpoint is pinned to loopback. [Personal learning controls](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)

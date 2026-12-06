@@ -41,6 +41,8 @@ For `binding_digest`, hash the UTF-8 representation of canonical JSON with sorte
 - Inspect distributed `result.execution.runtime_policy` for policy ID, version and `applied`. On a matched assignment, an incompatible Worker reports `applied=false` and runs the configured default. An unmatched or untagged workload receives ordinary routing. Local conversation events record `runtime.policy` alongside the saved plan. The actual mode and graph show how planning completed.
 - An issued Worker lease retains its attempt snapshot. On a new attempt the Coordinator resolves the current policy again, dropping a previous checkpoint if the assignment changed. A resumed local policy-bound plan must still match the active policy and model. A fresh tagged local conversation uses its configured default when it cannot establish a match.
 
+The ordinary Auto conversation upgrade uses deterministic routing and locally bounded model planning. Its development comparison supplies diagnostic evidence for future experiments. A wider runtime assignment needs the same evidence binding and approval as the existing explicit route, including independent proof that the family can be selected reliably from ordinary messages.
+
 ## Reproduce the integration gate
 
 ```sh

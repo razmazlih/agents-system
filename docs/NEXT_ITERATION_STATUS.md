@@ -1,5 +1,11 @@
 # Engineering checkpoint
 
+## Native chat decisions and verification · 2026-12-07
+
+Feature base and fetched upstream `main` matched at `902ca67f5ea4dc973df95e6f7cd3074372d3959c`. The native chat upgrade reuses the saved conversation plan, resource manager, retrieval and verification paths. The experiment replays the baseline from its recorded commit, uses disposable SQLite state and grades the three model and Relay paths with a common workload. [Evaluation, reproduction and limits](INTELLIGENCE_EVALUATION.md)
+
+Implementation revision `172ed90e084bfcaceee3c377dda0018540bd9ca1` uses source tree `b82ebbf9b50de833fd5595d95a0e66bb91307268`. Its model runtime digest matches the final evaluation receipt. Codex authored the changes and an evaluator subprocess scored the synthetic cases independently of the model. The evaluator-only cohort was reused across candidate runs. No production database or shared-policy state participated.
+
 ## Adaptive Learning Engine · 2026-12-05
 
 Codex authored and tested the opt-in adaptive lane on the Cloud checkout based on `58598bef9637b50f8f3a8fa286b52098d70884c2`. Receipt v2 and schema 9 preserve legacy experiment registration and scoped review. The next separate gates are one installed-model diagnostic pair and the enforcing Docker repair check. [Validation and ownership](validation/adaptive-learning-2026-12-05.md)

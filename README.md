@@ -10,6 +10,8 @@ Relay היא סביבת עבודה עם AI בעברית ובאנגלית. מתח
 
 [מובייל](docs/screenshots/relay-workbench-mobile-he.png) · [מדריך מפעיל בעברית](docs/OPERATOR_GUIDE_HE.md) · [English setup and operation](DEPLOYMENT.md)
 
+במצב אוטומטי, חישוב חשבוני שהמערכת מזהה מקבל תשובה מדויקת ומאומתת ללא קריאת מודל. בתוכנית הביצוע אפשר לראות את מסלול העבודה, השימוש במודל והבדיקות שנרשמו. [מדידה והשוואת גרסאות](docs/INTELLIGENCE_EVALUATION.md)
+
 <a id="run-locally"></a><a id="server"></a><a id="install-on-a-private-server"></a>
 
 ## התחלה מהירה
@@ -116,9 +118,10 @@ flowchart LR
 | ממשק שיחה, תכנון וניווט | [`frontend/conversations.js`](frontend/conversations.js), [`frontend/strength.js`](frontend/strength.js), [`frontend/plan.js`](frontend/plan.js), [`frontend/shell.js`](frontend/shell.js) |
 | API, תזמון שיחות ושמירה | [`backend/conversations.py`](backend/conversations.py), [`backend/conversation_runs.py`](backend/conversation_runs.py), [`memory/conversations.py`](memory/conversations.py) |
 | תכנון, מודלים וכלים | [`orchestration/adaptive.py`](orchestration/adaptive.py), [`models/gateway.py`](models/gateway.py), [`models/resources.py`](models/resources.py), [`tools/registry.py`](tools/registry.py), [`execution/`](execution) |
+| ניתוב, הקשר ואימות תשובות | [`orchestration/auto_routing.py`](orchestration/auto_routing.py), [`memory/passages.py`](memory/passages.py), [`orchestration/verification.py`](orchestration/verification.py) |
 | Coordinator, חכירות וידע משותף | [`backend/control_plane.py`](backend/control_plane.py), [`relay_cluster/queue.py`](relay_cluster/queue.py), [`relay_cluster/worker.py`](relay_cluster/worker.py), [`backend/shared_knowledge.py`](backend/shared_knowledge.py) |
 | למידה ומרכז הבקרה | [`relay_cluster/learning.py`](relay_cluster/learning.py), [`lab/`](lab), [`backend/project_insights.py`](backend/project_insights.py), [`frontend/intelligence.js`](frontend/intelligence.js) |
-| בדיקות וראיות | [`tests/`](tests), [GitHub Actions](.github/workflows/checks.yml), [דוחות אימות](docs/validation) |
+| בדיקות וראיות | [`tests/`](tests), [השוואת מודלים מקומית](docs/INTELLIGENCE_EVALUATION.md), [GitHub Actions](.github/workflows/checks.yml), [דוחות אימות](docs/validation) |
 
 לאחר ההתקנה, הריצו את בדיקות ה־Offline על Linux. לבדיקות האינטגרציה עם מסד PostgreSQL זמני הוסיפו `--with-postgres`. בדיקות דפדפן, OCI ומודל אמיתי דורשות סביבת אימות מתאימה. [הנחיות תרומה](AGENTS.md) · [הוראות בדיקה](TESTING.md#offline-regression)
 

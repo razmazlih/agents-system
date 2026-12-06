@@ -24,6 +24,16 @@ The adaptive study binds baseline, candidate, workload manifest, scoring contrac
 
 The existing conversation orchestrator compiles model suggestions into a versioned, bounded DAG. Its scheduler persists each contribution and can apply one validated repair revision to the pending graph. The same detached conversation service runs this mode on enrolled Workers. The Laboratory scores preregistered variants through the existing grader and the Coordinator stores reviewed, project-scoped evidence. [Execution, contracts and file map](docs/ADAPTIVE_WORKFLOW.md)
 
+`backend/conversation_runs.py` uses the existing direct plan and verification receipt for a complete supported arithmetic expression submitted in Auto without quoted replies. It returns exact rational arithmetic through the durable conversation path without model selection, history retrieval or inference. `orchestration/auto_routing.py` lets explicitly divided work with clear, distinct registered specialties reuse those roles. Ambiguous division may still go through the bounded local planner in `orchestration/adaptive.py`. Both fixed and dynamic plans limit ready batches to the admitted host parallelism when the resource manager is present.
+
+`memory/passages.py` selects verbatim passages using the current turn and bilingual retrieval terms. The conversation store considers the existing bounded history window, and the orchestrator keeps matching passages ahead of unrelated turns when fitting the request. The memory service uses the same ranking within authorized document excerpts and preserves revision provenance. The provider's existing conservative reservation still controls admission.
+
+When optional visual instructions cause an otherwise admissible answer to exceed its context or token allowance, the orchestrator tries the same answer payload with those instructions omitted and records the decision.
+
+`orchestration/verification.py` records exact checks separately from model opinions and source-anchor consistency. The answer loop resolves concrete discrepancies before model review and stops when regeneration repeats an unchanged failed answer. The execution panel displays the saved mode, recorded calls and retry reasons alongside these receipts.
+
+The chat research boundary in `orchestration/web_intent.py` recognizes a correction that supplies a value as conversation context. A current-value question following that correction stays local. A public question that opens the corrected request still uses the existing search and approval policy.
+
 ## Adaptive inference
 
 The gateway shares one resource controller across agents in a serving process. `models/hardware.py` probes the host and trusted local inventory, `models/resources.py` selects limits and admits leases, and `models/routing.py` reads capability and artifact profiles. Native Ollama requests carry explicit context and output limits. Role selection and verification remain in the orchestrator. `models/cloud.py` gates the approved destination, price class, account-origin quota and circuit state before dispatch. [Configuration and provider boundaries](docs/ADAPTIVE_HARDWARE.md)
