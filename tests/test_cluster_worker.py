@@ -406,7 +406,7 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(provider.generate.await_args.kwargs["budget"].max_tokens, 1000)
         self.assertNotIn(TOKEN, str(provider.generate.await_args))
 
-    async def test_prompt_distinguishes_upstream_answer_text_from_its_task_reference(self):
+    async def test_prompt_omits_upstream_task_reference_from_model_input_only(self):
         provider = AsyncMock()
         provider.generate.return_value = SimpleNamespace(
             text="verified answer", simulated=False, provider="local", model=PIN["name"],
@@ -414,7 +414,7 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
         )
         for context, expects_hint in (
             ([{"kind": "upstream_result", "id": "task-reference", "text": "adapter answer"}], True),
-            ([{"kind": "shared_knowledge", "text": "unrelated"}], False),
+            ([{"kind": "shared_knowledge", "id": "knowledge-reference", "text": "unrelated"}], False),
             ([], False),
         ):
             with self.subTest(context=context), \
@@ -429,7 +429,10 @@ class WorkerExecutionTests(unittest.IsolatedAsyncioTestCase):
                 if expects_hint:
                     self.assertNotIn("adapter answer", request["system"])
                     self.assertIn('"text": "adapter answer"', request["prompt"])
-                    self.assertIn('"id": "task-reference"', request["prompt"])
+                    self.assertNotIn("task-reference", request["prompt"])
+                    self.assertEqual(context[0]["id"], "task-reference")
+                elif context:
+                    self.assertIn('"id": "knowledge-reference"', request["prompt"])
 
     async def test_worker_context_cap_uses_native_ollama_without_changing_the_model_pin(self):
         async def respond(request):

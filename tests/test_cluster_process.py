@@ -335,6 +335,8 @@ raise SystemExit(main())
                         "answer_is_previous_id_prefix": 8 <= len(answer) < len(previous) and previous.startswith(answer),
                     }, sort_keys=True), flush=True)
                     self.assertEqual(len(observations), 1, "Expected exactly one observed follow-up model request")
+                    self.assertTrue(observations[0]["has_expected_prior_answer"], "Prior content is absent")
+                    self.assertFalse(observations[0]["has_upstream_metadata_id"], "Internal ID leaked to the model")
                 self.assertTrue(answer == code, f"Synthetic API turn {turn} answer did not match")
                 return identifier
 
