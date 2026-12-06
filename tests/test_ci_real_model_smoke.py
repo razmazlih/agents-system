@@ -68,3 +68,26 @@ class PinnedIdentity(unittest.IsolatedAsyncioTestCase):
             models[:] = [{**model, "remote_model": "remote:latest"}]
             with self.assertRaisesRegex(smoke.Blocked, "model_digest_mismatch"):
                 await smoke.identity(client)
+
+
+class ExplicitStructuredGate(unittest.IsolatedAsyncioTestCase):
+    async def test_strict_grader_does_not_credit_fenced_json(self):
+        from types import SimpleNamespace
+
+        class Gateway:
+            async def generate(self, **kwargs):
+                assert kwargs["json_object"] is True
+                assert kwargs["allow_external"] is False
+                assert kwargs["budget"].max_calls == 1
+                kwargs["budget"].calls = 1
+                return SimpleNamespace(
+                    model=smoke.MODEL, provider="local", simulated=False, estimated=False, cost_usd=0,
+                    input_tokens=12, output_tokens=7,
+                    text='{"reference":"ZX-614"}' if '"reference"' in kwargs["prompt"]
+                    else '```json\n{"status":"awaiting payment"}\n```',
+                )
+
+        receipt = {"structured_cases": []}
+        await smoke.exercise_structured(Gateway(), receipt)
+        self.assertEqual([r["exact_json_pass"] for r in receipt["structured_cases"]], [True, False])
+        self.assertTrue(all(r["real_local_call"] for r in receipt["structured_cases"]))

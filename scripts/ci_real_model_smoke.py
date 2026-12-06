@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 import httpx
 
 from backend.app import create_app
+from models import ModelError, RunBudget
+from models.routing import RouteRequest
 from scripts.accept_repository_model import wait_finished
 from scripts.validation_evidence import revision, write_receipt
 
@@ -107,7 +109,7 @@ async def exercise(client, receipt):
         posted = (await client.post(path + "/messages", json={"mode": "direct",
                                                                "prompt": prompt})).raise_for_status().json()
         run = path + "/runs/" + posted["id"]
-        row = await wait_finished(client, run, timeout=70)
+        row = await wait_finished(client, run, timeout=42)
         events = (await client.get(run + "/events", params={"limit": 100})).raise_for_status().json()
         local = attributed(row, events)
         usage = row.get("usage") or {}
@@ -121,6 +123,34 @@ async def exercise(client, receipt):
             "relay_error": errored if errored in ALLOWED_RELAY_ERRORS else None,
         })
         # Do not repeatedly submit if the first run never produced attributable local output.
+        if not local:
+            break
+
+
+async def exercise_structured(gateway, receipt):
+    """Check the structured tool contract separately from ordinary chat display."""
+    for name, record, expected in CASES:
+        key, = expected
+        budget = RunBudget(max_tokens=2048, timeout_seconds=30)
+        budget.limit_calls(1)
+        case = {"id": name, "real_local_call": False, "exact_json_pass": False}
+        receipt["structured_cases"].append(case)
+        try:
+            generation = await gateway.generate(
+                agent="manager", system="Extract the requested record field. Return one JSON object.",
+                prompt=f'Return the exact text value for the key "{key}". {record}',
+                budget=budget, allow_external=False, max_output_tokens=96, json_object=True,
+                requirements=RouteRequest("structured"),
+            )
+        except ModelError:
+            case["relay_error"] = "structured_model_error"
+            break
+        local = (generation.model == MODEL and generation.provider == "local"
+                 and generation.simulated is False and generation.estimated is False
+                 and generation.cost_usd == 0 and budget.calls == 1 and budget.uncertain_calls == 0
+                 and bool(token_count(generation.input_tokens)) and bool(token_count(generation.output_tokens)))
+        case.update(real_local_call=local, exact_json_pass=local and grade(generation.text, expected),
+                    input_tokens=token_count(generation.input_tokens), output_tokens=token_count(generation.output_tokens))
         if not local:
             break
 
@@ -148,8 +178,8 @@ async def measure(receipt):
                 "MODEL_LOCAL_NAME": MODEL,
                 "MODEL_LOCAL_URL": ORIGIN + "/v1",
                 "MODEL_LOCAL_REQUIRE_RESPONSE_MODEL": "1",
-                "MODEL_TIMEOUT_SECONDS": "45",
-                "TASK_TIMEOUT_SECONDS": "60",
+                "MODEL_TIMEOUT_SECONDS": "30",
+                "TASK_TIMEOUT_SECONDS": "40",
                 "TASK_TOKENS": "2048",
                 "TASK_ACTIVE": "1",
                 "MODEL_LOCAL_CATALOG": json.dumps({
@@ -166,6 +196,8 @@ async def measure(receipt):
                 headers={"Authorization": "Bearer " + token}, trust_env=False, timeout=10,
             ) as client:
                 await exercise(client, receipt)
+                if len(receipt["cases"]) == len(CASES) and all(row["real_local_call"] for row in receipt["cases"]):
+                    await exercise_structured(app.state.engine.gateway, receipt)
         try:
             await identity(provider)
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
@@ -181,7 +213,7 @@ def main():
         "schema": 1, "suite": "small-model-smoke", "quality_qualified": False,
         "status": "blocked", "reason": "preflight_incomplete", "revision": None,
         "engine_version": ENGINE, "model": MODEL, "model_manifest_sha256": MODEL_DIGEST,
-        "identity_before": False, "identity_after": False, "cases": [],
+        "identity_before": False, "identity_after": False, "cases": [], "structured_cases": [],
     }
     try:
         receipt["revision"], dirty = revision()
@@ -196,7 +228,10 @@ def main():
         # Public artifacts must never contain exceptions, output text or headers.
         receipt.update(status="failed", reason="relay_or_receipt_error")
     else:
-        passed = len(receipt["cases"]) == len(CASES) and all(row["exact_json_pass"] for row in receipt["cases"])
+        # Unconstrained chat remains a diagnostic; never mark its raw JSON as passing when it did not.
+        passed = (len(receipt["cases"]) == len(CASES) and all(row["real_local_call"] for row in receipt["cases"])
+                  and len(receipt["structured_cases"]) == len(CASES)
+                  and all(row["exact_json_pass"] for row in receipt["structured_cases"]))
         receipt.update(status="passed" if passed else "failed", reason=None if passed else "smoke_checks_failed")
     write_receipt(args.output, receipt)
     print("Relay small-model smoke:", receipt["status"])
