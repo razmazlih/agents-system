@@ -1,12 +1,14 @@
 import { api, t } from "./app.js";
 import { actions, button, el, facts, field, panel } from "./dom.js";
 import { personalLearning } from "./cluster-personal-learning.js";
+import { learningLifecycle, pairedRate } from "./cluster-visuals.js";
+import { visualBars, visualKpis } from "./visualization.js";
 import { adaptiveLabel, proposalPanel, researchDetails, runtimePanel } from "./cluster-adaptive.js";
 
 const stateLabels = {
   paused: ["Paused", "מושהית"], waiting: ["Waiting", "ממתינה"], running: ["Running", "פעילה"],
   failed: ["Failed", "נכשל"], rejected: ["Rejected", "נדחה"], inconclusive: ["Inconclusive", "ללא הכרעה"],
-  reviewable: ["Ready for review", "ממתין לאישור"], promoted: ["Selected for research", "נבחר למחקר"],
+  reviewable: ["Ready for research review", "מוכן לבדיקה למחקר"], promoted: ["Selected for research", "נבחר למחקר"],
   rolled_back: ["Rolled back", "בוטלה הבחירה"],
   retired: ["Retired", "הופסק"],
   queued: ["Queued", "בתור"], leased: ["Assigned", "הוקצה"], succeeded: ["Completed", "הושלם"],
@@ -70,7 +72,8 @@ function strategyFacts(en, he, strategy) {
     pair("Agent limit", "מגבלת סוכנים", quantitative(settings.max_agents)),
     pair("Parallel limit", "מגבלת מקביליות", quantitative(settings.max_parallel)),
     pair("Replanning limit", "מגבלת תכנון מחדש", quantitative(settings.max_replans)),
-    pair("Independent review", "ביקורת עצמאית", settings.independent_review ? t("On", "פעילה") : t("Off", "כבויה")),
+    pair("Independent review", "ביקורת עצמאית", typeof settings.independent_review === "boolean"
+      ? settings.independent_review ? t("On", "פעילה") : t("Off", "כבויה") : null),
   ] : [])];
 }
 
@@ -99,23 +102,30 @@ function statusTag(state) {
 }
 
 function score(arm, passed, paired) {
-  const width = Math.min(100, Math.max(0, (passed / paired) * 100));
+  const rate = pairedRate(passed, paired);
   const caption = label(arms, arm);
+  if (rate === null) return el("div", {class:"learning-score"}, el("span", {}, caption),
+    el("span", {class:"muted"}, t("No paired score","אין ציון מזווג")));
+  const width = rate * 100;
   const fill = el("span", {class:"learning-score-fill " + arm});
   fill.style.inlineSize = `${width}%`;
   return el("div", {class:"learning-score"}, el("span",{}, caption),
     el("span", {class:"learning-score-track", "aria-hidden":"true"}, fill),
-    el("bdi", {dir:"ltr"}, format(passed) + " / " + format(paired)));
+    el("bdi", {dir:"ltr", title:new Intl.NumberFormat(document.documentElement.lang,
+      {style:"percent", maximumFractionDigits:1}).format(rate)}, format(passed) + " / " + format(paired)));
 }
 
 function learningHistoryChart(history) {
   const scored = history.filter(row => {
     const fresh = row.metrics?.fresh;
-    return fresh?.paired > 0 && Number.isFinite(fresh.baseline_passed) && Number.isFinite(fresh.candidate_passed);
+    return fresh && pairedRate(fresh.baseline_passed, fresh.paired) !== null
+      && pairedRate(fresh.candidate_passed, fresh.paired) !== null;
   }).slice(0, 6).reverse();
   if (scored.length < 2) return null;
   return el("figure", {class:"learning-comparisons learning-timeline"},
-    el("figcaption", {}, t("Recent paired results on fresh cases", "תוצאות מזווגות אחרונות במבחנים חדשים")),
+    el("figcaption", {}, t("Recent paired results on fresh cases", "תוצאות מזווגות אחרונות במבחנים חדשים"),
+      el("p", {class:"muted"}, t("Each group is a separate synthetic study with its own cohort and conditions. Compare arms within a study.",
+        "כל קבוצה היא מחקר סינתטי נפרד עם מבחנים ותנאים משלו. ההשוואה תקפה בין חלופות באותו מחקר."))),
     scored.map(row => {
       const {paired, baseline_passed, candidate_passed} = row.metrics.fresh;
       const started = row.created_at || row.updated_at;
@@ -125,22 +135,43 @@ function learningHistoryChart(history) {
     }));
 }
 
+function pairedProgress(row) {
+  const items = row.paired_progress?.filter(item => pairedRate(item.paired, item.total) !== null)
+    .map(item => ({label:label(stages, item.stage), value:item.paired / item.total,
+      display:format(item.paired) + " / " + format(item.total)}));
+  return items?.length ? visualBars({label:t("Paired cases scored / planned","זוגות שקיבלו ציון / תוכננו"), items, max:1}) : null;
+}
+
 function measuredCohort(stage, result, experimentId) {
   const {paired, baseline_passed, candidate_passed} = result;
-  const pairedScores = paired > 0 && Number.isFinite(baseline_passed) && Number.isFinite(candidate_passed);
+  const pairedScores = pairedRate(baseline_passed, paired) !== null && pairedRate(candidate_passed, paired) !== null;
+  const changesKnown = pairedScores && Number.isSafeInteger(result.gains) && Number.isSafeInteger(result.regressions)
+    && result.gains >= 0 && result.regressions >= 0 && result.gains + result.regressions <= paired;
   return el("section", {class:"learning-cohort"}, el("h4",{}, label(stages, stage)),
     pairedScores ? el("div", {class:"learning-scores"}, score("baseline", baseline_passed, paired),
       score("candidate", candidate_passed, paired)) : empty("No paired scores.", "אין ציונים מזווגים."),
+    changesKnown ? visualBars({label:t("Outcome changes among paired cases","שינויי תוצאות במבחנים מזווגים"),
+      max:paired, items:[
+        {label:t("Improved","השתפרו"),value:result.gains},
+        {label:t("Regressed","נסוגו"),value:result.regressions},
+        {label:t("Same pass outcome","ללא שינוי בתוצאת המעבר"),value:paired - result.gains - result.regressions},
+      ]}) : null,
     facts([
       pair("Cases improved", "מקרים שהשתפרו", quantitative(result.gains)),
       pair("Cases regressed", "מקרים עם נסיגה", quantitative(result.regressions)),
       ...(paired > 0 && Number.isFinite(result.exact_mcnemar_p) ? [pair("Paired p-value", "ערך p בהשוואה מזווגת",
         new Intl.NumberFormat(document.documentElement.lang, {maximumSignificantDigits:3}).format(result.exact_mcnemar_p))] : []),
-      pair("Baseline tokens", "טוקנים לגרסת הבסיס", quantitative(result.baseline_tokens)),
-      pair("Candidate tokens", "טוקנים למועמד", quantitative(result.candidate_tokens)),
-      pair("Baseline time", "זמן גרסת הבסיס", quantitative(result.baseline_ms, t("ms", "מ״ש"))),
-      pair("Candidate time", "זמן המועמד", quantitative(result.candidate_ms, t("ms", "מ״ש"))),
+      pair("Planned pairs","זוגות מתוכננים",quantitative(result.planned_pairs)),
+      pair("Security regressions","רגרסיות אבטחה",pairedScores ? quantitative(result.security_losses) : null),
+      pair("Baseline unanswered","ללא תשובה בגרסת הבסיס",pairedScores ? quantitative(result.baseline_unanswered) : null),
+      pair("Candidate unanswered","ללא תשובה במועמד",pairedScores ? quantitative(result.candidate_unanswered) : null),
+      pair("Baseline charged tokens","טוקנים שחויבו בגרסת הבסיס",pairedScores ? quantitative(result.baseline_tokens) : null),
+      pair("Candidate charged tokens","טוקנים שחויבו במועמד",pairedScores ? quantitative(result.candidate_tokens) : null),
+      pair("Baseline summed execution time","סך זמני ביצוע בגרסת הבסיס",pairedScores ? quantitative(result.baseline_ms, t("ms", "מ״ש")) : null),
+      pair("Candidate summed execution time","סך זמני ביצוע במועמד",pairedScores ? quantitative(result.candidate_ms, t("ms", "מ״ש")) : null),
     ]),
+    pairedScores ? el("p", {class:"muted"}, t("Pass rates use the coordinator's paired scores. Token and time totals sum those case receipts. Charged tokens can include estimated usage.",
+      "שיעורי מעבר מחושבים מציוני המתאם במבחנים מזווגים. סך הטוקנים והזמן הוא סכום קבלות המבחנים האלה. הטוקנים שחויבו עשויים לכלול אומדן.")) : null,
     result.strata?.length ? el("details", {class:"note", "data-learning-detail":experimentId+"-strata-"+stage},
       el("summary",{},t("Pairs by difficulty and language","זוגות לפי רמת קושי ושפה")),
       result.strata.map(row => el("div",{class:"learning-stratum"},
@@ -148,7 +179,7 @@ function measuredCohort(stage, result, experimentId) {
         score("baseline",row.baseline_passed,row.paired), score("candidate",row.candidate_passed,row.paired)))) : null);
 }
 
-function experimentCard(row, opened, controls) {
+function experimentCard(row, opened, controls, champion, runtimePolicies) {
   const phaseName = phase => label(stages, phase.stage) + " · " + label(arms, phase.arm);
   const cohorts = Object.keys(stages).filter(stage => row.metrics?.[stage]);
   return el("details", {class:"note learning-experiment", "data-experiment":row.id, open:opened},
@@ -163,6 +194,7 @@ function experimentCard(row, opened, controls) {
         ...(cohorts.length && row.evidence ? [pair("Evidence", "מקור הנתונים", label(evidence, row.evidence))] : []),
         ...(row.reason ? [pair("Decision reason", "סיבת ההחלטה", label(reasons, row.reason))] : []),
       ]),
+      learningLifecycle(row, champion, runtimePolicies),
       researchDetails(row),
       el("div", {class:"learning-comparisons"},
         el("div", {class:"learning-cohort"}, facts(strategyFacts("Baseline", "גרסת בסיס", row.baseline))),
@@ -172,6 +204,7 @@ function experimentCard(row, opened, controls) {
           Number.isFinite(phase.total) && Number.isFinite(phase.completed) ?
             el("bdi", {dir:"ltr", class:"muted"}, format(phase.completed) + " / " + format(phase.total)) : null,
           statusTag(phase.status))))) : null,
+      row.state === "running" ? pairedProgress(row) : null,
       cohorts.length ? el("div", {class:"learning-comparisons"}, cohorts.map(stage => measuredCohort(stage, row.metrics[stage], row.id))) : null,
       controls));
 }
@@ -335,7 +368,7 @@ export function clusterLearning(projectPath, signal) {
         el("summary", {}, t("Close this experiment", "סגירת הניסוי")), confirmAction(
           t("End this experiment and continue with other hypotheses.", "סיום הניסוי ומעבר להשערות אחרות."),
           t("Retire experiment", "הפסקת ניסוי"), "retire-" + row.id, "/retire", body, "danger"));
-      return experimentCard(row, opened.has(row.id), [promote, retire]);
+      return experimentCard(row, opened.has(row.id), [promote, retire], champion, data.runtimePolicies);
     }
     const rollback = champion && el("details", {class:"note", "data-learning-rollback":"", open:Boolean(content.querySelector("[data-learning-rollback][open]"))},
       el("summary", {}, t("Research rollback", "שחזור גרסת מחקר")),
@@ -347,7 +380,17 @@ export function clusterLearning(projectPath, signal) {
       row.open = openWorkers.has(worker.id);
       return row;
     });
-    content.replaceChildren(
+    content.replaceChildren(...[
+      visualKpis([
+        {label:t("Running studies","מחקרים פעילים"),value:format(active.length),
+          detail:t("Project coordinator","מתאם הפרויקט")},
+        {label:t("Awaiting research review","ממתינים לבדיקה למחקר"),value:format(ready),
+          detail:t("Synthetic study results","תוצאות מחקרים סינתטיים")},
+        {label:t("Active runtime policies","מדיניות פעילה בשימוש שוטף"),
+          value:Array.isArray(data.runtimePolicies)
+            ? format(data.runtimePolicies.filter(policy => policy.state === "active").length) : t("Unavailable","לא זמין"),
+          detail:t("Operator-approved scope","היקף שאושר בידי מפעיל")},
+      ]),
       managed && personalLearning(data, update, confirmAction, quotaOpen),
       managed && rollback,
       !managed && el("div", {class:"learning-overview"},
@@ -373,7 +416,7 @@ export function clusterLearning(projectPath, signal) {
       el("section", {class:"learning-section"}, el("h3", {}, t("Learning history", "היסטוריית למידה")),
         learningHistoryChart(history),
         history.length ? history.map(experiment) :
-          empty("No experiment decisions yet.", "טרם נרשמו החלטות על ניסויים.")));
+          empty("No experiment decisions yet.", "טרם נרשמו החלטות על ניסויים."))].filter(Boolean));
     content.querySelectorAll("[data-learning-detail]").forEach(detail => {
       detail.open = openDetails.has(detail.dataset.learningDetail);
     });

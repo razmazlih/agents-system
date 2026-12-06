@@ -87,11 +87,14 @@ def main():
     parser.add_argument("--browser-executable", help="Installed Google Chrome or Chromium executable")
     parser.add_argument("--mobile-screenshot", type=Path, help="Optional 390px Hebrew code conversation screenshot")
     parser.add_argument("--code-screenshot", type=Path, help="Optional Hebrew chat with a synthetic Markdown answer")
+    parser.add_argument("--chat-visual-screenshot", type=Path, help="Optional Hebrew phone-width chat with synthetic visual data")
     parser.add_argument("--quote-screenshot", type=Path, help="Optional Hebrew chat with a quote attached to a draft")
     parser.add_argument("--home-screenshot", type=Path, help="Optional Hebrew chat welcome screenshot")
     parser.add_argument("--home-mobile-screenshot", type=Path, help="Optional Hebrew chat welcome screenshot at phone width")
     parser.add_argument("--work-tools-screenshot", type=Path, help="Optional Hebrew work tools screenshot at phone width")
     parser.add_argument("--plan-screenshot", type=Path, help="Optional expanded Hebrew execution plan screenshot")
+    parser.add_argument("--task-trace-screenshot", type=Path, help="Optional desktop Hebrew task trace screenshot")
+    parser.add_argument("--task-trace-mobile-screenshot", type=Path, help="Optional mobile dark Hebrew task trace screenshot")
     parser.add_argument("--plan-mobile-screenshot", type=Path, help="Optional Hebrew execution plan screenshot at 390px")
     parser.add_argument("--adaptive-plan-screenshot", type=Path, help="Optional Hebrew adaptive workflow screenshot")
     parser.add_argument("--screenshot", type=Path, help="Optional completed Hebrew conversation screenshot")
@@ -106,10 +109,13 @@ def main():
     parser.add_argument("--cluster-peer-screenshot", type=Path, help="Optional Hebrew companion UI screenshot using proxy fixture responses")
     parser.add_argument("--control-plane-screenshot", type=Path, help="Optional mobile Hebrew control-plane screenshot")
     parser.add_argument("--learning-screenshot", type=Path, help="Optional Hebrew learning dashboard screenshot")
+    parser.add_argument("--learning-lifecycle-screenshot", type=Path, help="Optional experiment lifecycle screenshot with fixture data")
     parser.add_argument("--workspace-screenshot", type=Path, help="Optional Hebrew workspace screenshot")
     parser.add_argument("--application-screenshot", type=Path, help="Optional synthetic equipment screenshot")
     parser.add_argument("--application-releases", type=Path, help="Fresh directory for the two verified equipment ZIPs")
-    parser.add_argument("--flow", choices=("all", "dashboards", "console", "chat", "chat-history", "chat-markdown", "chat-research", "chat-streaming", "plan", "appearance", "integrations", "automations", "workspace", "repository", "development", "application", "skills", "platform", "laboratory", "dynamic-evaluation", "cluster", "control-plane"), default="all",
+    parser.add_argument("--intelligence-screenshot", type=Path, help="Optional English desktop Intelligence overview from fixtures")
+    parser.add_argument("--intelligence-mobile-screenshot", type=Path, help="Optional Hebrew dark mobile simulators")
+    parser.add_argument("--flow", choices=("all", "dashboards", "intelligence", "console", "chat", "chat-history", "chat-markdown", "chat-research", "chat-streaming", "plan", "appearance", "integrations", "automations", "workspace", "repository", "development", "application", "skills", "platform", "laboratory", "dynamic-evaluation", "cluster", "control-plane"), default="all",
                         help="Select browser scenarios. dashboards covers the general UI, chat and project dashboards.")
     args = parser.parse_args()
     needs_postgres = args.flow in {"cluster", "control-plane"}
@@ -140,9 +146,10 @@ def main():
     browser = next((path for name in candidates if (path := shutil.which(name))), None)
     if not browser:
         parser.exit(2, "BLOCKED: install Chrome or Chromium, or specify --browser-executable.\n")
-    for target in (args.cluster_screenshot, args.cluster_peer_screenshot, args.control_plane_screenshot, args.learning_screenshot, args.dynamic_screenshot, args.mobile_screenshot, args.code_screenshot, args.quote_screenshot, args.home_screenshot, args.screenshot, args.research_screenshot, args.memory_screenshot, args.automation_screenshot,
+    for target in (args.intelligence_screenshot, args.intelligence_mobile_screenshot, args.cluster_screenshot, args.cluster_peer_screenshot, args.control_plane_screenshot, args.learning_screenshot, args.learning_lifecycle_screenshot, args.dynamic_screenshot, args.mobile_screenshot, args.code_screenshot, args.quote_screenshot, args.home_screenshot, args.screenshot, args.research_screenshot, args.memory_screenshot, args.automation_screenshot,
                    args.workspace_screenshot, args.application_screenshot, args.plan_screenshot, args.plan_mobile_screenshot, args.chat_sources_screenshot,
-                   args.chat_sources_mobile_screenshot, args.source_preview_screenshot, args.work_tools_screenshot, args.home_mobile_screenshot):
+                   args.chat_sources_mobile_screenshot, args.source_preview_screenshot, args.work_tools_screenshot, args.home_mobile_screenshot,
+                   args.task_trace_screenshot, args.task_trace_mobile_screenshot, args.chat_visual_screenshot):
         if target:
             target.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="relay-ui-") as tmp, closing(
@@ -197,6 +204,8 @@ def main():
             + "def cluster():\n"
             + f"    return create_app({{**{settings!r}, 'RELAY_CLUSTER_ENABLED': '1', 'RELAY_CLUSTER_LOCAL_DEV': '1', "
             + "'DATABASE_URL': os.environ['RELAY_CLUSTER_BROWSER_TEST_DSN']})\n"
+            + "def intelligence():\n    from tests.browser.intelligence_fixture import create_intelligence_fixture\n"
+            + f"    return create_intelligence_fixture({{**{settings!r}, 'DATA_DIR': {str(root / 'intelligence-state')!r}}})\n"
             + "def streaming():\n    from tests.browser.streaming_fixture import create_streaming_fixture\n"
             + f"    return create_streaming_fixture({settings!r})\n"
             + "def platform():\n    from tests.browser.platform_fixture import create_platform_fixture\n"
@@ -500,8 +509,9 @@ def main():
             verify_flow("chat-markdown.js", "RELAY_CHAT_MARKDOWN_PASS", FIXTURE_ROLE_KEY=key,
                         FIXTURE_MOBILE_SCREENSHOT_PATH=str(args.mobile_screenshot.resolve()) if args.mobile_screenshot else None,
                         FIXTURE_QUOTE_SCREENSHOT_PATH=str(args.quote_screenshot.resolve()) if args.quote_screenshot else None,
-                        FIXTURE_CODE_SCREENSHOT_PATH=str(args.code_screenshot.resolve()) if args.code_screenshot else None)
-            print("Chrome E2E passed: Markdown, keyboard and touch selection, and multiple quoted replies "
+                        FIXTURE_CODE_SCREENSHOT_PATH=str(args.code_screenshot.resolve()) if args.code_screenshot else None,
+                        FIXTURE_VISUAL_SCREENSHOT_PATH=str(args.chat_visual_screenshot.resolve()) if args.chat_visual_screenshot else None)
+            print("Chrome E2E passed: Markdown, bounded visual replies and calculator, keyboard and touch selection, and multiple quoted replies "
                   "through retry and saved conversation history.")
 
         def verify_history():
@@ -521,12 +531,22 @@ def main():
                   "safe code rendering from a fixture answer, themes, multiline draft "
                   "and first-send recovery (real API, injected 503 and Mock inference).")
 
+        def verify_intelligence():
+            open_chrome(fresh=True, factory_name="intelligence")
+            verify_flow("intelligence.js", "RELAY_INTELLIGENCE_BROWSER_PASS", FIXTURE_ROLE_KEY=key,
+                        FIXTURE_VIEWER_KEY=viewer, FIXTURE_OPERATOR_KEY=operator,
+                        FIXTURE_INTELLIGENCE_SCREENSHOT=str(args.intelligence_screenshot.resolve()) if args.intelligence_screenshot else None,
+                        FIXTURE_INTELLIGENCE_MOBILE_SCREENSHOT=str(args.intelligence_mobile_screenshot.resolve()) if args.intelligence_mobile_screenshot else None)
+            print("Chrome E2E passed: scoped Intelligence, period and failure states, comparison import, simulators and eight locale/theme/width combinations (synthetic ledger).")
+
         def verify_dynamic_evaluation():
             candidate = root / "strategy-candidate.json"
             candidate.write_text(json.dumps({"hypothesis": "Synthetic private candidate hypothesis", "settings": {
                 "max_agents": 2, "max_parallel": 1, "max_replans": 0, "independent_review": True,
             }}), encoding="utf-8")
             for command in (["dynamic", "--profile", "standard", "--seed", "browser"],
+                            ["dynamic", "--profile", "standard", "--seed", "browser"],
+                            ["dynamic", "--profile", "quick", "--seed", "browser-other"],
                             ["dynamic-strategy-propose", "--candidate", str(candidate)],
                             ["dynamic-export", str(dynamic_reviews)]):
                 subprocess.check_output([sys.executable, "-m", "lab", "--home",
@@ -585,7 +605,8 @@ def main():
             verify_flow("control-plane.js", "RELAY_CONTROL_PLANE_BROWSER_PASS",
                         FIXTURE_ADMIN_KEY=key, FIXTURE_SUFFIX=secrets.token_hex(4),
                         FIXTURE_CONTROL_SCREENSHOT=str(args.control_plane_screenshot.resolve()) if args.control_plane_screenshot else None,
-                        FIXTURE_LEARNING_SCREENSHOT=str(args.learning_screenshot.resolve()) if args.learning_screenshot else None)
+                        FIXTURE_LEARNING_SCREENSHOT=str(args.learning_screenshot.resolve()) if args.learning_screenshot else None,
+                        FIXTURE_LIFECYCLE_SCREENSHOT=str(args.learning_lifecycle_screenshot.resolve()) if args.learning_lifecycle_screenshot else None)
             print("Browser E2E passed: separate web account, project grants, worker targeting, queued and running state, "
                   "persisted result after reload, independent learning policies, diagnostic proposal review, and Hebrew mobile. "
                   "Worker result, paired case receipts and scoped runtime approval display supplied by fixtures.")
@@ -672,6 +693,9 @@ def main():
             if args.flow == "control-plane":
                 verify_control_plane()
                 return
+            if args.flow == "intelligence":
+                verify_intelligence()
+                return
             if args.flow == "dynamic-evaluation":
                 verify_dynamic_evaluation()
                 return
@@ -707,6 +731,8 @@ def main():
             verify_flow(
                 "console.js", "RELAY_BROWSER_PASS", FIXTURE_ROLE_KEY=key,
                 FIXTURE_SCREENSHOT_PATH=str(args.screenshot.resolve()) if args.screenshot else None,
+                FIXTURE_TASK_TRACE_SCREENSHOT=str(args.task_trace_screenshot.resolve()) if args.task_trace_screenshot else None,
+                FIXTURE_TASK_TRACE_MOBILE_SCREENSHOT=str(args.task_trace_mobile_screenshot.resolve()) if args.task_trace_mobile_screenshot else None,
             )
             # The CLI gives each native confirmation dialog its own browser command.
             approve = "async page => page.getByRole('button', {name:'Approve deletion', exact:true}).click()"
@@ -768,6 +794,7 @@ def main():
             verify_automations()
             open_chrome(fresh=True)
             verify_workspace()
+            verify_intelligence()
             if args.flow == "dashboards":
                 return
             open_chrome(fresh=True, factory_name="platform")

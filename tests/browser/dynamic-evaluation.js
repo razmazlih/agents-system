@@ -15,8 +15,17 @@ async page => {
   await shell.navigate("Workspace");
   await button("Open laboratory dashboard").click();
   const dynamic = heading("Dynamic evaluation").locator("..");
-  await dynamic.locator("details[data-dynamic-run] > summary").click();
-  await dynamic.getByText("Failures and blockers",{exact:false}).click();
+  const runs = dynamic.locator("details[data-dynamic-run]");
+  await dynamic.getByLabel("Evaluation profile",{exact:true}).selectOption("standard");
+  ensure(await runs.count()===2,"Evaluation profile filter ignored");
+  const comparison = dynamic.getByText("Before and after on matched cases",{exact:true});
+  await comparison.click();
+  const matched = dynamic.getByRole("list",{name:"Passed among scored pairs",exact:true});
+  ensure((await matched.innerText()).includes("20/20"),"Separate paired numerator and denominator are missing");
+  ensure((await comparison.locator("..").innerText()).includes("Paired / gains / regressions"),"Comparison omitted paired evidence");
+  await comparison.click();
+  await runs.first().locator(":scope > summary").click();
+  await runs.first().getByText("Failures and blockers",{exact:false}).click();
   const evidence = await dynamic.innerText();
   ensure(evidence.includes("Evaluator controls") && evidence.includes("20/20")
     && evidence.includes("OCI sandbox required"),"Dynamic projection lost scored or blocked outcomes");
@@ -32,12 +41,15 @@ async page => {
   await shell.account("עברית");
   await heading("הערכה דינמית").waitFor();
   await page.setViewportSize({width:390,height:844});
-  const run = heading("הערכה דינמית").locator("..").locator("details[data-dynamic-run]");
-  await run.locator(":scope > summary").click();
+  const mobile = heading("הערכה דינמית").locator("..");
+  await mobile.getByLabel("פרופיל הערכה",{exact:true}).selectOption("standard");
+  await mobile.getByText("לפני ואחרי על אותם מקרים",{exact:true}).click();
+  await mobile.locator("details[data-dynamic-run]").first().locator(":scope > summary").click();
   await heading("הערכה דינמית").locator("..").locator("details[data-strategy-proposal] > summary").click();
   ensure(await page.evaluate(()=>document.documentElement.dir==="rtl" && document.documentElement.scrollWidth<=innerWidth),
     "Expanded Hebrew evaluation overflows on mobile");
   if (FIXTURE_DYNAMIC_SCREENSHOT) {
+    await mobile.locator("details[data-dynamic-run]").first().locator(":scope > summary").click();
     await page.setViewportSize({width:390,height:1480});
     await page.evaluate(()=>document.activeElement?.blur());
     await heading("הערכה דינמית").locator("..").screenshot({path:FIXTURE_DYNAMIC_SCREENSHOT,animations:"disabled",style:".skip-link{visibility:hidden}"});

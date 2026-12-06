@@ -1,5 +1,10 @@
 # Status
 
+## Visual Intelligence · 2026-12-06
+
+The feature branch starts from upstream main `c54c62b`. It adds project evidence, matched evaluation displays, worker and learning views, execution traces, browser-only comparison and simulation, and bounded chat visuals. The offline suite passed 1,126 tests with disposable PostgreSQL. Seventeen JavaScript tests covered comparisons, simulations, execution intervals and chat visual validation. Chromium used local HTTP, disposable SQLite/PostgreSQL, evaluator controls and explicitly synthetic Worker and chat responses. Real quality improvements, a Codex head-to-head result and ordinary-task benefit from active policies remain open. [Sources, test commands and captured screens](docs/VISUAL_INTELLIGENCE.md)
+
+
 The personal learning control change adds browser power and quota controls plus a Mac LaunchAgent installer. Disposable PostgreSQL verified scope, pause during a lease, paired receipts, reset races and daily rollover. Chromium covered the Hebrew mobile panel and the control requests. A disposable macOS LaunchAgent exercised start, graceful drain and shutdown against a local fixture. The existing hosted study can keep its original Worker revision. The native macOS offline run passed 1,083 of 1,107 tests. All 24 failures and errors reproduced by test ID on the clean base. A final focused run passed the new Coordinator coverage. Hosted migration and Mac cutover are pending. [Operator setup](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
 
 ## Adaptive Learning Engine · 2026-12-05

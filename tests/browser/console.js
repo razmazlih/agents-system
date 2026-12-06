@@ -2,9 +2,11 @@ async (page) => {
   const shell = (BROWSER_SHELL)(page);
   page.setDefaultTimeout(9000);
   const errors = [];
+  let failedTraceUrl;
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
-    if (message.type() === "error") errors.push(message.text());
+    if (message.type() === "error" && !(message.location().url === failedTraceUrl && /503/.test(message.text())))
+      errors.push(message.text());
   });
   const button = (name) => page.getByRole("button", { name, exact: true });
   const input = (name) => page.getByRole("textbox", { name, exact: true });
@@ -68,13 +70,56 @@ async (page) => {
   await shell.details(/^אפשרויות משימה$/);
   await page.getByRole("combobox", { name: "עוצמת ביצוע" }).selectOption("medium");
   await input("תוכן המשימה").fill("השווה מקורות ותכנן מימוש תוכנה.");
+  let rejectTrace;
+  const traceResponse = new Promise(resolve => { rejectTrace = resolve; });
+  await page.route("**/api/projects/audit-lab/history/*/events", async route => {
+    failedTraceUrl = route.request().url();
+    await traceResponse;
+    await route.fulfill({status:503, json:{detail:"Fixture trace connection failure"}});
+  }, {times:1});
   await button("הפעלת משימה").click();
+  await page.getByText("מעקב הביצוע בטעינה…", {exact:true}).waitFor();
+  rejectTrace();
+  const traceError = page.getByRole("dialog", {name:"דוח שגיאה לקודקס"});
+  await traceError.getByRole("button", {name:"סגירה", exact:true}).click();
+  await page.getByText("מעקב הביצוע אינו זמין. אפשר לנסות שוב בלחיצה על רענון.", {exact:true}).waitFor();
+  await button("רענון").click();
   const followup = input("שאלת המשך על התוצאה");
   await followup.waitFor();
   ensure(
     (await page.locator(".execution .agent-node").count()) === 3,
     "Expected research and software specialists plus the manager",
   );
+  const trace = page.getByRole("region", {name:"מעקב ביצוע"});
+  await trace.getByText("מסלול שנבחר · משימה מואצלת", {exact:true}).waitFor();
+  const managerTrace = trace.locator('details[data-plan-section="trace-manager"]');
+  const managerSummary = managerTrace.locator("summary");
+  await managerSummary.focus();
+  await managerSummary.press("Enter");
+  await managerTrace.getByText("מדומה (Mock)", {exact:true}).waitFor();
+  await managerTrace.getByText("בדיקת מבנה הדוח", {exact:true}).waitFor();
+  const workerTrace = trace.locator('details[data-plan-section^="trace-worker"]').first();
+  await workerTrace.locator("summary").click();
+  await workerTrace.getByText("תיעוד שימוש בכלי", {exact:true}).waitFor();
+  const desktop = page.viewportSize();
+  if (FIXTURE_TASK_TRACE_SCREENSHOT) {
+    await page.setViewportSize({width:1440,height:1000});
+    await page.locator("#notice").filter({hasText:/^(נשמר|Fixture trace connection failure)$/}).waitFor({state:"hidden"});
+    await trace.evaluate(node => node.closest(".panel").scrollIntoView({block:"start"}));
+    await page.screenshot({path:FIXTURE_TASK_TRACE_SCREENSHOT, animations:"disabled"});
+  }
+  await managerSummary.click();
+  await page.setViewportSize({width:390,height:844});
+  await page.emulateMedia({colorScheme:"dark"});
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  ensure(await trace.evaluate(node => node.getBoundingClientRect().left >= 0 && node.getBoundingClientRect().right <= innerWidth),
+    "Mobile execution trace extends outside the viewport");
+  if (FIXTURE_TASK_TRACE_MOBILE_SCREENSHOT) {
+    await trace.evaluate(node => node.closest(".panel").scrollIntoView({block:"start"}));
+    await page.screenshot({path:FIXTURE_TASK_TRACE_MOBILE_SCREENSHOT, animations:"disabled"});
+  }
+  await page.setViewportSize(desktop);
+  await page.emulateMedia({colorScheme:"light"});
   await followup.fill("טיוטת המשך");
   await Promise.all([
     page.waitForResponse(

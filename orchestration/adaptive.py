@@ -21,6 +21,7 @@ from orchestration.strength import STRENGTH_CAPS, Strength
 from orchestration.reports import InvalidReport, _valid_text
 from orchestration.exact_checks import arithmetic_result, has_result, missing_literals
 from orchestration.verification import evidence_differences, parse_assessment, verification
+from orchestration.visual_responses import visual_response_instructions
 from orchestration.web_intent import needs_topic_context
 
 
@@ -349,6 +350,9 @@ class AdaptiveRun:
             system = f"{system}\n{_SYNTHESIS}"
         if memory_requested(goal) and not any(item["kind"] in {"note", "memory"} for item in sources):
             system += "\nNo project note evidence is available. Say so when answering the request."
+        visual_instructions = visual_response_instructions(goal)
+        if visual_instructions:
+            system += "\n" + visual_instructions
         capability = "synthesis" if synthesis else "analysis" if specialist else "conversation"
         requirements = RouteRequest(capability, prefer_quality=capability != "conversation")
         assignment = getattr(step, "assignment", None)
@@ -387,6 +391,8 @@ class AdaptiveRun:
                     raise
                 system += ("\nYour previous answer reached the output limit. Rewrite the complete answer briefly. "
                            "Cover every requested part in a few short sentences total.")
+                if visual_instructions:
+                    system += " Omit the optional visual block to preserve the complete text answer."
                 emit("node.retry", {"node_id": step.id, "agent": step.agent, "attempt": attempt + 2,
                                     "reason": "Model reached its output limit."})
                 continue

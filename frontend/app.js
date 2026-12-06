@@ -18,6 +18,7 @@ import { clusterPeerPage } from "./cluster-peer.js";
 import { skillsPage } from "./skills.js";
 import { projectTools } from "./project-tools.js";
 import { workspacePage } from "./workspace.js";
+import { intelligencePage } from "./intelligence.js";
 
 let language = localStorage.getItem("relay-language") || "he";
 let token = "",
@@ -39,12 +40,14 @@ export const t = (en, he) => (language === "he" ? he : en);
 const isHosted = () => session?.mode === "control";
 const pages = () => isHosted() ? {
   clusterPeer: t("Shared Relay", "Relay משותפת"),
+  intelligence: t("Intelligence center", "מרכז בקרה"),
   ...(session.role === "admin" && { cluster: t("Compute cluster", "אשכול מחשוב") }),
 } : ({
   ...(session.features?.workspace && {
     workspace: t("Workspace", "סביבת עבודה"),
   }),
   ...(session.role !== "viewer" && (session.features?.engineering || session.features?.application) && { tools: t("Project tools", "כלי הפרויקט") }),
+  ...(session.features?.project_insights && session.role !== "viewer" && { intelligence: t("Intelligence center", "מרכז בקרה") }),
   tasks: t("Task desk", "שולחן המשימות"),
   ...(session.features?.conversations && session.role !== "viewer" && {
     conversations: t("Conversations", "שיחות"),
@@ -364,7 +367,7 @@ function render() {
     disposePage = workspacePage(view, { ...state, choose, chooseProject, draft: goalDrafts.get(project) });
   }
   if (page === "tools") disposePage = projectTools(view, state);
-  if (page === "tasks") taskPage(view);
+  if (page === "tasks") disposePage = taskPage(view);
   if (page === "conversations") {
     lastChatProject = project;
     if (!conversationState.has(project)) conversationState.set(project, {});
@@ -375,6 +378,7 @@ function render() {
     });
   }
   if (page === "agents") agentsPage(view);
+  if (page === "intelligence") disposePage = intelligencePage(view,{session,project,titles,choose});
   if (page === "laboratory") disposePage = laboratoryPage(view);
   if (page === "cluster") disposePage = clusterPage(view,project,{hosted:isHosted(),chooseProject});
   if (page === "clusterPeer") disposePage = clusterPeerPage(view,project,{hosted:isHosted(),admin:session.role==="admin"});
@@ -528,20 +532,29 @@ function taskPage(view) {
     ),
   );
   view.append(layout);
-  let ticket = 0,
+  let requestController,
+    displayedTaskId = null,
     displayedTerminalId = null;
   async function refresh() {
     if (currentGeneration !== generation) return;
     clearTimeout(timer);
-    const request = ++ticket,
-      valid = () => currentGeneration === generation && request === ticket;
+    requestController?.abort();
+    requestController = new AbortController();
+    const {signal} = requestController;
+    const valid = () => currentGeneration === generation && !signal.aborted;
     const cursor = cursors.at(-1);
-    const { items: jobs, next_cursor: nextCursor } = await api(
-      historyBase +
-        "?limit=25" +
-        (cursor ? "&before=" + encodeURIComponent(cursor) : ""),
-    );
+    let page;
+    try {
+      page = await api(historyBase + "?limit=25" + (cursor ? "&before=" + encodeURIComponent(cursor) : ""),
+        "GET", undefined, signal);
+    } catch (error) {
+      if (!valid()) return;
+      history.replaceChildren(el("p", {role:"alert"}, t("Task history is unavailable. Use Refresh to try again.",
+        "היסטוריית המשימות אינה זמינה. אפשר לנסות שוב בלחיצה על רענון.")));
+      throw error;
+    }
     if (!valid()) return;
+    const {items:jobs, next_cursor:nextCursor} = page;
     if (!jobs.some((job) => job.id === selected))
       selected = jobs[0]?.id ?? null;
     history.replaceChildren(
@@ -608,12 +621,26 @@ function taskPage(view) {
         ),
       );
     if (selected && selected !== displayedTerminalId) {
-      const [j, events] = await Promise.all([
-        api("tasks/" + selected),
-        api("tasks/" + selected + "/events"),
-      ]);
+      if (displayedTaskId !== selected) {
+        detail.replaceChildren(el("p", {role:"status"}, t("Loading execution trace…", "מעקב הביצוע בטעינה…")));
+        displayedTaskId = null;
+        displayedTerminalId = null;
+      }
+      const taskPath = historyBase + "/" + encodeURIComponent(selected);
+      let j, events;
+      try {
+        [j, events] = await Promise.all([
+          api(taskPath, "GET", undefined, signal),
+          api(taskPath + "/events", "GET", undefined, signal),
+        ]);
+      } catch (error) {
+        if (!valid()) return;
+        detail.replaceChildren(el("p", {role:"alert"}, t("Execution trace is unavailable. Use Refresh to try again.",
+          "מעקב הביצוע אינו זמין. אפשר לנסות שוב בלחיצה על רענון.")));
+        throw error;
+      }
       if (!valid()) return;
-      reportFailedRun("Task failed", j, "tasks/" + selected);
+      reportFailedRun("Task failed", j, taskPath);
       const inner = panel(
         t("Task activity", "פעילות המשימה"),
         el(
@@ -624,6 +651,8 @@ function taskPage(view) {
         ),
         el("p", { dir: "auto" }, j.prompt),
         executionTree(events, agents, t, j.status),
+        events.length === 200 ? el("p", {class:"muted"}, t("Trace shows the first 200 events. Additional events may be available in an export.",
+          "מעקב הביצוע מציג את 200 האירועים הראשונים. ייתכן שאירועים נוספים זמינים בייצוא.")) : null,
         j.error ? el("p", { role: "alert" }, j.error) : null,
         j.result
           ? el(
@@ -782,8 +811,21 @@ function taskPage(view) {
         listed?.status === j.status && !["running", "queued"].includes(j.status)
           ? j.id
           : null;
+      const focused = document.activeElement;
+      const focusedDisclosure = detail.contains(focused) && focused.matches("summary")
+        ? focused.parentElement.dataset.planSection : null;
+      const opened = new Set(Array.from(detail.querySelectorAll("details[open][data-plan-section]"),
+        node => node.dataset.planSection));
       detail.replaceChildren(inner);
+      if (displayedTaskId === j.id) {
+        for (const node of inner.querySelectorAll("details[data-plan-section]")) {
+          if (opened.has(node.dataset.planSection)) node.open = true;
+          if (node.dataset.planSection === focusedDisclosure) node.querySelector("summary").focus({preventScroll:true});
+        }
+      }
+      displayedTaskId = j.id;
     } else if (!selected) {
+      displayedTaskId = null;
       displayedTerminalId = null;
       detail.replaceChildren();
     }
@@ -791,5 +833,6 @@ function taskPage(view) {
       timer = setTimeout(() => safe(refresh)(), 950);
   }
   safe(refresh)();
+  return () => requestController?.abort();
 }
 render();

@@ -1,4 +1,4 @@
-"""Project-scoped history paging, complete task exports and confirmed erasure."""
+"""Project-scoped history paging, task evidence, exports and erasure."""
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -15,6 +15,18 @@ def history(request: Request, project: Project,
             before: Annotated[str | None, Query(max_length=2048)] = None,
             limit: Annotated[int, Query(ge=1, le=100)] = 50):
     return request.app.state.store.history_page(project, before=before, limit=limit)
+
+
+@router.get("/{task_id}")
+def task_detail(request: Request, project: Project, task_id: str):
+    return request.app.state.store.task(task_id, project=project)
+
+
+@router.get("/{task_id}/events")
+def task_events(request: Request, project: Project, task_id: str,
+                after: Annotated[int, Query(ge=0, le=(1 << 63) - 1)] = 0,
+                limit: Annotated[int, Query(ge=1, le=200)] = 200):
+    return request.app.state.store.events(task_id, after, limit, project=project)
 
 
 @router.get("/{task_id}/export")

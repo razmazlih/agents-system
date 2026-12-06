@@ -59,6 +59,19 @@ async page => {
   const resumed = (await refresh.json()).workers.find(row=>row.id===FIXTURE_CLUSTER_NODE);
   check(resumed?.available===true,"Refreshed PostgreSQL status did not report the heartbeat");
   const machine = workers.locator(`[data-worker="${FIXTURE_CLUSTER_NODE}"]`);
+  const compute = heading("Compare computers").locator("..");
+  const machines = compute.getByRole("table",{name:"Worker capacity and recorded outcomes"});
+  const compared = machines.getByRole("row").filter({hasText:FIXTURE_CLUSTER_NODE});
+  await compared.getByRole("cell",{name:"Online",exact:true}).waitFor();
+  await compared.getByRole("cell",{name:"0",exact:true}).first().waitFor();
+  await compared.getByRole("cell",{name:"None reported",exact:true}).waitFor();
+  const ramHeader=machines.getByRole("columnheader",{name:/RAM/}).first();
+  await ramHeader.getByRole("button").click();
+  check(await ramHeader.getAttribute("aria-sort")==="ascending","Worker comparison did not expose its sort");
+  await page.getByLabel("Cluster scope",{exact:true}).selectOption("all");
+  await compute.getByText("Cluster-wide task counts",{exact:false}).waitFor();
+  await page.getByLabel("Cluster scope",{exact:true}).selectOption("project");
+  await compute.getByText("Project task counts",{exact:false}).waitFor();
   await machine.locator(":scope > summary").filter({hasText:"Online"}).waitFor();
   await machine.locator(":scope > summary").click();
   await machine.getByText("synthetic-small",{exact:true}).waitFor();
@@ -95,16 +108,25 @@ async page => {
   check(pausedClaim.status()===200 && (await pausedClaim.json()).task===null,"Paused worker was permitted to claim work");
   await button("Hide key").click();
 
+  await page.emulateMedia({colorScheme:"dark"});
+  await page.setViewportSize({width:1280,height:800});
+  await page.waitForFunction(()=>document.documentElement.dataset.theme==="dark");
+  await compute.waitFor();
+  check(await page.evaluate(()=>document.documentElement.dir==="ltr" && document.documentElement.scrollWidth<=innerWidth),
+    "English cluster dashboard overflows desktop width");
+  await page.emulateMedia({colorScheme:"light"});
   await shell.account("עברית");
   await heading("מסד הנתונים של המתאם").waitFor();
+  await page.waitForFunction(()=>document.documentElement.dataset.theme==="light");
   await page.setViewportSize({width:390,height:844});
   check(await page.evaluate(()=>document.documentElement.dir==="rtl" && document.documentElement.scrollWidth<=innerWidth),
     "Hebrew cluster dashboard overflows mobile width");
+  check(await page.getByRole("main").evaluate(main => !Array.from(main.childNodes).some(node =>
+    node.nodeType === Node.TEXT_NODE && ["false","null"].includes(node.textContent))),
+    "The cluster view shows text from an optional component");
   if (FIXTURE_CLUSTER_SCREENSHOT){
-    await page.setViewportSize({width:390,height:2100});
-    await heading("מחשבים").locator("..").locator(`[data-worker="${FIXTURE_CLUSTER_NODE}"] > summary`).click();
-    await heading("אשכול מחשוב").evaluate(node=>node.focus({preventScroll:true}));
-    await heading("אשכול מחשוב").locator("..").screenshot({path:FIXTURE_CLUSTER_SCREENSHOT,animations:"disabled"});
+    const comparison = heading("השוואת מחשבים").locator("..");
+    await comparison.screenshot({path:FIXTURE_CLUSTER_SCREENSHOT,animations:"disabled",style:".skip-link{visibility:hidden}"});
   }
   // The real central fixture above tests DB-backed invitation issuance. These
   // proxy responses exercise what the independently installed local UI displays.

@@ -1,6 +1,8 @@
 // Render model output as a small allowlist of DOM elements. Neither Markdown
 // HTML nor the highlighter's HTML string enters the document.
 import { el } from "./dom.js";
+import { finalVisualResponse } from "./visual-response-data.js";
+import { renderVisualResponse } from "./visual-response.js";
 import { Lexer, highlighter } from "./vendor/message-grammar.js";
 
 const names = {
@@ -312,14 +314,28 @@ function renderTokens(tokens, t, depth = 0) {
   return output;
 }
 
-export function renderAnswer(source, t) {
+export function renderAnswer(source, t, {visuals = false} = {}) {
   const region = el("div", {
     class: "message-text reply-markdown",
     dir: "auto",
   });
   try {
     if (source.length <= 131072) {
-      region.append(renderTokens(Lexer.lex(source, { gfm: true }), t));
+      const tokens = Lexer.lex(source, { gfm: true });
+      if (visuals) {
+        const parsed = finalVisualResponse(tokens);
+        let visual;
+        try {
+          if (parsed) visual = renderVisualResponse(parsed.data, t);
+        } catch {
+          /* Keep Markdown rendering if a visual component cannot be displayed. */
+        }
+        if (visual) {
+          region.append(renderTokens(tokens.slice(0, parsed.index), t), visual);
+          return region;
+        }
+      }
+      region.append(renderTokens(tokens, t));
       return region;
     }
   } catch {

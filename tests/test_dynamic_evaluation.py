@@ -1,9 +1,12 @@
 import asyncio
+from copy import deepcopy
 from dataclasses import asdict
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+
+from automation.dynamic_reviews import validate
 
 from lab.dynamic.cohort import coverage, digest, generate
 from lab.dynamic.contract import AdapterUnavailable
@@ -89,6 +92,17 @@ class PairedComparisonTests(unittest.TestCase):
         self.assertEqual((result["paired"], result["unpaired"]), (2, 1))
         self.assertEqual(result["regressions"], ["a"])
         self.assertEqual(result["gains"], ["b"])
+        self.assertEqual((result["baseline_paired_passed"], result["candidate_paired_passed"]), (1, 1))
+
+    def test_similar_counts_do_not_make_budget_or_source_comparable(self):
+        before = self.receipt("baseline", ("a", "pass"))
+        after = self.receipt("candidate", ("a", "pass"))
+        for key in ("budget", "cohort", "evidence", "constraints"):
+            with self.subTest(key=key):
+                modified = deepcopy(after)
+                modified["inputs"][key] = "different"
+                with self.assertRaisesRegex(ValueError, key):
+                    paired(before, modified)
 
 
 class EvaluationTests(unittest.IsolatedAsyncioTestCase):
@@ -137,6 +151,23 @@ class EvaluationTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(cases[0].public.prompt, contents)
             self.assertNotIn("expected", contents)
             self.assertNotIn("rubric", contents)
+            projection = json.loads(contents)
+            last_run = projection["runs"][0]
+            self.assertEqual(last_run["limits"], asdict(Limits()))
+            self.assertEqual(last_run["paired"]["matched"], {
+                "baseline_paired_passed": 6, "candidate_paired_passed": 6, "unpaired": 0,
+                "exact_mcnemar_p": 1.0, "host_metadata_match": True,
+            })
+            malformed = deepcopy(projection)
+            malformed["runs"][0]["paired"]["matched"]["candidate_paired_passed"] = 7
+            with self.assertRaisesRegex(ValueError, "matched"):
+                validate(malformed)
+            for record in projection["runs"]:
+                record.pop("limits")
+                record.pop("revision_dirty")
+                if record["paired"]:
+                    record["paired"].pop("matched")
+            self.assertIs(validate(projection), projection)
 
     async def test_restart_does_not_duplicate_uncertain_attempt(self):
         cases = generate("quick", "restart", family_ids=(1,))

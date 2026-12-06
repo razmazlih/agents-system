@@ -2,6 +2,7 @@ import { plannedTeam } from "./strength.js";
 import { el } from "./dom.js";
 import { t } from "./app.js";
 import { agentName } from "./activity.js";
+import { concurrentPairs, groupTrace, observedParallel, recordedActivity } from "./execution-trace.js";
 import { engineeringDelivery, engineeringFailure } from "./engineering.js";
 
 // These strings are emitted by the planner and verifier. Free-form text remains verbatim.
@@ -343,6 +344,7 @@ export function executionPlan(run, events, agents, caps) {
   const { plan } = run;
   const dynamic = plan.mode === "dynamic" && plan.version === 2;
   const states = nodeStates(run, events);
+  const trace = groupTrace(events);
   const completeStates = dynamic ? ["completed", "failed", "skipped"] : ["completed"];
   const completed = plan.nodes.filter(node => completeStates.includes(states.get(node.id))).length;
   const progress = dynamic
@@ -353,6 +355,10 @@ export function executionPlan(run, events, agents, caps) {
   const named = new Map(
     plan.nodes.map((node, index) => [node.id, String(index + 1)]),
   );
+  const title = new Map(plan.nodes.map(node => [node.id, node.assigned_role || agentName(node.agent, agents, t)]));
+  const runTrace = [...trace.entries()].filter(([id]) => !named.has(id)).flatMap(([, activity]) => activity)
+    .sort((a, b) => a.id - b.id);
+  const overlaps = concurrentPairs(trace, [...named.keys()]);
   const stepLabels = {
     started: t("Running", "בביצוע"),
     completed: t("Done", "הושלם"),
@@ -362,6 +368,7 @@ export function executionPlan(run, events, agents, caps) {
     blocked: t("Blocked", "חסום"),
     cancelled: t("Stopped", "נעצר"),
     interrupted: t("Interrupted", "נקטע"),
+    unrecorded: t("No end recorded", "סיום השלב לא תועד"),
   };
   return el(
     "div",
@@ -378,15 +385,19 @@ export function executionPlan(run, events, agents, caps) {
       dynamic ? workflowActivity(run, events) : plannedTeam(t, run, caps),
       fallback ? el("p", { class: "plan-rationale" }, localizeBuiltIn(fallback)) : null,
       plan.rationale ? el("p", { class: "plan-rationale", dir: "auto" }, rationaleText(plan.rationale)) : null,
+      recordedActivity(runTrace, t, "run-overview"),
+      observedParallel(overlaps, id => title.get(id), t),
     ),
     el(
       "ol",
       { class: "plan-steps", role: "list", "aria-label": t("Plan steps", "שלבי התוכנית") },
       plan.nodes.map((node, index) => {
-        const agent = node.assigned_role || agentName(node.agent, agents, t);
+        const agent = title.get(node.id);
+        const activity = trace.get(node.id) ?? [];
         const status = states.get(node.id);
-        const state = status === "started" && !["queued", "running"].includes(run.status)
-          ? run.status : status ?? (dynamic && run.error?.code === "workflow_stalled" ? "blocked" : null);
+        const isActive = ["queued", "running"].includes(run.status);
+        const state = ["started", "retry"].includes(status) && !isActive
+          ? "unrecorded" : status ?? (dynamic && run.error?.code === "workflow_stalled" ? "blocked" : null);
         return el(
           "li",
           { "data-state": state || "pending" },
@@ -398,7 +409,7 @@ export function executionPlan(run, events, agents, caps) {
               el("strong", { dir: "auto" },
                 plan.nodes.length > 1 ? [el("bdi", { class: "plan-step-number" }, `${index + 1}.`), " "] : null,
                 agent),
-              el("small", { class: "plan-step-state" }, stepLabels[state] || t("Pending", "ממתין")),
+              el("small", { class: "plan-step-state" }, stepLabels[state] || t("Planned", "מתוכנן")),
             ),
             el("p", { class: "plan-objective", dir: "auto" }, localizeBuiltIn(node.objective)),
             node.dependencies.length
@@ -416,15 +427,14 @@ export function executionPlan(run, events, agents, caps) {
               : null,
             node.capabilities.length
               ? el(
-                  "ul",
-                  {
-                    class: "plan-capabilities",
-                    "aria-label": t("Capabilities", "יכולות"),
-                  },
-                  node.capabilities.map((name) => el("li", { dir: "ltr" }, name)),
+                  "div", {class:"plan-capability-set"},
+                  el("small", {class:"muted"}, t("Planned capabilities", "יכולות מתוכננות")),
+                  el("ul", {class:"plan-capabilities"},
+                    node.capabilities.map((name) => el("li", { dir: "ltr" }, name))),
                 )
               : null,
-            dynamic ? workflowAssignment(node, run, events, named) : null,
+            dynamic ? workflowAssignment(node, run, activity, named) : null,
+            recordedActivity(activity, t, node.id),
           ),
         );
       }),

@@ -209,3 +209,20 @@
   height: 1px;
   min-height: 0;
 }
+.chat-response-visual {
+  margin-block: 1rem;
+  padding: .75rem;
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.reply-markdown .chat-response-visual > h3 {
+  margin-block: 0 .2rem;
+}
+
+.chat-response-visual > small {
+  display: block;
+  margin-block-end: .65rem;
+}

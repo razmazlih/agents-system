@@ -30,20 +30,26 @@ async (page) => {
   const room = await page.locator("button[data-conversation]").filter({hasText: question}).getAttribute("data-conversation");
   const url = new URL("/api/projects/code-example/conversations/" + room, page.url()).href;
 
-  // Only the saved answer is replaced. Loading the thread and rendering, highlighting and copying use the normal UI.
+  // Loading the thread, rendering, highlighting and copying use the normal UI.
   let answer = formatted;
   let earlierCopy = false;
+  let captureQuestion;
   await page.route(url, async route => {
     const response = await route.fetch();
     const thread = await response.json();
     const reply = thread.messages.find(turn => turn.role === "assistant");
     ensure(reply, "The saved fixture conversation had no reply");
     reply.content = answer;
+    if (captureQuestion) {
+      thread.title = "השוואת משימות";
+      thread.messages.find(turn => turn.role === "user").content = captureQuestion;
+    }
     if (earlierCopy) thread.messages.unshift({...reply, id:0, run_id:null});
     await route.fulfill({response, json: thread});
   });
   async function reopen() {
-    await button("שיחה חדשה").click();
+    await shell.openRail();
+    await button(/^(New chat|שיחה חדשה)$/).click();
     await shell.conversation(question);
     await page.locator(".assistant-message .reply-markdown").waitFor();
   }
@@ -164,6 +170,71 @@ async (page) => {
     document.documentElement.scrollWidth <= innerWidth && pre.scrollWidth > pre.clientWidth &&
     ["auto", "scroll"].includes(getComputedStyle(pre).overflowX)),
     "A long code line overflowed the mobile page or became inaccessible");
+
+  const fallback = "במדגם ההדגמה המודל הראשון סיים 3 משימות. המודל השני סיים 0 משימות.";
+  const fence = (data, close = true) => fallback + "\n\n```relay-visual\n" + JSON.stringify(data) + (close ? "\n```" : "");
+  const barData = {version: 1, type: "bars", title: "משימות שהושלמו · נתוני בדיקה",
+    items: [{label: "מודל א׳", value: 3}, {label: "מודל ב׳", value: 0}]};
+  const visual = body.locator(".chat-response-visual");
+  answer = fence(barData);
+  if (FIXTURE_VISUAL_SCREENSHOT_PATH) captureQuestion = "השווה בתרשים את המשימות שהשלימו שני המודלים במדגם ההדגמה.";
+  await reopen();
+  await visual.getByText(barData.title, {exact: true}).waitFor();
+  ensure(await body.getByText(fallback, {exact: true}).isVisible(), "The visual displaced the full textual answer");
+  ensure(await visual.getByText("0", {exact: true}).isVisible(), "Zero was rendered as missing data");
+  ensure(!await body.locator(".code-block").count(), "The admitted JSON leaked into the displayed reply");
+  ensure(await visual.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "The chart overflows the phone viewport");
+  if (FIXTURE_VISUAL_SCREENSHOT_PATH) {
+    await visual.scrollIntoViewIfNeeded();
+    await page.screenshot({path: FIXTURE_VISUAL_SCREENSHOT_PATH});
+    captureQuestion = undefined;
+  }
+
+  const literal = '<img id="relay-visual-literal" alt="fixture">';
+  answer = fence({...barData, items: [{label: literal, value: 1}]});
+  await reopen();
+  ensure(await visual.getByText(literal, {exact: true}).isVisible() &&
+    !await body.locator("#relay-visual-literal").count(), "Visual labels were interpreted as markup");
+  for (const denied of [
+    fence({...barData, version: 2}),
+    fence({...barData, items: [{label: "Unknown option", value: 1, html: literal}]}),
+    fence({...barData, items: Array(9).fill({label: "Too many series", value: 1})}),
+    fence(barData, false),
+    fence(barData) + "\n\nOrdinary Markdown after the block.",
+    fence({version: 1, type: "calculator", title: "Invalid calculator", calculator: "arbitrary"}),
+  ]) {
+    answer = denied;
+    await reopen();
+    ensure(!await visual.count() && await body.getByText(fallback, {exact: true}).isVisible(),
+      "A denied visual was rendered or removed the fallback text");
+  }
+  answer = fence({version: 1, type: "calculator", title: "תרחיש לדוגמה", calculator: "hardware"});
+  await reopen();
+  const purchase = visual.locator("input[type=number]").first();
+  ensure(await purchase.isVisible(), "The built-in calculator did not render");
+  const result = visual.locator(".visual-kpi-value").last();
+  const previousResult = await result.textContent();
+  await purchase.fill("0");
+  ensure(await result.textContent() !== previousResult, "The embedded calculator result did not update");
+
+  await page.setViewportSize({width: 1440, height: 900});
+  await page.emulateMedia({colorScheme: "dark"});
+  await shell.account("English");
+  answer = fence({version: 1, type: "table", title: "Measured counts", columns: ["Model", "Count"],
+    rows: [["B", 0], ["A", 3], ["C", null]]});
+  await reopen();
+  await visual.getByText("Illustration from this reply", {exact: true}).waitFor();
+  ensure(await visual.evaluate(node => node.dir === "ltr" && document.documentElement.dataset.theme === "dark"),
+    "The saved English visual did not use the LTR dark interface");
+  ensure(await visual.getByText("Unavailable", {exact: true}).isVisible(), "A missing measurement did not have a clear label");
+  const numericHeader = visual.getByRole("button", {name: "Count"});
+  await numericHeader.click();
+  const firstCount = visual.locator("tbody tr").first().getByRole("cell").last();
+  ensure(await firstCount.textContent() === "0", "Sorting lost a zero count");
+  await numericHeader.click();
+  ensure(await firstCount.textContent() === "3", "Sorting did not reverse the numeric rows");
+  await shell.account("עברית");
+  await page.emulateMedia({colorScheme: "light"});
 
   // The native selection crosses rendered emphasis. Only the selected words belong in the quote.
   await page.setViewportSize({width: 1440, height: 900});

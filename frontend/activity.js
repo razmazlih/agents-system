@@ -1,4 +1,5 @@
 import { el } from "./dom.js";
+import { concurrentPairs, groupTrace, observedParallel, recordedActivity } from "./execution-trace.js";
 
 const hebrewLabels = {
   manager: "מנהל",
@@ -20,44 +21,56 @@ export function agentName(id, agents, t) {
 
 export function executionTree(events, agents, t, taskStatus) {
   const nodes = new Map();
+  const groups = groupTrace(events);
   for (const e of events) {
-    if (!e.kind.startsWith("node.") || !e.detail.node_id) continue;
-    if (e.kind === "node.retry") continue;
-    nodes.set(e.detail.node_id, { ...e.detail, status: e.kind.slice(5) });
+    const id = e.detail.node_id;
+    if (!id || !["node.started", "node.completed", "node.failed", "node.cancelled"].includes(e.kind)) continue;
+    nodes.set(id, { ...nodes.get(id), ...e.detail, status: e.kind.slice(5) });
   }
-  if (["interrupted", "failed", "cancelled"].includes(taskStatus)) {
-    for (const node of nodes.values())
-      if (node.status === "started") node.status = taskStatus;
+  if (!nodes.size) return el("p", {class:"muted"}, t("No execution steps recorded yet.", "עדיין לא תועדו שלבי ביצוע."));
+  const children = new Map();
+  const root = [];
+  for (const node of nodes.values()) {
+    if (node.parent_id === node.node_id || !nodes.has(node.parent_id)) root.push(node);
+    else {
+      if (!children.has(node.parent_id)) children.set(node.parent_id, []);
+      children.get(node.parent_id).push(node);
+    }
   }
-  if (!nodes.size) return null;
   const status = {
-    interrupted: t("Interrupted", "נקטע"),
     started: t("Running", "בביצוע"),
     completed: t("Complete", "הסתיים"),
     failed: t("Failed", "נכשל"),
     cancelled: t("Stopped", "נעצר"),
+    unrecorded: t("No end recorded", "סיום השלב לא תועד"),
   };
+  const name = id => nodes.get(id)?.assigned_role || agentName(nodes.get(id)?.agent || id, agents, t);
+  const isActive = ["queued", "running"].includes(taskStatus);
   function branch(node) {
-    const children = [...nodes.values()].filter(
-      (n) => n.parent_id === node.node_id,
-    );
+    const nested = children.get(node.node_id);
+    const state = !isActive && node.status === "started" ? "unrecorded" : node.status;
     return el(
       "li",
       {},
       el(
         "div",
         { class: "agent-node" },
-        el("span", { class: "dot " + node.status, "aria-hidden": "true" }),
-        el("strong", { dir: "auto" }, node.assigned_role || agentName(node.agent, agents, t)),
-        el("small", {}, status[node.status] || node.status),
+        el("span", { class: "dot " + state, "aria-hidden": "true" }),
+        el("strong", { dir: "auto" }, name(node.node_id)),
+        el("small", {}, status[state]),
       ),
-      children.length ? el("ul", {}, children.map(branch)) : null,
+      node.focus_items?.length ? el("p", {class:"trace-scope muted"}, t("Assigned request items", "סעיפים מהבקשה שהוקצו לשלב"),
+        " · ", el("bdi", {}, node.focus_items.join(", "))) : null,
+      recordedActivity(groups.get(node.node_id) ?? [], t, node.node_id),
+      nested?.length ? el("ul", {class:"execution-children"}, nested.map(branch)) : null,
     );
   }
-  const root = [...nodes.values()].filter((n) => !n.parent_id);
-  return el(
-    "ul",
-    { class: "execution", "aria-label": t("Agent hierarchy", "עץ הסוכנים") },
-    root.map(branch),
+  const pairs = concurrentPairs(groups, [...nodes.keys()], (a, b) => nodes.get(a).parent_id === nodes.get(b).parent_id);
+  const route = events.find(event => event.kind === "task.route")?.detail.mode;
+  return el("section", {class:"execution-visualizer", "aria-label":t("Execution trace", "מעקב ביצוע")},
+    route ? el("p", {class:"trace-scope"}, t("Selected route", "מסלול שנבחר"), " · ", route === "direct"
+      ? t("Manager only", "מנהל בלבד") : t("Delegated task", "משימה מואצלת")) : null,
+    observedParallel(pairs, name, t),
+    el("ul", {class:"execution", "aria-label":t("Agent hierarchy", "עץ הסוכנים")}, root.map(branch)),
   );
 }

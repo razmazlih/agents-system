@@ -68,7 +68,7 @@ function sourceDisclosure(sources, unassigned, retrieval, t) {
 }
 
 export function renderChatAnswer(content, records, t) {
-  const body = renderAnswer(content, t);
+  const body = renderAnswer(content, t, {visuals: !records?.length});
   if (!records?.length) return body;
   const sources = sourceLinks(records);
   const list = body.lastElementChild;

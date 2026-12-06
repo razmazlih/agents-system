@@ -47,6 +47,7 @@ async (page) => {
           objective: "Compare the readings from two independent stations."},
         {...step, id: "step-3", assigned_role: "Archived readings analyst", purpose: "repair", assignment,
           objective: "Consult archived temperatures if the comparison fails.", dependencies: ["step-2"],
+          capabilities: ["memory.search"],
           trigger: {dependency: "step-2", outcome: "failure"}},
         {id: "synthesis", agent: "manager", objective: "Synthesize the supported workflow evidence.",
           capabilities: [], dependencies: ["step-1", "repair-1", "step-2", "step-3"]},
@@ -74,7 +75,13 @@ async (page) => {
       : {id: 1, kind: "node.completed", detail: {node_id: "weather"}};
     const events = run === dynamic ? [
       {id: 1, kind: "run.replanned", detail: {revision: 1, node_id: "step-1", reason: "A required contribution failed."}},
-      {id: 2, kind: "model.call", detail: {node_id: "repair-1", model: "fixture-model", input_tokens: 40, output_tokens: 32}},
+      {id: 2, kind: "node.started", created_at:"2026-12-01T10:00:00.001Z", detail: {node_id: "repair-1", attempt: 1}},
+      {id: 3, kind: "node.started", created_at:"2026-12-01T10:00:00.040Z", detail: {node_id: "step-2", attempt: 1}},
+      {id: 4, kind: "model.call", detail: {node_id: "repair-1", model: "fixture-model", provider: "mock",
+        simulated:true, latency_ms:0, input_tokens: 40, output_tokens: 32}},
+      {id: 5, kind: "tool.receipt", detail: {node_id: "repair-1", tool: "memory.search", status: "ok"}},
+      {id: 6, kind: "node.completed", created_at:"2026-12-01T10:00:00.590Z", detail: {node_id: "step-2"}},
+      {id: 7, kind: "node.completed", created_at:"2026-12-01T10:00:00.610Z", detail: {node_id: "repair-1"}},
     ] : [event];
     await page.route(runPath + "/stream?*", async route => {
       if (run === completed) await holdStream;
@@ -214,6 +221,18 @@ async (page) => {
   await recovery.getByText(assignment.reason, {exact: true}).waitFor();
   await recovery.getByText("Runs if step fails 1", {exact: true}).waitFor();
   await recovery.getByText("Models · fixture-model", {exact: true}).waitFor();
+  const repairTrace = dynamicNodes.nth(1).locator("details.execution-trace");
+  await keyboardOpen(repairTrace, repairTrace.locator("summary"));
+  await repairTrace.getByText("Simulated (Mock)", {exact:true}).waitFor();
+  await repairTrace.getByText(/fixture-model.*0 ms.*72 tokens/).waitFor();
+  await repairTrace.getByText("Tool receipt", {exact:true}).waitFor();
+  const overlap = dynamicPlan.locator('details[data-plan-section="parallel"]');
+  await keyboardOpen(overlap, overlap.locator("summary"));
+  await overlap.locator(".trace-pairs").getByText("Observation fallback analyst", {exact:true}).waitFor();
+  ensure(await overlap.locator(".trace-pairs li").count() === 1, "Did not show the measured overlap");
+  const skipped = dynamicNodes.nth(3);
+  await skipped.getByText("Planned capabilities", {exact:true}).waitFor();
+  ensure(!await skipped.locator("details.execution-trace").count(), "A skipped capability appeared as executed");
   await fits(dynamicPlan);
   const reviewedPlan = panelFor(reviewed).locator(".chat-run-details");
   await keyboardOpen(reviewedPlan, reviewedPlan.locator(":scope > summary"));

@@ -1,5 +1,20 @@
 # Verification
 
+## Visual Intelligence
+
+```sh
+node --test tests/decision-comparison.test.mjs tests/decision-simulators.test.mjs tests/execution-trace.test.mjs tests/visual-response-data.test.mjs
+.venv/bin/python -m tests.browser.run --flow intelligence \
+  --intelligence-screenshot docs/screenshots/intelligence-en.png \
+  --intelligence-mobile-screenshot docs/screenshots/decision-simulator-mobile-he.png
+.venv/bin/python -m tests.browser.run --flow dynamic-evaluation --dynamic-screenshot docs/screenshots/dynamic-evidence-mobile-he.png
+.venv/bin/python -m tests.browser.run --flow chat-markdown --chat-visual-screenshot docs/screenshots/chat-visual-mobile-he.png
+```
+
+Use the locked Playwright CLI with Chromium. The Intelligence flow uses local HTTP and disposable SQLite. It verifies project boundaries, day windows, denominator exclusions, failed-refresh recovery, lazy administrator-only diagnostic evidence, sorting, file import and simulator edits. It checks both languages, both themes and 390/1440 px layouts. The comparison and chat cases verify that fixtures stay labeled and invalid visual payloads retain readable Markdown.
+
+The `cluster` and `control-plane` flows require migrated disposable PostgreSQL. They verify authorized worker data, paired learning and policy receipts, including a browser fixture for the runtime applied flag. Optional flags `--cluster-screenshot` and `--learning-lifecycle-screenshot` regenerate these captures. The test environments use fixtures and evaluator controls. [Evidence sources and screenshots](docs/VISUAL_INTELLIGENCE.md)
+
 ## Continuous Learning
 
 ```sh

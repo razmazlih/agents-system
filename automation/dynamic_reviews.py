@@ -26,7 +26,7 @@ def _count(value):
 
 
 def _number(value, maximum):
-    return type(value) in (int, float) and math.isfinite(value) and 0 <= value <= maximum
+    return type(value) in (int, float) and 0 <= value <= maximum and math.isfinite(value)
 
 
 def _score(row):
@@ -39,7 +39,8 @@ def _score(row):
 def _run(run):
     fields = {"id", "profile", "evidence", "state", "seed", "revision", "model", "mode", "timestamp",
               "overall", "groups", "seconds", "calls", "tokens", "cost_usd", "issues", "paired"}
-    if (type(run) is not dict or not fields <= run.keys() or run.keys() - (fields | {"proposal"})
+    if (type(run) is not dict or not fields <= run.keys()
+            or run.keys() - (fields | {"proposal", "limits", "revision_dirty"})
             or "proposal" in run and (run["mode"] != "dynamic" or not _match(run["proposal"], _ID))
             or not _match(run["id"], _ID) or not _match(run["seed"], _CODE)
             or not _match(run["revision"], r"[a-f0-9]{40}")
@@ -54,6 +55,16 @@ def _run(run):
         raise ValueError("Invalid dynamic run summary")
     instant(run["timestamp"])
     _score(run["overall"])
+    if "revision_dirty" in run and run["revision_dirty"] is not None and type(run["revision_dirty"]) is not bool:
+        raise ValueError("Invalid revision status")
+    if "limits" in run:
+        limits = run["limits"]
+        caps = {"seconds": 28_800, "case_seconds": 300, "tokens": 10_000_000, "case_tokens": 96_000,
+                "parallel": 4, "cost_usd": 0}
+        if (type(limits) is not dict or limits.keys() != caps.keys()
+                or any(not _count(limits[key]) or not int(cap > 0) <= limits[key] <= cap
+                       for key, cap in caps.items())):
+            raise ValueError("Invalid dynamic run budget")
     groups = run["groups"]
     if type(groups) is not dict or groups.keys() - {"category", "difficulty", "lane"}:
         raise ValueError("Invalid dynamic groups")
@@ -73,10 +84,31 @@ def _run(run):
                 or issue["outcome"] not in {"fail", "error", "timeout", "budget", "interrupted", "blocked", "undecidable"}):
             raise ValueError("Invalid dynamic issue")
     pair = run["paired"]
-    if pair is not None and (type(pair) is not dict or set(pair) != {"before", "count", "regressions", "gains"}
-                             or not _match(pair["before"], _ID)
-                             or not all(_count(pair[key]) for key in ("count", "regressions", "gains"))):
+    if pair is not None:
+        _pair(pair, run["overall"])
+
+
+def _pair(pair, overall):
+    fields = {"before", "count", "regressions", "gains"}
+    if (type(pair) is not dict or not fields <= pair.keys() or pair.keys() - (fields | {"matched"})
+            or not _match(pair["before"], _ID)
+            or not all(_count(pair[key]) for key in ("count", "regressions", "gains"))
+            or not pair["regressions"] + pair["gains"] <= pair["count"] <= overall["scored"]):
         raise ValueError("Invalid dynamic comparison")
+    if "matched" not in pair:
+        return
+    matched = pair["matched"]
+    counters = {"unpaired", "baseline_paired_passed", "candidate_paired_passed"}
+    if (type(matched) is not dict or matched.keys() != counters | {"exact_mcnemar_p", "host_metadata_match"}
+            or not all(_count(matched[key]) for key in counters)
+            or not pair["count"] + matched["unpaired"] == overall["sample"]
+            or not pair["regressions"] <= matched["baseline_paired_passed"] <= pair["count"]
+            or not pair["gains"] <= matched["candidate_paired_passed"] <= min(pair["count"], overall["passed"])
+            or matched["baseline_paired_passed"] + pair["gains"] > pair["count"]
+            or matched["candidate_paired_passed"] - matched["baseline_paired_passed"] != pair["gains"] - pair["regressions"]
+            or (not _number(matched["exact_mcnemar_p"], 1) if pair["count"] else matched["exact_mcnemar_p"] is not None)
+            or matched["host_metadata_match"] is not None and type(matched["host_metadata_match"]) is not bool):
+        raise ValueError("Invalid matched dynamic comparison")
 
 
 def _strategy(candidate):
