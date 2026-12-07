@@ -1465,5 +1465,13 @@ details.plan-criteria > summary { padding-block: .4rem; }
   max-inline-size: 100%;
   overflow-wrap: anywhere;
 }
-.chat-delivery > .row { flex-wrap: wrap; gap: .5rem 1rem; }
+.chat-delivery .row { flex-wrap: wrap; gap: .5rem 1rem; }
 .chat-delivery a { min-block-size: 2rem; display: inline-flex; align-items: center; }
+.chat-delivery-files { min-inline-size: 0; }
+.chat-delivery-files select { max-inline-size: 100%; }
+.chat-delivery-files pre {
+  max-block-size: 16rem;
+  overflow: auto;
+  padding: .75rem;
+  background: var(--soft);
+}

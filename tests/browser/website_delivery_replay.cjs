@@ -68,7 +68,7 @@ async function shiftChecks(surface, page, isPreview, recordPreview) {
 
 
 async function submit(browser, job) {
-  const context = await browser.newContext({serviceWorkers: "block"});
+  const context = await browser.newContext({serviceWorkers: "block", viewport: {width: 390, height: 800}});
   const page = await context.newPage();
   await page.goto(job.url);
   await page.getByLabel("מפתח גישה", {exact: true}).fill(job.token);
@@ -83,13 +83,39 @@ async function submit(browser, job) {
   const result = {run};
   if (run.strategy === "engineering") {
     const panel = page.locator(".chat-delivery");
+    let phase = "artifact_links";
     try {
       result.preview = await panel.getByRole("link", {name: "פתיחת תצוגה מקומית", exact: true})
         .getAttribute("href", {timeout: 55_000});
       result.download = await panel.getByRole("link", {name: "הורדת הפרויקט כ־ZIP", exact: true})
         .getAttribute("href", {timeout: 5000});
+      const runPath = job.path.replace("/conversations/", "/engineering/conversations/")
+        .replace(/\/messages$/, "/runs/" + run.id);
+      phase = "anonymous_denial";
+      assert.equal((await page.request.get(new URL(runPath + "/files", job.url).href)).status(), 401);
+      phase = "source_viewer";
+      await panel.getByText("פתיחת קובצי הפרויקט המאומתים", {exact: true}).click();
+      const picker = panel.getByRole("combobox", {name: "קובץ מקור", exact: true});
+      await picker.selectOption("index.html");
+      const source = panel.locator("pre");
+      await source.waitFor({state: "visible"});
+      assert.match(await source.textContent(), /<html/i);
+      assert.equal(await source.locator("h1").count(), 0);
+      phase = "link_renewal";
+      const renewal = page.waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === runPath + "/links");
+      await panel.getByRole("button", {name: "חידוש קישורים", exact: true}).click();
+      const renewed = await renewal;
+      assert.equal(renewed.status(), 200);
+      const artifact = await renewed.json();
+      assert.match(artifact.revision, /^[a-f0-9]{32}$/);
+      assert.equal(artifact.preview_url, result.preview);
+      assert.equal(artifact.download_url, result.download);
+      phase = "mobile_overflow";
+      assert.equal(await page.locator("html").evaluate(node => node.scrollWidth <= innerWidth + 1), true);
+      result.retained_workspace = true;
     } catch (error) {
-      result.delivery_links_error = error.name;
+      result.delivery_links_error = phase + "_" + error.name;
     }
   }
   await context.close();

@@ -13,11 +13,15 @@ _ARTICLE = r"(?:(?:me|us|a|an|the|new|simple|small|private|לי|את)\s+){0,6}"
 _DESCRIPTORS = r"complete|responsive|offline|hebrew|rtl|full[- ]stack|database[- ]backed"
 _WEB_MODIFIERS = rf"(?:(?:{_DESCRIPTORS}|standalone|static|[a-z]{{2,24}}-[a-z]{{2,24}})\s+){{0,5}}"
 _MANAGED = re.compile(_BUILD + _ARTICLE + rf"(?:(?:{_DESCRIPTORS})\s+){{0,5}}"
-                      r"(?:crm|inventory (?:app|tracker)|managed app(?:lication)?|app(?:lication)?|"
-                      r"מערכת (?:crm|ל?ניהול (?:לקוחות|מלאי))|אפליקצי(?:ה|ית)|יישום)\b", re.I)
+                      r"(?:crm|inventory (?:app|tracker)|managed app(?:lication)?|"
+                      r"מערכת (?:crm|ל?ניהול (?:לקוחות|מלאי))|"
+                      r"(?:אפליקצי(?:ה|ית)|יישום) לניהול ציוד)\b", re.I)
 _MANAGED_EDIT = re.compile(
     r"^(?:(?:add|implement)\b[^\n.!?]{1,120}\b(?:to|in|for) (?:the|my|our) (?:existing |managed )?"
     r"(?:app|application|crm)|(?:הוסף|הוסיפי)\b[^\n.!?]{1,120}\s+ל(?:אפליקציה|יישום|מערכת crm))\b", re.I,
+)
+_EXPLICIT_MANAGED_EDIT = re.compile(
+    r"\b(?:(?:crm|managed app(?:lication)?)|מערכת crm)\b", re.I,
 )
 _SOURCE = re.compile(_BUILD + _ARTICLE +
                      r"(?:(?:web|python|node|static|full[- ]stack|flask|javascript)\s+){1,2}"
@@ -66,6 +70,7 @@ _ADVICE = re.compile(
     r"(?:website|app(?:lication)?|crm) (?:design brief|plan|tutorial|outline)|"
     r"(?:רק|בלבד) (?:הסבר|תכנון|דוגמה)|(?:הסבר|תכנון|דוגמה) בלבד|"
     r"(?:בלי|ללא) (?:מימוש|שינוי|שינויים|כתיבת קוד|עריכה)|"
+    r"אל תתחיל(?:י)? (?:לבנות|לממש|לערוך)|"
     r"(?:do not|don't|never) (?:create|write|edit|modify) (?:any |the |a )?(?:files?|index\.html)|"
     r"(?:אל|לא) (?:תיצור|תצרי|תכתוב|תכתבי|תשנה|תשני|תערוך|תערכי|תבנה|תבני|תתקן|תתקני)"
     r"(?:\s+(?:שום |את )?(?:ה?קובץ|ה?קבצים|index\.html|ה?אתר|ה?קוד)|\s*$))\b", re.I,
@@ -75,6 +80,28 @@ _DISCUSSION = re.compile(
     r"איך|הסבר|הסבירי|תסביר|סכם|סכמי|תן לי עצה)(?:\s|:|$)", re.I,
 )
 _QUOTES = re.compile(r'```[\s\S]*?(?:```|$)|`[^`\n]+`|["“][^"”\n]*["”]|^>[^\n]*', re.M)
+_TEXT_ONLY = re.compile(
+    r"^(?:show|give|send) (?:me |us )?(?:an? )?(?:code |python |javascript )?(?:example|snippet)\b|"
+    r"^(?:תן|תני|תראה|תראי|הראה|הראי)(?: לי)? (?:דוגמה|דוגמא|קטע קוד)\b|"
+    r"^(?:what (?:is|are|was|were)|מה (?:זה|הם|הן|היה|הייתה|היו))(?:\s|$)", re.I,
+)
+# This is an admission hint for a model call. It neither selects a tool nor
+# infers whether a request is for production, learning or an example.
+_SOFTWARE_SURFACE = re.compile(
+    r"\b(?:app(?:s?|lications?)|web\w*|code\w*|script\w*|software|program\w*|system\w*|"
+    r"game\w*|tool\w*|automat\w*|files?|folder\w*|repo\w*|test\w*|bug\w*|"
+    r"dashboard\w*|forms?|button\w*|interface\w*|feature\w*|tracker\w*|interactive|browser|"
+    r"python|javascript|html|sql|cli|api|crm|inventory)\b|"
+    r"(?<!\w)[ובכלמשה]{0,4}(?:אתר|אפליקצי[הת]|יישום|מערכ[תו]|תוכנ[הת]|קוד|סקריפט|משחק|"
+    r"קובץ|קבצים|כלי|תיקי[יה]|אוטומצי[הת]|ריפו|בדיק[תהו]|תקלו?[הת]|באג|טופס|כפתור|לוח בקרה|ממשק|מלאי)",
+    re.I,
+)
+_WORK_REQUEST = re.compile(
+    r"^(?:(?:i (?:would like|could use|want|need)|we (?:want|need)|could we|let's)\b|"
+    r"(?:build|make|create|write|set up|ship|develop|implement|run|re-run|test|verify|fix|change|add|remove|try)\b|"
+    r"(?:אני (?:רוצה|צריך|צריכה|מחפש|מחפשת)|צרי(?:ך|כה)|בוא(?:י)?|אשמח|אפשר|"
+    r"ת?(?:בנה|בני|יצור|צרי|צור|פתח|כין|כתוב|תקן|וסיף|ריץ|בדוק|בדקי|שנה|סדר|עשה|עשי))\b)", re.I,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +110,7 @@ class DeliveryIntent:
     discussion: bool = False
     repository_scope_needed: bool = False
     follows_project_work: bool = False
+    explicit_managed_edit: bool = False
 
 
 def _directive(prompt):
@@ -98,9 +126,13 @@ def delivery_intent(prompt):
     text = prompt.lstrip().replace("’", "'")
     directive, repository = _directive(text)
     if (text.startswith(('>', '"', "'", '“', '‘', '```', '~~~')) or _DISCUSSION.match(directive)
+            or _TEXT_ONLY.match(directive)
             or _ADVICE.search(_QUOTES.sub(lambda match: " " * len(match[0]), text))):
         return DeliveryIntent(discussion=True)
-    if _MANAGED.match(directive) or _MANAGED_EDIT.match(directive):
+    if _MANAGED_EDIT.match(directive):
+        return DeliveryIntent(mode="application", follows_project_work=True,
+                              explicit_managed_edit=bool(_EXPLICIT_MANAGED_EDIT.search(directive)))
+    if _MANAGED.match(directive):
         return DeliveryIntent(mode="application")
     if (_WEBSITE.match(directive) or _SOURCE.match(directive) or _ENTRY_REQUEST.match(directive)
             or _DEMO_REQUEST.match(directive)):
@@ -115,3 +147,12 @@ def delivery_intent(prompt):
 
 def delivery_mode(mode, prompt):
     return delivery_intent(prompt).mode if mode == "auto" else mode
+
+
+def semantic_candidate(prompt: str, *, current_artifact: bool) -> tuple[bool, bool]:
+    """Return whether classification helps and whether its failure would hide work."""
+    directive, _ = _directive(_QUOTES.sub("", prompt.lstrip().replace("’", "'")))
+    software = bool(_SOFTWARE_SURFACE.search(directive))
+    action = bool(_WORK_REQUEST.match(directive))
+    candidate = software or (current_artifact and action)
+    return candidate, candidate and action

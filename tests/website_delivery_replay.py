@@ -152,8 +152,11 @@ class ReviewedStaticSandbox:
         self.case = case
         self.chromium = chromium
 
-    def run(self, files, argv, **_options):
+    def validate_files(self, files):
         allowed_files(self.case, files)
+
+    def run(self, files, argv, **_options):
+        self.validate_files(files)
         start = time.monotonic()
         if argv == ("node", "--check", "app.js"):
             result = subprocess.run([shutil.which("node"), "--check", "-"], input=files["app.js"],
@@ -270,7 +273,10 @@ async def submit_case(relay, delivery, output, case, cli, chromium, receipt, *, 
     if not submit_api:
         need(submitted["preview"] == artifact["preview_url"] and submitted["download"] == artifact["download_url"],
              "chat_delivery_links_match_result")
+        need(submitted.get("retained_workspace") is True,
+             "chat_retained_workspace_unavailable_" + submitted.get("delivery_links_error", "unknown"))
         receipt["chat_delivery_links"] = True
+        receipt["chat_retained_workspace"] = True
     exported, _headers = await fetch_delivery(artifact, delivery.last_url)
     need(exported.keys() == expected.keys()
          and all(value.strip() == expected[name].strip().encode() for name, value in exported.items()),

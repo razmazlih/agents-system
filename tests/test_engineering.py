@@ -78,6 +78,103 @@ class BrokerTests(unittest.TestCase):
         with self.assertRaisesRegex(ExecutionError, "changed"):
             self.broker.dispatch("one", "engineering.verify", args)
 
+    def test_cli_delivery_requires_real_output_and_excludes_fixtures(self):
+        base = self.broker.dispatch("one", "engineering.inspect", {})["base"]
+        program = {"path": "organize.py", "content": "print('done')", "expected_sha256": None}
+        check = {"runtime": "python", "entry": "organize.py", "fixtures": {"incoming/a.txt": "sample"},
+                 "outputs": {"organized/a.txt": "sample"}, "stdout_contains": "done"}
+        observed = []
+
+        def run(files, argv, **kwargs):
+            if argv != ("python", "organize.py"):
+                return self.command(files, argv, **kwargs)
+            self.assertEqual(files["incoming/a.txt"], b"sample")
+            self.assertEqual(kwargs["artifacts"], ("organized/a.txt",))
+            return SimpleNamespace(exit_code=0, stdout="done", stderr="", duration_ms=1,
+                                   artifacts={"organized/a.txt": observed.pop(0)})
+
+        self.broker.sandbox.run = run
+        args = {"base": base, "edits": [program], "cli": check}
+        observed.extend([b"wrong", b"sample"])
+        failed = self.broker.dispatch("one", "engineering.verify", args)
+        self.assertFalse(failed["ok"])
+        self.assertEqual(failed["cli"]["files"], {"organized/a.txt": False})
+        self.assertNotIn("ticket", failed)
+        verified = self.broker.dispatch("one", "engineering.verify", args)
+        self.assertTrue(verified["ok"])
+        delivery = self.broker.dispatch("one", "engineering.deliver", {"ticket": verified["ticket"]})
+        self.assertEqual(delivery["source_sha256"], fingerprint({"organize.py": b"print('done')"}))
+        self.assertEqual(delivery["files"], 1)
+
+    def test_fresh_conversation_snapshot_does_not_include_or_modify_manual_files(self):
+        manual = dict(HTML, content="<h1>Manual workspace</h1>")
+        self.broker.dispatch("one", "files.write", manual)
+        scope = {"conversation": "a" * 32, "fresh": True}
+        inspected = self.broker.dispatch("one", "engineering.inspect", scope)
+        self.assertEqual(inspected["files"], [])
+        verified = self.broker.dispatch("one", "engineering.verify",
+                                        {**scope, "base": inspected["base"], "edits": [HTML], "browser": BROWSER})
+        self.assertTrue(verified["ok"])
+        delivery = self.broker.dispatch("one", "engineering.deliver",
+                                        {"conversation": scope["conversation"], "ticket": verified["ticket"]})
+        self.assertEqual(delivery["files"], 1)
+        self.assertEqual(self.broker.dispatch("one", "files.read", {"path": "index.html"})["content"], manual["content"])
+        with self.assertRaises(ExecutionError) as denied:
+            self.broker.dispatch("one", "engineering.inspect", {"fresh": True})
+        self.assertEqual(denied.exception.code, "invalid_arguments")
+
+    def test_test_only_detects_zero_tests_and_never_delivers_a_candidate(self):
+        file = {"path": "tests/test_math.py", "content": "pass", "expected_sha256": None}
+        self.broker.dispatch("one", "files.write", file)
+        base = self.broker.dispatch("one", "engineering.inspect", {})["base"]
+        args = {"base": base, "edits": [], "test_only": True}
+        with self.assertRaises(ExecutionError) as denied:
+            self.broker.dispatch("one", "engineering.verify", dict(args, edits=[HTML]))
+        self.assertEqual(denied.exception.code, "invalid_arguments")
+
+        def run_for_count(count):
+            def run(files, argv, **kwargs):
+                result = self.command(files, argv, **kwargs)
+                if "unittest" in argv:
+                    self.assertEqual(argv[-2:], ("-s", "tests"))
+                    result.stderr = f"\n----------------------------------------------------------------------\nRan {count} test in 0.000s\n\nOK\n"
+                return result
+            return run
+
+        for count in (0, 1):
+            self.broker.sandbox.run = run_for_count(count)
+            result = self.broker.dispatch("one", "engineering.verify", args)
+            self.assertEqual(result["ok"], bool(count))
+            self.assertNotIn("ticket", result)
+            self.assertEqual(result["commands"][-1]["tests"]["run"], count)
+
+    def test_test_only_checks_exact_retained_build_and_rejects_different_output(self):
+        conversation = "a" * 32
+        scope = {"conversation": conversation, "fresh": True}
+        base = self.broker.dispatch("one", "engineering.inspect", scope)["base"]
+        package = {"path": "package.json", "expected_sha256": None, "content": '{"scripts":{"build":"fixture"}}'}
+        browser = dict(BROWSER, entry="dist")
+        proof = self.broker.dispatch("one", "engineering.verify",
+                                     {**scope, "base": base, "edits": [HTML, package], "browser": browser,
+                                      "build_outputs": ["dist/index.html"]})
+        receipt = self.broker.dispatch("one", "engineering.deliver", {"ticket": proof["ticket"], "conversation": conversation})
+        retained = {"conversation": conversation, "revision": receipt["revision"]}
+        args = {**retained, "base": self.broker.dispatch("one", "engineering.inspect", retained)["base"],
+                "edits": [], "test_only": True, "browser": {"actions": []}}
+        checked = self.broker.dispatch("one", "engineering.verify", args)
+        self.assertTrue(checked["ok"])
+        self.assertEqual(checked["source_sha256"], receipt["source_sha256"])
+        self.assertNotIn("ticket", checked)
+
+        def changed_build(files, argv, **kwargs):
+            return SimpleNamespace(exit_code=0, stdout="", stderr="", duration_ms=1,
+                                   artifacts={"dist/index.html": b"<h1>Different output</h1>"})
+
+        self.broker.sandbox.run = changed_build
+        changed = self.broker.dispatch("one", "engineering.verify", args)
+        self.assertFalse(changed["ok"])
+        self.assertEqual(changed["error"], "rebuilt_digest_mismatch")
+
     def test_nominal_build_returns_exact_dist_bytes_and_denies_overwrite(self):
         base = self.broker.dispatch("one", "engineering.inspect", {})["base"]
         files = [HTML, {"path": "package.json", "expected_sha256": None, "content": '{"scripts":{"build":"fixture"}}'}]
@@ -124,6 +221,85 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_provider_rejection_compacts_history_then_corrects_output(self):
+        calls = []
+        plan_reply = {"summary": "Fixture", "design": "Local HTML", "steps": ["Build", "Test"], "browser": BROWSER}
+
+        async def generate(**kwargs):
+            request = json.loads(kwargs["prompt"])
+            calls.append((request, kwargs["system"]))
+            if len(calls) == 1:
+                raise ProviderUnavailable("Too much context", reason="local_context")
+            if len(calls) == 2:
+                raise ProviderUnavailable("Bad JSON", reason="invalid_output")
+            return SimpleNamespace(text=json.dumps(plan_reply), provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "a" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate), AgentRegistry.load())
+        goal = "Build a site with a form"
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, budget=budget, prior={}, project="one",
+                                  context=[{"role": "compacted", "content": "older" * 700}], run_id="fixture", emit=emit)
+        self.assertEqual([request["requirements"] for request, _system in calls], [goal] * 3)
+        self.assertIn("older_conversation_extracts", calls[0][0])
+        self.assertNotIn("older_conversation_extracts", calls[1][0])
+        self.assertIn("complete proposal", calls[2][1])
+
+    async def test_pinned_test_only_turn_skips_generation_and_delivery(self):
+        scope = {"conversation": "a" * 32, "revision": "b" * 32}
+        material = {"base": "c" * 64, "files": [{"path": "index.html"}], "wheels": [],
+                    "verification": {"browser": BROWSER, "build_outputs": []}}
+        proof = {"ok": True, "commands": [], "browser": {"passed": True}, "source_sha256": "d" * 64}
+        broker = SimpleNamespace(call=AsyncMock(side_effect=[material, proof]))
+        model = SimpleNamespace(generate=AsyncMock(side_effect=AssertionError("unexpected model call")))
+        runner = EngineeringRun(broker, model, AgentRegistry.load())
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await runner.prepare("Run checks", [], "engineering", budget, emit, intent="test")
+        saved_plan = runner.parse_plan(plan.as_data())
+        self.assertEqual([step.id for step in saved_plan.nodes], ["design", "verification", "delivery"])
+        self.assertEqual([criterion.id for criterion in saved_plan.criteria], ["sandbox"])
+        results = {}
+        for step in plan.nodes:
+            results[step.id] = await runner.execute_step(
+                step, plan=plan, goal="Run checks", context=[], budget=budget, project="one", prior=results,
+                run_id="fixture", emit=emit, intent="test", **scope,
+            )
+        response = results["delivery"]
+        self.assertNotIn("delivery", response)
+        self.assertEqual(response["engineering"]["revision"], scope["revision"])
+        self.assertEqual(response["verification"]["status"], "passed")
+        self.assertEqual([call.args[1] for call in broker.call.await_args_list], ["engineering.inspect", "engineering.verify"])
+        args = broker.call.await_args.args[2]
+        self.assertEqual({key: args[key] for key in scope}, scope)
+        self.assertEqual(args["browser"], BROWSER)
+        self.assertEqual(args["edits"], [])
+        self.assertTrue(args["test_only"])
+        model.generate.assert_not_called()
+
+    async def test_failed_runtime_and_contradictory_proof_do_not_start_repair_or_delivery(self):
+        adapter = EngineeringRun(SimpleNamespace(call=AsyncMock()),
+                                 SimpleNamespace(generate=AsyncMock()), AgentRegistry.load())
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await adapter.prepare("Build", [], "engineering", budget, emit)
+        prior = {"design": {"design": {"browser": BROWSER}, "workspace": {"base": "c" * 64}},
+                 "implementation": {"edits": [HTML]}}
+        browser = {"passed": False, "error": "chromium_unavailable"}
+        adapter.broker.call.side_effect = [{"ok": False, "commands": [], "browser": browser},
+                                           {"ok": True, "commands": [], "browser": browser,
+                                            "source_sha256": "d" * 64, "ticket": "fixture"}]
+        for code in ("sandbox_unavailable", "invalid_evidence"):
+            with self.assertRaises(ExecutionError) as failed:
+                await adapter.execute_step(plan.nodes[2], plan=plan, goal="Build", context=[], prior=prior,
+                                           budget=budget, project="one", run_id="fixture", emit=emit)
+            self.assertEqual(failed.exception.code, code)
+        adapter.gateway.generate.assert_not_called()
+        self.assertEqual(adapter.broker.call.await_count, 2)
+
     async def test_native_envelope_progresses_at_same_budget_and_refuses_large_required_input(self):
         shift_goal, sources = CASES["shifts"]
 

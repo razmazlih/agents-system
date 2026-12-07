@@ -221,10 +221,25 @@ class ConversationStore:
             data["strategy"] = "engineering"
         elif data["plan"] and data["plan"].get("strategy") in ("repository", "application", "skill", "research"):
             data["strategy"] = data["plan"]["strategy"]
+        if data.get("strategy") in {"engineering", "application", "repository"}:
+            route = self._db.execute("""
+                SELECT detail FROM conversation_run_events WHERE run_id=? AND kind='delivery.route' LIMIT 1
+            """, (run_id,)).fetchone()
+            if route:
+                data["delivery_route"] = json.loads(route["detail"])
         data["resumable"] = self._resumable(data, self._latest(conversation)["id"])
         self._partial_answer(data)
         data["steps"] = {row["node_id"]: decoded(row, "checkpoint") for row in self._db.execute(
             "SELECT node_id, attempts, checkpoint FROM conversation_run_steps WHERE run_id=?", (run_id,))}
+        if data.get("delivery_route") and data["status"] == "failed":
+            code = (data.get("error") or {}).get("code")
+            blocked = code in {"broker_unavailable", "sandbox_unavailable", "workspace_required", "conflict",
+                               "denied", "capability_denied", "scope_denied", "dependency_approval_required",
+                               "model_unavailable", "ollama_offline", "model_not_installed", "review_expired",
+                               "revision_capacity", "revision_storage_unavailable", "revision_unavailable",
+                               "delivery_unavailable"}
+            partial = any(step["checkpoint"] is not None for step in data["steps"].values())
+            data["completion"] = {"status": "blocked" if blocked else "partial" if partial else "unverified"}
         return data
 
     def run(self, project, conversation, run_id):
@@ -310,6 +325,36 @@ class ConversationStore:
                 """, (conversation, run_id, integration, query)).fetchone()
             return row is not None
 
+    def delivery_context(self, project, conversation):
+        """Read the last verified deliverable and bounded user context from this thread."""
+        expire_review(self, project, conversation)
+        with self._store._lock:
+            self._conversation(project, conversation)
+            head = self._db.execute("""
+                SELECT id,status FROM conversation_runs WHERE conversation=? ORDER BY sequence DESC LIMIT 1
+            """, (conversation,)).fetchone()
+            recent = self._db.execute("""
+                SELECT substr(content,1,360) AS content FROM conversation_messages
+                WHERE conversation=? AND role='user' ORDER BY id DESC LIMIT 2
+            """, (conversation,)).fetchall()
+            row = self._db.execute("""
+                SELECT CASE WHEN json_type(result,'$.delivery')='object' THEN 'engineering'
+                            ELSE json_extract(plan,'$.strategy') END AS mode,
+                       coalesce(json_extract(result,'$.delivery.revision'),
+                                json_extract(result,'$.application.candidate_revision'),
+                                json_extract(result,'$.repository.adoption.candidate_revision')) AS revision,
+                       json_extract(result,'$.application.base_revision') AS base
+                FROM conversation_runs
+                WHERE conversation=? AND status='completed'
+                AND (json_type(result,'$.delivery')='object'
+                     OR json_type(result,'$.application')='object'
+                     OR json_type(result,'$.repository.adoption')='object')
+                ORDER BY sequence DESC LIMIT 1
+            """, (conversation,)).fetchone()
+            return {"head": head["id"] if head else None, "active": bool(head and head["status"] in ACTIVE),
+                    "artifact": dict(row) if row else None,
+                    "recent": [item["content"] for item in reversed(recent)]}
+
     def previous_public_search(self, project, conversation):
         """Reuse only the immediately preceding successfully dispatched public search."""
         with self._store._lock:
@@ -386,7 +431,7 @@ class ConversationStore:
             return self._run(project, conversation, run_id)
 
     def create_run(self, project, conversation, prompt, mode, max_tokens, *, actor, engineering=False, plan=None,
-                   replies=None, strength=None, submission=None):
+                   replies=None, strength=None, submission=None, delivery_route=None, routing_usage=None):
         expire_review(self, project, conversation)
         if not replies or prompt:
             text_field(prompt, "prompt", 64_000)
@@ -412,14 +457,19 @@ class ConversationStore:
         run_id, timestamp = submission[0] if submission else uuid.uuid4().hex, now()
         with self._store._write():
             self._conversation(project, conversation)
+            if delivery_route:
+                head = self._latest(conversation)
+                if (head["id"] if head else None) != delivery_route["head"]:
+                    raise ConversationConflict("The conversation changed while selecting its workspace. Send the request again.")
             if self._db.execute("""
                 SELECT 1 FROM conversation_runs WHERE conversation=? AND status IN ('queued','running')
             """, (conversation,)).fetchone():
                 raise ConversationConflict("Finish or cancel the active conversation run before sending another message")
             self._db.execute("""
                 INSERT INTO conversation_runs(id,conversation,mode,status,usage,max_tokens,dispatches,
-                    created_at,updated_at,plan,strength,dynamic_requested) VALUES(?,?,?,'queued','{}',?,1,?,?,?,?,?)
-            """, (run_id, conversation, "workflow" if mode == "dynamic" else mode, max_tokens, timestamp,
+                    created_at,updated_at,plan,strength,dynamic_requested) VALUES(?,?,?,'queued',?,?,1,?,?,?,?,?)
+            """, (run_id, conversation, "workflow" if mode == "dynamic" else mode, packed(routing_usage or {}),
+                  max_tokens, timestamp,
                   timestamp, packed(plan) if plan else None, strength, int(mode == "dynamic")))
             if engineering:
                 self._db.execute("INSERT INTO engineering_conversation_runs VALUES(?)", (run_id,))
@@ -438,6 +488,8 @@ class ConversationStore:
                 self._db.execute("DELETE FROM conversation_compactions WHERE conversation=?", (conversation,))
             self._touch(conversation, timestamp)
             self._event(run_id, "run.status", {"status": "queued"})
+            if delivery_route:
+                self._event(run_id, "delivery.route", delivery_route)
             if submission:
                 self._event(run_id, "run.submitted", {"digest": submission[1]})
             action = "engineering.submit" if engineering else "conversation.submit"

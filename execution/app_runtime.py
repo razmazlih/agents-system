@@ -213,6 +213,7 @@ class AppRuntime:
         if not isinstance(project, str) or not PROJECT.fullmatch(project):
             _error("invalid_arguments", "Invalid application project")
         operations = {"inspect": (), "propose": ("base_revision", "spec"), "review": ("base_revision", "candidate_revision"),
+                      "test": ("base_revision", "candidate_revision"),
                       "adopt": ("base_revision", "candidate_revision"), "start": ("revision",), "restart": ("revision",),
                       "stop": (), "status": (), "logs": (), "access": ()}
         op = op.removeprefix("application.")
@@ -253,6 +254,8 @@ class AppRuntime:
         if op == "logs":
             return {"events": [dict(row) for row in db.execute("SELECT event,revision,at FROM events WHERE project=? ORDER BY rowid",
                                                               (project,))]}
+        if op == "test" and current == args["candidate_revision"]:
+            return {"revision": current, "tests": run_spec_tests(spec)}
         if op == "access":
             if active is None:
                 _error("app_stopped", "Start the application before requesting access")
@@ -314,6 +317,8 @@ class AppRuntime:
             _error("conflict", "The reviewed descriptor no longer matches its revision")
         if op == "review":
             return {**args, "status": "reviewed", "spec": candidate, "tests": json.loads(row["tests"])}
+        if op == "test":
+            return {"revision": target, "tests": run_spec_tests(candidate)}
         if active is not None:
             _error("app_running", "Stop the application before adopting a changed schema")
         if not path.exists() and sum(1 for p in self.root.glob("*.sqlite") if SHA.fullmatch(p.stem)) >= MAX_PROJECTS:

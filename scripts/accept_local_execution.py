@@ -22,15 +22,21 @@ from execution.protocol import fingerprint
 from execution.sandbox import ContainerSandbox, SandboxError
 from models import Gateway
 from models.hardware import NativeHardwareProbe
+from scripts import accept_expenses as expenses
 from scripts import accept_repository_model as repository, accept_website as website
 from scripts.acceptance_profile import AcceptanceProfile
 from scripts.intelligence_trial import deny_integration, host_gate, inventory
-from scripts.local_runtime import runtime_environment
+from scripts.local_runtime import model_preflight, runtime_environment
 from scripts.validation_evidence import revision, write_receipt
 
 
 CHAT_GOAL = "What is the capital city of Japan? Answer with the city name only."
-CAPS = {"chat": (60, 8_000, 3), "repository": (180, 24_000, 10), "website": (180, 24_000, 10)}
+CAPS = {
+    "chat": (60, 8_000, 3),
+    "repository": (180, 24_000, 10),
+    "website": (180, 24_000, 10),
+    "expenses": (240, 36_000, 12),
+}
 
 
 class Blocked(RuntimeError):
@@ -69,7 +75,7 @@ def settings(profile, context, lane):
         "MODEL_HARDWARE_MODE": "eco",
         "MODEL_LOCAL_MAX_PARALLEL": "1",
         "MODEL_ENGINE_PARALLEL": "1",
-        "MODEL_TIMEOUT_SECONDS": str(min(60, seconds)),
+        "MODEL_TIMEOUT_SECONDS": str(min(120 if lane == "expenses" else 60, seconds)),
         "RELAY_LOCAL_REQUIRE_KEY": "1",
         "RELAY_AUTOMATIONS_DISABLED": "1",
         "RELAY_CHAT_MODEL_CALL_LIMIT": str(calls),
@@ -186,42 +192,66 @@ async def run_lane(root, lane, sandbox, profile, context, observation):
         return await brief_chat(root, model_settings, profile.model, observation)
     if lane == "repository":
         return await small_repair(root, sandbox, model_settings, profile.model, observation)
+    if lane == "expenses":
+        return await expenses.attempt(root, sandbox, model_settings, profile.model, observation,
+                                      provenance=provenance, run_seconds=CAPS[lane][0] + 5)
     return await website.attempt(root, sandbox, model=profile.model, endpoint=profile.endpoint,
                                  model_settings=model_settings, run_seconds=CAPS[lane][0] + 5,
                                  observation=observation, provenance=provenance)
 
 
-def measure(profile, *, context, image, engine, socket, run, development, operator_state):
+async def detect_profile(runtime, endpoint, expected_digest):
+    """Read the native selection and local inventory without loading weights."""
+    AcceptanceProfile(endpoint=endpoint, expected_digest=expected_digest)
+    result = await model_preflight({**runtime, "MODEL_LOCAL_URL": endpoint})
+    if result["model_state"] == "installed":
+        return AcceptanceProfile(result["model"], endpoint, expected_digest), "installed"
+    reason = {"unknown": "endpoint_unavailable", "missing": "model_missing"}[result["model_state"]]
+    return None, reason
+
+
+def measure(profile, *, context, image, engine, socket, run, development, operator_state, software=False,
+            model_endpoint=None, model_detection="model_missing"):
     if image is not None and not re.fullmatch(r"sha256:[0-9a-f]{64}", image):
         raise ValueError("Use a full preinstalled execution image ID")
     start, dirty = revision()
-    selected = tuple(CAPS) if development else ("chat",)
+    selected = ["chat"]
+    if development:
+        selected.append("repository")
+    if development or software:
+        selected.append("website")
+    if software:
+        selected.append("expenses")
+    execution = development or software
     report = {
         "suite": "local-execution-smoke", "version": 1, "status": "BLOCKED", "commit_sha": start,
         "dirty_before": dirty, "started_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "host": {"system": platform.system(), "arch": platform.machine()},
         "mode": "live" if run else "preflight",
-        "model": {"name": profile.model, "endpoint": profile.endpoint, "expected_digest": profile.expected_digest,
+        "model": {"name": profile.model if profile else None, "endpoint": profile.endpoint if profile else model_endpoint,
+                  "expected_digest": profile.expected_digest if profile else None,
                   "configured_context_tokens": context, "provider": "local"},
-        "sandbox": {"image_id": image, "engine": engine} if development else None,
+        "sandbox": {"image_id": image, "engine": engine, "ready": False} if execution else None,
         "lanes": {name: {"status": "BLOCKED" if name in selected else "NOT_REQUESTED", "attempts": []} for name in CAPS},
         "blockers": [],
     }
-    pin, state = profile.inventory()
+    pin, state = profile.inventory() if profile else (None, model_detection)
     report["model"].update(digest=pin, inventory=state)
     if state != "installed":
         report["blockers"].append(state)
     if run and dirty:
         report["blockers"].append("checkout_dirty")
     sandbox = None
-    if development:
+    if execution:
         try:
             sandbox = ContainerSandbox(image=image, engine=engine, socket_path=socket)
             sandbox.check_available()
-        except SandboxError:
+            report["sandbox"]["ready"] = True
+        except SandboxError as exc:
             sandbox = None
             blocker = "enforcing_engine_or_pinned_image_unavailable" if image else "preinstalled_execution_image_unselected"
-            for lane in ("repository", "website"):
+            report["sandbox"].update(code=exc.code, detail=str(exc))
+            for lane in selected[1:]:
                 report["lanes"][lane]["blocker"] = blocker
     if not report["blockers"]:
         try:
@@ -276,12 +306,13 @@ def measure(profile, *, context, image, engine, socket, run, development, operat
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--model", required=True, help="Exact installed loopback Ollama model name")
-    parser.add_argument("--endpoint", default=AcceptanceProfile().endpoint)
+    parser.add_argument("--model", help="Exact installed model. Defaults to the native Relay selection or local inventory.")
+    parser.add_argument("--endpoint", help="Loopback Ollama URL. Defaults to the native Relay configuration.")
     parser.add_argument("--expected-digest", help="Expected full sha256 digest for comparison with a previous run")
     parser.add_argument("--context", type=int, choices=(4096, 8192, 16384), default=8192)
     parser.add_argument("--run-local-model", action="store_true", help="Enable bounded inference after readiness checks")
     parser.add_argument("--development", action="store_true", help="Include single-attempt repository and website gates")
+    parser.add_argument("--software", action="store_true", help="Include an Auto website and a two-turn expense app")
     parser.add_argument("--image", help="Fully pinned preinstalled execution image ID for development")
     parser.add_argument("--engine", choices=("docker", "podman"), default="docker")
     parser.add_argument("--socket", help="Absolute Docker Unix socket path if different from the native default")
@@ -291,10 +322,17 @@ def main():
     if os.path.lexists(args.output):
         parser.error("Choose an unused receipt path")
     try:
-        profile = AcceptanceProfile(args.model, args.endpoint, args.expected_digest)
-        operator_state = args.operator_state or Path(runtime_environment()[0]["DATA_DIR"])
-        report = measure(profile, context=args.context, image=args.image, engine=args.engine, socket=args.socket,
-                         run=args.run_local_model, development=args.development, operator_state=operator_state)
+        runtime, _ = runtime_environment()
+        operator_state = args.operator_state or Path(runtime["DATA_DIR"])
+        endpoint = args.endpoint or runtime.get("MODEL_LOCAL_URL") or AcceptanceProfile().endpoint
+        if args.model:
+            profile, detection = AcceptanceProfile(args.model, endpoint, args.expected_digest), "explicit"
+        else:
+            profile, detection = asyncio.run(detect_profile({**runtime, "DATA_DIR": str(operator_state)},
+                                                            endpoint, args.expected_digest))
+        report = measure(profile, context=args.context, image=args.image or None, engine=args.engine, socket=args.socket,
+                         run=args.run_local_model, development=args.development, operator_state=operator_state,
+                         software=args.software, model_endpoint=endpoint, model_detection=detection)
         write_receipt(args.output, report)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

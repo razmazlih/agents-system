@@ -15,6 +15,7 @@ from backend.runtime import InstanceLock
 from execution.app_runtime import CATALOG
 from execution.app_schema import AppStore
 from execution.broker import broker_lease
+from execution.engineering_revisions import DATABASE as ENGINEERING_REVISIONS
 from execution.protocol import SHA
 from execution.workspace_git import worktree_name
 from scripts import archive
@@ -85,7 +86,7 @@ def _outside_control_roots(path):
         if any(os.path.lexists(parent / marker) for marker in
                ("workbench.sqlite3", "lab.sqlite3", "catalog.sqlite", HEADER, "evaluator-manifest.json",
                 "repository-adoption.sqlite3", "checkout.sqlite3", ".source.lock", "applications/catalog.sqlite",
-                "development-dependencies", "integration-credentials",
+                ENGINEERING_REVISIONS, "development-dependencies", "integration-credentials",
                 "automation-webhooks")):
             raise ValueError("Select a recovery location outside all live service roots and archives")
 
@@ -234,7 +235,21 @@ def _clear_pending_candidates(projects):
 
 def _broker_copy(source, target):
     target.mkdir(mode=0o700)
+    revisions = {ENGINEERING_REVISIONS + suffix for suffix in ("", *SIDECARS)}
+    if os.path.lexists(source / ENGINEERING_REVISIONS):
+        database = source / ENGINEERING_REVISIONS
+        _private_db(database)
+        destination = target / ENGINEERING_REVISIONS
+        destination.touch(mode=0o600, exist_ok=False)
+        with closing(_db(database, "ro")) as src, closing(sqlite3.connect(destination)) as dst:
+            src.backup(dst)
+            dst.execute("PRAGMA journal_mode=DELETE")
+        _sync(destination)
+    else:
+        revisions.clear()
     for part in source.iterdir():
+        if part.name in revisions:
+            continue
         if part.name not in COMPONENTS:
             raise ValueError("Unrecognized broker root entry; select the dedicated broker state directory")
         if part.name == "applications":

@@ -214,7 +214,7 @@ def _installed(db):
     return row[0], spec
 
 
-def _compatible(old, new):
+def compatible(old, new):
     if (old["resource"] != new["resource"] or old["dashboard_group"] != new["dashboard_group"]
             or not set(old["search"]).issubset(new["search"]) or not set(old["filters"]).issubset(new["filters"])):
         return False
@@ -301,7 +301,7 @@ def migrate(connection, spec, expected_previous):
             _create_table(connection, "app_records", normalized["fields"])
             connection.execute("INSERT INTO app_definition VALUES (1, ?, ?)", (target, _json(normalized)))
         else:
-            if not _compatible(old, normalized):
+            if not compatible(old, normalized):
                 raise AppError("conflict", "The migration would replace existing fields, choices or regression tests")
             _extend(connection, old, normalized)
             connection.execute("UPDATE app_definition SET revision=?, spec=? WHERE slot=1", (target, _json(normalized)))

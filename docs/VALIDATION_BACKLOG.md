@@ -1,5 +1,9 @@
 # Validation backlog for phases 8–14
 
+## Software delivery through Auto chat
+
+The authenticated API, scripted Chromium and CLI gates cover natural-language dispatch, failed-check repair, read-only retest, delivery and same-conversation continuation. Repeat with an identified installed local model and an enforcing broker, including independent checks on the exact downloaded artifacts. For a paired comparison, keep context, budgets and hardware constant and include a privately held task set. [Scope and reproducible command](validation/execution-first-chat.md)
+
 ## Website delivery through ordinary chat
 
 The exact Hebrew shift request and two other synthetic websites passed with scripted local responses in Chromium. Qualify autonomous delivery through the same chat entry point with an installed model and an enforcing broker. Complete the Safari check on the unchanged shift ZIP from its successful run. [Replay and remaining prerequisites](validation/website-delivery-repair-2026-12-07.md)

@@ -62,6 +62,18 @@ class LocalExecutionAcceptanceTests(unittest.TestCase):
         sandbox.assert_not_called()
         dispatch.assert_not_called()
 
+    def test_software_preflight_reports_missing_detected_model(self):
+        with TemporaryDirectory() as root, patch.object(gate, "revision", return_value=(SHA, False)):
+            report = gate.measure(None, context=8192, image=None, engine="docker", socket=None, run=False,
+                                  development=False, operator_state=root, software=True,
+                                  model_endpoint="http://127.0.0.1:11434/v1", model_detection="model_missing")
+        self.assertEqual(report["status"], "BLOCKED")
+        self.assertEqual(report["model"]["inventory"], "model_missing")
+        self.assertEqual(report["lanes"]["repository"]["status"], "NOT_REQUESTED")
+        for lane in ("website", "expenses"):
+            self.assertEqual(report["lanes"][lane]["blocker"], "preinstalled_execution_image_unselected")
+            self.assertEqual(report["lanes"][lane]["attempts"], [])
+
     def test_real_attempt_preserves_failed_usage_and_runs_lanes_in_sequence(self):
         attempted = []
 
@@ -97,6 +109,17 @@ class LocalExecutionAcceptanceTests(unittest.TestCase):
 
 
 class ChatCallLimitTests(unittest.IsolatedAsyncioTestCase):
+    async def test_acceptance_model_detection_uses_native_inventory_at_loopback(self):
+        endpoint = "http://127.0.0.1:11434/v1"
+        with patch.object(gate, "model_preflight", new_callable=AsyncMock,
+                          return_value={"model": "local:chat", "model_state": "installed"}) as preflight:
+            selected, state = await gate.detect_profile({"DATA_DIR": "disposable"}, endpoint, PIN)
+            self.assertEqual((selected.model, selected.expected_digest, state), ("local:chat", PIN, "installed"))
+            preflight.assert_awaited_once_with({"DATA_DIR": "disposable", "MODEL_LOCAL_URL": endpoint})
+        with patch.object(gate, "model_preflight") as preflight, self.assertRaises(ValueError):
+            await gate.detect_profile({}, "http://remote.example/v1", None)
+        preflight.assert_not_called()
+
     async def test_normal_chat_charges_incomplete_response_and_limits_retry(self):
         for cap in (1, 2):
             seen = []
