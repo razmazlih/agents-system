@@ -127,6 +127,15 @@ Adaptive Ollama routes require an installed non-remote tag and check returned mo
 
 Only the optional host broker can invoke the local OCI engine. A private owner-only Unix socket carries bounded typed messages. The application container has neither an engine mount nor a broker mount in the default Compose deployment. Linux engines must attest rootless cgroup v2 operation. Docker Desktop supplies the tested Linux VM boundary on macOS. Docker images are provisioned by the owner and pinned by immutable IDs. The broker verifies client arguments, image identity and OCI configuration before transferring source, and checks actual resource limits inside the guest. [Docker run options](https://docs.docker.com/reference/cli/docker/container/run/) · [Docker rootless mode](https://docs.docker.com/engine/security/rootless/)
 
+On Docker Desktop for Mac, an opt-in local Compose installation can use
+mutual TLS to reach a dedicated host broker. The listener binds to Mac
+loopback and requires a client certificate signed by a private installation
+CA. The Compose client pins that CA and verifies `host.docker.internal`.
+The TLS listener shares the Unix broker's request validation, execution
+limits and disconnect cancellation. Keep the CA signing key outside
+containers and mount only client credentials read-only.
+[Local Compose engineering setup](docs/LOCAL_COMPOSE.md#website-building-on-mac)
+
 Execution has a network-none namespace, read-only root, read-only-to-backend staged source, zero capabilities, non-root UIDs, a minimal fixed environment, seccomp, one CPU, a 768 MiB memory limit, a 128 process limit and 24 MiB and 64 MiB tmpfs limits for source and scratch. The browser driver runs as UID 65532. Dynamic servers run as UID 65533 from a writable copy in private scratch, on the same isolated loopback. Relative runtime writes and databases stay in that copy. The broker enforces execution deadlines, a 64 KiB combined command output limit, and bounded artifact reads under approved paths. Sandbox startup, attestation or cleanup failure fails closed. [Runtime and approval details](docs/ENGINEERING.md)
 
 The broker discards disconnected clients waiting for execution. An interrupted operation occupies its broker slot until the worker returns and its cleanup finishes. An already-completed side effect can survive a lost response. Inspect the resulting state before retrying an interrupted owner-authorized mutation.

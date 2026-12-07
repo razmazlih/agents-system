@@ -100,7 +100,13 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
                 or any(provider != "local" for provider in model_settings.routes.values())):
             raise ValueError("Local Compose profile requires local-only model routing without fallback")
     socket_path = env.get("RELAY_EXECUTION_SOCKET")
-    broker = BrokerClient(socket_path) if socket_path else None
+    compose_broker_tls = env.get("RELAY_COMPOSE_BROKER_TLS_DIR")
+    if compose_broker_tls:
+        if socket_path or env.get("RELAY_COMPOSE") != "1" or env.get("RELAY_COMPOSE_LOCAL_ONLY") != "1":
+            raise ValueError("Compose broker TLS requires local-only Compose without a Unix socket")
+        broker = BrokerClient.for_compose(compose_broker_tls, int(env.get("RELAY_COMPOSE_BROKER_PORT", "18782")))
+    else:
+        broker = BrokerClient(socket_path) if socket_path else None
     automation_setting = env.get("RELAY_AUTOMATIONS_DISABLED", "0")
     if automation_setting not in {"0", "1"}:
         raise ValueError("RELAY_AUTOMATIONS_DISABLED must be 0 or 1")

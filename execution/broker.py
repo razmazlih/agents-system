@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 import fcntl
 import json
 import os
@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import signal
 import stat
+import sys
 import threading
 import time
 import uuid
@@ -480,12 +481,12 @@ class UnixBroker:
             await asyncio.to_thread(applications.close)
 
 
-async def serve(broker, path):
+async def serve(broker, path, *, compose_tls=None):
     with broker_lease(broker.root):
-        await _serve(broker, path)
+        await _serve(broker, path, compose_tls=compose_tls)
 
 
-async def _serve(broker, path):
+async def _serve(broker, path, *, compose_tls=None):
     parent = path.parent
     if (not path.is_absolute() or len(os.fsencode(path)) > 100 or not parent.is_dir()
             or parent.is_symlink() or parent.stat().st_uid != os.getuid() or parent.stat().st_mode & 0o077):
@@ -501,7 +502,13 @@ async def _serve(broker, path):
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, finished.set)
     try:
-        async with server:
+        async with AsyncExitStack() as listeners:
+            await listeners.enter_async_context(server)
+            if compose_tls is not None:
+                port, context = compose_tls
+                tcp = await asyncio.start_server(endpoint.handle, "127.0.0.1", port, ssl=context,
+                                                 ssl_handshake_timeout=3, limit=FRAME_LIMIT)
+                await listeners.enter_async_context(tcp)
             await finished.wait()
     finally:
         await endpoint.shutdown()
@@ -510,6 +517,8 @@ async def _serve(broker, path):
 
 
 def main():
+    import ssl
+
     from .delivery import DeliveryService
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -522,7 +531,19 @@ def main():
     parser.add_argument("--engine", choices=("docker", "podman"))
     parser.add_argument("--registry-proxy", help="Explicit credential-free proxy for approved development wheel downloads")
     parser.add_argument("--repository-catalog", type=Path, help="Operator-managed directory of per-project bare Git mirrors")
+    parser.add_argument("--compose-tls-dir", type=Path, help="Private server TLS directory for Docker Desktop")
+    parser.add_argument("--compose-tls-port", type=int, default=18782, help="Mac loopback-only Compose broker port")
     args = parser.parse_args()
+    compose_tls = None
+    if args.compose_tls_dir is not None:
+        if (args.managed_apps_only or sys.platform != "darwin" or not 1 <= args.compose_tls_port <= 65535
+                or not args.compose_tls_dir.is_absolute()):
+            parser.error("Compose TLS requires the full Docker Desktop broker and an absolute TLS directory")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.verify_mode = ssl.CERT_REQUIRED
+        context.load_verify_locations(cafile=str(args.compose_tls_dir / "ca.crt"))
+        context.load_cert_chain(args.compose_tls_dir / "cert.crt", args.compose_tls_dir / "key.pem")
+        compose_tls = (args.compose_tls_port, context)
     if args.managed_apps_only and (args.engine or args.registry_proxy or args.repository_catalog):
         parser.error("The engine, package proxy and repository catalog require --image")
     if args.managed_apps_only and (os.geteuid() == 0 or not hasattr(os, "pidfd_open")):
@@ -541,7 +562,7 @@ def main():
             cache_factory = partial(DevelopmentCache, transport_factory=partial(registry_transport, args.registry_proxy))
         broker = Broker(args.root, sandbox, delivery, development_cache=cache_factory, managed_apps_only=args.managed_apps_only,
                         repository_catalog=args.repository_catalog)
-        asyncio.run(serve(broker, args.socket))
+        asyncio.run(serve(broker, args.socket, compose_tls=compose_tls))
     finally:
         delivery.close()
 

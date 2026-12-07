@@ -62,13 +62,33 @@ Listed means the catalog lists it; it does not prove a successful inference.
 An unavailable selection is not replaced by a demo or cloud model. To check
 real local inference explicitly:
 `docker compose exec -T app python -m scripts.check_server --inference`.
-Isolated execution and local learning/Worker do not start in this container;
-those require the separate [native broker](ENGINEERING.md) and
-[Worker or learning installation](DISTRIBUTED_RELAY.md#add-a-computer).
-Compose does not mount a broker socket or a Docker socket. Requests to build
-a website or edit a project require the native workbench with the private
-execution broker and a real local model. The chat keeps the draft and explains
-the missing setup. [Native engineering setup](ENGINEERING.md#start-the-private-runtime)
+Local learning and Workers use the separate
+[learning installation](DISTRIBUTED_RELAY.md#add-a-computer).
+
+### Website building on Mac
+
+For an installed local model, use the Mac profile above. A default Compose
+installation keeps execution disabled. To enable it on Docker Desktop, start
+the [native broker](ENGINEERING.md#start-the-private-runtime) with an immutable
+execution image and `--compose-tls-dir /absolute/private/server`. Use a broker
+state directory dedicated to the Compose installation.
+
+On the Mac, put `ca.crt`, `cert.crt`, and `key.pem` in a private server
+directory. Issue the server certificate with the DNS name
+`host.docker.internal` and the server authentication purpose. Issue a separate
+client certificate with the client authentication purpose, signed by the same
+installation-only CA. Keep the CA signing key on the host. In a private local
+Compose override, mount only the client CA certificate, certificate and key as
+read-only files under `/run/relay-broker-tls`, readable by the app's non-root
+UID. Set `RELAY_COMPOSE_BROKER_TLS_DIR=/run/relay-broker-tls` in the override.
+The broker binds TLS to Mac loopback on port 18782 and requires a client
+certificate. To use a different port, set `--compose-tls-port` on the broker
+and `RELAY_COMPOSE_BROKER_PORT` in the override.
+
+Compose uses the same data volume and HTTP port with this override. The app
+container receives no Docker socket. Check that **Software engineering** is
+available in Conversations. A completed build should contain a browser check
+and a downloadable project archive.
 
 ## Local acceptance checks
 

@@ -61,6 +61,15 @@ class ComposeSetupTests(unittest.TestCase):
 
 
 class ComposeBrowserAccessTests(unittest.TestCase):
+    def test_tls_broker_is_restricted_to_local_compose_without_unix_socket(self):
+        keys = {role: secrets.token_urlsafe(32) for role in ROLES}
+        for settings in ({}, {"RELAY_COMPOSE": "1"}, {
+            "RELAY_COMPOSE": "1", "RELAY_COMPOSE_LOCAL_ONLY": "1", "MODEL_PROVIDER": "local",
+            "RELAY_EXECUTION_SOCKET": "/private/relay/broker.sock",
+        }):
+            with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, "local-only Compose"):
+                create_app({**keys, **settings, "RELAY_COMPOSE_BROKER_TLS_DIR": "/client"})
+
     def test_direct_browser_session_and_key_requirement(self):
         origin = "http://127.0.0.1:18780"
         headers = {"Sec-Fetch-Site": "same-origin", "X-Relay-Local": "1"}

@@ -3,16 +3,36 @@
 import asyncio
 import json
 from pathlib import Path
+import ssl
 
 from .protocol import Envelope, ExecutionError, FRAME_LIMIT, VERSION, encode
 
 
 class BrokerClient:
-    def __init__(self, socket):
-        path = Path(socket)
-        if not path.is_absolute() or len(str(path).encode()) > 100:
-            raise ValueError("Execution requires an absolute, short Unix socket path")
-        self.socket = str(path)
+    def __init__(self, socket, *, compose_tls=None):
+        self.tls = compose_tls
+        self.socket = None
+        if compose_tls is None:
+            path = Path(socket)
+            if not path.is_absolute() or len(str(path).encode()) > 100:
+                raise ValueError("Execution requires an absolute, short Unix socket path")
+            self.socket = str(path)
+
+    @classmethod
+    def for_compose(cls, directory, port):
+        if not 1 <= port <= 65535 or not Path(directory).is_absolute():
+            raise ValueError("Compose execution requires an absolute TLS directory and a valid port")
+        directory = Path(directory)
+        context = ssl.create_default_context(cafile=str(directory / "ca.crt"))
+        context.load_cert_chain(directory / "cert.crt", directory / "key.pem")
+        return cls(None, compose_tls=(port, context))
+
+    async def connect(self):
+        if self.tls is None:
+            return await asyncio.open_unix_connection(self.socket, limit=FRAME_LIMIT)
+        port, context = self.tls
+        return await asyncio.open_connection("host.docker.internal", port, ssl=context,
+                                             ssl_handshake_timeout=3, limit=FRAME_LIMIT)
 
     async def strategies(self, project="default"):
         """Discover supported engines without hanging the console on a busy or absent broker."""
@@ -36,7 +56,7 @@ class BrokerClient:
             # in addition to source staging and the focused language checks.
             timeout = 420 if operation in {"checkout.run", "repository.verify"} else 75
             async with asyncio.timeout(timeout):
-                reader, writer = await asyncio.open_unix_connection(self.socket, limit=FRAME_LIMIT)
+                reader, writer = await self.connect()
                 writer.write(encode(request.model_dump()))
                 await writer.drain()
                 payload = await reader.readline()

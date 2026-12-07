@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager, closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import json
 import os
 import sqlite3
@@ -15,6 +15,7 @@ import httpx
 from agents import AgentRegistry
 from backend.app import create_app
 from execution.broker import Broker
+from execution.client import BrokerClient
 from execution.dependencies import ApprovedDependencies
 from execution.protocol import ExecutionError, digest, fingerprint
 from memory.store import CONVERSATION_SCHEMA, SCHEMA, SCHEMA_VERSION, Store
@@ -224,6 +225,23 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["browser"], calls[1]["browser"])
         self.assertEqual(calls[0]["edits"][0]["path"], "index.html")
         self.assertEqual(completed["delivery"]["verification"]["status"], "passed")
+
+
+class ComposeBrokerTransportTests(unittest.IsolatedAsyncioTestCase):
+    async def test_compose_client_pins_host_and_loads_private_client_identity(self):
+        with (patch("execution.client.ssl.create_default_context") as context_factory,
+              patch("execution.client.asyncio.open_connection", new_callable=AsyncMock) as connect):
+            directory = Path("/run/relay-broker-tls")
+            client = BrokerClient.for_compose(directory, 18782)
+            context_factory.assert_called_once_with(cafile=str(directory / "ca.crt"))
+            context = context_factory.return_value
+            context.load_cert_chain.assert_called_once_with(directory / "cert.crt", directory / "key.pem")
+            await client.connect()
+            self.assertEqual(connect.await_args.args, ("host.docker.internal", 18782))
+            self.assertIs(connect.await_args.kwargs["ssl"], context)
+        for directory, port in (("relative", 18782), ("/tls", 0), ("/tls", 65536)):
+            with self.assertRaises(ValueError):
+                BrokerClient.for_compose(directory, port)
 
 
 class EngineeringApiTests(unittest.IsolatedAsyncioTestCase):
