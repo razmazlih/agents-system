@@ -121,6 +121,7 @@ _URL = re.compile(r"\b[a-z][a-z\d+.-]*://[^\s<>\"'`]+", re.I)
 _SOURCE_REQUEST = re.compile(r"\b(?:read|summari[sz]e|verify|check|review|compare|cite|סכם|תסכם|סכמי|בדוק|תבדוק|קרא|השווה)\b")
 _CREDENTIAL_PARAM = re.compile(r"auth|token|key|secret|password|sign|credential|session|^sig$|^code$", re.I)
 MAX_RESEARCH_QUESTION = 1200
+MAX_CHAT_SOURCE_URLS = 16
 SEARCH_QUERY_LIMIT = 360
 _OPAQUE = re.compile(r"\S{65,}|\b(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|[A-Fa-f0-9]{32,})\b")
 _SENTENCES = re.compile(r"(?<=[.!?])\s+")
@@ -187,7 +188,8 @@ def public_source_urls(message: str) -> list[str]:
     """Return literal public URL candidates. The Web provider enforces the project allowlist."""
     urls = []
     matches = list(_URL.finditer(message))
-    if len(message) > MAX_RESEARCH_QUESTION or len(matches) != message.count("://") or len(matches) > 4:
+    if (len(message) > MAX_RESEARCH_QUESTION or len(matches) != message.count("://")
+            or len(matches) > MAX_CHAT_SOURCE_URLS):
         return []
     for match in matches:
         url = match.group().rstrip(".,;!")
@@ -303,7 +305,8 @@ def web_intent(message: str) -> Literal["local", "current", "followup", "ambiguo
         return "local"
     if "://" in text:
         sources = public_source_urls(query)
-        requests_sources = query in sources or _SOURCE_REQUEST.search(text) or _INFORMATION_REQUEST.search(text)
+        requests_sources = (not _URL.sub("", query).strip(" ,;") or _SOURCE_REQUEST.search(text)
+                            or _INFORMATION_REQUEST.search(text))
         return "current" if sources and requests_sources else "local"
     if len(query) > SEARCH_QUERY_LIMIT and not public_search_text(query):
         return "local"

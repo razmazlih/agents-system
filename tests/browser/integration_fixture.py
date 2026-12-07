@@ -10,7 +10,8 @@ from integrations.secondary_discovery import entity_query, search_query
 
 
 FERRY_QUESTION = "Check online for current ferry prices and travel times between Northport and Harbor Point."
-FERRY_STOPS = ("West", "East", "North", "South", "Island", "River")
+FERRY_STOPS = ("West", "East", "North", "South", "Island", "River",
+               "Bay", "Inlet", "Cove", "Haven", "Pier", "Wharf")
 FERRY_PAGES = {f"https://ferry-{stop.lower()}.example/archive": stop for stop in FERRY_STOPS}
 
 

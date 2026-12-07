@@ -18,7 +18,7 @@ class ArchiveReaderTests(unittest.TestCase):
     def setUp(self):
         self.directory = TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        self.root = Path(self.directory.name).resolve()
         self.archive = self.root / "archive"
         self.archive.mkdir()
         self.store = Store(":memory:")
@@ -93,6 +93,8 @@ class ArchiveReaderTests(unittest.TestCase):
             pass
 
     def test_v13_archive_keeps_original_catalog_and_provenance(self):
+        self.store._db.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
+        self.store._db.execute("ALTER TABLE chat_search_policy DROP COLUMN pasted_sources")
         self.store._db.execute("ALTER TABLE chat_search_policy DROP COLUMN secondary_search")
         self.store._db.execute("ALTER TABLE chat_search_policy DROP COLUMN adaptive_research")
         self.store._db.execute("PRAGMA user_version=13")
@@ -106,6 +108,8 @@ class ArchiveReaderTests(unittest.TestCase):
         previous = self.root / "previous.sqlite3"
         self.store.backup(previous)
         with closing(sqlite3.connect(previous)) as db, db:
+            db.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
+            db.execute("ALTER TABLE chat_search_policy DROP COLUMN pasted_sources")
             db.execute("ALTER TABLE chat_search_policy DROP COLUMN secondary_search")
             db.execute("ALTER TABLE chat_search_policy DROP COLUMN adaptive_research")
             db.execute("ALTER TABLE chat_search_policy DROP COLUMN follow_links")

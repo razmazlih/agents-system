@@ -16,7 +16,7 @@ from .sdk import IntegrationError
 @dataclass(frozen=True)
 class ResearchLimits:
     searches: int = 3
-    pages: int = 8
+    pages: int = 16
     model_tokens: int = 12_000
     model_calls: int = 6
     timeout_seconds: int = 85
@@ -26,7 +26,7 @@ class ResearchLimits:
 
     @classmethod
     def from_env(cls, env):
-        bounds = {"searches": (1, 3), "pages": (1, 8), "model_tokens": (1, 12_000),
+        bounds = {"searches": (1, 3), "pages": (1, cls.pages), "model_tokens": (1, 12_000),
                   "model_calls": (0, 10), "timeout_seconds": (2, 85), "retries": (0, 1), "concurrency": (1, 2),
                   "recovery_reads": (0, 4)}
         values = {}

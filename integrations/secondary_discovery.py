@@ -137,7 +137,7 @@ def _highlighted_text(parts, maximum):
 
 async def search(transport, capability, query, limit, validate_url, *, upgrade_http=False):
     if (not isinstance(query, str) or not query.strip() or clean_text(query, 360) != query
-            or type(limit) is not int or not 1 <= limit <= 10):
+            or type(limit) is not int or not 1 <= limit <= 16):
         raise IntegrationError("invalid_arguments", "Invalid secondary web search")
     scoped = replace(capability, destinations=(SEARCH_HOST,), max_bytes=min(_MAX_BYTES, capability.max_bytes))
     response = await http_request(transport, scoped, "GET", SEARCH_ENDPOINT + "?" + urlencode({"s": query}),

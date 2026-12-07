@@ -347,11 +347,13 @@ class WebProvider:
         self.search_host = host_of(self.search_endpoint)
         self.config = {"search_provider": provider, "allowed_hosts": list(hosts), "language": language,
                        "discover_sources": self.discover_sources}
+        self.search_limit = 16 if provider == "duckduckgo" else 10
         self.capabilities = {
             "search": Capability("search", "Search public sources", object_schema(
-                {"query": text_schema(360, minimum=1), "limit": {"type": "integer", "minimum": 1, "maximum": 10}},
+                {"query": text_schema(360, minimum=1),
+                 "limit": {"type": "integer", "minimum": 1, "maximum": self.search_limit}},
                 ("query",),
-            ), object_schema({"items": list_schema(_SEARCH_ITEM, 10)}, ("items",)), destinations=(self.search_host,),
+            ), object_schema({"items": list_schema(_SEARCH_ITEM, self.search_limit)}, ("items",)), destinations=(self.search_host,),
                 effect="external_communication", description=f"Send the approved public search query to GET {self.search_endpoint}."),
             "fetch": Capability("fetch", "Read a public webpage", object_schema(
                                 {"url": text_schema(_SOURCE_URL_LIMIT, minimum=1)}, ("url",)),

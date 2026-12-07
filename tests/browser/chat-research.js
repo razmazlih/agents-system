@@ -28,25 +28,50 @@ async (page) => {
     {host: "atlas.example.org", url: "https://atlas.example.org/census", title: "מפקד הציפורים הארצי", passage: "נרשמו 17 מינים"},
     {host: "field.example.org", url: "https://field.example.org/observations", title: "יומן התצפיות בשמורה", passage: "בשלוש נקודות תצפית"},
   ];
+  const draft = page.getByRole("textbox", {name:"הודעה ל־Relay", exact:true});
+  const newChat = page.getByRole("button", {name:"שיחה חדשה", exact:true});
+  const backToChat = page.getByRole("button", {name:"חזרה לשיחה", exact:true});
+  const pastedPrompt = "Check " + sources[0].url;
+  const manualApproval = page.getByRole("button", {name:"אישור והפעלה", exact:true});
+  const pastedCitation = page.locator('.assistant-message').last().locator('.chat-citation[href="' + sources[0].url + '"]');
+  async function sendPastedSource() {
+    await newChat.click();
+    await draft.fill(pastedPrompt);
+    await draft.press("Enter");
+  }
+  function policyWrite() {
+    return page.waitForResponse(reply => reply.url().endsWith("/integrations/chat-search/policy") && reply.request().method() === "POST");
+  }
   await setup(base, {id: project, title: "תצפיות טבע"});
   await page.emulateMedia({colorScheme:"light", reducedMotion:"reduce"});
   await signIn();
   await shell.savedProject(project);
+  await sendPastedSource();
+  await manualApproval.waitFor();
+  ensure(!await pastedCitation.count(), "A pasted source was read before the one-off approval");
+  await manualApproval.click();
+  await pastedCitation.first().waitFor({state:"attached"});
   await shell.navigate("אינטגרציות");
   const policy = page.getByRole("checkbox", {name:"חיפוש אוטומטי כשצריך", exact:true});
   const links = page.getByRole("checkbox", {name:"מעקב אחרי קישורים מתוצאות החיפוש", exact:true});
   const adaptive = page.getByRole("checkbox", {name:"עומק מחקר לפי השאלה", exact:true});
+  const pasted = page.getByRole("checkbox", {name:"פתיחה אוטומטית של קישורים ציבוריים שהודבקו בצ׳אט", exact:true});
   await policy.waitFor();
+  const overview = await page.request.get(base + "/" + project + "/integrations", {headers});
+  const {research_pages: researchPages} = (await overview.json()).features;
+  ensure(Number.isInteger(researchPages) && researchPages >= 12, "Research budget is too low for the fixture");
+  await page.getByText(`עד ${researchPages} עמודים לשאלה`, {exact:false}).waitFor();
   ensure(!await policy.isChecked(), "A new project consented to automatic search without operator action");
-  const updated = page.waitForResponse(reply => reply.url().endsWith("/integrations/chat-search/policy") && reply.request().method() === "POST");
+  const updated = policyWrite();
   await policy.check();
   ensure((await updated).ok(), "Automatic search permission was not saved");
   await links.waitFor();
   ensure(await adaptive.isChecked(), "Automatic search did not save the displayed adaptive research scope");
   ensure(await links.isChecked(), "Automatic search did not save the displayed link scope");
-  await page.getByRole("button", {name:"חזרה לשיחה", exact:true}).click();
+  ensure(await pasted.isChecked(), "Automatic search did not save the displayed pasted-link scope");
+  await backToChat.click();
+  await newChat.click();
   const prompt = "מהן התוצאות העדכניות של מפקד הציפורים?";
-  const draft = page.getByRole("textbox", {name: "הודעה ל־Relay", exact: true});
   await page.setViewportSize({width:390, height:844});
   await draft.fill(prompt);
   await draft.press("Enter");
@@ -203,15 +228,18 @@ async (page) => {
   ensure(await policy.isChecked(), "Project search permission disappeared after reload");
   ensure(await links.isChecked(), "Link following permission disappeared after reload");
   ensure(await adaptive.isChecked(), "Adaptive research permission disappeared after reload");
-  const revoked = page.waitForResponse(reply => reply.url().endsWith("/integrations/chat-search/policy") && reply.request().method() === "POST");
+  const revoked = policyWrite();
   await links.uncheck();
   ensure((await revoked).ok(), "Independent link scope revocation failed");
   const saved = await page.request.get(base + "/" + project + "/integrations", {headers});
   const flags = (await saved.json()).features;
-  ensure(flags.automatic_chat_search && flags.expanded_discovery && flags.adaptive_research && !flags.follow_links,
+  ensure(flags.automatic_chat_search && flags.expanded_discovery && flags.adaptive_research && flags.pasted_sources && !flags.follow_links,
     "Revoking link following changed other search permissions");
-  await page.getByRole("button", {name:"חזרה לשיחה", exact:true}).click();
-  await page.getByRole("button", {name:"שיחה חדשה", exact:true}).click();
+  await backToChat.click();
+  await sendPastedSource();
+  await pastedCitation.first().waitFor({state:"attached"});
+  ensure(!await manualApproval.count(), "An approved pasted source still required a one-off approval");
+  await newChat.click();
   await draft.fill("כמה גולים ברצלונה קיבלה במשחק האחרון?");
   await draft.press("Enter");
   const match = page.locator(".assistant-message").last();
@@ -245,13 +273,13 @@ async (page) => {
     await listing.locator("summary").click();
     const cards = listing.locator("a.chat-source-card");
     const previews = listing.locator(".chat-source-preview");
-    ensure(await cards.count() === 6 && await previews.count() === 6, "Research reply did not retain all six source links and excerpts");
+    ensure(await cards.count() === 12 && await previews.count() === 12, "Research reply did not retain all 12 source links and excerpts");
     ensure(!await previews.filter({visible:true}).count(), "Opening the source list showed raw ferry excerpts");
-    for (const number of [5, 6]) {
+    for (const number of [5, 10, 12]) {
       const citation = reply.locator(".chat-citation").filter({hasText: new RegExp("^" + number + "$")});
       await citation.first().waitFor({state:"attached"});
       const target = await citation.first().getAttribute("href");
-      const terminal = /^https:\/\/ferry-(west|east|north|south|island|river)\.example\/archive$/.exec(target)?.[1];
+      const terminal = /^https:\/\/ferry-([a-z]+)\.example\/archive$/.exec(target)?.[1];
       ensure(terminal, "Late citation did not point to an approved fixture page");
       const preview = await openPreview(listing, target);
       ensure((await preview.innerText()).toLowerCase().includes("the " + terminal + " ferry terminal"),
@@ -265,6 +293,18 @@ async (page) => {
   await shell.savedProject(project);
   await shell.conversation("Check online for current ferry prices");
   await checkFerrySources();
+  await shell.navigate("אינטגרציות");
+  const pastedRevoked = policyWrite();
+  await pasted.uncheck();
+  ensure((await pastedRevoked).ok(), "Independent pasted-link scope revocation failed");
+  const revokedFlags = await page.request.get(base + "/" + project + "/integrations", {headers});
+  const remaining = (await revokedFlags.json()).features;
+  ensure(remaining.automatic_chat_search && remaining.adaptive_research && !remaining.pasted_sources,
+    "Revoking pasted-link permission changed automatic search");
+  await backToChat.click();
+  await sendPastedSource();
+  await manualApproval.waitFor();
+  ensure(!await pastedCitation.count(), "A pasted source was read after permission revocation");
   await shell.conversation(prompt);
   await page.locator(".assistant-message").first().locator(".chat-sources summary").waitFor();
   await page.emulateMedia({colorScheme:"dark", reducedMotion:"reduce"});

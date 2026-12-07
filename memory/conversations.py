@@ -281,7 +281,7 @@ class ConversationStore:
                     info["web_sources"] = [
                         {"id": source["id"], "url": source["url"], "title": source["title"],
                          "excerpt": source["excerpt"][:240]}
-                        for source in web_sources[:8]]
+                        for source in web_sources]
                 plan_strategy = info.pop("plan_strategy")
                 if info.pop("engineering"):
                     info["strategy"] = "engineering"

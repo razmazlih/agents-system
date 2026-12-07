@@ -13,7 +13,7 @@ from .providers import ProviderRegistry
 from .public_sources import research_document_reader
 from .research_cache import SourceCache
 from .research_plan import ResearchLimits, refinement, refinement_scope
-from orchestration.web_intent import public_question_private, public_search_text
+from orchestration.web_intent import public_question_private, public_search_text, public_source_urls
 from .sdk import Capability, IntegrationError, SDK_VERSION, WriteNotSent, canonical, mutating_action, validate_value
 from .state import IntegrationState
 
@@ -69,6 +69,8 @@ class IntegrationService:
                 "features": {"browser": self.broker is not None, "automatic_chat_search": self.state.automatic_chat_search(project),
                              "secondary_search": self.state.automatic_chat_search(project, secondary=True),
                              "adaptive_research": self.state.automatic_chat_search(project, adaptive=True),
+                             "research_pages": self.research_limits.pages,
+                             "pasted_sources": self.state.automatic_chat_search(project, pasted_sources=True),
                              "expanded_discovery": self.state.automatic_chat_search(project, expanded=True),
                              "follow_links": self.state.automatic_chat_search(project, follow_links=True)},
                 "integrations": [self.describe(item) for item in self.state.list(project)],
@@ -135,7 +137,7 @@ class IntegrationService:
                         description = f"Read the listed official sources first. If {condition}, send the query to the search provider and read results."
                     elif language:
                         endpoint = wiki_endpoint(language)
-                        destinations += (f"GET {endpoint}", f"GET up to {limit} Wikipedia articles from that search")
+                        destinations += (f"GET {endpoint}", f"GET up to {min(limit, 10)} Wikipedia articles from that search")
                         description += " If those pages are unavailable, search Wikipedia using public keywords and read matching articles."
             else:
                 allowed = provider.capabilities["fetch"].destinations
@@ -184,20 +186,29 @@ class IntegrationService:
     async def request_chat_research(self, project, integration, arguments, actor, run_id, *,
                                     repeated_search=False, individual_review=False):
         profile, provider, base, capability = self._configured_action(project, integration, "research.run", arguments)
+        builtin = self._builtin_chat_web(profile)
+        sources = arguments["sources"]
+        automatic_sources = (builtin and bool(sources) and sources == public_source_urls(arguments["query"])
+                             and not public_question_private(arguments["query"])
+                             and self.state.automatic_chat_search(project, pasted_sources=True))
         adaptive_grant = arguments.get("adaptive", False) and self.state.automatic_chat_search(project, adaptive=True)
-        automatic = (not individual_review and self.state.automatic_chat_search(project) and self._builtin_chat_web(profile)
-                     and not arguments["sources"] and (adaptive_grant or arguments["limit"] <= 3) and len(arguments["query"]) <= 360)
-        secondary = automatic and self.state.automatic_chat_search(project, secondary=True)
-        expanded = automatic and self.state.automatic_chat_search(project, expanded=True)
-        follow_links = automatic and self.state.automatic_chat_search(project, follow_links=True)
-        if automatic and not expanded:
+        automatic_search = (builtin and not sources and not individual_review and len(arguments["query"]) <= 360
+                            and (adaptive_grant or arguments["limit"] <= 3) and self.state.automatic_chat_search(project))
+        secondary = automatic_search and self.state.automatic_chat_search(project, secondary=True)
+        expanded = automatic_search and self.state.automatic_chat_search(project, expanded=True)
+        follow_links = automatic_search and self.state.automatic_chat_search(project, follow_links=True)
+        if automatic_search and not expanded:
             official, language = fallback_routes(provider, arguments["query"])
             if official or (repeated_search and language):
-                automatic = False
-        if not automatic:
+                automatic_search = False
+        if not (automatic_search or automatic_sources):
             return self.state.request(profile, capability, arguments, actor, chat_run_id=run_id)
-        capability = self._review_action(provider, base, arguments, builtin=True, expanded=expanded,
-                                         follow_links=follow_links, one_use=False, adaptive_grant=adaptive_grant, secondary_grant=secondary)
+        if automatic_sources:
+            capability = replace(capability, destinations=(*capability.destinations, REDIRECT_SCOPE))
+        else:
+            capability = self._review_action(provider, base, arguments, builtin=True, expanded=expanded,
+                                             follow_links=follow_links, one_use=False, adaptive_grant=adaptive_grant,
+                                             secondary_grant=secondary)
 
         # Reserve capacity before staging. The revision check in request binds this
         # standing permission to the untouched, credential-free built-in profile.

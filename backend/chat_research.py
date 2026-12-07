@@ -76,11 +76,12 @@ def _can_check(profile, hosts):
     return config.get("discover_sources", False) or f"{config.get('language', 'en')}.wikipedia.org" in config["allowed_hosts"]
 
 
-async def research_source_limit(query, gateway, capacity, limits):
+async def research_source_limit(query, gateway, capacity, limits, *, legacy_fallback=False):
     """Choose the discovery allowance before any outbound research is staged."""
     maximum = limits.pages
     minimum = min(2, maximum)
-    fallback = min(maximum, 6 if refinement(query) else 3)
+    simple, complex_question = (3, 6) if legacy_fallback else (4, 8)
+    fallback = min(maximum, complex_question if refinement(query) else simple)
     if (not limits.model_calls or capacity is None or gateway is None
             or gateway.settings.routes.get("research", gateway.settings.provider) != "local"):
         return fallback
@@ -146,7 +147,13 @@ async def submit_research(store, integrations, project, conversation, prompt, ma
         if integration is None:
             raise IntegrationError("research_unavailable",
                                    "Enable a web integration with the required source hosts or search provider for this project.")
-        limit = len(sources) or await research_source_limit(query, integrations.gateway, capacity, integrations.research_limits)
+        if len(sources) > integrations.research_limits.pages:
+            raise IntegrationError("research_source_limit",
+                                   f"Use up to {integrations.research_limits.pages} public URLs per question.")
+        legacy_fallback = (integration["id"] == "chat-web" and integrations.state.automatic_chat_search(project)
+                           and not integrations.state.automatic_chat_search(project, adaptive=True))
+        limit = len(sources) or await research_source_limit(
+            query, integrations.gateway, capacity, integrations.research_limits, legacy_fallback=legacy_fallback)
         arguments = {"query": query, "sources": sources, "limit": limit}
         if not sources:
             arguments["adaptive"] = True

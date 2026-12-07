@@ -119,6 +119,8 @@ class ChatResearchTests(unittest.TestCase):
             else:
                 if urlsplit(url).hostname == "en.wikipedia.org":
                     return HTTPResponse(200, {"content-type": "application/json"}, b'{"query":{"search":[]}}', url)
+                if urlsplit(url).hostname == "mwmbl.org":
+                    return HTTPResponse(200, {"content-type": "application/json"}, b"[]", url)
                 self.assertIn(url, urls)
                 fetched.append(url)
                 body = "<p>An unrelated archive of pottery exhibitions.</p>"
@@ -130,7 +132,7 @@ class ChatResearchTests(unittest.TestCase):
         self.assertGreater(limit, 3)
         self.assertEqual(review["status"], "pending")
         self.assertEqual(self.web.calls, [])
-        self.assertIn("GET up to 8 public HTTPS URLs from search results", review["destinations"])
+        self.assertIn("GET up to 16 public HTTPS URLs from search results", review["destinations"])
         with patch.object(self.web, "request", read):
             self.call("POST", "/integrations/approvals/" + review["id"] + "/decision",
                       {"approve": True}, role="ADMIN")
@@ -141,18 +143,22 @@ class ChatResearchTests(unittest.TestCase):
         saved = next(run for run in transcript["runs"] if run["id"] == result["id"])
         self.assertEqual(saved.get("web_sources", []), [])
         self.assertNotIn("pottery", transcript["messages"][-1]["content"])
-        self.assertGreater(len(fetched), limit)
-        self.assertLessEqual(len(fetched), 8)
+        self.assertEqual(len(fetched), len(urls))
 
     def test_operator_can_grant_and_revoke_adaptive_discovery_for_compound_queries(self):
         policy = "/integrations/chat-search/policy"
         question = ("Check online for current Cedar ferry prices, travel times and accessibility "
                     "for visitors traveling between Northport and Harbor Point.")
-        urls = [f"https://publisher-{n}.example/ferry" for n in range(8)]
+        urls = [f"https://publisher-{n}.example/ferry" for n in range(18)]
         fetched = []
+        secondary_searches_at = []
 
         async def read(method, url, **kwargs):
-            if urlsplit(url).hostname == "html.duckduckgo.com":
+            host = urlsplit(url).hostname
+            if host == "mwmbl.org":
+                secondary_searches_at.append(len(fetched))
+                return HTTPResponse(200, {"content-type": "application/json"}, b"[]", url)
+            if host == "html.duckduckgo.com":
                 body = "".join(f'<a class="result__a" href="{href}">Ferry archive</a>' for href in urls)
             else:
                 self.assertIn(url, urls)
@@ -161,17 +167,75 @@ class ChatResearchTests(unittest.TestCase):
             return HTTPResponse(200, {"content-type": "text/html"}, body.encode(), url)
 
         self.call("POST", policy, {"enabled": True, "adaptive_research": True}, status=403)
-        self.call("POST", policy, {"enabled": True, "adaptive_research": True}, role="ADMIN")
+        self.call("POST", policy, {"enabled": True, "adaptive_research": True, "secondary_search": True}, role="ADMIN")
         with patch.object(self.web, "request", read):
             result = self.finished(self.send(question))
             self.assertEqual(result["status"], "completed", result.get("error"))
-            self.assertGreater(len(set(fetched)), 3)
-            self.assertLessEqual(len(fetched), 8)
+            self.assertEqual(fetched, urls[:16])
+            self.assertEqual(secondary_searches_at, [12])
+            self.assertEqual(result["result"]["research"]["trace"]["stop_reason"], "page_budget")
             count = len(fetched)
             self.call("POST", policy, {"enabled": True, "adaptive_research": False}, role="ADMIN")
             review = self.call("GET", self.send(question))["plan"]["approval"]
             self.assertEqual(review["status"], "pending")
             self.assertEqual(len(fetched), count)
+
+    def test_standing_grant_continues_to_an_independent_publisher_after_ten_reads(self):
+        urls = [f"https://publisher-{index}.example/lake" for index in range(16)]
+        fetched = []
+        day = datetime.now(timezone.utc).date().isoformat()
+
+        async def read(method, url, **kwargs):
+            if urlsplit(url).hostname == "html.duckduckgo.com":
+                body = "".join(f'<a class="result__a" href="{href}">Lake-81 price</a>' for href in urls)
+            else:
+                self.assertIn(url, urls)
+                fetched.append(url)
+                body = (f"As of {day}, Lake-81 costs USD 26." if url != urls[11]
+                        else f"Ticket office records show Lake-81 costs USD 26 as of {day}.")
+            return HTTPResponse(200, {"content-type": "text/html"}, body.encode(), url)
+
+        self.call("POST", "/integrations/chat-search/policy",
+                  {"enabled": True, "adaptive_research": True}, role="ADMIN")
+        self.assertEqual(self.call("GET", "/integrations")["features"]["research_pages"], 16)
+        with patch.object(self.web, "request", read):
+            result = self.finished(self.send('What is the price of "Lake-81" today?'))
+        self.assertEqual(fetched, urls[:12])
+        ledger = result["result"]["research"]["assessment"]
+        self.assertEqual(ledger["status"], "supported", ledger)
+        self.assertEqual(self.approvals()[0]["status"], "completed")
+        self.assertEqual(self.call("GET", self.send(self.named_source))["plan"]["approval"]["status"], "pending")
+
+    def test_pasted_source_grant_reads_all_literal_public_urls_without_a_search(self):
+        policy = "/integrations/chat-search/policy"
+        settings = {"enabled": True, "pasted_sources": True}
+        self.call("POST", policy, settings, status=403)
+        self.call("POST", policy, settings, role="ADMIN")
+        self.server.close()
+        self.start_server()
+        self.assertTrue(self.call("GET", "/integrations")["features"]["pasted_sources"])
+        sources = [f"https://publisher-{i}.example/atlas" for i in range(16)]
+        reads = []
+
+        async def read(method, url, *, headers, body, **kwargs):
+            self.assertEqual((method, set(headers), body), ("GET", {"Accept"}, None))
+            self.assertIn(url, sources)
+            reads.append(url)
+            return HTTPResponse(200, {"content-type": "text/html"}, b"<p>Atlas annual public report.</p>", url)
+
+        with patch.object(self.web, "request", read):
+            result = self.finished(self.send("Summarize " + " ".join(sources)))
+            self.assertEqual(reads, sources)
+            self.assertEqual(result["plan"]["approval"]["status"], "completed")
+            self.assertEqual([item["id"] for item in result["result"]["sources"]][-1], "S16")
+            for url in ("https://localhost/atlas", "https://publisher-0.example/atlas?token=synthetic"):
+                blocked = self.finished(self.send("Summarize " + url))
+                self.assertNotEqual(blocked.get("strategy"), "research")
+            self.assertEqual(reads, sources)
+            self.call("POST", policy, {"enabled": True}, role="ADMIN")
+            receipt = self.call("GET", self.send(self.named_source))["plan"]["approval"]
+            self.assertEqual(receipt["status"], "pending")
+            self.assertEqual(reads, sources)
 
     def test_reprints_and_topical_mentions_require_another_read_before_price_is_corroborated(self):
         question = 'What is the price of "Lake-81" today?'
@@ -891,7 +955,7 @@ class ChatResearchTests(unittest.TestCase):
         followup = "ומול מי?"
         run = self.send(followup)
         receipt = self.call("GET", run)["plan"]["approval"]
-        self.assertEqual(receipt["arguments"], {"query": f"{question} {followup}", "limit": 3, "sources": [], "adaptive": True})
+        self.assertEqual(receipt["arguments"], {"query": f"{question} {followup}", "limit": 4, "sources": [], "adaptive": True})
         self.assertEqual(self.call("GET", self.chat)["messages"][-1]["content"], followup)
         self.call("POST", "/integrations/approvals/" + receipt["id"] + "/decision", {"approve": False}, role="ADMIN")
         # The declined request breaks public context continuity.
@@ -1035,8 +1099,8 @@ class ResearchSourceBudgetTests(unittest.IsolatedAsyncioTestCase):
         capacity = JobCapacity(SimpleNamespace(max_active=1, max_queued=0))
         limits = ResearchLimits(pages=5)
         question = "What is the latest bird count?"
-        for output, expected in (({"sources": 5}, 5), ({"sources": 2}, 2), ({"sources": False}, 3),
-                                 ({"sources": 6}, 3), ({"sources": 1}, 3), ({"sources": 4, "url": "x"}, 3)):
+        for output, expected in (({"sources": 5}, 5), ({"sources": 2}, 2), ({"sources": False}, 4),
+                                 ({"sources": 6}, 4), ({"sources": 1}, 4), ({"sources": 4, "url": "x"}, 4)):
             with self.subTest(output=output):
                 gateway.generate.return_value = SimpleNamespace(text=json.dumps(output), simulated=False)
                 self.assertEqual(await research_source_limit(question, gateway, capacity, limits), expected)

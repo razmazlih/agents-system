@@ -10,7 +10,7 @@ function sourceLinks(records) {
   for (const record of records ?? []) {
     try {
       const url = new URL(record.url);
-      if (!/^S[1-8]$/.test(record.id) || url.protocol !== "https:" || url.username || url.password) continue;
+      if (!/^S[1-9][0-9]*$/.test(record.id) || url.protocol !== "https:" || url.username || url.password) continue;
       sources.set(record.id, {...record, url, number: record.id.slice(1), quotes: []});
     } catch {
       // Old or incomplete records retain their original Markdown representation.
@@ -83,9 +83,9 @@ export function renderChatAnswer(content, records, t) {
   for (const paragraph of body.querySelectorAll("p")) {
     paragraph.normalize();
     const tail = paragraph.lastChild;
-    const match = tail?.nodeType === Node.TEXT_NODE && /(?: \[S[1-8]\])+$/.exec(tail.data);
+    const match = tail?.nodeType === Node.TEXT_NODE && /(?: \[S[1-9][0-9]*\])+$/.exec(tail.data);
     if (!match) continue;
-    const cited = [...match[0].matchAll(/S[1-8]/g)].map(([id]) => sources.get(id));
+    const cited = [...match[0].matchAll(/\[(S[1-9][0-9]*)\]/g)].map(([, id]) => sources.get(id));
     if (cited.some(source => !source)) continue;
     tail.deleteData(match.index, match[0].length);
     for (const source of cited) {

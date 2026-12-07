@@ -94,11 +94,13 @@ class ChatWebIntentTests(unittest.TestCase):
 
     def test_source_requests_preserve_the_reviewed_url(self):
         urls = ["https://docs.python.org/3/", "https://en.wikipedia.org/wiki/Bird_(species)"]
+        full_budget = [f"https://example.org/{n}" for n in range(16)]
         for question, expected in (
             (urls[0], [urls[0]]), ("סכם את " + urls[0], [urls[0]]),
             (f"Compare {urls[0]} and ({urls[1]}).", urls),
             (f"Read {urls[0]} and {urls[0]}", [urls[0]]),
             ("Check https://example.org/results?page=2", ["https://example.org/results?page=2"]),
+            (" ".join(full_budget), full_budget),
         ):
             with self.subTest(question=question):
                 self.assertTrue(needs_web_research(question))
@@ -110,7 +112,7 @@ class ChatWebIntentTests(unittest.TestCase):
             "https://foo.internal/path", "https://name:password@example.org/", "https://example.org:8080/",
             "https://example.org/?%74oken=secret_value", "https://example.org/path#private",
             "https://example.org/?to=x%40example.org", "https://example.org/ https://local.lan/",
-            " ".join(f"https://example.org/{n}" for n in range(5)),
+            " ".join(f"https://example.org/{n}" for n in range(17)),
         ):
             with self.subTest(url=url):
                 question = "Check online for news at " + url
