@@ -120,6 +120,14 @@ The composer sends an optional ordered `replies` array alongside the general `pr
 5. Each accepted step output becomes a durable checkpoint. Run detail includes the plan, checkpoints, error and final result. The authenticated event stream relays stored events in ID order and can reconnect from a cursor. Cancellation and restart preserve finished work. An operator can resume the eligible latest run with its existing plan and the remaining cumulative token budget. Each dispatch has a time limit. Unfinished steps can be replayed, so model-call accounting is conservative and tools are replay-safe reads.
 6. Local routing can use a host catalog of capabilities, context capacity, quality, latency, availability and memory ceilings. Runtime errors can temporarily remove a candidate. Ordinary conversations use the installed local engine. Test fixtures explicitly identify simulated responses.
 
+## Software requests and model envelopes
+
+Chat selects delivery intent and the scoped workspace before it starts any model work. The broker advertises and enforces project capabilities separately. Ordinary chat can include a few verbatim older excerpts resolved to message, character range and source digest. The current user instruction and quoted or older evidence retain distinct roles.
+
+Engineering and repository prompts can declare a minimum viable output. The gateway fits that minimum and the requested maximum against the effective context, estimated input and remaining run budget before admission. Native Ollama receives the selected context and output allowance. The resource manager still accounts for configured and resident KV allocation. A conservative UTF-8 estimate with chat framing is separate from the byte ceiling and measured usage. The design and verification contract stays fixed while per-file generation sends source interfaces and selectors.
+
+The budget reserves before dispatch and records actual settlement separately from provider measurements. A failed attempt with valid provider counters contributes to observed usage. Missing counters remain unknown, including after restart. Dynamic Evaluation keeps the scored-only history and compares coverage against the assigned manifest.
+
 ## Software engineering strategy
 
 Project environment inspection is a data-only broker operation. Source evidence selects a registered adapter. Package policy maps exact lock entries to reviewed registry artifacts. An administrator authorizes the project, lock and source revision. A separate broker-side HTTPS client verifies and caches bytes. Named actions stage a fresh snapshot and attach the exact approved wheel bundle to applicable Python jobs. The image ID, policy version and source/manifest fingerprints bind the inspected revision. The source distribution uses the existing deterministic ZIP and loopback delivery service. [Architecture and profile details](docs/DEVELOPMENT_ENVIRONMENTS.md)

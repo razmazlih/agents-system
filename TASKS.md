@@ -1,5 +1,11 @@
 # Task ledger
 
+## Software execution
+
+- [ ] Run the short pinned installed-model smoke and optional repository and website checks with a preinstalled enforcing image. [Command and receipt](TESTING.md#short-installed-model-check-with-optional-software-delivery)
+- [ ] Grade an unseen pair on baseline and candidate with identical context and budgets, including artifact quality, coverage and total measured usage. [Current evidence](docs/validation/relay-execution.md)
+
+
 - [x] Make the native single-machine launcher the default and keep the existing workbench state.
 - [x] Pin installed-model selection, expose inference state, and retain one durable run per message retry.
 - [ ] Verify the existing shared database with its authorized runtime credential and qualify real-model learning under foreground load. [Single Machine](docs/SINGLE_MACHINE.md)

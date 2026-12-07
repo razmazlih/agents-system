@@ -1,5 +1,9 @@
 # Status
 
+## Software execution on one host
+
+Ordinary chat identifies the software route and workspace. The engineering runner fits requests within the selected context and preserves independent artifact checks. Repository runs can recover from one malformed pre-dispatch decision, and evaluation reports assigned coverage alongside scored results. [Evidence and installed-model gate](docs/validation/relay-execution.md)
+
 ## Single-host review
 
 The execution host owns the local task and chat queues, model gateway, tool broker and learning. The existing PostgreSQL reader is independent of job execution. See the [change report and acceptance gates](docs/validation/single-host.md) for this branch.

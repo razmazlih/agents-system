@@ -1,5 +1,9 @@
 # Implementation roadmap
 
+## Software execution acceptance
+
+Compare the same local model and context on independently checked repository and website tasks after the scripted regression gate. Collect measured attempts and task coverage, including blocked and failed assignments. [Current changes and remaining gates](docs/validation/relay-execution.md)
+
 ## Single Machine acceptance
 
 Qualify ordinary conversations and local orchestration on installed Ollama models, including

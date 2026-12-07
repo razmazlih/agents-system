@@ -53,6 +53,8 @@ cd agents-system
 
 ידע משותף יכול להישאר ב־PostgreSQL הקיים. מפעיל מורשה מגדיר חיבור קריאה ורשימת פרויקטים. השרת קורא רשומות ידע מאומתות רק בבקשות מתאימות, ושומר את השיחות ואת תורי העבודה ב־SQLite המקומי. [הגדרות גישה](docs/SINGLE_MACHINE.md#existing-shared-database)
 
+בבקשות בנייה או תיקון, השיחה מציגה את מסלול הפיתוח ואת סביבת העבודה. אם סביבת הביצוע חסרה, הטיוטה נשארת זמינה וההודעה מסבירה מה נדרש. במסירת אתר מופיעים התצוגה המקדימה וה־ZIP לאחר בדיקה. תיקון ריפו שנבדק מציע מועמד לאימוץ בהרשאה המתאימה. [האימות המקומי הקצר](TESTING.md#short-installed-model-check-with-optional-software-delivery) · [שדרוג ביצוע ובדיקות](docs/validation/relay-execution.md)
+
 <a id="continuous-learning"></a><a id="automation"></a>
 
 ## מה Relay לומדת ואיך בודקים את זה
