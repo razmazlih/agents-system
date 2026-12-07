@@ -17,12 +17,14 @@ async (page) => {
       rationale: "The goal is to find the current temperature in Ashdod. This requires data retrieval from a reliable weather source."},
     result: {verification: {status: "needs_review", criteria}, engineering: {}, delivery: {
       download_url: "http://127.0.0.1:8783/d/" + "z".repeat(43) + "/project.zip",
+      screenshot: {screenshot_url: "http://127.0.0.1:8783/s/" + "w".repeat(43) + "/preview.png"},
     }}};
   const failed = {id: "b".repeat(32), status: "failed", strategy: "workflow",
     steps: completed.steps, plan: {acceptance_criteria: [], nodes: [step, {
       id: "source", agent: "research", objective: "בדיקת מועד העדכון מול המקור",
       capabilities: [], dependencies: [step.id],
     }]}, error: {message: "The source was unavailable."}};
+  const running = {...failed, id: "e".repeat(32), status: "running", error: null};
   const reason = "The available source did not provide an observation time.";
   const reviewed = {...completed, id: "c".repeat(32), result: {verification: {status: "needs_review", criteria: [
     {...criteria[3], status: "failed", detail: reason},
@@ -105,6 +107,7 @@ async (page) => {
   const panelFor = run => page.locator('.chat-run[data-run-id="' + run.id + '"]');
   const plan = panelFor(completed).locator(".chat-run-details");
   const summary = plan.locator(":scope > summary");
+  const body = plan.locator(":scope > .chat-plan-body");
   const checks = plan.locator("details.plan-criteria");
   const checksSummary = checks.locator(":scope > summary");
   const checkRows = checks.locator(".plan-check-list > li");
@@ -125,6 +128,20 @@ async (page) => {
     });
     ensure(!issue, "Execution plan extends beyond the viewport: " + issue);
   }
+  async function checkScroll(target) {
+    const metrics = await target.evaluate(node => ({
+      client: node.clientHeight, content: node.scrollHeight, viewport: innerHeight,
+    }));
+    ensure(metrics.client <= metrics.viewport * .4 && metrics.content > metrics.client,
+      "An expanded plan should scroll inside a bounded area");
+    await target.focus();
+    ensure(await target.evaluate(node => node === document.activeElement), "The plan scroll area must be keyboard focusable");
+    await target.evaluate(node => { node.scrollTop = 0; });
+    await target.press("PageDown");
+    await page.waitForFunction(node => node.scrollTop > 0, await target.elementHandle())
+      .catch(() => { throw Error("Keyboard scrolling did not move the plan at viewport height " + metrics.viewport); });
+    await target.evaluate(node => { node.scrollTop = 0; });
+  }
   await summary.waitFor();
   ensure(await panelFor(completed).evaluate(node => node.nextElementSibling?.classList.contains("assistant-message") &&
     node.previousElementSibling?.classList.contains("user-message")), "Saved plan did not appear within its turn");
@@ -136,19 +153,32 @@ async (page) => {
     "Completed delivery must be available outside the collapsed plan");
   await download.focus();
   ensure(await download.evaluate(node => document.activeElement === node), "Delivery link is not keyboard focusable");
-  const description = plan.getByText("תכנון המענה והפעולות שתועדו בהרצה.", {exact: true});
   await summary.getByText("תהליך החשיבה", {exact: true}).waitFor();
-  ensure(!await description.isVisible(), "Collapsed plan exposed its description");
+  ensure(!await body.isVisible() && (await summary.boundingBox()).height <= 52,
+    "The collapsed plan should fit in a single compact row at desktop width");
   await summary.getByText("4 תנאים לבדיקה", {exact: true}).waitFor();
   await summary.locator(".run-status .badge.completed").waitFor();
   ensure(await page.locator(".chat-run .run-status .badge.completed:visible").count() === 1 &&
     !await page.locator(".chat-run-row .run-status:visible").count(),
     "Completed status should only appear in the plan summary");
   await keyboardOpen(plan, summary);
-  await description.waitFor();
   await plan.locator('.plan-steps > li[data-state="completed"]').getByText("הושלם", {exact: true}).waitFor();
   await plan.locator(".plan-step-heading").getByText(step.assigned_role, {exact:true}).waitFor();
-  await plan.getByText("גודל הצוות · 1 מתוך 2 תתי־סוכנים · בינוני", {exact:true}).waitFor();
+  ensure(await panelFor(completed).getByRole("link", {name:"הורדת הפרויקט כ־ZIP"}).count() === 1,
+    "The expanded plan duplicated the download link outside it");
+  const sandbox = plan.locator('details[data-plan-section="sandbox-evidence"]');
+  const sandboxSummary = sandbox.locator(":scope > summary");
+  const screenshotLink = sandbox.getByRole("link", {name:"פתיחת צילום מסך מהבדיקה"});
+  ensure(!await isOpen(sandbox) && !await screenshotLink.isVisible(), "Sandbox evidence should start collapsed");
+  await keyboardOpen(sandbox, sandboxSummary);
+  ensure(await screenshotLink.getAttribute("href") === completed.result.delivery.screenshot.screenshot_url,
+    "The sandbox screenshot was unavailable from the expanded evidence");
+  await sandboxSummary.press("Space");
+  const runMetadata = plan.locator("details.plan-run-metadata");
+  const teamSize = runMetadata.getByText("גודל הצוות · 1 מתוך 2 תתי־סוכנים · בינוני", {exact:true});
+  ensure(!await isOpen(runMetadata) && !await teamSize.isVisible(), "Team metadata should remain closed by default");
+  await keyboardOpen(runMetadata, runMetadata.locator("summary"));
+  await teamSize.waitFor();
   ensure(!await plan.getByRole("progressbar").count(), "Single-step plan had a redundant progress bar");
   await checksSummary.getByText("4 תנאים ממתינים לבדיקה", {exact: true}).waitFor();
   ensure(!await isOpen(checks), "Verification should initially show its summary");
@@ -158,6 +188,7 @@ async (page) => {
   await refreshed;
   ensure(await isOpen(checks) && await checksSummary.evaluate(node => node === document.activeElement),
     "Live refresh closed verification or displaced keyboard focus");
+  ensure(await isOpen(runMetadata), "Live refresh closed run metadata");
   ensure(await checkRows.count() === criteria.length &&
     !await checkRows.getByText("לא אומת", {exact: true}).count() &&
     !await checks.getByText(/עדיין דורש(?:ים|ת)? בדיקה/).count(),
@@ -166,6 +197,7 @@ async (page) => {
     ensure(await plan.getByText(line, {exact: true}).evaluate(node => getComputedStyle(node).direction === "ltr"),
       "English plan text inherited Hebrew direction: " + line);
   }
+  await checkScroll(body);
   await fits();
   await page.locator(".user-message").scrollIntoViewIfNeeded();
   const screenshot = FIXTURE_PLAN_SCREENSHOT;
@@ -176,7 +208,9 @@ async (page) => {
   await page.setViewportSize({width: 320, height: 844});
   for (const theme of ["light", "dark"]) {
     await page.emulateMedia({colorScheme: theme});
-    await page.waitForFunction(value => document.documentElement.dataset.theme === value, theme);
+    await page.waitForFunction(value => document.documentElement.dataset.theme === value, theme)
+      .catch(() => { throw Error("The chat did not switch to the " + theme + " theme"); });
+    await checkScroll(body);
     await fits();
   }
   await checksSummary.press("Space");
@@ -184,10 +218,14 @@ async (page) => {
   const mobileScreenshot = FIXTURE_MOBILE_PLAN_SCREENSHOT;
   if (mobileScreenshot) {
     await page.setViewportSize({width: 390, height: 844});
-    await page.locator(".assistant-message").scrollIntoViewIfNeeded();
-    await description.click();
-    await page.screenshot({path: mobileScreenshot});
+    await runMetadata.locator("summary").click();
+    await page.locator(".user-message").scrollIntoViewIfNeeded();
+    await body.evaluate(node => { node.scrollTop = 0; });
+    await page.screenshot({path: mobileScreenshot, animations: "disabled"});
   }
+  await summary.press("Space");
+  ensure(!await isOpen(plan) && (await summary.boundingBox()).height <= 72,
+    "A narrow chat should keep the collapsed plan compact");
   runs.push(reviewed, dynamic, failed);
   messages.push(
     {id: 3, role: "user", run_id: reviewed.id, content: "Can you check its observation time?"},
@@ -217,16 +255,20 @@ async (page) => {
   const count = failedPlan.getByRole("progressbar", {name: "Plan completion"});
   ensure(await count.getAttribute("aria-valuenow") === "1" && await count.getAttribute("aria-valuemax") === "2",
     "Failed second step incorrectly counted as completed");
-  await failedPlan.getByText(/Depends on steps.*1/).waitFor();
+  const dependencies = failedPlan.locator('.plan-steps > li[data-state="failed"] details.plan-step-metadata');
+  await keyboardOpen(dependencies, dependencies.locator("summary"));
+  await dependencies.getByText(/Depends on steps.*1/).waitFor();
   ensure(await failedPlan.getByText(failed.plan.nodes[1].objective, {exact: true}).evaluate(node =>
     getComputedStyle(node).direction === "rtl"), "Hebrew objective inherited English layout direction");
   await fits(failedPlan);
   const dynamicPlan = panelFor(dynamic).locator(".chat-run-details");
   await keyboardOpen(dynamicPlan, dynamicPlan.locator(":scope > summary"));
   await dynamicPlan.getByText("Adaptive workflow", {exact: true}).waitFor();
-  await dynamicPlan.getByText("Revision 2 · A required contribution failed.", {exact: true}).waitFor();
-  await dynamicPlan.getByText("Parallel limit 2", {exact: true}).waitFor();
-  await dynamicPlan.getByText("Model calls 4 · Tokens 1350", {exact: true}).waitFor();
+  const dynamicMetadata = dynamicPlan.locator("details.plan-run-metadata");
+  await keyboardOpen(dynamicMetadata, dynamicMetadata.locator("summary"));
+  await dynamicMetadata.getByText("Revision 2 · A required contribution failed.", {exact: true}).waitFor();
+  await dynamicMetadata.getByText("Parallel limit 2", {exact: true}).waitFor();
+  await dynamicMetadata.getByText("Model calls 4 · Tokens 1350", {exact: true}).waitFor();
   const dynamicNodes = dynamicPlan.locator(".plan-steps > li");
   await dynamicNodes.nth(0).getByText("Failed", {exact: true}).waitFor();
   await dynamicNodes.nth(3).getByText("Skipped", {exact: true}).waitFor();
@@ -238,6 +280,7 @@ async (page) => {
   await recovery.getByText("Runs if step fails 1", {exact: true}).waitFor();
   await recovery.getByText("Models · fixture-model", {exact: true}).waitFor();
   const repairTrace = dynamicNodes.nth(1).locator("details.execution-trace");
+  ensure(!await isOpen(repairTrace), "Recorded activity should start collapsed");
   await keyboardOpen(repairTrace, repairTrace.locator("summary"));
   await repairTrace.getByText("Simulated (Mock)", {exact:true}).waitFor();
   await repairTrace.getByText(/fixture-model.*0 ms.*72 tokens/).waitFor();
@@ -247,7 +290,9 @@ async (page) => {
   await overlap.locator(".trace-pairs").getByText("Observation fallback analyst", {exact:true}).waitFor();
   ensure(await overlap.locator(".trace-pairs li").count() === 1, "Did not show the measured overlap");
   const skipped = dynamicNodes.nth(3);
-  await skipped.getByText("Planned capabilities", {exact:true}).waitFor();
+  const capabilities = skipped.locator("details.plan-step-metadata");
+  await keyboardOpen(capabilities, capabilities.locator("summary"));
+  await capabilities.getByText("Planned capabilities", {exact:true}).waitFor();
   ensure(!await skipped.locator("details.execution-trace").count(), "A skipped capability appeared as executed");
   await fits(dynamicPlan);
   const reviewedPlan = panelFor(reviewed).locator(".chat-run-details");
@@ -280,6 +325,17 @@ async (page) => {
     await dynamicPlan.locator(".plan-mode").click();
     await dynamicPlan.screenshot({path: FIXTURE_ADAPTIVE_PLAN_SCREENSHOT, animations: "disabled"});
   }
+  runs.push(running);
+  messages.push({id: 8, role: "user", run_id: running.id, content: "Compare the latest observation."});
+  const runningPath = path + "/runs/" + running.id;
+  await page.route(runningPath, route => route.fulfill({json: running}));
+  await page.route(runningPath + "/stream?*", route => route.fulfill({contentType: "text/event-stream",
+    body: 'data: {"id":1,"kind":"node.started","detail":{"node_id":"source"}}\n\n'}));
+  await shell.conversation(title);
+  const runningPlan = panelFor(running).locator(".chat-run-details");
+  await runningPlan.waitFor();
+  await page.locator('.chat-live-row .badge.running').waitFor();
+  ensure(!await isOpen(runningPlan), "An active plan should stay collapsed while progress is visible");
   await shell.account("יציאה");
   ensure(!errors.length, "Execution plan raised JavaScript errors: " + errors.join(" | "));
   return "RELAY_PLAN_BROWSER_PASS";

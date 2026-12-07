@@ -1,5 +1,4 @@
 import { el } from "./dom.js";
-import { visualFlow } from "./visualization.js";
 
 const terminalKinds = new Set(["node.completed", "node.failed", "node.cancelled"]);
 const stepKinds = new Set(["node.started", "node.retry", "node.skipped", ...terminalKinds]);
@@ -127,15 +126,22 @@ export function recordedActivity(events, t, id) {
   const interval = observedInterval(events);
   const duration = interval ? Math.round(interval[1] - interval[0]) : null;
   const elapsed = duration == null ? null : duration < 1000
-    ? t(`${duration} ms elapsed`, `${duration} מילישניות מתחילה לסיום`)
-    : t(`${(duration / 1000).toFixed(1)} s elapsed`, `${(duration / 1000).toFixed(1)} שניות מתחילה לסיום`);
+    ? t(`${duration} ms`, `${duration} אלפיות השנייה`)
+    : t(`${(duration / 1000).toFixed(1)} s`, `${(duration / 1000).toFixed(1)} שנ׳`);
   const details = el("details", {class:"execution-trace", "data-plan-section":"trace-" + id},
     el("summary", {}, name, " · ", String(events.length), elapsed ? [" · ", el("bdi", {}, elapsed)] : null));
   details.addEventListener("toggle", () => {
     if (!details.open || details.childElementCount > 1) return;
     if (events.length > limit) details.append(el("p", {class:"muted"},
       t(`Showing the last ${limit} recorded events.`, `מוצגים ${limit} האירועים האחרונים שתועדו.`)));
-    details.append(visualFlow({label:name, steps:events.slice(-limit).map(event => describe(event, t))}));
+    const rows = events.slice(-limit).map(event => {
+      const item = describe(event, t);
+      return el("li", {class:"trace-event"},
+        el("span", {class:"trace-event-heading"}, el("strong", {}, item.label),
+          item.status ? el("span", {class:"trace-event-status"}, item.status) : null),
+        item.detail ? el("span", {class:"trace-event-detail"}, item.detail) : null);
+    });
+    details.append(el("ol", {class:"trace-events", role:"list", "aria-label":name}, rows));
   });
   return details;
 }

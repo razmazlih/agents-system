@@ -64,9 +64,10 @@ async (page) => {
   await verifyPreview();
   const process = page.locator(".chat-run-details");
   const processToggle = process.locator(":scope > summary");
+  if (await process.evaluate(node => node.open)) throw Error("Run details opened during streaming");
   await processToggle.focus();
   await processToggle.press("Enter");
-  await process.getByText("תכנון המענה והפעולות שתועדו בהרצה.", {exact:true}).waitFor();
+  await process.getByRole("region", {name:"פרטי ההרצה"}).waitFor();
   await preview.evaluate(node => { window.firstAnswerBubble = node.parentElement; });
   const finishAnswer = async () => {
     const released = await page.request.post(new URL("/fixture/release", page.url()).href,
@@ -157,6 +158,7 @@ async (page) => {
   await final.last().getByText("17/4", {exact:true}).waitFor();
   const exactPlan = page.locator(".chat-run-details").last();
   await exactPlan.locator(":scope > summary").click();
+  await shell.details(/^מידע על ההרצה$/, exactPlan);
   await exactPlan.getByText(/חישוב מדויק.*קריאות למודל 0.*טוקנים 0/).waitFor();
   await composer.fill("מה המספר ברשומה? ענה במספר בלבד.");
   await composer.press("Enter");

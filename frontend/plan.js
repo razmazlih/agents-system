@@ -384,7 +384,7 @@ function workflowAssignment(node, run, events, named) {
       attempts > 1 ? [" · ", t("Attempts", "ניסיונות"), " ", String(attempts)] : null));
 }
 
-export function executionPlan(run, events, agents, caps) {
+export function executionPlan(run, events, agents, caps, {compact = false} = {}) {
   if (!run.plan)
     return el(
       "p",
@@ -410,6 +410,12 @@ export function executionPlan(run, events, agents, caps) {
   const runTrace = [...trace.entries()].filter(([id]) => !named.has(id)).flatMap(([, activity]) => activity)
     .sort((a, b) => a.id - b.id);
   const overlaps = concurrentPairs(trace, [...named.keys()]);
+  const overview = [
+    dynamic ? workflowActivity(run, events) : plannedTeam(t, run, caps),
+    runUsage(run, events),
+    fallback ? el("p", { class: "plan-rationale" }, localizeBuiltIn(fallback)) : null,
+    plan.rationale ? el("p", { class: "plan-rationale", dir: "auto" }, rationaleText(plan.rationale)) : null,
+  ];
   const stepLabels = {
     started: t("Running", "בביצוע"),
     completed: t("Done", "הושלם"),
@@ -433,10 +439,10 @@ export function executionPlan(run, events, agents, caps) {
           "aria-valuemin": 0, "aria-valuenow": completed, "aria-valuemax": plan.nodes.length,
         }, progress) : null,
       ),
-      dynamic ? workflowActivity(run, events) : plannedTeam(t, run, caps),
-      runUsage(run, events),
-      fallback ? el("p", { class: "plan-rationale" }, localizeBuiltIn(fallback)) : null,
-      plan.rationale ? el("p", { class: "plan-rationale", dir: "auto" }, rationaleText(plan.rationale)) : null,
+      compact && overview.flat().some(Boolean)
+        ? el("details", {class: "plan-run-metadata", "data-plan-section": "run-metadata"},
+          el("summary", {}, t("Run information", "מידע על ההרצה")), overview)
+        : overview,
       recordedActivity(runTrace, t, "run-overview"),
       observedParallel(overlaps, id => title.get(id), t),
     ),
@@ -450,6 +456,29 @@ export function executionPlan(run, events, agents, caps) {
         const isActive = ["queued", "running"].includes(run.status);
         const state = ["started", "retry"].includes(status) && !isActive
           ? "unrecorded" : status ?? (dynamic && run.error?.code === "workflow_stalled" ? "blocked" : null);
+        const metadata = [
+          node.dependencies.length
+            ? el(
+                "small",
+                { class: "muted" },
+                t("Depends on steps", "תלוי בשלבים"),
+                " ",
+                el(
+                  "bdi",
+                  {},
+                  node.dependencies.map((id) => named.get(id) || id).join(", "),
+                ),
+              )
+            : null,
+          node.capabilities.length
+            ? el(
+                "div", {class:"plan-capability-set"},
+                el("small", {class:"muted"}, t("Planned capabilities", "יכולות מתוכננות")),
+                el("ul", {class:"plan-capabilities"},
+                  node.capabilities.map((name) => el("li", { dir: "ltr" }, name))),
+              )
+            : null,
+        ];
         return el(
           "li",
           { "data-state": state || "pending" },
@@ -464,27 +493,10 @@ export function executionPlan(run, events, agents, caps) {
               el("small", { class: "plan-step-state" }, stepLabels[state] || t("Planned", "מתוכנן")),
             ),
             el("p", { class: "plan-objective", dir: "auto" }, localizeBuiltIn(node.objective)),
-            node.dependencies.length
-              ? el(
-                  "small",
-                  { class: "muted" },
-                  t("Depends on steps", "תלוי בשלבים"),
-                  " ",
-                  el(
-                    "bdi",
-                    {},
-                    node.dependencies.map((id) => named.get(id) || id).join(", "),
-                  ),
-                )
-              : null,
-            node.capabilities.length
-              ? el(
-                  "div", {class:"plan-capability-set"},
-                  el("small", {class:"muted"}, t("Planned capabilities", "יכולות מתוכננות")),
-                  el("ul", {class:"plan-capabilities"},
-                    node.capabilities.map((name) => el("li", { dir: "ltr" }, name))),
-                )
-              : null,
+            compact && metadata.some(Boolean)
+              ? el("details", {class: "plan-step-metadata", "data-plan-section": "step-metadata-" + node.id},
+                el("summary", {}, t("Requirements", "דרישות")), metadata)
+              : metadata,
             dynamic ? workflowAssignment(node, run, activity, named) : null,
             recordedActivity(activity, t, node.id),
           ),
@@ -493,7 +505,7 @@ export function executionPlan(run, events, agents, caps) {
     ),
     checks(plan, run.result?.verification),
     engineeringFailure(events),
-    engineeringDelivery(run.result),
+    engineeringDelivery(run.result, {withDeliveryLinks: !compact || run.status !== "completed"}),
     evidence(run.result?.sources),
   );
 }

@@ -757,16 +757,26 @@ details.plan-criteria .plan-check-title::after,
 .chat-run-details[open] > summary { border-end-start-radius: 0; border-end-end-radius: 0; }
 .chat-plan-body {
   border-block-start: 1px solid var(--line);
-  padding: .65rem clamp(.7rem, 2vw, 1rem) .75rem;
+  max-block-size: min(19rem, 38dvh);
+  overflow: auto;
+  scrollbar-gutter: stable;
+  padding: .6rem clamp(.65rem, 2vw, .9rem);
 }
-.chat-plan-description {
-  margin: 0 0 .5rem;
-  color: var(--muted);
-  font-size: .81rem;
-  line-height: 1.45;
+.chat-plan-body:focus-visible { outline-offset: -2px; }
+.chat-plan-body .plan-content { gap: .65rem; }
+.chat-plan-body .plan-steps > li:not(:last-child) { padding-block-end: .55rem; }
+.chat-plan-body :is(.plan-run-metadata, .plan-step-metadata) {
+  margin-block-start: .25rem;
+  font-size: .82rem;
 }
-.chat-plan-body .plan-content { gap: .7rem; }
-.chat-plan-body .plan-steps > li:not(:last-child) { padding-block-end: .65rem; }
+.chat-plan-body :is(.plan-run-metadata, .plan-step-metadata) > summary {
+  width: fit-content;
+  padding-block: .16rem;
+  color: var(--sea);
+  cursor: pointer;
+  font-weight: 550;
+}
+.chat-plan-body .plan-objective { font-size: .86rem; line-height: 1.45; }
 
 .plan-content {
   display: grid;
