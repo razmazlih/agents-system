@@ -180,6 +180,25 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(manager.fits("mlx:27b", 21500, 4097, 192, execution="gpu"))
         self.assertFalse(manager.fits("prealloc:27b", 21500, 2800, 192, execution="gpu"))
 
+    async def test_mlx_warm_context_does_not_charge_resident_memory_twice(self):
+        async def inventory():
+            return Inventory(("mlx:27b", "cold:27b"),
+                             (ResidentModel("mlx:27b", 30800, 30800, 8192, "mlx"),),
+                             (("mlx:27b", 17300), ("cold:27b", 17300)))
+
+        settings = dict(mode="eco", inventory=inventory, context_limit=8192, refresh_seconds=60)
+        manager = ResourceManager(probe=lambda: mac(available=21000), **settings)
+        await manager.refresh()
+        self.assertTrue(manager.fits("mlx:27b", 21500, 7200, 192, execution="gpu"))
+        self.assertFalse(manager.fits("cold:27b", 21500, 7200, 192, execution="gpu"))
+        manager._refreshed_at -= 61
+        self.assertFalse(manager.fits("mlx:27b", 21500, 7200, 192, execution="gpu"))
+
+        for options in ({"memory_limit_mib": 30000}, {"context_limit": 16384}):
+            constrained = ResourceManager(probe=lambda: mac(available=21000), **(settings | options))
+            await constrained.refresh()
+            self.assertFalse(constrained.fits("mlx:27b", 21500, 7200, 192, execution="gpu"))
+
     async def test_inventory_error_disallows_unverified_ollama_names(self):
         async def unavailable():
             return Inventory()

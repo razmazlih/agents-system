@@ -273,6 +273,12 @@ class ResourceManager:
         if resident and time.monotonic() - self._refreshed_at < self._refresh_seconds:
             if pool == "host" and self._hardware.unified_memory:
                 credit = observed_weights
+                if (self.engine == "ollama" and resident.runner == "mlx" and observed_weights
+                        and resident.vram_mib == resident.size_mib
+                        and self.context_limit == resident.context_tokens):
+                    # Reported MLX residency is already reflected in unified-memory
+                    # headroom. Still reserve new workspace and charge the full cap.
+                    credit = resident.size_mib
             elif pool == "gpu" and len(self._hardware.gpus) == 1 and resident.vram_mib == resident.size_mib:
                 credit = observed_weights
             elif pool == "host" and resident.vram_mib == 0:
