@@ -93,6 +93,8 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 seen.append(prompt)
                 if prompt == MALFORMED:
                     decision = {"intent": "build", "target": "source", "approved": True}
+                elif prompt == BUILDS[1][0]:
+                    decision = {"intent": "build a working product", "target": "source"}
                 elif prompt == DISCUSSIONS[-1]:
                     decision = {"intent": "plan", "target": "none"}
                 else:
