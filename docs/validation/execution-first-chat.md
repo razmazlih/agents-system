@@ -17,9 +17,11 @@ The previous selector depended on leading verbs and a small set of recognizable 
 
 ## Verification
 
+The clean source revision is `8ff40c74feac227b99a99393740927ffe5f19cbd`, tree `b6423bbf0e64102b0cd721f538f2795da0a2dc17`. The website and expense reports identify that commit and a clean worktree. Chromium was 156.0.8078.79 and Playwright CLI was 0.1.25. All data and credentials used for the checks were disposable.
+
 | Gate | Observed outcome |
 | --- | --- |
-| Offline | 324 unit and 824 integration tests passed with zero skips using Python 3.12.14 and disposable PostgreSQL 17.12. |
+| Offline | 324 unit and 824 integration tests passed with zero skips using Python 3.12.14 and disposable PostgreSQL 17.12. The same counts passed on the separate clean commit checks. |
 | Authenticated Auto API | Correct routes for 10/10 positive dispatch cases and 3/3 discussion controls. The cohort includes indirect requests, mixed Hebrew and English and a typo. Malformed intent with an extra approval field was rejected. |
 | CLI delivery | Scripted generation with actual HTTP and Unix broker transport. Independent Python exercised the exact downloaded file organizer on a separately generated sample. A same-thread test-only turn verified the same digest and issued no new download. |
 | Expense application | Two Hebrew HTTP turns with scripted local responses and Chromium. A wrong total failed; the corrected artifact passed. An independent grader ran 106 checks at 390 and 1280 px over the delivered ZIPs, including add, edit, delete, calculation, reload and search. It rejected an intentionally broken ZIP. The search candidate named the first revision as its parent and the original ZIP retained identical bytes. |
@@ -31,9 +33,11 @@ The previous selector depended on leading verbs and a small set of recognizable 
 
 [Mobile preview captured during the scripted shift-site check](../screenshots/software-delivery-preview-he.png)
 
-Fixture timings and reported usage describe the harness only. The expense replays recorded about 9.8–13.1 s and 920 scripted tokens for the repaired build, and 6.6–14.6 s and 670 scripted tokens for the search turn, including independent browser checks. These are observations with simulated model counters. A matched installed-model comparison is still needed for latency, token use, quality, completion and user intervention.
+The Compose rehearsal used app image `sha256:2adc24423374a10b06e68e16dea1b03633c6400797858450c80846baed3bc003`. The separate OCI preflight used `sha256:b9d797a1ab44fff558a2d1be67eef0ff9229a40e468d1676c4e56ff1e99409cf` and returned `required_oci_isolation_or_cgroups_unavailable`. The local acceptance CLI reproduced that blocker on the managed Docker socket and reported `endpoint_unavailable` for Ollama.
 
-The first offline discovery stopped when a new test module lacked lane registration. A later in-progress run rejected a forbidden test-only edit with the correct error code and different message wording than its original assertion. The revised test checks the stable denial code and confirms that the revision and download survive. The native two-turn launcher check failed once in the full run with a missing attributable model receipt and passed on an isolated rerun. Its original assertion was preserved.
+Fixture timings and reported usage describe the harness only. The clean expense replay recorded 9.968 s and 920 scripted tokens for the repaired build, and 6.798 s and 670 scripted tokens for the search turn, including independent browser checks. The ZIP hashes were `2f6a1e17540ff34376f8d079fa92b2ceffd0e3413ad1bef03d9dbedd6f721cb4` and `5a5962e9ca05c174979eaa4d22fca1e176bfd0dec82865c18e9a19c60985d5aa`. A matched installed-model comparison is still needed for latency, token use, quality, completion and user intervention.
+
+The first offline discovery stopped when a new test module lacked lane registration. An in-progress run rejected a forbidden test-only edit with the correct error code and different message wording than its original assertion. The revised test checks the stable denial code and confirms that the revision and download survive. The native two-turn launcher check failed in an earlier full run with a missing attributable model receipt. It passed on isolated and full reruns with its original assertion intact. The first commit hook lacked a PostgreSQL tools path, and its repeat reported an integration failure without detailed output. A detached checkout of the same commit, using the hook's environment allowlist and PostgreSQL tools path, passed all 824 integration tests with detailed output.
 
 ## Reproduce
 
