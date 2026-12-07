@@ -51,7 +51,7 @@ SELECTORS = {
         "test_execution_strength", "test_adaptive", "test_api", "test_archive", "test_automation_state",
         "test_automation_webhooks", "test_automations_api", "test_benchmark",
         "test_broker_admission", "test_compose_state", "test_conversation_runs",
-        "test_engine", "test_engineering", "test_evaluate", "test_execution_delivery",
+        "test_engine", "test_engineering", "test_engineering_revisions", "test_evaluate", "test_execution_delivery",
         "test_execution_sandbox", "test_execution_workspace", "test_extensions",
         "test_history", "test_ingress", "test_integration_providers",
         "test_integrations", "test_lab_evaluation", "test_lab_handoff",
@@ -66,7 +66,7 @@ SELECTORS = {
         "test_repository_workflow", "test_repository_checks", "test_repository_adoption",
         "test_setup", "test_tools", "test_validation_inputs",
         "test_local_runtime.RuntimeLifecycleTests",
-        "test_system_archive", "test_website_acceptance",
+        "test_system_archive", "test_website_acceptance", "test_auto_delivery_acceptance",
     },
     "container": {
         "test_lab_workspace.WorkspaceTests.test_actual_isolated_retrieval",

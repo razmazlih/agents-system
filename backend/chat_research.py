@@ -115,7 +115,7 @@ async def research_source_limit(query, gateway, capacity, limits, *, legacy_fall
 
 
 async def submit_research(store, integrations, project, conversation, prompt, max_tokens, actor, *,
-                          query, strength=None, capacity=None, submission=None):
+                          query, strength=None, capacity=None, submission=None, routing_usage=None):
     saved = store.submitted_run(project, conversation, submission) if submission else None
     if saved is not None:
         return saved
@@ -133,7 +133,8 @@ async def submit_research(store, integrations, project, conversation, prompt, ma
     if individual_review:
         plan["individual_query_review"] = True
     record = store.create_run(project, conversation, prompt, "auto", max_tokens, actor=actor, plan=plan,
-                              strength=strength, **({"submission": submission} if submission else {}))
+                              strength=strength, routing_usage=routing_usage,
+                              **({"submission": submission} if submission else {}))
     run_id = record["id"]
     store.start(run_id)
     try:

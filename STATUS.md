@@ -6,7 +6,7 @@ Native direct chat retries a mixed-language Hebrew answer with a structured repl
 
 ## Software execution on one host
 
-Ordinary chat identifies the software route and workspace. The engineering runner fits requests within the selected context and preserves independent artifact checks. Repository runs can recover from one malformed pre-dispatch decision, and evaluation reports assigned coverage alongside scored results. [Evidence and installed-model gate](docs/validation/relay-execution.md)
+Auto chat uses deterministic routing and a bounded local intent call. Scripted API and Chromium trials exercised verified source delivery, command-line checks, repair and a follow-up on the same revision lineage. The installed-model and enforcing OCI gates remain open. [Execution-first results](docs/validation/execution-first-chat.md)
 
 ## Single-host review
 

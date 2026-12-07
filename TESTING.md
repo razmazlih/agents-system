@@ -26,6 +26,25 @@ Install the locked JavaScript dependencies with `npm ci --prefix tests/browser`.
 
 The test types each request into the authenticated chat UI. It exercises automatic engineering routing, the production broker protocol and browser driver, file-by-file generation, truncation fallback, correction after a failed total check, and delivery links. It independently checks the preview and unedited ZIP contents at 390 and 1280 px. The fixture uses Codex-authored synthetic site bytes and scripted local HTTP responses. Its browser runs on the host against allowlisted fixture bytes. The installed-model gate uses an enforcing OCI engine and evaluates the model's own output. [Installed-model setup and commands](docs/ENGINEERING.md#acceptance)
 
+## Software delivery and follow-up through Auto
+
+Run the authenticated routing regression and the two-turn scripted expense app. The second command uses an installed Chromium and Node. It sends two Hebrew messages through the normal HTTP endpoint, verifies a calculation failure and its repair through the Unix broker, and independently grades add, edit, delete, totals, reload and search over the downloaded versions at two widths. The host browser runs reviewed fixture bytes only.
+
+```sh
+.venv/bin/python -m unittest -v tests.test_auto_delivery_acceptance
+.venv/bin/python -m tests.expenses_delivery_replay --output output/expenses-delivery-replay.json
+```
+
+On a Mac with Ollama running and the [execution image already installed](docs/ENGINEERING.md#start-the-private-runtime), run this from a clean checkout while the workbench is stopped. It detects the native Relay model selection or first available local chat model. Supply `--model` for a specific installed tag and `--expected-digest` to repeat a run with the same weights.
+
+```sh
+.venv/bin/python -m scripts.accept_local_execution --software --development --run-local-model \
+  --image "$(docker image inspect --format '{{.Id}}' relay-execution:phase2)" \
+  --output output/execution-first.json
+```
+
+This runs one short chat, one repair on a disposable repository, one static website and two turns on one expense app. The real app bytes are tested only with an enforcing local OCI engine. The JSON records readiness, exact model digest, strategies, accounting, elapsed times, verification results and delivered digests. Choose a fresh output path for each run.
+
 ## Safari check for the delivered shift site
 
 In the ordinary Relay chat on the Mac, open the completed turn for **המשמרות שלי**. Record the run ID and the downloaded ZIP's displayed digest from the run receipt when available. Use the **Preview** and **Download ZIP** actions from that same turn.

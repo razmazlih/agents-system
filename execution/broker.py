@@ -5,22 +5,26 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import AsyncExitStack, contextmanager
+from dataclasses import dataclass
 import fcntl
 import json
 import os
 from pathlib import Path
-import re
 import signal
 import stat
 import sys
 import threading
 import time
 import uuid
+from typing import Annotated
 
 from pydantic import Field, ValidationError
 
 from .dependencies import ApprovedDependencies
 from .development_cache import DevelopmentCache
+from .delivery import PREVIEW_SECONDS
+from .engineering_revisions import EngineeringRevision, EngineeringRevisions
+from .engineering_checks import CliCheck
 from .source_index import dependencies as inspect_dependencies, search
 from .protocol import (
     Candidate, Envelope, ExecutionError, FRAME_LIMIT, MAX_PROJECT_BYTES, Strict, VERSION,
@@ -34,11 +38,51 @@ _WORKSPACE_OPS = frozenset({
     "git.commit", "git.worktree",
 })
 _TICKET_TTL = 900
+ScopeID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 
-class Verify(Candidate):
-    browser: dict
+class EngineeringScope(Strict):
+    conversation: ScopeID | None = None
+    revision: ScopeID | None = None
+
+    def validate_binding(self, worktree=None, *, fresh=False):
+        if self.revision is not None and (self.conversation is None or worktree is not None):
+            raise ExecutionError("invalid_arguments", "A retained revision requires its conversation and excludes a worktree.")
+        if fresh and (self.conversation is None or self.revision is not None or worktree is not None):
+            raise ExecutionError("invalid_arguments", "A new source snapshot must belong to one conversation.")
+
+
+class InspectEngineering(EngineeringScope):
+    worktree: str | None = None
+    preflight: bool = False
+    fresh: bool = False
+
+
+class ReadEngineering(EngineeringScope):
+    base: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
+    paths: list[str] = Field(default_factory=list, max_length=8)
+
+
+class DeliverEngineering(Strict):
+    ticket: ScopeID
+    conversation: ScopeID | None = None
+
+
+class Verify(Candidate, EngineeringScope):
+    browser: dict | None = None
+    cli: CliCheck | None = None
+    test_only: bool = False
+    fresh: bool = False
     build_outputs: list[str] = Field(default_factory=list, max_length=8)
+
+
+@dataclass
+class _EngineeringTicket:
+    deadline: float
+    project: str
+    conversation: str | None
+    snapshot: EngineeringRevision | None
+    result: dict | None = None
 
 
 class Terminal(Strict):
@@ -100,6 +144,8 @@ class Broker:
         self._locks = tuple(threading.Lock() for _ in range(16))
         self._tickets_lock = threading.Lock()
         self._tickets = {}
+        self._engineering_revisions = EngineeringRevisions(self.root)
+        self._engineering_publications = {}
         self.applications = None
         self._app_init = threading.Lock()
 
@@ -154,6 +200,18 @@ class Broker:
             return parse_isolated(self.sandbox, args, cancel)
         if operation == "engineering.deliver":
             return self._deliver(project, args)
+        if operation == "engineering.reopen":
+            value = EngineeringScope.model_validate(args)
+            if value.conversation is None or value.revision is None:
+                raise ExecutionError("invalid_arguments", "A conversation and verified revision are required.")
+            snapshot = self._engineering_revisions.read(project, value.conversation, value.revision)
+            with self._tickets_lock:
+                return self._publish_revision(project, value.conversation, value.revision, snapshot)
+        if operation == "engineering.source" and args.get("revision") and not args.get("base"):
+            value = ReadEngineering.model_validate(args)
+            value.validate_binding()
+            snapshot = self._engineering_revisions.read(project, value.conversation, value.revision)
+            return self._engineering_source(snapshot.sources, value.paths)
         deps = self.dependencies(self.root / "dependencies" / key)
         if operation == "dependency.fetch":
             if set(args) != {"url", "sha256", "confirmation"}:
@@ -250,22 +308,55 @@ class Broker:
                 receipt["delivery"] = self.delivery.publish(project, result.artifacts)
             return receipt
         if operation == "engineering.inspect":
-            if set(args) - {"worktree"}:
-                raise ExecutionError("invalid_arguments", "Invalid workspace inspection request")
-            files = workspace.snapshot(worktree=args.get("worktree"))
+            value = InspectEngineering.model_validate(args)
+            value.validate_binding(value.worktree, fresh=value.fresh)
+            if value.preflight:
+                check = getattr(self.sandbox, "check_available", None)
+                if check is not None:
+                    check()
+            snapshot = self._engineering_revisions.read(project, value.conversation, value.revision) if value.revision else None
+            files = {} if value.fresh else snapshot.sources if snapshot else workspace.snapshot(worktree=value.worktree)
             plan = development.inspect(files, cache, self.sandbox)
-            wheels = development.selected_wheels(files, cache, self.sandbox, deps, inspection=plan)
-            return dict(self._inspect(files, wheels), development=development.agent_summary(plan))
-        if operation == "engineering.verify":
-            value = Verify.model_validate(args)
-            files = workspace.snapshot(worktree=value.worktree)
+            wheels = {} if value.fresh else development.selected_wheels(files, cache, self.sandbox, deps, inspection=plan)
+            result = dict(self._inspect(files, wheels), development=development.agent_summary(plan))
+            if snapshot:
+                result.update(revision=value.revision, verification=snapshot.checks)
+            return result
+        if operation == "engineering.source":
+            value = ReadEngineering.model_validate(args)
+            value.validate_binding()
+            if value.base is None:
+                raise ExecutionError("invalid_arguments", "Read source at the inspected base or retained revision.")
+            snapshot = self._engineering_revisions.read(project, value.conversation, value.revision) if value.revision else None
+            files = snapshot.sources if snapshot else workspace.snapshot()
             wheels = development.selected_wheels(files, cache, self.sandbox, deps)
             if self._base(files, wheels) != value.base:
                 raise ExecutionError("conflict", "Source files or approved dependencies changed during the run")
+            return self._engineering_source(files, value.paths)
+        if operation == "engineering.verify":
+            value = Verify.model_validate(args)
+            value.validate_binding(value.worktree, fresh=value.fresh)
+            if value.test_only and (value.edits or value.fresh):
+                raise ExecutionError("invalid_arguments", "A test-only run requires existing source without edits.")
+            snapshot = self._engineering_revisions.read(project, value.conversation, value.revision) if value.revision else None
+            files = {} if value.fresh else snapshot.sources if snapshot else workspace.snapshot(worktree=value.worktree)
+            wheels = {} if value.fresh else development.selected_wheels(files, cache, self.sandbox, deps)
+            if self._base(files, wheels) != value.base:
+                raise ExecutionError("conflict", "Source files or approved dependencies changed during the run")
             candidate = apply_edits(files, value.edits)
+            if not value.test_only and candidate == files:
+                raise ExecutionError("unchanged_source", "The proposed changes did not modify the source.")
             if "requirements.lock" in candidate:
                 wheels = development.selected_wheels(candidate, cache, self.sandbox, deps)
-            return self._verify(project, candidate, value.browser, value.build_outputs, wheels, cancel)
+            browser, cli, build_outputs = value.browser, value.cli, value.build_outputs
+            expected_delivery = None
+            if snapshot is not None and value.test_only:
+                browser, cli, build_outputs = (snapshot.checks[key] for key in ("browser", "cli", "build_outputs"))
+                cli = CliCheck.model_validate(cli) if cli else None
+                expected_delivery = fingerprint(snapshot.delivered)
+            return self._verify(project, candidate, browser, build_outputs, wheels, cancel,
+                                cli=cli, test_only=value.test_only, expected_delivery=expected_delivery,
+                                conversation=value.conversation, revision=value.revision)
         raise ExecutionError("capability_denied", "The execution capability is unavailable")
 
     def _inspect_snapshot(self, project, args, cancel):
@@ -286,6 +377,28 @@ class Broker:
     @staticmethod
     def _base(files, wheels):
         return source_revision(files, wheels)
+
+    @staticmethod
+    def _engineering_source(files, requested):
+        paths = [source_path(path) for path in requested]
+        if len(paths) != len(set(paths)) or any(path not in files for path in paths):
+            raise ExecutionError("invalid_arguments", "Choose distinct files from the inspected revision.")
+        budget = 40 * 1024
+        rows = []
+        for name in paths or sorted(files):
+            data = files[name]
+            row = {"path": name, "sha256": digest(data), "bytes": len(data)}
+            if paths:
+                try:
+                    row["content"] = data[:budget].decode("utf-8", errors="ignore" if len(data) > budget else "strict")
+                except UnicodeDecodeError:
+                    row["binary"] = True
+                else:
+                    if len(data) > budget:
+                        row["truncated"] = True
+                    budget -= min(len(data), budget)
+            rows.append(row)
+        return {"files": rows}
 
     def _inspect(self, files, wheels):
         manifest = []
@@ -308,22 +421,35 @@ class Broker:
     def _command_receipt(argv, result):
         return {"id": uuid.uuid4().hex, "argv": list(argv), "exit_code": result.exit_code,
                 "duration_ms": result.duration_ms, "stdout": result.stdout[-4000:], "stderr": result.stderr[-4000:],
-                "outputs": {path: digest(data) for path, data in result.artifacts.items()}}
+                "outputs": {path: digest(data) for path, data in result.artifacts.items()},
+                **({"failure_stage": result.failure_stage} if getattr(result, "failure_stage", None) else {})}
 
-    def _verify(self, project, files, raw_browser, build_outputs, wheels, cancel):
+    def _verify(self, project, sources, raw_browser, build_outputs, wheels, cancel, *, cli=None,
+                test_only=False, expected_delivery=None, conversation=None, revision=None):
         from .browser import BrowserCheck
+        from .development import _test_counts
 
-        browser = BrowserCheck.model_validate(raw_browser)
+        browser = BrowserCheck.model_validate(raw_browser) if raw_browser is not None else None
+        if (browser and cli or not test_only and not (browser or cli)
+                or browser and not any(action.type in {"expect_text", "expect_text_exact"}
+                                       for action in browser.actions)):
+            raise ExecutionError("checks_unavailable", "A behavioral browser or CLI verification plan is required")
+        files = dict(sources)
         outputs = tuple(source_path(path) for path in build_outputs)
         if (len(set(outputs)) != len(outputs) or any(not path.startswith("dist/") for path in outputs)
                 or set(outputs).intersection(files)):
             raise ExecutionError("invalid_artifacts", "Build outputs must be new and confined to dist")
-        commands = []
+        commands, test_commands = [], []
         if any(path.endswith(".py") for path in files):
             commands.append(("python", "-m", "compileall", "-q", "."))
-            if any(Path(path).name.startswith("test_") and path.endswith(".py") for path in files):
-                commands.append(("python", "-m", "unittest", "discover"))
-        scripts = [path for path in sorted(files) if path.endswith((".js", ".mjs"))]
+            python_tests = [path for path in files if Path(path).name.startswith("test") and path.endswith(".py")]
+            if python_tests:
+                discover = ("python", "-m", "unittest", "discover")
+                roots = {path.partition("/")[0] for path in python_tests}
+                if len(roots) == 1 and roots <= {"test", "tests"}:
+                    discover += ("-s", next(iter(roots)))
+                test_commands.append(discover)
+        scripts = [path for path in sorted(files) if path.endswith((".js", ".mjs", ".cjs"))]
         if len(scripts) > 8:
             raise ExecutionError("limit", "Candidate has too many JavaScript files for this verification profile")
         commands.extend(("node", "--check", path) for path in scripts)
@@ -333,14 +459,19 @@ class Broker:
             package = {}
         package_scripts = package.get("scripts", {}) if isinstance(package, dict) else {}
         if isinstance(package_scripts, dict) and package_scripts.get("test"):
-            commands.append(("npm", "test"))
+            test_commands.append(("npm", "test"))
+        if test_only and not (test_commands or browser or cli):
+            raise ExecutionError("checks_unavailable", "No runnable Python or npm tests were found in the current workspace")
+        commands.extend(test_commands)
         if outputs or isinstance(package_scripts, dict) and package_scripts.get("build"):
             commands.append(("npm", "run", "build"))
         receipts = []
+        deadline = time.monotonic() + 65
         for argv in commands:
             expected = outputs if argv == ("npm", "run", "build") else ()
             try:
-                result = self.sandbox.run(files, argv, artifacts=expected, timeout=16, cancel=cancel,
+                result = self.sandbox.run(files, argv, artifacts=expected,
+                                          timeout=self._check_timeout(deadline, 16), cancel=cancel,
                                           wheels=(wheels or None) if argv[0] == "python" else None)
             except RuntimeError as error:
                 if expected and getattr(error, "code", None) == "invalid_snapshot":
@@ -349,51 +480,134 @@ class Broker:
                 raise
             receipts.append(self._command_receipt(argv, result))
             if result.exit_code:
-                return {"ok": False, "commands": receipts, "browser": None}
+                return {"ok": False, "commands": receipts, "browser": None,
+                        **({"error": "dependency_install_failed"}
+                           if getattr(result, "failure_stage", None) == "dependency_install" else {})}
+            if argv in test_commands and (argv[0] == "python" or test_only):
+                counts, passed = _test_counts(result, argv)
+                receipts[-1]["tests"] = counts
+                if not passed:
+                    return {"ok": False, "commands": receipts, "browser": None, "error": "test_count_unverified"}
             if expected:
                 if set(result.artifacts) != set(expected):
                     return {"ok": False, "commands": receipts, "browser": None, "error": "missing_build_outputs"}
                 files.update(result.artifacts)
                 if sum(map(len, files.values())) > MAX_PROJECT_BYTES:
                     raise ExecutionError("limit", "The built project exceeds the snapshot size limit")
-        browser_result, screenshot = self.browser(
-            self.sandbox, files, browser, wheels=(wheels or None) if browser.server == "python" else None, cancel=cancel,
-        )
-        response = {"ok": browser_result["passed"], "commands": receipts, "browser": browser_result}
+        browser_result, screenshot, entry = None, None, None
+        response = {"ok": True, "commands": receipts, "browser": None}
+        source_sha256 = fingerprint(files)
+        if expected_delivery is not None and source_sha256 != expected_delivery:
+            return dict(response, ok=False, error="rebuilt_digest_mismatch")
+        if browser:
+            browser_result, screenshot = self.browser(
+                self.sandbox, files, browser, wheels=(wheels or None) if browser.server == "python" else None,
+                cancel=cancel, timeout=self._check_timeout(deadline, 35),
+            )
+            response.update(ok=browser_result["passed"], browser=browser_result)
+            if browser.server == "static":
+                entry = "index.html" if browser.entry == "." else f"{browser.entry}/index.html"
+        elif cli:
+            response.update(self._verify_cli(files, cli, wheels, cancel, receipts, deadline))
         if not response["ok"]:
             return response
+        response["source_sha256"] = source_sha256
+        if not test_only:
+            checks = {"browser": browser.model_dump() if browser else None,
+                      "cli": cli.model_dump() if cli else None, "build_outputs": build_outputs}
+            response["ticket"] = self._remember_verified(project, files, entry, screenshot, source=sources, checks=checks,
+                                                         conversation=conversation, revision=revision)
+        return response
+
+    @staticmethod
+    def _check_timeout(deadline, maximum):
+        timeout = min(maximum, deadline - time.monotonic())
+        if timeout < 1:
+            raise ExecutionError("sandbox_timeout", "Verification reached its sandbox time limit")
+        return timeout
+
+    def _verify_cli(self, files, check, wheels, cancel, receipts, deadline):
+        argv = (check.runtime, check.entry)
+        try:
+            result = self.sandbox.run(check.stage(files), argv, artifacts=tuple(check.outputs),
+                                      timeout=self._check_timeout(deadline, 16),
+                                      cancel=cancel, wheels=(wheels or None) if check.runtime == "python" else None)
+        except ExecutionError as error:
+            if error.code not in {"cli_entry_missing", "cli_fixture_conflict"}:
+                raise
+            return {"ok": False, "error": error.code}
+        except RuntimeError as error:
+            if getattr(error, "code", None) != "invalid_snapshot":
+                raise
+            return {"ok": False, "error": "cli_outputs_missing_or_unsafe"}
+        receipts.append(self._command_receipt(argv, result))
+        evidence = check.evaluate(result)
+        error = "dependency_install_failed" if getattr(result, "failure_stage", None) == "dependency_install" \
+            else "cli_assertion_failed"
+        return {"ok": evidence["passed"], "cli": evidence,
+                **({"error": error} if not evidence["passed"] else {})}
+
+    def _remember_verified(self, project, files, entry, screenshot, *, source, checks, conversation, revision):
         with self._tickets_lock:
             self._prune_tickets()
-            if len(self._tickets) >= 8:
+            if sum(record.snapshot is not None for record in self._tickets.values()) >= 8:
                 raise ExecutionError("limit", "The broker verification queue is full")
+            if len(self._tickets) >= 64:
+                oldest = next(key for key, record in self._tickets.items() if record.snapshot is None)
+                del self._tickets[oldest]
             ticket = uuid.uuid4().hex
-            entry = browser.entry.removeprefix("./").strip("/")
-            entry = (f"{entry}/index.html" if entry != "." else "index.html") if browser.server == "static" else None
-            self._tickets[ticket] = (time.monotonic() + _TICKET_TTL, project, files, entry, screenshot)
-        return dict(response, ticket=ticket, source_sha256=fingerprint(files))
+            self._tickets[ticket] = _EngineeringTicket(
+                time.monotonic() + _TICKET_TTL, project, conversation,
+                EngineeringRevision(source, files, entry, screenshot, checks, revision),
+            )
+            return ticket
 
     def _prune_tickets(self):
         now = time.monotonic()
-        for key in tuple(self._tickets):
-            if self._tickets[key][0] <= now:
+        for key, record in list(self._tickets.items()):
+            if record.deadline <= now:
                 del self._tickets[key]
 
+    def _publish_snapshot(self, project, snapshot):
+        if self.delivery is None:
+            raise ExecutionError("delivery_unavailable", "The broker’s project delivery service is disabled.")
+        try:
+            result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry, screenshot=snapshot.screenshot)
+        except RuntimeError:
+            raise ExecutionError("delivery_unavailable", "The local preview and download service is busy or unavailable.") from None
+        return dict(result, source_sha256=fingerprint(snapshot.delivered))
+
+    def _publish_revision(self, project, conversation, revision, snapshot):
+        now = time.monotonic()
+        for key, (deadline, _) in list(self._engineering_publications.items()):
+            if deadline <= now:
+                del self._engineering_publications[key]
+        key = (project, conversation, revision)
+        if key in self._engineering_publications:
+            return self._engineering_publications[key][1]
+        result = dict(self._publish_snapshot(project, snapshot), revision=revision, parent_revision=snapshot.parent)
+        self._engineering_publications[key] = (now + PREVIEW_SECONDS, result)
+        return result
+
     def _deliver(self, project, args):
-        if (set(args) != {"ticket"} or not isinstance(args.get("ticket"), str)
-                or re.fullmatch(r"[0-9a-f]{32}", args["ticket"]) is None):
-            raise ExecutionError("invalid_arguments", "A verified candidate ticket is required")
+        value = DeliverEngineering.model_validate(args)
         with self._tickets_lock:
             self._prune_tickets()
-            record = self._tickets.get(args["ticket"])
-            if record is None or record[1] != project:
+            record = self._tickets.get(value.ticket)
+            if record is None or record.project != project or record.conversation != value.conversation:
                 raise ExecutionError("review_expired", "The candidate needs fresh sandbox verification")
-            if len(record) == 3:
-                return record[2]
-            deadline, owner, files, entry, screenshot = record
-            result = self.delivery.publish(project, files, entry=entry, screenshot=screenshot)
-            result["source_sha256"] = fingerprint(files)
-            self._tickets[args["ticket"]] = (deadline, owner, result)
-            return result
+            if record.result is not None:
+                return record.result
+            snapshot = record.snapshot
+            if value.conversation is None:
+                result = self._publish_snapshot(project, snapshot)
+            else:
+                revision = self._engineering_revisions.retain(project, value.conversation, snapshot)
+                retained = self._engineering_revisions.read(project, value.conversation, revision)
+                result = self._publish_revision(project, value.conversation, revision, retained)
+            record.result = result
+            record.snapshot = None
+            return record.result
 
 
 class UnixBroker:

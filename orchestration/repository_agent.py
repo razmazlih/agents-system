@@ -337,6 +337,13 @@ class RepositoryAgent:
                 deadline = iteration.started + state["limits"]["seconds"] - iteration.previous_ms / 1000
                 budget.deadline = min(budget.deadline, deadline)
                 timeout.reschedule(budget.deadline)
+                if scope.get("test_only"):
+                    checks, _ = await iteration.broker("verify", iteration.args())
+                    if not checks["ok"]:
+                        raise ExecutionError("checks_failed", f"Repository checks failed ({checks['tests']['run']} tests ran).")
+                    return {"answer": f"Checked the selected repository. {checks['tests']['run']} tests passed.",
+                            "verification": {"status": "passed", "method": "broker", **checks},
+                            "completion": {"status": "verified_checks"}, "sources": [], "simulated": False}
                 while state["stage"] != "complete":
                     await iteration.advance()
                 iteration.save()
@@ -405,6 +412,8 @@ class _Iteration:
         if (not isinstance(base, str) or not BASE.fullmatch(base) or not isinstance(paths, list) or
                 not all(isinstance(p, str) and p == source_path(p) for p in paths)):
             raise InvalidReport("Invalid broker inventory")
+        if self.scope.get("expected_base") and base != self.scope["expected_base"]:
+            raise ExecutionError("conflict", "The prior repository candidate is not the active revision. Adopt it, or start from the current checkout.")
         if args and set(paths) != set(args["editable_paths"]):
             raise ExecutionError("denied", "Broker returned an unexpected editable scope")
         original = receipt.get("source_sha256")
@@ -440,7 +449,7 @@ class _Iteration:
                                        "dependencies": packed(receipt.get("dependencies", []))[:800]},
                           guidance=packed(receipt.get("guidance"))[:2000],
                           remaining_tasks=["Plan the change using the inspected inventory"])
-        if not paths or not receipt["checks"]["files"]:
+        if (not paths and not self.scope.get("test_only")) or not receipt["checks"]["files"]:
             if development and development["authorization_request"]:
                 self.request_dependencies("inspection")
             if development and development["status"] == "supported":
@@ -611,6 +620,28 @@ class _Iteration:
                                     cost_usd=reply.cost_usd, latency_ms=reply.latency_ms))
         return read_object(reply.text, 16000)
 
+    def record_source_progress(self, data, revision):
+        """Reset repeat detection only for newly covered source on this revision."""
+        start = data["offset"]
+        end = start + len(data["content"])
+        if end == start:
+            return
+        # Paths and ranges only, not file contents. Total ranges are bounded by
+        # the existing broker action budget and persist across resumptions.
+        coverage = self.s.setdefault("source_coverage", {})
+        identity = key([revision, data["path"]])
+        ranges = coverage.get(identity, [])
+        if any(lo <= start and end <= hi for lo, hi in ranges):
+            return
+        merged = []
+        for lo, hi in sorted([*ranges, [start, end]]):
+            if merged and lo <= merged[-1][1]:
+                merged[-1][1] = max(hi, merged[-1][1])
+            else:
+                merged.append([lo, hi])
+        coverage[identity] = merged
+        self.s["stalls"] = 0
+
     def setback(self, reason, **diagnostic):
         self.s["repairs"] += 1
         self.s.update(stage="act", observation={"repair": reason, **diagnostic}, adoption=None, pending=None,
@@ -691,6 +722,8 @@ class _Iteration:
             args = {k: v for k, v in action.items() if k != "action"}
             observed = await self.broker("pinned_lookup", dict(args, commit=s["checkout"]["commit"]))
             data = source_observation(observed, action, s["checkout"]["commit"], pinned=True) if kind == "read_pinned" else observed
+            if kind == "read_pinned":
+                self.record_source_progress(data, s["checkout"]["commit"])
             s.update(observation={"action": kind, "data": data}, pending=None, stage="act")
             self.event("repository.observation", kind)
             return
@@ -751,6 +784,7 @@ class _Iteration:
                 if action["path"] not in s["read_paths"]:
                     s["read_paths"].append(action["path"])
                 data = source_observation(observed, action, s["candidate_revision"])
+                self.record_source_progress(data, s["candidate_revision"])
                 s["read_context"] = [*s["read_context"][-2:], data]
             elif len(packed(observed).encode()) > 4200:
                 data = bounded_text(packed(observed), 4200)
@@ -784,4 +818,5 @@ class _Iteration:
                 "verification": {"status": "passed", "method": "broker", "tests": s["verification"]["tests"],
                                  **({"test_files": s["verification"]["test_files"]} if "test_files" in s["verification"] else {}),
                                  **({"checkout": s["verification"]["checkout"]} if "checkout" in s["verification"] else {})},
+                "completion": {"status": "review_required"},
                 "simulated": any(p["simulated"] for p in s["provenance"]), "sources": []}

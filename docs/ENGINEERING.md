@@ -26,7 +26,9 @@ export RELAY_EXECUTION_SOCKET="$HOME/.relay-execution/relay.sock"
 MODEL_PROVIDER=local MODEL_LOCAL_NAME=qwen2.5:7b ./scripts/start
 ```
 
-Open **Conversations**, select a project, choose **Software engineering**, and describe the application, required interactions, and acceptance criteria. The plan includes design, implementation, verification and delivery. Select the completed run to open its local static preview or download the source and built outputs. Preview, ZIP and screenshot links work on the broker machine for 15 minutes. Download the ZIP if you need a longer-lived copy. Python and Node backend servers run for browser verification on private sandbox loopback. Their delivery contains source and browser evidence. Static previews use a separate loopback origin and an opaque iframe.
+Open **Conversations**, select a project, and describe the software and the behavior you need in **Auto**. Relay can select software engineering from that request. The run shows its assigned stages, sandbox checks and completion status. Static websites and browser applications are checked in Chromium. Terminal programs are checked by invoking the entrypoint against staged fixtures and asserting output or generated files. A test-only request runs checks against the selected source and reports their results.
+
+The completed run provides **Open verified project files**, **Download project ZIP** and a local preview when the verified build has a static entrypoint. Preview, ZIP and screenshot links work on the broker machine for 15 minutes. Use **Renew links** to reopen the verified bytes after expiration or broker restart. Static previews use a separate loopback origin and an opaque iframe. Python and Node backend servers run on private sandbox loopback for browser verification and are delivered as source and browser evidence.
 
 For a precise form check, write `fill #note with "Moss log", click #add, and expect "Moss log" in #entries`. To check persistence, add `navigate to / and expect "Moss log" in #entries`. Relay preserves this literal sequence when it freezes the browser plan.
 
@@ -34,7 +36,9 @@ The broker defaults to disabled. The production Compose application has no broke
 
 ## Work with existing projects
 
-The engineering source store is separate from Relay's legacy text workspace. Locally owned broker data contains bounded managed Git repositories and worktrees. You can import a bounded text snapshot into an empty project, inspect and edit it, compare a proposed patch, and commit reviewed changes. Source revisions use SHA-256. Candidate work is delivered separately from the managed project so it cannot overwrite owner edits. Follow-ups retain conversation context and inspect the current managed source. To work directly from an earlier download, import its reviewed source into a new empty project or use revision-bound writes to the current one.
+Locally owned broker data contains bounded managed Git repositories and worktrees. You can import a bounded text snapshot into an empty project, inspect and edit it, compare a proposed patch, and commit reviewed changes. Standalone engineering deliveries remain separate from the managed source tree. Later requests in the same chat can use the latest verified delivery from that chat and preserve files outside the change. Each delivery retains its source, build outputs and verification plan with an immutable ID scoped to the project and conversation. Relay reconstructs the same ZIP from those bytes. Repository adoption and managed application activation still use their existing approvals.
+
+The private broker database retains up to 512 revisions and 128 MiB of revision payloads. Reaching the limit blocks a new publication with a capacity error and preserves existing revisions. For installations using combined cold recovery, the revision database travels with the broker. Keep it private alongside the matching conversation database. [Combined backup and restore](../BACKUP_AND_RECOVERY.md)
 
 All actions below use a bearer operator or administrator key against the Relay API. A project must exist before the broker will serve its actions.
 

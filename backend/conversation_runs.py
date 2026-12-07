@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -196,7 +197,7 @@ class ConversationRuns:
             logger.error("Scheduler lost durable conversation state for %s. Restart required.", run_id)
 
     async def submit(self, project, conversation, prompt, *, mode="auto", actor, editable_paths=None, replies=None,
-                     strength=None, runtime_route=None, submission=None):
+                     strength=None, runtime_route=None, submission=None, delivery_route=None, routing_usage=None):
         if not isinstance(prompt, str) or len(prompt) > self.limits.max_prompt_chars:
             raise InvalidTask("Task text is invalid or too long")
         if replies and not prompt.strip():
@@ -225,7 +226,7 @@ class ConversationRuns:
             if query:
                 return await submit_research(self.store, self.integrations, project, conversation, prompt,
                                              self.limits.max_tokens, actor, query=query, strength=strength,
-                                             capacity=self.capacity, submission=submission)
+                                             capacity=self.capacity, submission=submission, routing_usage=routing_usage)
         if repository:
             if self.repository is None:
                 raise ExecutionError("broker_unavailable", "Repository tasks require the local execution broker")
@@ -273,6 +274,7 @@ class ConversationRuns:
         return self._dispatch(self.store.create_run(
             project, conversation, prompt, "workflow" if engineering or plan else mode, self.limits.max_tokens,
             actor=actor, engineering=engineering, plan=plan, replies=replies, strength=strength,
+            delivery_route=delivery_route, routing_usage=routing_usage,
             **({"submission": submission} if submission else {})),
             runtime_route=runtime_route)
 
@@ -339,6 +341,11 @@ class ConversationRuns:
                     if remaining <= 0:
                         raise BudgetExceeded("The engineering run used its cumulative execution time")
                     timeout = min(timeout, remaining)
+                elif record.get("strategy") == "engineering":
+                    remaining = self.limits.timeout_seconds - record["usage"].get("elapsed_ms", 0) / 1000
+                    if remaining <= 0:
+                        raise BudgetExceeded("The engineering run used its cumulative execution time")
+                    timeout = min(timeout, remaining)
                 elif record["mode"] == "dynamic" or (record.get("plan") or {}).get("mode") == "dynamic":
                     remaining = self.limits.timeout_seconds - record["usage"].get("elapsed_ms", 0) / 1000
                     if remaining <= 0:
@@ -381,6 +388,10 @@ class ConversationRuns:
         replies = message["replies"]
         goal = message["content"] or "Respond to each comment in its language, using the paired quote as context."
         reference = {"replies": replies} if replies else {}
+        delivery = record.get("delivery_route") or {}
+        base = delivery.get("base") or {}
+        if delivery and record.get("strategy") != "engineering":
+            self.store.event(run_id, "run.stage", {"stage": "understand"})
         if record.get("strategy") == "skill":
             plan = record["plan"]
             if self.skills is None or plan.get("version") != 1:
@@ -398,24 +409,31 @@ class ConversationRuns:
             return await self.application.run(
                 record["project"], goal, budget, lambda kind, detail: self.store.event(run_id, kind, detail),
                 lambda cursor: self.store.save_engineering_progress(run_id, "application", cursor, budget.snapshot()),
-                record["steps"].get("application", {}).get("checkpoint"), **reference)
+                record["steps"].get("application", {}).get("checkpoint"), **reference,
+                **({"delivery": delivery} if delivery else {}))
         if record.get("strategy") == "repository":
             plan = record["plan"]
             if plan.get("version") != 1:
                 raise InvalidTask("Unsupported saved repository plan")
             state = record["steps"].get("repository", {}).get("checkpoint")
+            scope = plan["scope"]
+            if delivery:
+                bind_previous = base.get("revision") and not delivery["explicit"]
+                scope = dict(scope, **({"expected_base": base["revision"]} if bind_previous else {}),
+                             **({"test_only": True} if delivery.get("intent") == "test" else {}))
             return await self.repository.run(
-                project=record["project"], goal=goal, scope=plan["scope"], budget=budget, state=state, **reference,
+                project=record["project"], goal=goal, scope=scope, budget=budget, state=state, **reference,
                 emit=lambda kind, detail: self.store.event(run_id, kind, detail),
                 persist=lambda cursor: self.store.save_engineering_progress(run_id, "repository", cursor, budget.snapshot()))
         engineering = record.get("strategy") == "engineering"
+        read_only = engineering and delivery.get("intent") == "test"
         # A complete literal expression does not depend on any saved context or model.
         saved_plan = record["plan"]
         exact = (arithmetic_result(goal) if not engineering and record["mode"] == "auto" and not replies
                  and (saved_plan is None or (saved_plan["mode"] == "direct" and
                       [criterion["id"] for criterion in saved_plan["acceptance_criteria"]] == ["arithmetic"]))
                  else None)
-        context = self.store.context(conversation, run_id) if exact is None else []
+        context = self.store.context(conversation, run_id) if exact is None and not read_only else []
         runner = self.engineering if engineering else self.orchestrator
         if runner is None:
             raise ExecutionError("broker_unavailable", "Software engineering requires the local execution broker")
@@ -452,7 +470,7 @@ class ConversationRuns:
                        if data["checkpoint"] is not None}
         memory = None
         compaction = None
-        if self.memory and exact is None:
+        if self.memory and exact is None and not read_only:
             compaction = compact(self.database, conversation, run_id)
             if compaction:
                 context.insert(0, {"role": "compacted", "content": packed(compaction, 8192)})
@@ -485,7 +503,7 @@ class ConversationRuns:
         if previous and (not assignment or previous["id"] != assignment["id"]):
             raise InvalidTask("The saved runtime policy is no longer active or compatible")
         model = assignment["scope"]["model"] if assignment else None
-        if not assignment and exact is None:
+        if not assignment and exact is None and not read_only:
             if self.native_selection:
                 await runner.gateway.refresh_hardware()
                 model = runner.gateway.selected_model
@@ -497,6 +515,8 @@ class ConversationRuns:
                 options = {"strength": record["strength"]} if record.get("strength") else {}
                 if not engineering and reference:
                     options["has_replies"] = True
+                if engineering and delivery:
+                    options["intent"] = delivery.get("intent")
                 if assignment:
                     options["strategy"] = DynamicStrategy.from_data(assignment["settings"])
                 if exact is not None:
@@ -532,6 +552,8 @@ class ConversationRuns:
         result = checkpoints[plan.nodes[-1].id]
         if not isinstance(result.get("answer"), str) or not result["answer"].strip():
             raise InvalidReport("Final step did not provide a verified answer")
+        if engineering:
+            result = self._engineering_completion(result, delivery)
         if memory and (memory["items"] or memory.get("shared_status")):
             result = dict(result, memory={**memory, "items": [
                 dict(item, referenced=f"[{item['reference']}]" in result["answer"]) for item in memory["items"]
@@ -540,6 +562,25 @@ class ConversationRuns:
             result = dict(result, compacted={"before_message": compaction["before_message"],
                                               "excerpts": len(compaction["excerpts"])})
         return result
+
+    @staticmethod
+    def _engineering_completion(result, route):
+        evidence = result.get("engineering") or {}
+        proof = result.get("delivery") or {}
+        read_only = route.get("intent") == "test"
+        source = evidence.get("source_sha256")
+        if ((result.get("verification") or {}).get("status") != "passed"
+                or not isinstance(source, str) or not re.fullmatch(r"[a-f0-9]{64}", source)):
+            raise ExecutionError("verification_failed", "No passing verification receipt matched the software source.")
+        if read_only:
+            prior = (route.get("base") or {}).get("revision")
+            if proof or prior and evidence.get("revision") != prior:
+                raise ExecutionError("digest_mismatch", "The checks did not match the selected source revision.")
+            return dict(result, completion={"status": "verified_checks"})
+        if (proof.get("source_sha256") != source or not proof.get("download_url")
+                or route and not re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))):
+            raise ExecutionError("digest_mismatch", "The deliverable does not match the verified source revision.")
+        return dict(result, completion={"status": "verified"})
 
     @staticmethod
     async def _execute_fixed(plan, checkpoints, execute, *, resources=None):
@@ -622,6 +663,10 @@ class ConversationRuns:
                 attempt = self.store.begin_node(run_id, step.id, step.agent)
                 try:
                     retrieved = {"memory": memory} if memory and memory["items"] else {}
+                    delivery = record.get("delivery_route")
+                    if runner is self.engineering and delivery:
+                        retrieved.update(conversation=record["conversation"], intent=delivery.get("intent"),
+                                         revision=(delivery.get("base") or {}).get("revision"))
                     if runner is self.orchestrator and step.id == plan.nodes[-1].id:
                         retrieved["on_delta"] = publish
                         if record.get("strength"):

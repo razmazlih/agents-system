@@ -1045,8 +1045,9 @@ export function conversationsPage(
             return null;
           }
         }
-        if (resend && payload.mode === "repository") {
+        if (resend && ["repository", "engineering", "application"].includes(payload.mode)) {
           const original = await read(url + "/runs/" + route(resend.run.id), request.signal);
+          if (original.delivery_route?.explicit === false) payload.mode = "auto";
           if (original.plan?.scope?.editable_paths) payload.editable_paths = original.plan.scope.editable_paths;
         }
         payload.request_id = receipt.requestId;
@@ -1333,16 +1334,31 @@ export function conversationsPage(
           );
           if (latest()) updateControls();
           else updateActions();
-          if (deliveryRecord !== runRecord) {
-            deliveryRecord = runRecord;
+          const result = runRecord.result;
+          const completion = runRecord.completion?.status ?? result?.completion?.status;
+          const nextDeliveryRecord = [runRecord.status, runRecord.strategy, result?.delivery?.artifact_id,
+            result?.repository?.adoption?.candidate_id, result?.application?.candidate_revision, completion].join(":");
+          if (deliveryRecord !== nextDeliveryRecord) {
+            deliveryRecord = nextDeliveryRecord;
             const hadFocus = deliveryPanel.contains(document.activeElement);
             const focusedURL = hadFocus ? document.activeElement.href : null;
-            const delivery = runRecord.status === "completed" ? engineeringDeliveryLinks(runRecord.result) : null;
+            const workspacePath = `projects/${route(project)}/engineering/conversations/${route(id)}/runs/${route(runId)}`;
+            const delivery = runRecord.status === "completed" ? engineeringDeliveryLinks(result, {
+              workspacePath, signal: AbortSignal.any([request.signal, page.signal]),
+            }) : null;
             const routeLabel = projectRunLabel(runRecord.strategy, projectName);
             if (routeLabel) {
               let artifact;
               if (runRecord.status === "completed" && delivery)
                 artifact = t("Verified ZIP", "קובץ ZIP מאומת");
+              else if (completion === "verified_checks")
+                artifact = t("Tests passed", "הבדיקות עברו");
+              else if (completion === "blocked")
+                artifact = t("Execution blocked", "הביצוע חסום");
+              else if (completion === "partial")
+                artifact = t("Partially completed", "הביצוע הושלם חלקית");
+              else if (completion === "unverified")
+                artifact = t("Work unverified", "הביצוע טרם אומת");
               else if (runRecord.status === "completed" &&
                   (runRecord.result?.repository?.adoption?.candidate_id || runRecord.result?.application?.candidate_revision))
                 artifact = t("Candidate available for review", "תוצר זמין לסקירה");

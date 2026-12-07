@@ -5,14 +5,16 @@ import secrets
 import time
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import Field
 
 from backend.schemas import Input, Project
-from execution.protocol import ExecutionError, digest
+from execution.protocol import ExecutionError, SHA, digest
 from security.ingress import administrator, writer
 
 router = APIRouter(prefix="/api/projects/{project}/engineering", dependencies=[Depends(writer)])
+_DELIVERED_RUN = "/conversations/{conversation}/runs/{run_id}"
+RunID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
 Operation = Literal[
     "files.list", "files.read", "files.write", "files.patch", "files.diff", "files.import",
@@ -71,6 +73,38 @@ def _broker(request, project):
 @router.get("")
 async def capabilities(request: Request, project: Project):
     return await _broker(request, project).call(project, "probe")
+
+
+def _delivered_run(request, project, conversation, run_id):
+    run = request.app.state.store.conversations.run(project, conversation, run_id)
+    result = run.get("result") or {}
+    delivery = result.get("delivery") or {}
+    source = delivery.get("source_sha256")
+    if (run["status"] != "completed" or not result.get("engineering")
+            or not delivery.get("revision") or not isinstance(source, str) or not SHA.fullmatch(source)):
+        raise KeyError("Verified project revision unavailable")
+    return delivery
+
+
+@router.get(_DELIVERED_RUN + "/files")
+async def delivered_files(request: Request, project: Project, conversation: RunID, run_id: RunID,
+                          path: Annotated[str | None, Query(min_length=1, max_length=180)] = None):
+    delivery = _delivered_run(request, project, conversation, run_id)
+    return await _broker(request, project).call(project, "engineering.source", {
+        "conversation": conversation, "revision": delivery["revision"], "paths": [path] if path else [],
+    })
+
+
+@router.post(_DELIVERED_RUN + "/links")
+async def delivered_links(request: Request, project: Project, conversation: RunID, run_id: RunID):
+    delivery = _delivered_run(request, project, conversation, run_id)
+    result = await _broker(request, project).call(project, "engineering.reopen", {
+        "conversation": conversation, "revision": delivery["revision"],
+    })
+    if (result.get("revision"), result.get("sha256"), result.get("source_sha256")) != (
+            delivery["revision"], delivery.get("sha256"), delivery["source_sha256"]):
+        raise ExecutionError("digest_mismatch", "The restored artifact differs from the delivered revision.")
+    return result
 
 
 @router.post("/approval")
