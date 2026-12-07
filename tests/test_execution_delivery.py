@@ -108,6 +108,24 @@ class DeliveryTests(TestCase):
 
 
 class BrowserProtocolTests(TestCase):
+    def test_viewports_use_distinct_browser_profiles(self):
+        namespace = {"__name__": "browser_driver_fixture"}
+        exec(BROWSER_DRIVER, namespace)
+        mobile, desktop = Mock(), Mock()
+        for chrome in (mobile, desktop):
+            chrome.navigate.return_value = 200
+            chrome.evaluate.return_value = 380
+        launch = Mock(side_effect=[mobile, desktop])
+        namespace["Chrome"] = launch
+        spec = {"path": "/", "actions": [], "require_responsive": True}
+        self.assertEqual(namespace["run_viewport"]("chrome", 390, spec, 999, screenshot=False)["width"], 390)
+        self.assertEqual(namespace["run_viewport"]("chrome", 1280, spec, 999, screenshot=True)["width"], 1280)
+        self.assertNotEqual(launch.call_args_list[0].args[1], launch.call_args_list[1].args[1])
+        mobile.screenshot.assert_not_called()
+        desktop.screenshot.assert_called_once()
+        mobile.close.assert_called_once()
+        desktop.close.assert_called_once()
+
     def test_dependent_checks_stop_after_first_failure_without_losing_evidence(self):
         namespace = {"__name__": "browser_driver_fixture"}
         exec(BROWSER_DRIVER, namespace)
