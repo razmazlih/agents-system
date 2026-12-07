@@ -27,7 +27,7 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
-from orchestration.engineering import EngineeringRun, _one_source_proposal, _repair_evidence
+from orchestration.engineering import EngineeringRun, Implementation, _one_source_proposal, _repair_evidence
 
 
 BROWSER = {"server": "static", "entry": ".", "actions": [
@@ -544,6 +544,108 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "requested file only"):
             _one_source_proposal(raw, "index.html")
         self.assertEqual(_one_source_proposal(raw, "data.json")["edits"][0]["content"], raw + "\n")
+
+    async def test_one_file_generation_retries_a_filename_placeholder(self):
+        responses = iter(("`app.js`", "document.addEventListener('click', render);"))
+        instructions = []
+
+        async def generate(**kwargs):
+            instructions.append(kwargs["system"])
+            return SimpleNamespace(text=next(responses), provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        plan = await adapter.prepare("Build a website", [], "engineering", RunBudget(), lambda *_: None)
+        design = {"single_file": True, "browser": {"server": "node", "entry": "app.js"}}
+        edits = await adapter._implementation(
+            plan.nodes[1], "Build a website", design, {"files": [], "wheels": []}, RunBudget(), lambda *_: None,
+        )
+        self.assertEqual(len(instructions), 2)
+        self.assertIn("filename placeholder", instructions[1])
+        self.assertEqual(edits[0]["content"], "document.addEventListener('click', render);\n")
+        self.assertEqual(_one_source_proposal("notes.txt", "notes.txt")["edits"][0]["content"], "notes.txt\n")
+
+    async def test_compact_followup_keeps_source_and_browser_checks_without_file_hashes(self):
+        instructions = "Edit the current offline app"
+        context_limit = 8192
+        minimum_output = 1024
+        requests = []
+        data = {
+            "target_file": "app.js",
+            "requirements": "Add title filtering; keep stored records and all existing actions.",
+            "design": {"browser": BROWSER},
+            "siblings": [{"path": "index.html", "bindings": [{"tag": "input", "id": "query"}]}],
+            "existing_source": [{"path": "app.js", "content": "function render() {}"}],
+            "workspace": {"files": [{"path": filename, "sha256": "a" * 64}
+                                   for filename in ("index.html", "app.js", "styles.css")],
+                          "total_files": 3, "wheels": []},
+        }
+        # Place the real retry payload within one hash of the measured gateway boundary.
+        without_hashes = json.loads(json.dumps(data))
+        for row in without_hashes["workspace"]["files"]:
+            row.pop("sha256")
+        base_size = Gateway._input_estimate("local", len(instructions.encode()) +
+            len(json.dumps(without_hashes, ensure_ascii=False, separators=(",", ":")).encode()))
+        gap = context_limit - minimum_output - base_size - 32
+        data["existing_source"][0]["content"] += " " * gap
+        without_hashes["existing_source"] = data["existing_source"]
+
+        async def generate(**kwargs):
+            requests.append(json.loads(kwargs["prompt"]))
+            estimate = Gateway._input_estimate("local",
+                len(kwargs["system"].encode()) + len(kwargs["prompt"].encode()))
+            if estimate + kwargs["min_output_tokens"] > context_limit:
+                raise ProviderUnavailable("Requested context does not fit", reason="local_context")
+            return SimpleNamespace(text="function filter() {}", provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        plan = await adapter.prepare("Edit the app", [], "engineering", RunBudget(), lambda *_: None)
+        await adapter._model(plan.nodes[1], instructions, data, Implementation, 3600, RunBudget(),
+                             lambda *_: None, validate=lambda value: value, single_path="app.js")
+        self.assertEqual(requests, [data, without_hashes])
+
+    async def test_large_static_followup_uses_exact_edit_with_real_context_bound(self):
+        paths = ("index.html", "app.js")
+        current = [{"path": paths[0], "content": '<input id="query">'},
+                   {"path": paths[1], "content": "function render() { showAll(); }\n/*" + " " * 6600 + "*/"}]
+        workspace = {"files": [
+            {"path": row["path"], "sha256": digest(row["content"].encode()), "bytes": len(row["content"])}
+            for row in current
+        ], "wheels": []}
+        design = {"single_file": False, "browser": BROWSER, "source_files": list(paths)}
+        calls = []
+
+        async def generate(**kwargs):
+            payload = json.loads(kwargs["prompt"])
+            target = payload.get("target_file")
+            calls.append((target, kwargs["json_object"]))
+            estimate = Gateway._input_estimate("local",
+                len(kwargs["system"].encode()) + len(kwargs["prompt"].encode()))
+            if target is None or estimate + kwargs["min_output_tokens"] > 8192:
+                raise ProviderUnavailable("Requested context does not fit", reason="local_context")
+            if target == paths[0]:
+                text = '<input id="query" type="search">'
+            else:
+                self.assertTrue(kwargs["json_object"])
+                self.assertEqual(kwargs["min_output_tokens"], 512)
+                self.assertEqual(payload["existing_source"], current[1]["content"])
+                self.assertEqual(payload["siblings"][0]["path"], paths[0])
+                self.assertEqual(payload["browser"]["assertions"], BROWSER["actions"])
+                text = '{"replacements":[{"old":"showAll();","new":"showMatching();"}]}'
+            return SimpleNamespace(text=text, provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        plan = await adapter.prepare("Edit a website", [], "engineering", RunBudget(), lambda *_: None)
+        edits = await adapter._implementation(
+            plan.nodes[1], "Add title filtering", design, workspace, RunBudget(), lambda *_: None,
+            sources=current,
+        )
+        self.assertIn((paths[1], False), calls)
+        self.assertEqual(calls[-1], (paths[1], True))
+        self.assertEqual(edits[1]["content"], current[1]["content"].replace("showAll();", "showMatching();"))
+        self.assertEqual(edits[1]["expected_sha256"], workspace["files"][1]["sha256"])
 
     async def test_single_file_sources_are_bound_to_the_declared_entry(self):
         async def generate(**kwargs):
