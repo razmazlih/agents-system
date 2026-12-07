@@ -142,6 +142,10 @@ class Broker:
                 return {"revision": current["revision"], "release_id": release_id,
                         "delivery": self.delivery.publish(project, files, entry=None)}
             return self.applications.dispatch(project, operation, args)
+        if operation in {"learning.repair_probe", "learning.repair_grade"}:
+            from .learning_repair import dispatch
+
+            return dispatch(project, operation, args, self.sandbox, cancel)
         if operation == "browser.snapshot":
             return self._inspect_snapshot(project, args, cancel)
         if operation == "knowledge.parse":

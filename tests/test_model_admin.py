@@ -197,6 +197,10 @@ class ModelAdminTests(unittest.TestCase):
         config.update_env(self.env, {"OLLAMA_MAX_LOADED_MODELS":"2", "OLLAMA_NUM_PARALLEL":"3",
                                      "VLLM_MAX_NUM_SEQS":"4", "VLLM_TENSOR_PARALLEL_SIZE":"2"})
         manifest = json.loads(self.runtime.output("--profile", "*", "config", "--format", "json"))
+        from backend.runtime import SHUTDOWN_GRACE_SECONDS
+        minutes, seconds = divmod(SHUTDOWN_GRACE_SECONDS, 60)
+        self.assertIn(manifest["services"]["app"]["stop_grace_period"],
+                      {f"{SHUTDOWN_GRACE_SECONDS}s", f"{minutes}m{seconds}s"})
         for name in ("ollama-cpu","ollama-gpu","vllm"):
             service = manifest["services"][name]
             self.assertFalse(service.get("ports"))

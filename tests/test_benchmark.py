@@ -178,7 +178,7 @@ class BenchmarkTest(unittest.IsolatedAsyncioTestCase):
                     "prompt_tokens": 25, "completion_tokens": 2,
                 },
             })
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"},
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
                                    transport=httpx.MockTransport(fixture))
         report = await benchmark(gateway, "model", (1,), 1, 2)
         row = report["levels"][0]

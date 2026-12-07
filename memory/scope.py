@@ -1,4 +1,4 @@
-"""Project identifier shared by local and coordinator storage."""
+"""Project identifier shared by local and PostgreSQL storage."""
 
 import re
 

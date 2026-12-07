@@ -1,7 +1,9 @@
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import nullcontext
 from pathlib import Path
+import re
 import secrets
 import shutil
 import socket
@@ -11,6 +13,7 @@ import tempfile
 from threading import Thread
 from time import monotonic, sleep
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -22,7 +25,8 @@ from scripts.local_runtime import control_home, runtime_environment
 class OllamaFixture(BaseHTTPRequestHandler):
     def do_GET(self):
         payload = {
-            "/api/tags": {"models": [{"name": "fixture:7b", "size": 4_000_000_000,
+            "/v1/models": {"data": [{"id": "fixture:7b"}]},
+            "/api/tags": {"models": [{"name": "fixture:7b", "size": 32_000_000,
                                       "capabilities": ["completion"]}]},
             "/api/ps": {"models": []},
         }.get(self.path)
@@ -31,11 +35,55 @@ class OllamaFixture(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(json.dumps(payload).encode())
 
+    def do_POST(self):
+        if self.path != "/api/chat":
+            self.send_error(404)
+            return
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.prompts.append(data["messages"][-1]["content"])
+        reference = re.search(r"RELAY-[A-F0-9]{6}", self.server.prompts[-1])
+        answer = reference.group(0) if reference else "missing"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson")
+        self.end_headers()
+        self.wfile.write(json.dumps({
+            "model": data["model"], "message": {"content": answer}, "done": True,
+            "done_reason": "stop", "prompt_eval_count": 65, "eval_count": 4,
+        }).encode() + b"\n")
+
     def log_message(self, *args):
         pass
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_stop_waits_for_a_learning_checkpoint_and_refuses_to_take_an_occupied_lock(self):
+        from scripts import local_runtime
+
+        for released_at, will_stop in ((24, True), (float("inf"), False)):
+            elapsed = 0
+            def advance(seconds):
+                nonlocal elapsed
+                elapsed += seconds
+
+            def acquire(_root):
+                if elapsed < released_at:
+                    raise RuntimeError("Workbench is still shutting down")
+                return nullcontext()
+
+            with (self.subTest(released_at=released_at),
+                  patch.object(local_runtime, "monotonic", side_effect=lambda: elapsed),
+                  patch.object(local_runtime, "sleep", side_effect=advance),
+                  patch.object(local_runtime, "control", return_value={"stopping": True}) as command,
+                  patch.object(local_runtime, "InstanceLock", side_effect=acquire)):
+                root = Path("/test-control")
+                if will_stop:
+                    self.assertTrue(local_runtime.stop(root))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "did not finish graceful shutdown"):
+                        local_runtime.stop(root)
+                    self.assertAlmostEqual(elapsed, local_runtime.SHUTDOWN_GRACE_SECONDS, delta=0.11)
+                command.assert_called_once_with(root / "control.sock", b"stop")
+
     def test_native_defaults_preserve_existing_state_and_require_local_routing(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -49,14 +97,12 @@ class RuntimeConfigurationTests(unittest.TestCase):
             config.chmod(0o600)
             original = config.read_bytes()
             shell = {"RELAY_ENV_FILE": str(config), "MODEL_TIMEOUT_SECONDS": "73"}
-            env, mode, mac_path = runtime_environment(environ=shell)
+            env, mac_path = runtime_environment(environ=shell)
 
-            self.assertEqual(mode, "single-machine")
-            self.assertEqual(env["RELAY_SINGLE_MACHINE"], "1")
             self.assertEqual(env["MODEL_PROVIDER"], "local")
             self.assertEqual(env["MODEL_FALLBACK"], "")
             self.assertEqual(env["MODEL_ROUTES"], "{}")
-            self.assertEqual(Settings.from_env(env).cloud_mode, "local-only")
+            self.assertTrue(Settings.from_env(env).require_local_response_model)
             self.assertEqual(env["MODEL_TIMEOUT_SECONDS"], "73")
             self.assertNotIn("TASK_TIMEOUT_SECONDS", env)
             self.assertEqual(env["DATA_DIR"], str((root / "previous-workbench").resolve()))
@@ -65,13 +111,43 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 self.assertEqual(mac_path, root / ".env.mac-login.sqlite3")
             self.assertEqual(config.read_bytes(), original)
 
-            env, mode, _ = runtime_environment("configured", environ=shell)
-            self.assertEqual(mode, "configured")
-            self.assertEqual(env["MODEL_PROVIDER"], "mock")
-            self.assertEqual(env["MODEL_FALLBACK"], "external")
+            env, _ = runtime_environment(environ={**shell, "RELAY_RUN_MODE": "configured",
+                                                  "MODEL_LOCAL_MODELS": '{"planner":"fixture:2"}'})
+            self.assertEqual(Settings.from_env(env).local_models, {"planner": "fixture:2"})
+            self.assertEqual(env["MODEL_PROVIDER"], "local")
+            self.assertEqual(env["RELAY_LOCAL_REQUIRE_KEY"], "1")
+            removed = subprocess.run([sys.executable, "-m", "scripts.local_runtime", "--mode", "configured"],
+                                     capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(removed.returncode, 2)
+
 
 
 class RuntimeLifecycleTests(unittest.TestCase):
+    def test_verify_uses_two_local_transports_and_disposable_workbench(self):
+        with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), OllamaFixture) as fixture:
+            folder = Path(directory)
+            config = folder / "existing.env"
+            config.touch(mode=0o600)
+            state = folder / "existing-state"
+            state.mkdir()
+            config.write_text(f"DATA_DIR={state}\nMODEL_LOCAL_URL=http://127.0.0.1:{fixture.server_port}/v1\n"
+                              "MODEL_LOCAL_NAME=fixture:7b\nMODEL_CONTEXT_TOKENS=4096\n"
+                              "DATABASE_URL=postgresql://forbidden.invalid/protected\n")
+            fixture.prompts = []
+            thread = Thread(target=fixture.serve_forever, daemon=True)
+            thread.start()
+            try:
+                result = subprocess.run([str(ROOT / "scripts/start"), "verify"], cwd=ROOT,
+                                        env={"PATH": os.environ["PATH"], "RELAY_PYTHON": sys.executable,
+                                             "RELAY_ENV_FILE": str(config)}, capture_output=True, text=True, timeout=40)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(fixture.prompts), 2)
+                self.assertIn("מה היה קוד", fixture.prompts[1])
+                self.assertEqual(list(state.iterdir()), [])
+            finally:
+                fixture.shutdown()
+                thread.join(timeout=5)
+
     def test_foreground_launcher_owns_shutdown_restart_and_port(self):
         with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), OllamaFixture) as ollama:
             state = Path(folder) / "state"
@@ -137,12 +213,16 @@ class RuntimeLifecycleTests(unittest.TestCase):
                 self.assertIn("Cannot bind", conflict.stderr)
                 self.assertIsNone(processes[0].poll())
 
+                # A local OpenAI-compatible engine exposes its inventory through /v1/models.
                 restart_log = Path(folder) / "restart.log"
                 with restart_log.open("w") as logfile:
                     processes.append(subprocess.Popen(args + ["restart"], cwd=ROOT,
-                                                      env={**env, "RELAY_LOCAL_REQUIRE_KEY": "1"},
+                                                      env={**env, "RELAY_LOCAL_REQUIRE_KEY": "1", "MODEL_LOCAL_ENGINE": "compatible"},
                                                       stdout=logfile, stderr=subprocess.STDOUT))
                 wait_ready(processes[1], restart_log)
+                report = action("status")
+                self.assertEqual(report.returncode, 0, report.stderr)
+                self.assertIn("Local model catalog: listed (fixture:7b)", report.stdout)
                 with httpx.Client(base_url=origin, headers=browser, trust_env=False, timeout=4) as client:
                     self.assertNotIn("localAccess", client.get("/login-key-limit.js").text)
                     self.assertEqual(client.get("/api/session").status_code, 401)

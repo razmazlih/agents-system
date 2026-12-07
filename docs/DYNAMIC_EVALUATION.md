@@ -13,7 +13,7 @@ flowchart LR
     ledger --> diagnosis["Replay, paired comparison, review proposals"]
 ```
 
-Continuous Learning uses the same public generator and strict structured evaluator, with a Coordinator-only adaptive manifest for diagnostics. An easier stratum informs diagnosis. A fixed reference cohort measures drift, and the frozen development, fresh and control cohorts supply the research decision. Fresh public draws reuse existing problem structures. A protected evaluator retains independent task content and provides only aggregate, scope-bound evidence to Runtime review. [Adaptive registration and paired decision](CONTINUOUS_LEARNING.md#adaptive-study) · [Bounded practical diagnosis](LEARNING_REPAIR.md)
+The local Laboratory keeps its public generator and private grader. Registered baseline and candidate runs can be compared on the same dataset, constraints and model. Keep the protected evaluation outside the contestants’ inputs. [Local study](CONTINUOUS_LEARNING.md) · [Runtime review](RUNTIME_POLICY.md)
 
 ## Run locally
 
@@ -187,7 +187,7 @@ Register a new numbered `Family` in the appropriate catalog. Its generator recei
 
 ```sh
 .venv/bin/python -m scripts.test_offline unit
-.venv/bin/python -m scripts.test_offline integration
+.venv/bin/python -m scripts.test_offline integration --with-postgres
 .venv/bin/python tests/browser/run.py --flow dynamic-evaluation
 RELAY_DYNAMIC_TEST_IMAGE=sha256:APPROVED_IMMUTABLE_ID .venv/bin/python -m unittest tests.test_dynamic_artifacts -v
 ```

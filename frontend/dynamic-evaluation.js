@@ -73,7 +73,7 @@ function strategyView(candidates) {
     candidates.map(candidate=>el("details",{class:"note","data-strategy-proposal":candidate.id},
       el("summary",{},code(candidate.digest.slice(0,12))," · ",title(strategySources,candidate.source)),
       facts([
-        [t("Worker cap","מגבלת סוכנים"),candidate.settings.max_agents],
+        [t("Agent limit","מגבלת סוכנים"),candidate.settings.max_agents],
         [t("Parallel cap","מגבלת מקביליות"),candidate.settings.max_parallel],
         [t("Replan cap","מגבלת שינויי תוכנית"),candidate.settings.max_replans],
         [t("Independent review available","ביקורת עצמאית זמינה"),candidate.settings.independent_review ? t("Yes","כן") : t("No","לא")],
@@ -201,7 +201,7 @@ export async function loadDynamicEvaluation(target, signal) {
           await api("projects/"+encodeURIComponent(row.project)+"/automations/"+encodeURIComponent(row.id)+"/run",
             "POST",{idempotency_key:requestId},signal);
           requestId=undefined;
-          if (!signal.aborted) status.textContent=t("Queued for the lab worker.","נשלח לתור המעבדה.");
+          if (!signal.aborted) status.textContent=t("Queued for local evaluation.","נשלח לתור המעבדה.");
         } catch {
           if (!signal.aborted) status.textContent=t("Could not queue this evaluation.","לא ניתן לשלוח את ההערכה לתור.");
         } finally { if (!signal.aborted) run.disabled=false; }

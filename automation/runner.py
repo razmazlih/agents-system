@@ -39,8 +39,8 @@ class AutomationRunner:
         self._closing = True
         loop, self._loop = self._loop, None
         if loop is not None:
-            loop.cancel()
-            await asyncio.gather(loop, return_exceptions=True)
+            self.wake()
+            await loop
         jobs = list(self._jobs.values())
         for task in jobs:
             task.cancel()
@@ -56,10 +56,10 @@ class AutomationRunner:
 
     async def _poll(self):
         unhealthy = False
-        while True:
+        while not self._closing:
             self._signal.clear()
             try:
-                self.tick()
+                await self.tick()
                 unhealthy = False
             except Exception:
                 # Keep ticking after transient SQLite or time-source errors without logging untrusted values.
@@ -71,13 +71,13 @@ class AutomationRunner:
             except TimeoutError:
                 pass
 
-    def tick(self):
+    async def tick(self):
         if self._closing:
             return
         current = self.clock()
         for run_id in tuple(self._orphans):
-            self.state.interrupt(run_id, current, closing=True)
-            if not self.state.active(run_id):
+            await asyncio.to_thread(self.state.interrupt, run_id, current, closing=True)
+            if not await asyncio.to_thread(self.state.active, run_id):
                 self._deadlines.pop(run_id, None)
             self._orphans.remove(run_id)
         clock = asyncio.get_running_loop().time()
@@ -86,14 +86,17 @@ class AutomationRunner:
                 if run_id in self._jobs:
                     self._jobs[run_id].cancel()
                 else:
-                    self.state.expire_run(run_id, current)
+                    await asyncio.to_thread(self.state.expire_run, run_id, current)
                 self._deadlines.pop(run_id)
-        self.state.enqueue_due(current)
-        for run_id in self.state.cancelled(self._jobs):
-            self._jobs[run_id].cancel()
-        while len(self._jobs) < self.max_active:
-            run = self.state.claim(current, max_active=self.max_active)
-            if run is None:
+        await asyncio.to_thread(self.state.enqueue_due, current)
+        for run_id in await asyncio.to_thread(self.state.cancelled, tuple(self._jobs)):
+            task = self._jobs.get(run_id)
+            if task is not None:
+                task.cancel()
+        while not self._closing and len(self._jobs) < self.max_active:
+            run = await asyncio.to_thread(self.state.claim, current, max_active=self.max_active)
+            # Shutdown joins this transaction before recovery reconciles a claimed run.
+            if run is None or self._closing:
                 break
             job = asyncio.create_task(self._drive(run), name=f"automation:{run['id']}")
             self._jobs[run["id"]] = job

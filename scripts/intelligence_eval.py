@@ -163,7 +163,7 @@ def snapshot(revision, dest):
 # The runtime sources used by this conversation benchmark. Protect the baseline
 # from concurrent work and keep machine-local SQLite, credentials and settings out.
 RUNTIME = ("agents", "automation", "backend", "execution", "integrations", "lab", "memory", "models",
-           "monitoring", "orchestration", "relay_cluster", "security", "tools", "strategy_contract.py")
+           "monitoring", "orchestration", "security", "tools", "strategy_contract.py")
 RUNTIME_SUFFIXES = {".py", ".sql", ".json", ".toml", ".yaml", ".yml"}
 
 

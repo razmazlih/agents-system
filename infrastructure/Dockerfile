@@ -23,12 +23,11 @@ WORKDIR /app
 COPY infrastructure/pip-bootstrap.txt .
 RUN --mount=type=secret,id=build_ca,target=/etc/ssl/certs/ca-certificates.crt \
     PIP_CERT=/etc/ssl/certs/ca-certificates.crt python -m pip install --disable-pip-version-check --no-cache-dir --upgrade -r pip-bootstrap.txt
-COPY requirements.txt .
+COPY requirements.txt requirements-postgres.txt ./
 RUN --mount=type=secret,id=build_ca,target=/etc/ssl/certs/ca-certificates.crt \
-    PIP_CERT=/etc/ssl/certs/ca-certificates.crt pip install --no-cache-dir -r requirements.txt \
+    PIP_CERT=/etc/ssl/certs/ca-certificates.crt pip install --no-cache-dir -r requirements-postgres.txt \
     && useradd --uid 10001 --create-home relay && install -d -m 0700 -o relay -g relay /data
 COPY strategy_contract.py .
-COPY relay_cluster relay_cluster
 COPY lab lab
 COPY backend backend
 COPY security security
@@ -44,14 +43,8 @@ COPY tools tools
 COPY integrations integrations
 COPY frontend frontend
 # Native checkouts can have owner-only permissions (umask 077).
-ARG RELAY_SOURCE_REVISION=
-RUN set -eu; chmod -R a+rX /app; \
-    if [ -n "$RELAY_SOURCE_REVISION" ]; then \
-        printf '%s\n' "$RELAY_SOURCE_REVISION" | grep -Ex '[a-f0-9]{40}' > /app/.relay-source-revision; \
-        chmod 0444 /app/.relay-source-revision; \
-        install -d -m 0700 -o relay -g relay /worker-state; \
-    fi
+RUN chmod -R a+rX /app
 USER relay
 # Runtime adaptive learning imports these lazily; catch missing image sources at build time.
-RUN python -c "from lab.dynamic.artifacts.verify import candidate_snapshot, verify_artifact"
-CMD ["python", "-m", "uvicorn", "backend.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8780", "--workers", "1", "--limit-concurrency", "64", "--no-access-log", "--no-proxy-headers"]
+RUN python -c "from backend.local_learning import LocalLearning; from lab.dynamic.artifacts.verify import candidate_snapshot, verify_artifact"
+CMD ["python", "-m", "uvicorn", "backend.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8780", "--workers", "1", "--limit-concurrency", "64", "--timeout-graceful-shutdown", "5", "--no-access-log", "--no-proxy-headers"]

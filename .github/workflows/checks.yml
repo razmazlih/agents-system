@@ -36,7 +36,7 @@ jobs:
       - name: Verify the host unit and render each installer plan
         run: |
           systemd-analyze verify infrastructure/host/relay-workbench.service
-          for profile in mock cpu gpu vllm; do
+          for profile in cpu gpu vllm; do
             ./scripts/server-install --dry-run --profile "$profile"
           done
 
@@ -79,7 +79,9 @@ jobs:
             echo "::group::Offline checks for $sha"
             work="$RUNNER_TEMP/offline-$sha"
             if git worktree add --quiet --detach "$work" "$sha" && (
-              cd "$work" && ./scripts/setup && .venv/bin/python -m pip check || exit 1
+              cd "$work" && ./scripts/setup || exit 1
+              if [[ -f requirements-postgres.txt ]]; then .venv/bin/python -m pip install --require-hashes -r requirements-postgres.txt || exit 1; fi
+              .venv/bin/python -m pip check || exit 1
               result=0
               for tier in unit integration; do
                 .venv/bin/python -m scripts.validation_evidence "$tier" \
@@ -134,7 +136,7 @@ jobs:
           fi
       - name: Check visual response and decision calculations
         if: matrix.tier == 'browser'
-        run: node --test tests/decision-comparison.test.mjs tests/decision-simulators.test.mjs tests/execution-trace.test.mjs tests/visual-response-data.test.mjs tests/routes.test.mjs tests/learning-control-state.test.mjs
+        run: node --test tests/*.test.mjs
       - name: Install the locked Playwright CLI for hosted Chrome
         if: matrix.tier == 'browser'
         run: |
@@ -145,6 +147,7 @@ jobs:
       - name: Prepare disposable PostgreSQL binaries and crypto tools
         if: matrix.tier == 'integration'
         run: |
+          .venv/bin/python -m pip install --require-hashes -r requirements-postgres.txt
           sudo apt-get install -y --no-install-recommends postgresql gnupg
           echo "RELAY_TEST_PG_BIN=$(pg_config --bindir)" >> "$GITHUB_ENV"
       - name: Prepare a rootless engine with delegated resource controllers
@@ -214,14 +217,6 @@ jobs:
           assert all(row["outcome"] in {"pass", "blocked"} for row in rows)
           print(report["metrics"]["overall"]["outcomes"])
           PYTHON
-      - name: Test the hosted workbench in Chrome with disposable PostgreSQL
-        if: matrix.tier == 'browser'
-        shell: bash
-        run: |
-          sudo apt-get install -y --no-install-recommends postgresql
-          .venv/bin/python -m pip install -r requirements-cluster.txt
-          export RELAY_TEST_PG_BIN="$(pg_config --bindir)"
-          .venv/bin/python -m scripts.cluster_test_database --migrate .venv/bin/python -m tests.browser.run --flow control-plane
       - name: Retain this tier's receipt
         if: ${{ !cancelled() && (steps.validate.outcome == 'success' || steps.validate.outcome == 'failure') }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

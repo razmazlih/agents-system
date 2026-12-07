@@ -15,27 +15,25 @@ def configure(root: Path, profile: str, model: str | None):
     else:
         values = routing(profile)
     values.update(COMPOSE_PROFILES=profile if profile in {"cpu", "gpu", "vllm"} else "",
-                  RELAY_COMPOSE_LOCAL_ONLY="0" if profile == "mock" else "1",
                   MODEL_ROUTES="{}", MODEL_FALLBACK="")
     initialize(root)
     path = root / ".env"
     current = read_env(path)
     if model is not None:
         values["MODEL_LOCAL_NAME"] = model
-    elif profile != "mock" and current.get("RELAY_PROFILE", "mock") != profile:
+    elif current.get("RELAY_PROFILE") != profile:
         raise ValueError("Specify the exact installed model with --model when changing model profiles")
-    if profile != "mock":
-        if not (values.get("MODEL_LOCAL_NAME") or current.get("MODEL_LOCAL_NAME")):
-            raise ValueError("Specify an exact installed model with --model")
+    if not (values.get("MODEL_LOCAL_NAME") or current.get("MODEL_LOCAL_NAME")):
+        raise ValueError("Specify an exact installed model with --model")
     effective = {**current, **values}
-    Settings.from_env({**effective, "MODEL_LOCAL_URL": values["COMPOSE_MODEL_URL"],
+    Settings.from_env({**effective, "RELAY_COMPOSE": "1", "MODEL_LOCAL_URL": values["COMPOSE_MODEL_URL"],
                        "MODEL_LOCAL_SERVICE": values["COMPOSE_MODEL_SERVICE"]})
     update_env(path, values)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=("mock", "cpu", "gpu", "vllm", "mac"))
+    parser.add_argument("profile", choices=("cpu", "gpu", "vllm", "mac"))
     parser.add_argument("--model", help="Exact already-installed model name")
     args = parser.parse_args()
     try:

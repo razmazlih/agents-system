@@ -22,14 +22,14 @@ MAX_LIST = 20
 # The rows of the same catalog query that memory.store.check_schema compares with
 # release DDL. Pin it *before* querying data: a view, virtual table, collation,
 # generated column or missing identity constraint cannot masquerade as a release table.
-_CATALOG_SHA256 = {
-    13: "51b34576ef1fc50a395c8cc46ed280b55890ea2cd74e92ca3066996601d83369",
-    14: "8813df2af811e0482e472e1900bd34904c892bd8f1208b6e08d2ea27b264fd3e",
-    15: "f101d0f4cd3567025a1e57c236485aa6f431d6ae8ab0bafe079bac19da1db731",
-    16: "da8a5261844d07120c72833de10311e498dd78fb2cafba4a4dd190df7fa16d24",
-    17: "e77aac74c805fa32ed43361f6218a63bd8e4201f0eba8610ffa3890a9e670cba",
+_CATALOG = {
+    13: (57, "51b34576ef1fc50a395c8cc46ed280b55890ea2cd74e92ca3066996601d83369"),
+    14: (57, "8813df2af811e0482e472e1900bd34904c892bd8f1208b6e08d2ea27b264fd3e"),
+    15: (57, "f101d0f4cd3567025a1e57c236485aa6f431d6ae8ab0bafe079bac19da1db731"),
+    16: (57, "da8a5261844d07120c72833de10311e498dd78fb2cafba4a4dd190df7fa16d24"),
+    17: (57, "e77aac74c805fa32ed43361f6218a63bd8e4201f0eba8610ffa3890a9e670cba"),
+    18: (63, "cb198c63d53822ae821f7ef9ff71676066726ea8f8f7ddb460fe4d4af1256f83"),
 }
-_CATALOG_ROWS = 57
 _PROJECT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 _STATUSES = {"queued", "running", "completed", "failed", "cancelled", "interrupted"}
@@ -75,7 +75,7 @@ def _database_bytes(path):
         manifest = parse_json(_member(directory, "manifest.json", MAX_MANIFEST))
         if not isinstance(manifest, dict) or type(manifest.get("format")) is not int or manifest["format"] != 1:
             raise InspectorError("Unsupported Relay archive format.")
-        if type(manifest.get("schema")) is not int or manifest["schema"] not in _CATALOG_SHA256:
+        if type(manifest.get("schema")) is not int or manifest["schema"] not in _CATALOG:
             raise InspectorError("Unsupported Relay archive database schema.")
         workspace = manifest.get("workspace")
         if (not isinstance(workspace, dict) or not isinstance(workspace.get("files"), dict)
@@ -104,7 +104,8 @@ def _catalog(db, schema):
     size = 0
     query = """SELECT type,name,tbl_name,sql FROM sqlite_schema
                WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name LIMIT ?"""
-    for row in db.execute(query, (_CATALOG_ROWS + 1,)):
+    expected_count, expected_digest = _CATALOG[schema]
+    for row in db.execute(query, (expected_count + 1,)):
         if not all(isinstance(item, str) for item in row):
             raise InspectorError("Invalid SQLite catalog.")
         size += sum(len(item) for item in row)
@@ -112,7 +113,7 @@ def _catalog(db, schema):
             raise InspectorError("SQLite catalog exceeds the schema limit.")
         rows.append(tuple(row))
     encoded = json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode("ascii")
-    if len(rows) != _CATALOG_ROWS or hashlib.sha256(encoded).hexdigest() != _CATALOG_SHA256[schema]:
+    if len(rows) != expected_count or hashlib.sha256(encoded).hexdigest() != expected_digest:
         raise InspectorError("Database schema differs from the supported Relay release.")
 
 

@@ -9,6 +9,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
 
+from tests.legacy_storage import before_local_learning
 from memory.store import SCHEMA_VERSION, Store, check_schema
 from ops.run_inspector.archive import Archive, DATABASE, MAX_DATABASE, MAX_EVENTS, MAX_MANIFEST
 from ops.run_inspector.common import InspectorError
@@ -93,6 +94,7 @@ class ArchiveReaderTests(unittest.TestCase):
             pass
 
     def test_v13_archive_keeps_original_catalog_and_provenance(self):
+        before_local_learning(self.store._db)
         self.store._db.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
         self.store._db.execute("ALTER TABLE chat_search_policy DROP COLUMN pasted_sources")
         self.store._db.execute("ALTER TABLE chat_search_policy DROP COLUMN secondary_search")
@@ -108,6 +110,7 @@ class ArchiveReaderTests(unittest.TestCase):
         previous = self.root / "previous.sqlite3"
         self.store.backup(previous)
         with closing(sqlite3.connect(previous)) as db, db:
+            before_local_learning(db)
             db.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
             db.execute("ALTER TABLE chat_search_policy DROP COLUMN pasted_sources")
             db.execute("ALTER TABLE chat_search_policy DROP COLUMN secondary_search")

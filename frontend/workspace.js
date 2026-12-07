@@ -1,3 +1,4 @@
+import { modelStatusLabel } from "./local-models.js";
 import { api, badge, safe, t } from "./app.js";
 import { goalComposer, projectPicker } from "./workspace-goal.js";
 import { actions, button, el, facts, panel } from "./dom.js";
@@ -25,25 +26,6 @@ function datedEntry({ title, created, status, open }) {
     el("span", { class: "workspace-entry-meta" }, status, timestamp(created))));
 }
 
-function composeStatus(components) {
-  if (!components) return null;
-  const statuses = {
-    listed: t("Installed; inference not checked", "מותקן; ההיסק לא נבדק"),
-    missing: t("Selected model not found; choose an installed model", "המודל הנבחר חסר; בחרו מודל מותקן"),
-    unreachable: t("Model service unavailable; check its connection", "המודל לא זמין. בדקו ששירות המודל פועל."),
-    simulated: t("Explicit simulation", "מצב הדמיה"),
-    invalid_routing: t("Check routes and fallback; this profile expects a local model", "בדקו ניתוב וחלופה; הפרופיל דורש מודל מקומי"),
-    not_local: t("No local model configured", "לא הוגדר מודל מקומי"),
-  };
-  const off = t("Not started by Compose", "לא הופעל");
-  return facts([
-    [t("Selected model", "מודל נבחר"), components.model.name || "—"],
-    [t("Model service", "שירות מודל"), statuses[components.model.status] || "—"],
-    [t("Isolated execution", "ביצוע מבודד"), off],
-    [t("Learning / Worker", "למידה / וורקר"), off],
-  ]);
-}
-
 function healthBox(readiness, metrics, session) {
   const queue = readiness?.scheduler;
   const ready = queue?.ready === true;
@@ -62,7 +44,9 @@ function healthBox(readiness, metrics, session) {
       [t("Process peak memory", "שיא זיכרון התהליך"),
         metrics?.process_peak_rss_mib == null ? "—" : `${number(metrics.process_peak_rss_mib)} MiB`],
     ]),
-    composeStatus(readiness?.compose),
+    readiness?.models && facts([
+      [t("Model service", "שירות המודל"), modelStatusLabel(t, readiness.models)],
+    ]),
     ready && !metrics ? mute("Process metrics are unavailable.", "מדדי התהליך אינם זמינים.") : null,
   ];
 }

@@ -2,6 +2,23 @@ import { el, field } from "./dom.js";
 
 const updates = new WeakMap();
 
+export function modelStatusLabel(t, model) {
+  if (typeof model?.service_ready === "boolean") {
+    if (!model.service_ready) return t("Model service unavailable", "שירות המודל אינו זמין");
+    if (!model.selected_available) return t("Select an installed model", "בחרו מודל מותקן");
+    return model.inference_verified ? t("Inference verified", "ההסקה אומתה")
+      : t("Installed, inference unverified", "מותקן, ההסקה טרם אומתה");
+  }
+  const labels = {
+    listed: ["Installed, inference unverified", "מותקן, ההסקה טרם אומתה"],
+    missing: ["Select an installed model", "בחרו מודל מותקן"],
+    unreachable: ["Model service unavailable", "שירות המודל אינו זמין"],
+    simulated: ["Simulated", "הדמיה"],
+    not_local: ["No local model configured", "לא הוגדר מודל מקומי"],
+  };
+  return Object.hasOwn(labels, model?.status) ? t(...labels[model.status]) : "—";
+}
+
 export function localModelsControl(t, current, request, signal, {compact = false, onChange} = {}) {
   if (!updates.has(current)) updates.set(current, new EventTarget());
   const state = updates.get(current);

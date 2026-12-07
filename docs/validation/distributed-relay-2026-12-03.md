@@ -14,7 +14,7 @@ Tested implementation `ecb8883ab44f819e726948faf42248f0b7ec1c9e`. The branch sta
 | Browser | Chrome 158.0.8127.89 and Playwright CLI 0.1.25 exercised the real PostgreSQL-backed API from Hebrew mobile. Enrollment, heartbeat, hardware display, enqueue/cancel, pause, grant modification and key rotation passed. The old worker token was denied. |
 | One real installed model | On the clean implementation the Coordinator leased one arithmetic prompt to a Worker CLI using local `qwen2.5:7b`. PostgreSQL accepted the result and the expected answer `18` matched. One call, 61 tokens, 1.226 s end to end, $0 external cost. The loopback model digest was checked before and after and matched `sha256:845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e`. This establishes one real model path on one Mac. |
 
-The existing offline workflow is configured to run the disposable PostgreSQL process, shared-memory and backup suites. The local branch has no hosted workflow receipt. [Reproduction and operational commands](../DISTRIBUTED_RELAY.md)
+The existing offline workflow is configured to run the disposable PostgreSQL process, shared-memory and backup suites. The local branch has no hosted workflow receipt. [Reproduction and operational commands](https://github.com/razmazlih/agents-system/blob/4198fca65d94bbe4391cea2568b4ceb535e93495/docs/DISTRIBUTED_RELAY.md)
 
 ## Outstanding acceptance
 

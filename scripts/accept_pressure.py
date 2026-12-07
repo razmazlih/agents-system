@@ -18,7 +18,7 @@ from execution.sandbox import ContainerSandbox, SandboxError
 async def exercise_http(root):
     keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
     app = create_app({**keys, "DATA_DIR": str(root), "TASK_ACTIVE": "2", "TASK_QUEUED": "4",
-                      "TASK_TIMEOUT_SECONDS": "1", "MODEL_MOCK_DELAY_MS": "1500"})
+                      "TASK_TIMEOUT_SECONDS": "1", "MODEL_PROVIDER": "mock", "MODEL_MOCK_DELAY_MS": "1500"})
     admin = {"Authorization": "Bearer " + keys["ADMIN_TOKEN"]}
     operator = {"Authorization": "Bearer " + keys["OPERATOR_TOKEN"]}
     async with app.router.lifespan_context(app):

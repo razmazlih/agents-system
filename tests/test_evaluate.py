@@ -27,7 +27,7 @@ class EvaluationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.host, "127.0.0.1")
             self.assertNotIn(case["reference"], request.content.decode())
             return httpx.Response(503)
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(handler))
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"}, transport=httpx.MockTransport(handler))
         run = await evaluate(gateway, [case], "model", 2)
         self.assertEqual((run["completed"], run["anchor_total"], run["anchor_hits"]), (0, 2, 0))
         self.assertEqual(run["cases"][0]["usage"]["uncertain_calls"], 1)
@@ -42,7 +42,7 @@ class EvaluationTest(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps({
                 "summary": text, "findings": [], "limitations": []})}}], "usage": {
                     "prompt_tokens": 8, "completion_tokens": 7}})
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(handler))
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"}, transport=httpx.MockTransport(handler))
         run = await evaluate(gateway, [case], "tasks", 2)
         self.assertEqual((run["completed"], run["anchor_hits"], run["anchor_total"]), (1, 0, 2))
         self.assertEqual(run["cases"][0]["answer"], "insufficient")

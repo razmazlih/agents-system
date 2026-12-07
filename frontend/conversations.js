@@ -1,3 +1,4 @@
+import { strategySelection } from "./chat-strategy.js";
 import { reportError, reportFailedRun, requestContext, responseDiagnostics } from "./error-report.js";
 import { messageMemory } from "./message-memory.js";
 import { depthLabel, depthSlider } from "./strength.js";
@@ -590,6 +591,9 @@ export function conversationsPage(
     const strengthPolicy = session.execution_strength;
     const strength = strengthPolicy ? depthSlider(t, strengthPolicy,
       draftState.strength ?? conversation.runs.at(-1)?.strength) : null;
+    const strategy = strategySelection(t, signal =>
+      api("projects/" + route(project) + "/learning/strategies", "GET", undefined, signal, {localErrors:true}), request.signal);
+    const canChooseStrategy = () => executionMode === "dynamic" && strength?.value() === "medium" && !replies.length;
     const paths = el("textarea", { dir: "ltr", rows: 2 });
     paths.value = draftState.paths;
     paths.addEventListener("input", () => { draftState.paths = paths.value; drafts.set(id, draftState); });
@@ -629,12 +633,13 @@ export function conversationsPage(
       }));
     const optionsContent = el("div", {class:"chat-options-content"}, strength?.element,
       el("details", {class:"chat-routing-options", open:executionMode !== "auto"},
-        el("summary", {}, el("span", {}, modeLabel), modeCurrent), modeChoices, modeHelp));
+        el("summary", {}, el("span", {}, modeLabel), modeCurrent), modeChoices, modeHelp, strategy.element));
     const options = el("div", {id:"chat-options", class:"chat-options-panel", role:"group",
       "aria-label":optionsLabel, inert:true}, el("div", {class:"chat-options-reveal"}, optionsContent));
     const optionsGroup = el("div", {class:"chat-options-group"}, optionsToggle);
     function setOptions(open, focusTarget) {
       options.inert = !open;
+      if (open) strategy.sync(canChooseStrategy(), true);
       optionsToggle.setAttribute("aria-expanded", String(open));
       focusTarget?.focus({preventScroll:true});
     }
@@ -644,6 +649,7 @@ export function conversationsPage(
     };
     currentProject.addEventListener("click", () => setOptions(false));
     function showMode() {
+      strategy.sync(canChooseStrategy());
       const [modeName] = modes.get(executionMode);
       modeCurrent.textContent = modeName;
       showModeHelp(executionMode);
@@ -833,6 +839,7 @@ export function conversationsPage(
       : null;
 
     function updateControls() {
+      strategy.sync(canChooseStrategy());
       const latest = conversation.runs.at(-1);
       const panel = runPanels.get(latest?.id);
       const busy = active(panel?.record ?? latest);
@@ -991,7 +998,9 @@ export function conversationsPage(
       // Research is selected through automatic routing on the message endpoint.
       const priorMode = resend?.run.strategy === "research" ? "auto" : resend?.run.strategy ?? resend?.run.mode;
       const selectedStrength = resend ? resend.run.strength : strength?.value();
+      const selectedRoute = !resend && canChooseStrategy() && strategy.selection();
       const payload = {
+        ...(selectedRoute ? {runtime_family:selectedRoute.family, runtime_language:selectedRoute.language} : {}),
         prompt, mode: priorMode ?? executionMode,
         ...(selectedStrength ? {strength: selectedStrength} : {}),
         ...(submitted.length ? {replies:submitted} : {}),

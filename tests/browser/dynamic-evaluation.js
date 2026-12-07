@@ -37,7 +37,7 @@ async page => {
   await dynamic.getByLabel("Profile",{exact:true}).selectOption("deep");
   ensure((await dynamic.innerText()).includes("dynamic --profile deep"),"Profile run command did not update");
   await dynamic.getByRole("button",{name:"Run now",exact:true}).click();
-  await dynamic.getByText("Queued for the lab worker.",{exact:true}).waitFor();
+  await dynamic.getByText("Queued for local evaluation.",{exact:true}).waitFor();
   await shell.account("עברית");
   await heading("הערכה דינמית").waitFor();
   await page.setViewportSize({width:390,height:844});

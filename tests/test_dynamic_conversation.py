@@ -45,7 +45,7 @@ def gateway(handler):
         payload = json.loads(req.content)
         inputs = payload["messages"][-1]["content"]
         return await handler(payload["messages"][0]["content"], json.loads(inputs), payload)
-    return Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(handle))
+    return Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"}, transport=httpx.MockTransport(handle))
 
 
 class DynamicConversationTests(unittest.IsolatedAsyncioTestCase):

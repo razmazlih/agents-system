@@ -38,7 +38,6 @@ class IngressTests(unittest.IsolatedAsyncioTestCase):
             ({"local_port": 18780}, "192.0.2.10", local, {}, 403),
             ({"local_port": 18780}, "127.0.0.1", local, {"authorization": "Bearer invalid"}, 401),
             ({"local_port": 18780}, "127.0.0.1", local, {"x-relay-local": "0"}, 401),
-            ({"local_port": 18780, "hosted": True}, "127.0.0.1", local, {}, 401),
             ({}, "127.0.0.1", local, {}, 401),
         ):
             with self.subTest(options=options, peer=peer, url=url, extra=extra):

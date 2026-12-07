@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from scripts.test_offline import SELECTORS, main, partition
+from scripts.test_offline import main, partition
 
 
 class OfflineSuiteTests(unittest.TestCase):
@@ -31,16 +31,6 @@ class OfflineSuiteTests(unittest.TestCase):
             "integration": ["tests.test_api.API.test_b"],
             "container": ["tests.test_api.API.test_oci"],
         })
-
-    def test_hosted_chat_model_proof_is_separate_from_offline_integration(self):
-        model = "test_cluster_process.ClusterProcessTests.test_hosted_chat_two_real_prompt_turns"
-        ordinary = "test_cluster_process.ClusterProcessTests.test_ordinary_fixture"
-        lanes = partition(self.cases(model, ordinary), {
-            "integration": SELECTORS["integration"] & {"test_cluster_process"},
-            "hosted-chat-model": SELECTORS["hosted-chat-model"],
-        })
-        self.assertEqual([case.id() for case in lanes["integration"]], ["tests." + ordinary])
-        self.assertEqual([case.id() for case in lanes["hosted-chat-model"]], ["tests." + model])
 
     def test_unclassified_stale_duplicate_and_empty_lanes_stop_collection(self):
         name = "test_one.Group.test_case"

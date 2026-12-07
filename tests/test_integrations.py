@@ -206,7 +206,7 @@ class IntegrationAPITests(unittest.IsolatedAsyncioTestCase):
         self.scope = "/api/projects/one/integrations"
 
     async def start_app(self):
-        self.app = create_app({**self.keys, "DATA_DIR": self.tmp.name}, integration_transport=self.fixture,
+        self.app = create_app({**self.keys, "DATA_DIR": self.tmp.name, "MODEL_PROVIDER": "mock"}, integration_transport=self.fixture,
                               integration_providers={"review-fixture": ReviewedAdapter})
         self.context = self.app.router.lifespan_context(self.app)
         await self.context.__aenter__()
@@ -636,6 +636,40 @@ class IntegrationAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(local.json()[0]["scope"], "private")
         self.assertEqual((await self.call("GET", "/api/projects/two/knowledge")).json(), [])
         self.assertEqual(len(self.fixture.calls), 2)
+
+    async def test_approved_research_prevents_learning_during_page_reads(self):
+        await self.setup_profile("web", WEB)
+        pending = (await self.call("POST", self.scope + "/research", {
+            "integration": "provider", "query": "What did the brown bird census record?",
+        })).json()
+        learning = self.app.state.learning
+        await learning.close()
+        learning.quiet_seconds = 0
+        (await self.call("PATCH", "/api/projects/one/learning", {
+            "enabled": True, "daily_tokens": 24000,
+        }, role="ADMIN")).raise_for_status()
+        original = self.fixture.request
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed_read(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await original(*args, **kwargs)
+
+        with patch.object(self.fixture, "request", side_effect=delayed_read):
+            completion = asyncio.create_task(self.approve(pending))
+            try:
+                await asyncio.wait_for(entered.wait(), 3)
+                await learning.tick()
+                self.assertEqual(learning.status("one")["reason"], "foreground")
+                self.assertEqual(learning.status("one")["reserved_tokens"], 0)
+            finally:
+                release.set()
+                receipt = await completion
+        self.assertEqual(receipt["status"], "completed")
+        self.assertTrue(learning.capacity.idle(0))
+        await learning.tick()
+        self.assertEqual(learning.status("one")["reason"], "verified_local_model_required")
 
     async def test_restart_marks_claim_interrupted_without_replay(self):
         await self.setup_profile("http", HTTP, token=TOKEN)

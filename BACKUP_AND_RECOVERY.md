@@ -122,3 +122,27 @@ git --git-dir="$new_mirror" cat-file -t "$commit"
 ```
 
 Reissue `checkout.attach` with the same source alias and commit. It checks the retained commit and returns the existing pin. Read a known indexed blob and compare it with the saved ID. Project conversations can then resume from the restored active files. Obtain fresh verification for pending candidates. If a bundle is unavailable, the operator can repopulate the mirror from an authorized upstream containing the exact old commit. Upstream branch names may have moved and unreachable commits may have been collected. Without matching objects, keep the affected project on hold.
+
+### Shared PostgreSQL history
+
+The optional shared knowledge reader uses the existing PostgreSQL namespace `relay_cluster`. Startup reads its catalog and selected projects on demand. SQLite backups include local conversation, project, experiment and approval history. Archive PostgreSQL separately to retain earlier experiments, their evidence and historical task records.
+
+Install `requirements-postgres.txt` in the workbench venv. The offline archive command requires local PostgreSQL client tools compatible with the server and a private mode-0700 GnuPG home with the specified keys. Supply the source `DATABASE_URL` privately to the backup process with the privileges needed for the whole namespace. The normal chat reader can keep its narrower SELECT grant. Save the printed encrypted byte count and SHA-256 in independent storage.
+
+```sh
+.venv/bin/python -m scripts.shared_archive backup "$archive" \
+  --gpg-home "$key_directory" --recipient "$recipient_fingerprint" --signer "$signer_fingerprint"
+```
+
+For recovery, supply a separate, empty database through `RELAY_RESTORE_DATABASE_URL` and pin the destination host, name and TLS settings. The restore command checks the signature, archive namespace and destination before applying. A signed archive is trusted SQL. Verify the authorized signer independently. Preview first and add `--apply` to restore. The target role needs authority to create the namespace in the fresh destination. Existing database roles and grants require separate operator review. Fresh objects are created without archived ACLs or old owners.
+
+```sh
+.venv/bin/python -m scripts.shared_archive restore "$archive" \
+  --gpg-home "$key_directory" --signer "$signer_fingerprint"
+.venv/bin/python -m scripts.shared_archive restore "$archive" \
+  --gpg-home "$key_directory" --signer "$signer_fingerprint" --apply
+```
+
+The target transaction restores the records, invalidates old execution credentials, marks previously queued or leased remote tasks as failed for reconciliation and places historical policies on hold. The archived rows and source database retain the original state. Verify expected project rows and history in the new destination before pointing a read-only workbench connection there. Historical tasks have no consumer in the local scheduler.
+
+An administrator can view the latest 30 historical summaries per explicitly listed `RELAY_SHARED_LEARNING_PROJECTS` project in the Laboratory. Reading this list uses the normal restricted connection and the existing table or column grants. Archived results retain their source, date and decision. Adoption and scheduling operate on locally reviewed evidence.

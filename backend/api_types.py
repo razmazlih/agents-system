@@ -1,4 +1,4 @@
-"""Request types used by both the coordinator and local Relay."""
+"""Shared request types for the local Relay API."""
 
 from typing import Annotated
 

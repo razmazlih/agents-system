@@ -7,7 +7,7 @@ import json
 import unittest
 
 from lab.dynamic.cohort import digest
-from relay_cluster.learning_cohorts import diagnostic_cases, diagnostic_manifest
+from lab.learning.cohorts import diagnostic_cases, diagnostic_manifest
 
 
 def observations(family, language, outcomes, level="medium"):

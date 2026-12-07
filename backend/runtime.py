@@ -4,6 +4,9 @@ import stat
 from pathlib import Path
 
 
+# One bounded learning unit can be draining its provider, grader or SQLite
+# checkpoint after HTTP requests stop. Compose uses the same per-app ceiling.
+SHUTDOWN_GRACE_SECONDS = 120
 INSTANCE_LOCK = ".instance.lock"
 RESTORE_IN_PROGRESS = ".restore-in-progress"
 AUTOMATION_RESTORE_HOLD = ".automation-restore-hold"

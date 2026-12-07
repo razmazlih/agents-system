@@ -155,7 +155,7 @@ class ControlledExperimentHandoffTests(unittest.IsolatedAsyncioTestCase):
             outbox = root / "outbox"
             outbox.mkdir(mode=0o700)
             keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
-            app = create_app({**keys, "DATA_DIR": str(root / "state"), "RELAY_LAB_OUTBOX": str(outbox)})
+            app = create_app({**keys, "MODEL_PROVIDER": "mock", "DATA_DIR": str(root / "state"), "RELAY_LAB_OUTBOX": str(outbox)})
             base = "/api/projects/default/automations"
             async with app.router.lifespan_context(app), httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://relay.test",

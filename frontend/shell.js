@@ -22,7 +22,6 @@ const paths = {
   integrations: "m8 7 9 9 M9 9l-4 4a4 4 0 0 0 6 6l4-4 M14 8l3-3 M18 12l3-3",
   research: "M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14 M15 15l6 6",
   laboratory: "M9 3h6 M10 3v6L4 19q-1 2 1 2h14q2 0 1-2L14 9V3 M7 15h10",
-  cluster: "M3 4h7v6H3z M14 4h7v6h-7z M8 15h8v5H8z M6.5 10v2h11v-2 M12 12v3",
   operations: "M2 12h5l3-7 4 14 3-7h5",
   compose:
     "M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6 M16 4l4 4 M9 15l4-1 8-8-3-3-8 8z",
@@ -110,8 +109,6 @@ function workTools(t, titles, page, choose) {
       agents: t("See agent roles, models, and tools.", "צפייה בתפקידים, במודלים ובכלים של הסוכנים."),
       integrations: t("Manage external services and connected providers.", "ניהול שירותים חיצוניים וספקים מחוברים."),
       laboratory: t("Run evaluations and inspect their results.", "הרצת הערכות ובדיקת התוצאות שלהן."),
-      cluster: t("Manage connected workers, model inventory, and shared tasks.", "ניהול מחשבים מחוברים, מודלים ומשימות משותפות."),
-      clusterPeer: t("Join a coordinator, view shared projects, and send work.", "הצטרפות למתאם, עיון בפרויקטים משותפים ושליחת משימות."),
       operations: t("Check service health and operational activity.", "בדיקת מצב השירות והפעילות התפעולית."),
     }],
   ];
@@ -126,7 +123,7 @@ function workTools(t, titles, page, choose) {
           dialog.close();
           if (page !== id) choose(id);
         },
-      }, el("span", { class: "work-tool-icon" }, icon(id === "clusterPeer" ? "cluster" : id)),
+      }, el("span", { class: "work-tool-icon" }, icon(id)),
       el("span", { class: "work-tool-text" },
         el("strong", { id: titleId }, titles[id]), el("span", { id: descriptionId }, description)));
     });
@@ -172,7 +169,7 @@ function workTools(t, titles, page, choose) {
   };
 }
 
-function areaNavigation({t,titles,page,project,hosted,choose,showProjectInput}) {
+function areaNavigation({t,titles,page,choose}) {
   const current = areaOf(page);
   const labels = {
     chat: t("Chat","שיחות"), work: t("Work","עבודה"),
@@ -180,11 +177,10 @@ function areaNavigation({t,titles,page,project,hosted,choose,showProjectInput}) 
   };
   const available = key => areas[key].filter(id => Object.hasOwn(titles,id));
   const visibleAreas = Object.keys(areas).filter(key => available(key).length);
-  const scopeLabel = hosted ? t("Shared server","שרת משותף") : t("Local workspace","סביבת עבודה מקומית");
+  const scopeLabel = t("Local workspace","סביבת עבודה מקומית");
   const context = el("span",{class:"workspace-scope",title:scopeLabel,"aria-label":scopeLabel},
     el("span",{class:"scope-dot","aria-hidden":"true"}),
-    el("span",{class:"scope-caption"},hosted ? t("Shared","משותף") : t("Local","מקומי")),
-    !showProjectInput && page !== "conversations" ? el("bdi",{},project) : null);
+    el("span",{class:"scope-caption"},t("Local","מקומי")));
   return el("div",{class:"workspace-navigation"},
     el("div",{class:"workspace-navigation-main"},
       el("nav",{class:"workspace-areas","aria-label":t("Main areas","אזורים ראשיים")},
@@ -209,8 +205,6 @@ export function createShell({
   chooseProject,
   returnToChat,
   loadProjectChoices,
-  showProjectInput = true,
-  hosted = false,
   reuse,
   languageButton,
   localAccess,
@@ -340,7 +334,7 @@ export function createShell({
     el("div", { class: "rail-body" }, rail, chatLink, tools.sidebar,
       page === "conversations" ? el("details",{class:"chat-mobile-areas"},
         el("summary",{},t("Main areas","אזורים ראשיים")),
-        areaNavigation({t,titles,page,project,hosted,choose,showProjectInput})) : null),
+        areaNavigation({t,titles,page,choose})) : null),
     historyRail,
     el("div", { class: "rail-bottom" }, settingsButton, settings),
   );
@@ -387,7 +381,7 @@ export function createShell({
         el("bdi", { dir: "auto" }, project),
       ),
     );
-  } else if (showProjectInput) {
+  } else {
     const apply = el("button", {type:"submit", class:"project-submit", hidden:true},
       t("Switch project", "מעבר לפרויקט"));
     const choices = el("datalist", {id:"project-options"});
@@ -438,7 +432,7 @@ export function createShell({
   }
   const stage = reuse?.querySelector(":scope > .stage") ?? el("div", {class:"stage"});
   stage.style.removeProperty("--chat-visible-height");
-  stage.replaceChildren(top, areaNavigation({t,titles,page,project,hosted,choose,showProjectInput}), view);
+  stage.replaceChildren(top, areaNavigation({t,titles,page,choose}), view);
   const overlay = el("div", {
     class: "sidebar-shade",
     hidden: true,

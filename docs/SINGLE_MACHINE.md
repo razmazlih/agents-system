@@ -64,24 +64,25 @@ stream stays marked interrupted. Restart preserves completed messages and marks
 unfinished runs as interrupted. The local execution broker remains available
 when configured. [Broker setup](ENGINEERING.md)
 
-## Existing shared database and optional roles
+## Existing shared database
 
-Pass the existing database connection and explicit project allowlist privately
-only when this workbench has the authorized PostgreSQL credential. No new
-shared store is created. Shared reads are opt-in for explicit requests for
-project knowledge. An outage is reported in status and on dependent replies.
-Private conversations and ordinary chat remain local. The workbench performs
-no database migrations or writes in this mode.
-[Database setup, privileges and recovery](DISTRIBUTED_RELAY.md#shared-knowledge-on-one-machine)
+To use an authorized PostgreSQL reader install the optional dependency with `./scripts/setup --with-postgres`. Reuse the existing private settings and database role. Leave the connection unset on installations that use only local memory.
 
-Distributed workers and Coordinator ingress are disabled in the standard
-native profile. Existing installations that deliberately run roles or use
-compatibility routes can opt in with `./scripts/start --mode configured`.
-The learning protocol, local notes and existing results remain available via
-their documented entry points. Background learning that uses its own process
-must obey its existing host and idle policies. [Learning modes](CONTINUOUS_LEARNING.md)
+| Private setting | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Existing database URL with the reader credential |
+| `RELAY_CLUSTER_EXPECTED_DB_HOST`, `RELAY_CLUSTER_EXPECTED_DB_NAME` | Existing pins for the allowed host and database |
+| `RELAY_SHARED_KNOWLEDGE_PROJECTS` | Comma-separated allowlist of up to 16 shared project IDs |
+
+The reader checks the supported schema and uses read-only transactions. Its role needs schema `USAGE` and `SELECT` on `relay_cluster.schema_version` and `relay_cluster.knowledge`. Keep the existing TLS and hostname verification. The `relay_cluster` name identifies the original storage schema. The workbench has no need for an owner credential or schema-management rights.
+
+An explicit project-memory request can retrieve bounded, verified records from an authorized project. Their excerpts and versions may be kept in the local transcript. Ordinary chat runs when the shared database is unavailable. The status view distinguishes a missing credential, unavailable storage and usable access as supported by the configured reader. Workbench startup leaves shared schemas, pending historical tasks and earlier experiments in place. [Backup and restore](../BACKUP_AND_RECOVERY.md) · [Local learning](CONTINUOUS_LEARNING.md)
+
+A separate optional allowlist, `RELAY_SHARED_LEARNING_PROJECTS`, enables administrator-only archival summaries under `GET /api/projects/{project}/learning/archive`. For a compatible historical schema (v6 through v10), the reader needs existing `SELECT` on the schema-version and experiment summary columns it reads. At most 30 recent records are returned. An archival summary supplies context only. Local study registration and runtime approval use their own evidence and never import earlier assignments. Keep the variable unset unless the project and existing reader have been authorized.
 
 ## Verify a release
+
+With Ollama running and a chat model already installed, run `./scripts/start verify` from the checkout. The command uses an isolated workbench and two short authenticated turns with the selected local model. Keep the installed model name and the resulting attribution alongside the result. An unavailable engine or missing model leaves inference unverified.
 
 The opt-in browser gate starts, stops and restarts a disposable workbench using
 the native launcher. It checks real Ollama attribution and grades short

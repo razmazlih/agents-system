@@ -66,7 +66,7 @@ def engineering_runtime(gateway, sandbox):
     if type(gateway) is not Gateway:
         raise ValueError("Use the configured local Relay gateway")
     cfg = gateway.settings
-    if (cfg.provider != "local" or cfg.fallback or cfg.routes or cfg.external_key or cfg.external_url
+    if (cfg.provider != "local"
             or cfg.local_catalog or cfg.local_models or not cfg.require_local_response_model
             or re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?/v1", cfg.local_url) is None
             or re.search(r"(?:^|[-._:/])cloud(?:$|[-._:/])", cfg.local_model, re.I)):

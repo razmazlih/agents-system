@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from backend.runtime import InstanceLock
-from memory.store import Store
+from memory.store import SCHEMA_VERSION, Store, check_schema
+from tests.legacy_storage import before_local_learning
 from scripts import archive
 from scripts.accept_restore import REVIEWED_V5_RELEASE, expected_upgrade, record_hashes
 from scripts.archive import DATABASE, MANIFEST, backup, restore, verify
@@ -17,12 +18,16 @@ from tools.registry import ToolRegistry
 
 
 class MigrationComparisonTests(unittest.TestCase):
-    def test_exact_migration_preserves_fields_and_enforces_both_defaults(self):
+    def test_exact_migration_preserves_fields_and_checks_both_session_contracts(self):
+        shared = {"provider": "mock", "timeout_seconds": 45.0, "models": {"local": "rehearsal-model:1"}}
+        legacy = {**shared, "models": {**shared["models"], "external": ""}, "external_url": "",
+                  "routes": {}, "fallback": None}
+        migrated = {**shared, "hardware": None}
         source = {"run": {"result": "original"}, "conversation": {"runs": [{"result": "original"}]},
-                  "host_configuration": {"limits": {"max_workers": 3}}, "workspace_file": "מקור"}
+                  "host_configuration": {"limits": {"max_workers": 3, "timeout_seconds": 90.0}, "models": legacy}, "workspace_file": "מקור"}
         target = {"run": {"result": "original", "strength": None},
                   "conversation": {"runs": [{"result": "original", "strength": None}]},
-                  "host_configuration": {"limits": {"max_workers": 4}}, "workspace_file": "מקור"}
+                  "host_configuration": {"limits": {"max_workers": 4, "timeout_seconds": 90.0}, "models": migrated}, "workspace_file": "מקור"}
         original_hashes = record_hashes(source)
         expected = record_hashes(expected_upgrade(source, REVIEWED_V5_RELEASE))
         self.assertEqual(expected, record_hashes(target))
@@ -32,6 +37,14 @@ class MigrationComparisonTests(unittest.TestCase):
             (("run", "strength"), "weak"), (("conversation", "runs", 0, "strength"), "strong"),
             (("host_configuration", "limits", "max_workers"), 8), (("workspace_file",), ""),
             (("run", "result"), "lost"), (("run", "unexpected_new_field"), None),
+            (("host_configuration", "limits", "timeout_seconds"), 180.0),
+            (("host_configuration", "models", "timeout_seconds"), 120.0),
+            (("host_configuration", "models", "models", "local"), "changed"),
+            (("host_configuration", "models", "models", "external"), ""),
+            (("host_configuration", "models", "external_url"), ""),
+            (("host_configuration", "models", "fallback"), None),
+            (("host_configuration", "models", "routes"), {}),
+            (("host_configuration", "models", "hardware"), {}),
         ]:
             with self.subTest(path=path):
                 altered = deepcopy(target)
@@ -40,6 +53,14 @@ class MigrationComparisonTests(unittest.TestCase):
                     parent = parent[key]
                 parent[path[-1]] = value
                 self.assertNotEqual(expected, record_hashes(altered))
+
+        for group, key, value in (("models", "external", "configured-model"), (None, "fallback", "mock"),
+                                  (None, "external_url", "https://provider.invalid"), (None, "routes", {"plan": "local"})):
+            altered = deepcopy(source)
+            model_config = altered["host_configuration"]["models"]
+            (model_config[group] if group else model_config)[key] = value
+            with self.subTest(legacy_field=key), self.assertRaisesRegex(RuntimeError, "Unexpected"):
+                expected_upgrade(altered, REVIEWED_V5_RELEASE)
 
 
 class ArchiveTests(unittest.TestCase):
@@ -81,6 +102,23 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse((self.fresh / ".env").exists())
         self.assertFalse((self.archive / ".env").exists())
         self.assertFalse((self.fresh / MANIFEST).exists())
+
+    def test_v17_restore_upgrades_only_the_new_copy_and_retains_private_state(self):
+        with closing(sqlite3.connect(self.data / DATABASE)) as source, source:
+            before_local_learning(source)
+            self.assertEqual(check_schema(source), 17)
+        snapshot = backup(self.data, self.archive)
+        self.assertEqual(snapshot["schema"], 17)
+        self.assertEqual(restore(self.archive, self.fresh), snapshot)
+        with closing(Store(self.fresh / DATABASE)) as current:
+            self.assertEqual(check_schema(current._db), SCHEMA_VERSION)
+            self.assertEqual(current.task("retained")["result"], "real retained result")
+            self.assertEqual(current.export_notes("demo", "user")[0]["scope"], "private")
+            self.assertEqual(current._db.execute("SELECT count(*) FROM local_learning_settings").fetchone()[0], 0)
+            self.assertEqual(current._db.execute("SELECT count(*) FROM local_runtime_policies").fetchone()[0], 0)
+        self.assertEqual(verify(self.archive), snapshot)
+        with closing(sqlite3.connect(self.data / DATABASE)) as source:
+            self.assertEqual(check_schema(source), 17)
 
     def test_sqlite_statistics_survive_roundtrip(self):
         with closing(sqlite3.connect(self.data / DATABASE)) as db:

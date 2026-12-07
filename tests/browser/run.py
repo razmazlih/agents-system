@@ -15,7 +15,6 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
-from urllib.parse import urlsplit
 
 import httpx
 
@@ -105,31 +104,15 @@ def main():
     parser.add_argument("--memory-screenshot", type=Path, help="Optional Hebrew project memory screenshot")
     parser.add_argument("--automation-screenshot", type=Path, help="Optional Hebrew scheduled workflow screenshot")
     parser.add_argument("--dynamic-screenshot", type=Path, help="Optional Hebrew dynamic evaluation screenshot")
-    parser.add_argument("--cluster-screenshot", type=Path, help="Optional Hebrew cluster dashboard screenshot")
-    parser.add_argument("--cluster-peer-screenshot", type=Path, help="Optional Hebrew companion UI screenshot using proxy fixture responses")
-    parser.add_argument("--control-plane-screenshot", type=Path, help="Optional mobile Hebrew control-plane screenshot")
-    parser.add_argument("--learning-screenshot", type=Path, help="Optional Hebrew learning dashboard screenshot")
-    parser.add_argument("--learning-lifecycle-screenshot", type=Path, help="Optional experiment lifecycle screenshot with fixture data")
+    parser.add_argument("--learning-screenshot", type=Path, help="Optional mobile Hebrew local learning capture")
     parser.add_argument("--workspace-screenshot", type=Path, help="Optional Hebrew workspace screenshot")
     parser.add_argument("--application-screenshot", type=Path, help="Optional synthetic equipment screenshot")
     parser.add_argument("--application-releases", type=Path, help="Fresh directory for the two verified equipment ZIPs")
     parser.add_argument("--intelligence-screenshot", type=Path, help="Optional English desktop Intelligence overview from fixtures")
     parser.add_argument("--intelligence-mobile-screenshot", type=Path, help="Optional Hebrew dark mobile simulators")
-    parser.add_argument("--flow", choices=("all", "dashboards", "intelligence", "console", "chat", "chat-history", "chat-markdown", "chat-research", "chat-streaming", "plan", "appearance", "integrations", "automations", "workspace", "repository", "development", "application", "skills", "platform", "laboratory", "dynamic-evaluation", "cluster", "control-plane"), default="all",
+    parser.add_argument("--flow", choices=("all", "dashboards", "intelligence", "console", "chat", "chat-history", "chat-markdown", "chat-research", "chat-streaming", "plan", "appearance", "integrations", "automations", "workspace", "repository", "development", "application", "skills", "platform", "laboratory", "dynamic-evaluation"), default="all",
                         help="Select browser scenarios. dashboards covers the general UI, chat and project dashboards.")
     args = parser.parse_args()
-    needs_postgres = args.flow in {"cluster", "control-plane"}
-    cluster_dsn = os.environ.get("RELAY_CLUSTER_TEST_DSN", "") if needs_postgres else ""
-    if needs_postgres:
-        try:
-            cluster_target = urlsplit(cluster_dsn)
-            disposable = (cluster_target.scheme in {"postgres", "postgresql"}
-                          and cluster_target.hostname in {"127.0.0.1", "::1"}
-                          and cluster_target.path.endswith("_test"))
-        except ValueError:
-            disposable = False
-        if not disposable:
-            parser.exit(2, "BLOCKED: use a disposable loopback PostgreSQL database with a name ending in _test.\n")
     if args.application_releases:
         if args.flow not in {"all", "application"}:
             parser.error("--application-releases requires --flow application or all")
@@ -146,8 +129,8 @@ def main():
     browser = next((path for name in candidates if (path := shutil.which(name))), None)
     if not browser:
         parser.exit(2, "BLOCKED: install Chrome or Chromium, or specify --browser-executable.\n")
-    for target in (args.intelligence_screenshot, args.intelligence_mobile_screenshot, args.cluster_screenshot, args.cluster_peer_screenshot, args.control_plane_screenshot, args.learning_screenshot, args.learning_lifecycle_screenshot, args.dynamic_screenshot, args.mobile_screenshot, args.code_screenshot, args.quote_screenshot, args.home_screenshot, args.screenshot, args.research_screenshot, args.memory_screenshot, args.automation_screenshot,
-                   args.workspace_screenshot, args.application_screenshot, args.plan_screenshot, args.plan_mobile_screenshot, args.chat_sources_screenshot,
+    for target in (args.intelligence_screenshot, args.intelligence_mobile_screenshot, args.dynamic_screenshot, args.mobile_screenshot, args.code_screenshot, args.quote_screenshot, args.home_screenshot, args.screenshot, args.research_screenshot, args.memory_screenshot, args.automation_screenshot,
+                   args.workspace_screenshot, args.learning_screenshot, args.application_screenshot, args.plan_screenshot, args.plan_mobile_screenshot, args.chat_sources_screenshot,
                    args.chat_sources_mobile_screenshot, args.source_preview_screenshot, args.work_tools_screenshot, args.home_mobile_screenshot,
                    args.task_trace_screenshot, args.task_trace_mobile_screenshot, args.chat_visual_screenshot):
         if target:
@@ -185,8 +168,6 @@ def main():
             RELAY_LAB_REVIEW_FILE=str(lab_reviews),
             RELAY_DYNAMIC_EVAL_FILE=str(dynamic_reviews),
             MODEL_PROVIDER="mock",
-            MODEL_ROUTES="{}",
-            MODEL_FALLBACK="",
             MODEL_MOCK_DELAY_MS="800",
             WORKBENCH_AGENT_PROFILES="",
             ADMIN_TOKEN=key,
@@ -201,9 +182,6 @@ def main():
             "from integration_fixture import IntegrationTransport\ndef app():\n    return create_app("
             + repr(settings)
             + f", integration_transport=IntegrationTransport(Path({str(transport_log)!r}), {rotated_secret!r}))\n"
-            + "def cluster():\n"
-            + f"    return create_app({{**{settings!r}, 'RELAY_CLUSTER_ENABLED': '1', 'RELAY_CLUSTER_LOCAL_DEV': '1', "
-            + "'DATABASE_URL': os.environ['RELAY_CLUSTER_BROWSER_TEST_DSN']})\n"
             + "def intelligence():\n    from tests.browser.intelligence_fixture import create_intelligence_fixture\n"
             + f"    return create_intelligence_fixture({{**{settings!r}, 'DATA_DIR': {str(root / 'intelligence-state')!r}}})\n"
             + "def streaming():\n    from tests.browser.streaming_fixture import create_streaming_fixture\n"
@@ -217,13 +195,6 @@ def main():
             + "def application():\n    from tests.browser.application_fixture import create_application_fixture\n"
             + f"    return create_application_fixture({settings!r})\n"
         )
-        if args.flow == "control-plane":
-            (root / "control_fixture.py").write_text(
-                "import os\nfrom backend.control_plane import create_control_plane\n"
-                "def app():\n    return create_control_plane({"
-                + f"'RELAY_CONTROL_ADMIN_TOKEN': {key!r}, 'RELAY_CLUSTER_LOCAL_DEV': '1', "
-                + "'DATABASE_URL': os.environ['RELAY_CLUSTER_BROWSER_TEST_DSN']})\n"
-            )
         sock.bind(("127.0.0.1", 0))
         sock.listen()
         url = f"http://127.0.0.1:{sock.getsockname()[1]}"
@@ -234,15 +205,10 @@ def main():
             "network": {"allowedOrigins": [url]},
         }))
         def start_server(factory_name="app"):
-            target = "control_fixture:app" if factory_name == "control-plane" else "browser_fixture:" + factory_name
+            target = "browser_fixture:" + factory_name
             command = [sys.executable, "-m", "uvicorn", "--app-dir", str(root), "--factory", target,
                        "--fd", str(sock.fileno()), "--no-access-log", "--log-level", "warning"]
-            server_env = dict(child_env)
-            if factory_name in {"cluster", "control-plane"}:
-                server_env["RELAY_CLUSTER_BROWSER_TEST_DSN"] = cluster_dsn
-                if "DYLD_LIBRARY_PATH" in os.environ:
-                    server_env["DYLD_LIBRARY_PATH"] = os.environ["DYLD_LIBRARY_PATH"]
-            process = subprocess.Popen(command, pass_fds=(sock.fileno(),), cwd=ROOT, env=server_env)
+            process = subprocess.Popen(command, pass_fds=(sock.fileno(),), cwd=ROOT, env=child_env)
             try:
                 with httpx.Client(trust_env=False, timeout=0.6) as client:
                     for _ in range(20):
@@ -262,16 +228,13 @@ def main():
 
         with browser_stage("server_start"):
             server = start_server("streaming" if args.flow == "chat-streaming" else args.flow if args.flow in {
-                "repository", "development", "application", "platform", "cluster", "control-plane",
+                "repository", "development", "application", "platform",
             } else "app")
         session = "relay-" + secrets.token_hex(5)
 
         def redact(message):
             for value in (key, operator, viewer, old_secret, rotated_secret):
                 message = message.replace(value, "[fixture secret]")
-            if cluster_dsn:
-                message = message.replace(cluster_dsn, "[fixture database]")
-            message = re.sub(r"web_[A-Za-z0-9_-]{43}", "[fixture browser key]", message)
             return re.sub(r"/d/[A-Za-z0-9_-]{43}/", "/d/[private]/", message)
 
         def cli(*parts):
@@ -575,42 +538,6 @@ def main():
                 raise RuntimeError("Reviewed scheduled evaluation did not run through the lab worker")
             print("Browser E2E passed: dynamic evaluation CLI projection, administrator-only API, profile and Hebrew mobile.")
 
-        def verify_cluster():
-            scenario = "cluster.js"
-            project = "cluster-" + secrets.token_hex(4)
-            node = "browser-" + secrets.token_hex(4)
-            with httpx.Client(base_url=url, headers={"Authorization": "Bearer " + key}, trust_env=False) as client:
-                ready = client.get("/api/cluster/overview")
-                if ready.status_code != 200 or not ready.json()["database"]["ready"]:
-                    raise RuntimeError("The disposable cluster database needs its schema migration")
-                client.post("/api/projects", json={"id": project, "title": "Cluster browser fixture"}).raise_for_status()
-            verify_flow(scenario, "RELAY_CLUSTER_BROWSER_PASS", FIXTURE_ADMIN_KEY=key,
-                        FIXTURE_OPERATOR_KEY=operator, FIXTURE_CLUSTER_PROJECT=project, FIXTURE_CLUSTER_NODE=node,
-                        FIXTURE_CLUSTER_SCREENSHOT=str(args.cluster_screenshot.resolve()) if args.cluster_screenshot else None,
-                        FIXTURE_PEER_SCREENSHOT=str(args.cluster_peer_screenshot.resolve()) if args.cluster_peer_screenshot else None)
-            with httpx.Client(base_url=url, headers={"Authorization": "Bearer " + key}, trust_env=False) as client:
-                content = client.get("/api/cluster/overview").raise_for_status().json()
-                actual = next(row for row in content["workers"] if row["id"] == node)
-                tasks = [row for row in content["tasks"] if row["project"] == project]
-                if (actual["active"] or actual["hardware"]["ram_mib"] != 8192 or actual["max_tokens"] != 10240
-                        or [job["status"] for job in tasks] != ["cancelled"]):
-                    raise RuntimeError("Cluster browser changes did not persist to PostgreSQL")
-            print("Browser E2E passed: PostgreSQL-backed invitation, worker enrollment and rotation, and queue cancellation. Companion UI checked with proxy fixtures for joining, retry, sync, offline staging and Hebrew mobile.")
-
-        def verify_control_plane():
-            with httpx.Client(base_url=url, headers={"Authorization": "Bearer " + key}, trust_env=False) as client:
-                ready = client.get("/api/ready")
-                if ready.status_code != 200 or not ready.json()["ready"]:
-                    raise RuntimeError("The disposable control-plane database needs its schema migration")
-            verify_flow("control-plane.js", "RELAY_CONTROL_PLANE_BROWSER_PASS",
-                        FIXTURE_ADMIN_KEY=key, FIXTURE_SUFFIX=secrets.token_hex(4),
-                        FIXTURE_CONTROL_SCREENSHOT=str(args.control_plane_screenshot.resolve()) if args.control_plane_screenshot else None,
-                        FIXTURE_LEARNING_SCREENSHOT=str(args.learning_screenshot.resolve()) if args.learning_screenshot else None,
-                        FIXTURE_LIFECYCLE_SCREENSHOT=str(args.learning_lifecycle_screenshot.resolve()) if args.learning_lifecycle_screenshot else None)
-            print("Browser E2E passed: separate web account, project grants, worker targeting, queued and running state, "
-                  "persisted result after reload, independent learning policies, diagnostic proposal review, and Hebrew mobile. "
-                  "Worker result, paired case receipts and scoped runtime approval display supplied by fixtures.")
-
         def verify_laboratory():
             if str(ROOT) not in sys.path:
                 sys.path.insert(0, str(ROOT))
@@ -626,7 +553,8 @@ def main():
                     raise RuntimeError("Legacy review projection changed")
                 fixture = export_fixture(root / "private-lab", lab_reviews, child_env)
                 verify_flow("laboratory.js", "RELAY_LAB_DASHBOARD_BROWSER_PASS", FIXTURE_LAB_RUNS=fixture,
-                            FIXTURE_ADMIN_KEY=key, FIXTURE_OPERATOR_KEY=operator, FIXTURE_VIEWER_KEY=viewer)
+                            FIXTURE_ADMIN_KEY=key, FIXTURE_OPERATOR_KEY=operator, FIXTURE_VIEWER_KEY=viewer,
+                            FIXTURE_LEARNING_SCREENSHOT=str(args.learning_screenshot.resolve()) if args.learning_screenshot else None)
                 if client.post(route, json={}).status_code != 405:
                     raise RuntimeError("Dashboard accepted a write method")
                 original = lab_reviews.read_bytes()
@@ -655,8 +583,8 @@ def main():
                         raise RuntimeError("V2 dashboard compatibility failed")
                 finally:
                     lab_reviews.write_bytes(original)
-            print("Browser E2E passed: read-only lab review dashboard, actual local planning and routing trials, "
-                  "controlled failure and regression fixtures, learning history, permissions, and Hebrew mobile.")
+            print("Browser E2E passed: local learning opt-in and budget, diagnostic validation and approval, "
+                  "administrator-only lab exports, controlled trials, retained learning history and Hebrew mobile.")
 
         try:
             open_chrome(scenario="integrations.js" if args.flow == "integrations" else "-")
@@ -686,12 +614,6 @@ def main():
                 return
             if args.flow == "platform":
                 verify_platform()
-                return
-            if args.flow == "cluster":
-                verify_cluster()
-                return
-            if args.flow == "control-plane":
-                verify_control_plane()
                 return
             if args.flow == "intelligence":
                 verify_intelligence()

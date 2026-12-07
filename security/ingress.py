@@ -2,8 +2,6 @@
 
 import asyncio
 from collections import OrderedDict
-import ipaddress
-import re
 import time
 
 from fastapi import HTTPException, Request
@@ -12,25 +10,14 @@ from starlette.responses import JSONResponse
 from .credentials import Access
 
 
-# Codex 26.1201.41126 annotation overlay and its two selection-mode stylesheets.
-_CODEX_ANNOTATION_STYLES = (
-    b"'sha256-62lPaUtpvg47KrxPOXYc0Ki8fkE6PNsbY5I9DpyEwZ4=' "
-    b"'sha256-6ddE/BE/E7OfXOyznfBSKxo7Dfm3OMuxy0O5a2y6TqI=' "
-    b"'sha256-OUoShR0c3lqWNHEaHdorwfYnp/0EJHI/7QhTEUtan9w='"
-)
-
-
-def _content_security_policy(request, path, response, *, hosted):
+def _content_security_policy(request, path, response):
     styles = b"style-src 'self'; "
     shell = (path in {"/", "/index.html"}
              and request.method in {"GET", "HEAD"}
              and response["status"] == 200
              and any(name == b"content-type" and value.split(b";", 1)[0] == b"text/html"
                      for name, value in response["headers"]))
-    if hosted and shell:
-        # Codex injects a stylesheet element for its annotation overlay.
-        styles += b"style-src-elem 'self' " + _CODEX_ANNOTATION_STYLES + b"; style-src-attr 'none'; "
-    elif shell:
+    if shell:
         from . import mac_login
 
         if (mac_login.canonical_loopback_request(request)
@@ -78,37 +65,12 @@ class Windows:
         return count < maximum
 
 
-_WORKER_PATHS = frozenset(
-    "/api/cluster/worker/" + action for action in ("heartbeat", "claim", "learning-claim", "renew", "checkpoint", "finish", "personal-learning-control")
-)
-_JOIN_ENDPOINTS = {("GET", "/api/cluster/join/state"), ("POST", "/api/cluster/join/exchange")}
-_MEMBER_PATH = re.compile(r"/api/cluster/member/(?:state|projects/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+){1,3})")
-_CLUSTER_ID = re.compile(r"[a-f0-9]{32}")
-_WORKER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-_WORKER_AUTH = re.compile(r"Bearer [A-Za-z0-9_-]{32,160}")
-_HOSTED_AUTH = re.compile(r"Bearer web_[A-Za-z0-9_-]{43}")
-
-
-def _secure_worker_transport(request):
-    if request.url.scheme == "https":
-        return True
-    if request.url.scheme != "http" or request.client is None:
-        return False
-    try:
-        return (ipaddress.ip_address(request.client.host).is_loopback
-                and ipaddress.ip_address(request.url.hostname).is_loopback)
-    except ValueError:
-        return False
-
-
 class Ingress:
     limit = 384 * 1024
 
-    def __init__(self, app, access, mac_login_path=None, *, worker_api=False, hosted=False, local_port=None,
+    def __init__(self, app, access, mac_login_path=None, *, local_port=None,
                  compose_local_access=False):
-        self.worker_api = worker_api
-        self.hosted = hosted
-        self.local_port = None if hosted or worker_api else local_port
+        self.local_port = local_port
         self.compose_local_access = compose_local_access
         self.app = app
         self.access = access
@@ -129,7 +91,7 @@ class Ingress:
                     (b"x-content-type-options", b"nosniff"),
                     (b"referrer-policy", b"no-referrer"),
                     (b"x-frame-options", b"DENY"),
-                    (b"content-security-policy", _content_security_policy(request, path, message, hosted=self.hosted)),
+                    (b"content-security-policy", _content_security_policy(request, path, message)),
                 ]
             await send(message)
 
@@ -158,52 +120,27 @@ class Ingress:
                 return await reject(403, "Pairing denied")
             return await JSONResponse({"secret": secret})(scope, receive, headers)
         if path.startswith("/api/"):
-            if self.hosted and not _secure_worker_transport(request):
-                return await reject(403, "Secure coordinator connection required")
             peer = request.client.host if request.client else "local"
             auth = request.headers.getlist("authorization")
-            worker_request = self.worker_api and path in _WORKER_PATHS
-            joining = self.worker_api and (request.method, path) in _JOIN_ENDPOINTS
-            member = self.worker_api and _MEMBER_PATH.fullmatch(path)
-            hosted_member = self.hosted and (member or path == "/api/session") and len(auth) == 1 and _HOSTED_AUTH.fullmatch(auth[0])
-            if hosted_member:
-                role = "hosted_member"
-            elif joining or member:
-                if not _secure_worker_transport(request):
-                    return await reject(403, "Secure coordinator connection required")
-                identities = request.headers.getlist("x-relay-member")
-                clusters = request.headers.getlist("x-relay-cluster-id")
-                role = ("join" if joining and (request.method == "GET" or not auth) else
-                        "member" if member and len(auth) == len(identities) == len(clusters) == 1
-                        and _WORKER_AUTH.fullmatch(auth[0]) and _WORKER_ID.fullmatch(identities[0])
-                        and _CLUSTER_ID.fullmatch(clusters[0]) else None)
-            elif worker_request:
-                if not _secure_worker_transport(request):
-                    return await reject(403, "Secure worker connection required")
-                identities = request.headers.getlist("x-relay-worker")
-                # The route authenticates this candidate identity against PostgreSQL.
-                role = ("worker" if len(auth) == len(identities) == 1
-                        and _WORKER_AUTH.fullmatch(auth[0]) and _WORKER_ID.fullmatch(identities[0]) else None)
-            else:
-                role = self.access.identify(auth[0]) if len(auth) == 1 else None
-                if self.mac_login_path is not None:
-                    from . import mac_login
+            role = self.access.identify(auth[0]) if len(auth) == 1 else None
+            if self.mac_login_path is not None:
+                from . import mac_login
 
-                if (not role and self.mac_login_path is not None and len(auth) == 1
-                        and auth[0].startswith("Bearer mac.") and mac_login.local_request(request)
-                        and mac_login.valid_session(self.mac_login_path, auth[0], self.access.keys["operator"])):
-                    role = "operator"
-                if not auth and self.local_port is not None and request.headers.getlist("x-relay-local") == ["1"]:
-                    from .mac_login import canonical_loopback_request
+            if (not role and self.mac_login_path is not None and len(auth) == 1
+                    and auth[0].startswith("Bearer mac.") and mac_login.local_request(request)
+                    and mac_login.valid_session(self.mac_login_path, auth[0], self.access.keys["operator"])):
+                role = "operator"
+            if not auth and self.local_port is not None and request.headers.getlist("x-relay-local") == ["1"]:
+                from .mac_login import canonical_loopback_request
 
-                    origin = f"http://127.0.0.1:{self.local_port}"
-                    # Docker forwards the host loopback binding through its bridge.
-                    if (not canonical_loopback_request(request, self.local_port, compose=self.compose_local_access)
-                            or request.headers.getlist("sec-fetch-site") != ["same-origin"]
-                            or request.headers.getlist("origin") not in ([], [origin])):
-                        return await reject(403, "Direct local browser connection required")
-                    role = "operator"
-            maximum = 20 if not role or role == "join" else 360
+                origin = f"http://127.0.0.1:{self.local_port}"
+                # Docker forwards the host loopback binding through its bridge.
+                if (not canonical_loopback_request(request, self.local_port, compose=self.compose_local_access)
+                        or request.headers.getlist("sec-fetch-site") != ["same-origin"]
+                        or request.headers.getlist("origin") not in ([], [origin])):
+                    return await reject(403, "Direct local browser connection required")
+                role = "operator"
+            maximum = 20 if not role else 360
             if not self.windows.allowed((peer, role), maximum):
                 return await reject(429, "Request limit reached. Retry in one minute.")
             if not role:
@@ -212,7 +149,7 @@ class Ingress:
             if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
                 if not _same_origin(request):
                     return await reject(403, "Cross-origin request denied")
-                body = await _bounded_body(receive, reject, min(self.limit, 128 * 1024) if worker_request or member or joining else self.limit)
+                body = await _bounded_body(receive, reject, self.limit)
                 if body is None:
                     return
                 original_receive = receive
@@ -257,11 +194,6 @@ def writer(request: Request):
 
 def administrator(request: Request):
     if request.state.role != "admin":
-        if not getattr(request.app.state, "control_plane", False):
-            request.app.state.store.audit(request.state.role, "access.denied", {"capability": "admin"})
+        request.app.state.store.audit(request.state.role, "access.denied", {"capability": "admin"})
         raise HTTPException(403, "An administrator key is required")
-    if getattr(request.app.state, "control_plane", False) and request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-        database = request.app.state.cluster_db
-        with database.transaction() as conn:
-            database.limit_requests(conn, "admin", 90)
     return "admin"

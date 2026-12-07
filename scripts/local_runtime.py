@@ -15,7 +15,7 @@ from time import monotonic, sleep
 import httpx
 import uvicorn
 
-from backend.runtime import InstanceLock
+from backend.runtime import InstanceLock, SHUTDOWN_GRACE_SECONDS
 from lab.state import private_directory
 from models.hardware import OllamaInventory
 from models.selection import read_model_selection
@@ -25,18 +25,9 @@ from security.credentials import Access
 
 
 DEFAULT_OLLAMA = "http://127.0.0.1:11434/v1"
-RUN_MODES = ("single-machine", "configured")
-LOCAL_OVERRIDES = {
-    "RELAY_SINGLE_MACHINE": "1",
-    "MODEL_PROVIDER": "local",
-    "MODEL_ROUTES": "{}",
-    "MODEL_FALLBACK": "",
-    "MODEL_LOCAL_SERVICE": "",
-    "MODEL_LOCAL_MODELS": "{}",
-}
 
 
-def runtime_environment(mode=None, *, environ=None, root=ROOT):
+def runtime_environment(*, environ=None, root=ROOT):
     shell = os.environ if environ is None else environ
     alternate = shell.get("RELAY_ENV_FILE")
     config_path = Path(alternate).expanduser().absolute() if alternate else root / ".env"
@@ -47,23 +38,24 @@ def runtime_environment(mode=None, *, environ=None, root=ROOT):
             raise ValueError("RELAY_ENV_FILE does not exist") from None
         file_env = {}
     env = {**file_env, **shell}
-    mode = mode or env.get("RELAY_RUN_MODE", "single-machine")
-    if mode not in RUN_MODES:
-        raise ValueError("RELAY_RUN_MODE must be single-machine or configured")
     data_base = Path.cwd() if "DATA_DIR" in shell else config_path.parent
     env["DATA_DIR"] = str((data_base / env.get("DATA_DIR", ".data")).resolve())
-    if mode == "single-machine":
-        env.update(LOCAL_OVERRIDES)
-        if file_env.get("RELAY_PROFILE") == "mock":
-            # Inherited sample settings budgeted for a simulated reply. Keep
-            # intentional overrides and let the local runtime choose defaults.
-            for key, legacy in (("MODEL_TIMEOUT_SECONDS", "60"), ("TASK_TIMEOUT_SECONDS", "90")):
-                if key not in shell and file_env.get(key) == legacy:
-                    env.pop(key, None)
-    else:
-        env.pop("RELAY_SINGLE_MACHINE", None)
+    # The former configured launcher always required a key, even on loopback.
+    if env.get("RELAY_RUN_MODE") == "configured":
+        env["RELAY_LOCAL_REQUIRE_KEY"] = "1"
+    env.pop("RELAY_COMPOSE", None)
+    env.update(MODEL_PROVIDER="local", MODEL_ROUTES="{}", MODEL_FALLBACK="",
+               MODEL_LOCAL_SERVICE="", MODEL_LOCAL_REQUIRE_RESPONSE_MODEL="1")
+    for name, default in (("MODEL_LOCAL_ENGINE", "ollama"), ("MODEL_HARDWARE_MODE", "auto"),
+                          ("MODEL_CONTEXT_TOKENS", "8192")):
+        env[name] = env.get(name) or default
+    if file_env.get("RELAY_PROFILE") == "mock":
+        # Older setup templates used deadlines intended for a simulated reply.
+        for key, legacy in (("MODEL_TIMEOUT_SECONDS", "60"), ("TASK_TIMEOUT_SECONDS", "90")):
+            if key not in shell and file_env.get(key) == legacy:
+                env.pop(key, None)
     mac_path = config_path.parent / ".env.mac-login.sqlite3" if sys.platform == "darwin" else None
-    return env, mode, mac_path
+    return env, mac_path
 
 
 async def model_preflight(env, *, start_ollama=False):
@@ -97,6 +89,20 @@ async def model_preflight(env, *, start_ollama=False):
             "model_state": "installed" if requested in installed else "missing", "installed": list(installed)}
 
 
+async def print_local_preflight(env, *, start_ollama=False):
+    if env["MODEL_LOCAL_ENGINE"] == "ollama":
+        print_models(await model_preflight(env, start_ollama=start_ollama))
+        return
+    from backend.compose_readiness import model_status
+
+    print_catalog(await model_status(Settings.from_env(env)))
+
+
+def print_catalog(result):
+    print(f"Local model catalog: {result['status']} ({result.get('name') or 'no selected model'})")
+    print("Inference: not verified")
+
+
 def print_models(result, inference="not verified"):
     print(f'Ollama: {result["service"]}')
     print("Installed chat models: " + (", ".join(result["installed"]) or "none detected"))
@@ -127,19 +133,18 @@ def control(path, command):
             return json.loads(response.readline(4096))
 
 
-async def report_when_ready(server, env, mode, port):
+async def report_when_ready(server, env, port):
     while not server.started:
         await asyncio.sleep(0.05)
     print(f"Relay: http://127.0.0.1:{port}/", flush=True)
-    if mode == "single-machine":
-        async with httpx.AsyncClient(timeout=6, trust_env=False) as client:
-            try:
-                response = await client.get(f"http://127.0.0.1:{port}/api/readiness",
-                                            params={"components": "true"},
-                                            headers={"Authorization": "Bearer " + env["VIEWER_TOKEN"]})
-                print_shared(response.raise_for_status().json().get("shared_database"))
-            except (httpx.HTTPError, ValueError):
-                print("Shared knowledge: readiness could not be checked. Run ./scripts/start status.")
+    async with httpx.AsyncClient(timeout=6, trust_env=False) as client:
+        try:
+            response = await client.get(f"http://127.0.0.1:{port}/api/readiness",
+                                        params={"components": "true"},
+                                        headers={"Authorization": "Bearer " + env["VIEWER_TOKEN"]})
+            print_shared(response.raise_for_status().json().get("shared_database"))
+        except (httpx.HTTPError, ValueError):
+            print("Shared knowledge: readiness could not be checked. Run ./scripts/start status.")
 
 
 def print_shared(value):
@@ -151,7 +156,7 @@ def print_shared(value):
     if state == "disabled":
         print("Set the existing DATABASE_URL and allowed projects to enable shared knowledge.", flush=True)
     elif code == "driver_unavailable":
-        print("Install the optional PostgreSQL driver from requirements-cluster.txt.", flush=True)
+        print("Install the optional PostgreSQL driver with ./scripts/setup --with-postgres.", flush=True)
     if "tls" in value:
         tls = "TLS" if value["tls"] else "no TLS"
         schema = value.get("schema") if value.get("schema") is not None else "unverified"
@@ -160,7 +165,7 @@ def print_shared(value):
         print(f"PostgreSQL: schema {schema}, {tls}, read access {reads}", flush=True)
 
 
-async def serve(env, mode, mac_path, port, path, listener):
+async def serve(env, mac_path, port, path, listener):
     from backend.app import create_app
 
     app = create_app(env, mac_login_path=mac_path, local_port=port)
@@ -174,7 +179,7 @@ async def serve(env, mode, mac_path, port, path, listener):
             if command == b"stop\n":
                 server.should_exit = True
             if command in {b"status\n", b"stop\n"}:
-                payload = {"ready": server.started, "port": port, "mode": mode, "stopping": server.should_exit}
+                payload = {"ready": server.started, "port": port, "stopping": server.should_exit}
                 writer.write(json.dumps(payload).encode() + b"\n")
                 await writer.drain()
         except (TimeoutError, OSError, ValueError):
@@ -186,11 +191,10 @@ async def serve(env, mode, mac_path, port, path, listener):
     channel = await asyncio.start_unix_server(handle, path=str(path), limit=32)
     try:
         async with channel:
-            if mode == "single-machine":
-                print_models(await model_preflight(env, start_ollama=True))
+            await print_local_preflight(env, start_ollama=True)
             if server.should_exit:
                 return
-            report = asyncio.create_task(report_when_ready(server, env, mode, port))
+            report = asyncio.create_task(report_when_ready(server, env, port))
             try:
                 await server.serve(sockets=[listener])
                 if not server.started:
@@ -202,7 +206,7 @@ async def serve(env, mode, mac_path, port, path, listener):
         path.unlink(missing_ok=True)
 
 
-def start(env, mode, mac_path, port, home):
+def start(env, mac_path, port, home):
     Access(env)
     path = home / "control.sock"
     with InstanceLock(home), socket.socket() as listener:
@@ -212,7 +216,7 @@ def start(env, mode, mac_path, port, home):
         except OSError as error:
             raise RuntimeError(f"Cannot bind 127.0.0.1:{port}: {error.strerror}. Stop the conflicting service or choose --port.") from None
         listener.listen()
-        asyncio.run(serve(env, mode, mac_path, port, path, listener))
+        asyncio.run(serve(env, mac_path, port, path, listener))
 
 
 def stop(home):
@@ -220,26 +224,25 @@ def stop(home):
         # A held lock without a control channel means startup is in progress.
         with InstanceLock(home):
             return False
-    deadline = monotonic() + 15
+    deadline = monotonic() + SHUTDOWN_GRACE_SECONDS
     while monotonic() < deadline:
         try:
             with InstanceLock(home):
                 return True
         except RuntimeError:
             sleep(0.1)
-    raise RuntimeError("Relay did not finish graceful shutdown within 15 seconds.")
+    raise RuntimeError(f"Relay did not finish graceful shutdown within {SHUTDOWN_GRACE_SECONDS} seconds.")
 
 
-def status(env, mode, home):
+def status(env, home):
     running = control(home / "control.sock", b"status")
     if running is None:
         print("Relay native launcher: stopped")
-        if mode == "single-machine":
-            print_models(asyncio.run(model_preflight(env)))
+        asyncio.run(print_local_preflight(env))
         return 1
     url = f'http://127.0.0.1:{running["port"]}'
     stage = "stopping" if running["stopping"] else "ready" if running["ready"] else "starting"
-    print(f'Relay native launcher: {stage} ({running["mode"]}) {url}/')
+    print(f'Relay native launcher: {stage} {url}/')
     if stage != "ready":
         return 1
     Access(env)
@@ -251,7 +254,8 @@ def status(env, mode, home):
         result = response.json()
         print("SQLite and schedulers: ready")
         print_shared(result.get("shared_database"))
-        if models := result.get("models"):
+        models = result.get("models", {})
+        if "service_ready" in models:
             available = models["service_ready"]
             selected = models["selected_available"]
             print_models({
@@ -261,21 +265,26 @@ def status(env, mode, home):
                 "installed": models.get("installed") or [],
             }, inference="verified" if models["inference_verified"] else "not verified")
             return 0 if selected else 1
-    return 0
+        print_catalog(models)
+        return 0 if models["status"] == "listed" else 1
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("start", "stop", "restart", "status"), nargs="?", default="start")
-    parser.add_argument("--mode", choices=RUN_MODES, help="Configured mode opts into the private .env routing and topology.")
+    parser.add_argument("action", choices=("start", "stop", "restart", "status", "verify"), nargs="?", default="start")
     parser.add_argument("--port", type=int, help="Loopback port for start or restart (default 8780).")
     args = parser.parse_args(argv)
     os.umask(0o077)
     try:
-        env, mode, mac_path = runtime_environment(args.mode)
+        env, mac_path = runtime_environment()
+        if args.action == "verify":
+            from scripts.verify_local import verify
+
+            asyncio.run(verify(env))
+            return 0
         home = control_home(env["DATA_DIR"])
         if args.action == "status":
-            return status(env, mode, home)
+            return status(env, home)
         if args.action == "restart" and args.port is None and "RELAY_PORT" not in env:
             current = control(home / "control.sock", b"status")
             if current is not None:
@@ -288,7 +297,7 @@ def main(argv=None):
             print("Relay stopped." if stop(home) else "Relay was already stopped.", flush=True)
             if args.action == "stop":
                 return 0
-        start(env, mode, mac_path, port, home)
+        start(env, mac_path, port, home)
         return 0
     except (OSError, ValueError, RuntimeError, httpx.HTTPError) as error:
         parser.exit(1, f"Relay: {error}\n")

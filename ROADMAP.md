@@ -17,25 +17,20 @@ The [answer quality follow-up](docs/INTELLIGENCE_FOLLOWUP_EVALUATION.md) measure
 
 The [release evaluation](docs/INTELLIGENCE_RELEASE_EVALUATION.md) establishes exact extraction on supported declarations and records the failed broader release gates. The next unresolved quality problem is binding the answer to the right entity and field across ordinary multi-turn requests.
 
-Personal learning controls bring power, quota and paired progress into the browser for one explicitly configured project. The hosted cutover includes a schema upgrade and one-time Mac installation. [Operator setup](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
 
 ## Continuous Learning acceptance
 
-Complete a protected paired study with two independently operated Workers and representative workloads. Measure the real scheduling throughput and hardware headroom before adjusting the background quota. The current release evaluates bounded routing and planning variants. General hypothesis and software generation, new tool qualification, independent production adoption and any open-weight training remain future lanes. [Learning operator guide](docs/CONTINUOUS_LEARNING.md)
+Complete a protected paired study with independent preregistered cohorts on one host and representative workloads. Measure the real scheduling throughput and hardware headroom before adjusting the background quota. The current release evaluates bounded routing and planning variants. General hypothesis and software generation, new tool qualification, independent production adoption and any open-weight training remain future lanes. [Learning operator guide](docs/CONTINUOUS_LEARNING.md)
 
 Run a capped pair on an authorized installed model and qualify the synthetic repair lane on an enforcing broker. Complete the preregistered study with representative workloads before attempting a protected real-task comparison. Additional problem structures need registered independent verifiers and code review. [Research gates](docs/VALIDATION_BACKLOG.md#continuous-learning-gates)
 
-## Hosted Relay acceptance
-
-Qualify a second physical Worker, sustained operation within the account quotas and Render recovery with a reviewed backup. Keep public research, project files, terminal work and software delivery in their approved local lanes until their hosted trust boundaries are verified. [Control plane](docs/VERCEL_CONTROL_PLANE.md)
-
 ## Adaptive workflow and strategy acceptance
 
-Measure graph admission, fallback, final correctness, sample coverage and resource use on paired held-out tasks across approved local model and hardware classes. Qualify published lessons between two physical hosts before drawing generalization conclusions. [Local and shared workflow](docs/ADAPTIVE_WORKFLOW.md)
+Measure graph admission, fallback, final correctness, sample coverage and resource use on paired held-out tasks across approved local model and hardware classes. Qualify a new model or hardware class separately before applying its policy. [Local workflows](docs/ADAPTIVE_WORKFLOW.md)
 
 ## Adaptive inference acceptance
 
-Measure bilingual quality, first-token latency and memory at each candidate context on the target hardware. On Linux, qualify the selected GPU, installed engine and configured concurrency, then verify a free cloud dispatch with its own owner approval. Keep remote serving and multi-GPU placement behind an explicitly validated engine configuration. [Profiles and validation procedure](docs/ADAPTIVE_HARDWARE.md)
+Measure bilingual quality, first-token latency and memory at each candidate context on the target hardware. Qualify GPU placement, installed engine and configured concurrency on the target host. [Profiles and validation procedure](docs/ADAPTIVE_HARDWARE.md)
 
 ## Personal coding workflow qualification
 
@@ -86,7 +81,7 @@ Prioritize the target host and recovery gates before enabling unattended workloa
 
 Validate the RABEN workbench with the software keyboard and touch navigation on a physical handset. [Browser coverage](TESTING.md#chat-interface)
 
-Continue measuring real workloads before adopting a distributed queue, vector database or additional infrastructure. [Current acceptance ledger](TASKS.md)
+Measure real workloads before changing local queue limits or adding indexes. [Current acceptance ledger](TASKS.md)
 
 ## Foundation milestones
 
@@ -109,9 +104,3 @@ See [status](STATUS.md) for the foundation audit and field validation evidence.
 ## Dynamic Evaluation
 
 Dynamic evaluation implements thirty public synthetic test families and a paired local baseline. Track qualification for independent holdouts, broader live sources, representative real-model artifact work, and comparative delivery. [Dynamic evaluation](docs/DYNAMIC_EVALUATION.md)
-
-## Distributed Relay
-
-Distributed Relay has a PostgreSQL Coordinator, explicit task graphs, reviewed shared evidence, offline staging and encrypted provider-portable backups. Mixed physical host, researched model escalation and automated cross-host candidate qualification remain separate gates. [Distributed operation](docs/DISTRIBUTED_RELAY.md)
-
-The dedicated Vercel control plane reuses the shared Coordinator and local Worker runtime. Hosted-provider validation and remotely dispatched local repository and artifact workflows remain open. [Hosted operation](docs/VERCEL_CONTROL_PLANE.md)

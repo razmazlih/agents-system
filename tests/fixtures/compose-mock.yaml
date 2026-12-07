@@ -1,0 +1,6 @@
+# Disposable integration/restore checks only.
+services:
+  app:
+    environment:
+      MODEL_PROVIDER: mock
+      MODEL_MOCK_DELAY_MS: "10"

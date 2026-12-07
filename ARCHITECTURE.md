@@ -10,19 +10,35 @@ submits bounded native Ollama requests. The execution broker remains available w
 Optional shared knowledge reads the existing PostgreSQL schema under project and credential scope.
 See the [runtime map and setup](docs/SINGLE_MACHINE.md).
 
-The [visual evidence surfaces](docs/VISUAL_INTELLIGENCE.md) read the existing local project ledger, sanitized lab export and authorized Coordinator receipts. Shared renderers accept text and typed values. The browser performs deterministic comparison and simulation without a new store or model call.
+## One execution host
 
-The personal learning LaunchAgent polls an authenticated Coordinator instruction and supervises one local Worker. The Coordinator owns project power and quota accounting, and PostgreSQL persists the reset boundary separately from usage. [Personal learning controls](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
+The FastAPI process owns the conversation and task schedulers. Each local job can use several specialist agents. They share the installed inference engines, admission limits and project authorization. Docker and the optional broker isolate code and tools on this computer. Authorized browser clients can use an existing private ingress.
 
-## Background research
+```mermaid
+flowchart TD
+    Browser[Authorized browser] --> API[FastAPI and role checks]
+    API --> Queue[Local task and conversation queues]
+    Automation[Approved automation] --> Queue
+    Queue --> Plan[Planner and local agents]
+    Plan --> Gateway[Gateway, model inventory and resource limits]
+    Gateway --> Models[Installed models on this host]
+    Plan --> Tools[Tool registry and broker]
+    Tools --> Sandbox[Local sandbox]
+    Plan --> Memory[Project memory]
+    Memory --> State[(Workbench SQLite and workspace)]
+    Memory -->|Allowlisted project reads| PG[(Existing PostgreSQL)]
+    Idle[Opted-in local learning] -->|Idle work, same model admission| Gateway
+    Idle --> Grade[Paired cases and independent grader]
+    Grade --> State
+    Grade --> Review[Protected evaluation and administrator review]
+    Review -->|Matching approved strategy| Plan
+```
 
-The execution engine handles user conversations and project work. Continuous Learning uses the same Coordinator queue and Worker inference runtime for its own typed `learning` jobs. After the foreground queue offers no eligible lease, an opted-in Worker's poll can advance one registered study in PostgreSQL. Each paired cohort keeps one Worker identity and the same model digest, checkout revision and resource ceiling for both arms. Coordinator-owned grading checks public synthetic task answers against private preregistered oracles. Accepted answers become sanitized scores. A qualifying research champion changes the incumbent for compatible future studies. [Learning protocol and limits](docs/CONTINUOUS_LEARNING.md)
-
-The adaptive study binds baseline, candidate, workload manifest, scoring contract and decision rule at registration. Prior compatible receipts influence diagnostic slots and hypotheses. A bounded proposal ledger and the isolated repair grader feed diagnostic cohorts. Separate operator approval binds protected aggregate evidence to a Runtime policy with exact revision, model, budget and hardware matching. [Research and replay](docs/CONTINUOUS_LEARNING.md#adaptive-study) · [Operational scope](docs/RUNTIME_POLICY.md)
+The local job queues, checkpoints, tool approvals and audit trail belong to the workbench. PostgreSQL supplies reviewed knowledge and retains historical records. The local scheduler has no consumer for historical remote tasks. The operator-owned Laboratory keeps its existing private evaluation ledger and independent datasets. [Storage and recovery](BACKUP_AND_RECOVERY.md) · [Local learning](docs/CONTINUOUS_LEARNING.md) · [Policy review](docs/RUNTIME_POLICY.md)
 
 ## Adaptive conversation execution
 
-The existing conversation orchestrator compiles model suggestions into a versioned, bounded DAG. Its scheduler persists each contribution and can apply one validated repair revision to the pending graph. The same detached conversation service runs this mode on enrolled Workers. The Laboratory scores preregistered variants through the existing grader and the Coordinator stores reviewed, project-scoped evidence. [Execution, contracts and file map](docs/ADAPTIVE_WORKFLOW.md)
+The existing conversation orchestrator compiles model suggestions into a versioned, bounded DAG. Its scheduler persists each contribution and can apply one validated repair revision to the pending graph. The Laboratory scores preregistered variants through the existing grader. [Execution, contracts and file map](docs/ADAPTIVE_WORKFLOW.md)
 
 `backend/conversation_runs.py` uses the existing direct plan and verification receipt for a complete supported arithmetic expression submitted in Auto without quoted replies. It returns exact rational arithmetic through the durable conversation path without model selection, history retrieval or inference. `orchestration/auto_routing.py` lets explicitly divided work with clear, distinct registered specialties reuse those roles. Ambiguous division may still go through the bounded local planner in `orchestration/adaptive.py`. Both fixed and dynamic plans limit ready batches to the admitted host parallelism when the resource manager is present.
 
@@ -44,7 +60,7 @@ Native Ollama terminal frames can attach reported model load, prompt evaluation,
 
 ## Adaptive inference
 
-The gateway shares one resource controller across agents in a serving process. `models/hardware.py` probes the host and trusted local inventory, `models/resources.py` selects limits and admits leases, and `models/routing.py` reads capability and artifact profiles. Native Ollama requests carry explicit context and output limits. Role selection and verification remain in the orchestrator. `models/cloud.py` gates the approved destination, price class, account-origin quota and circuit state before dispatch. [Configuration and provider boundaries](docs/ADAPTIVE_HARDWARE.md)
+The gateway shares one resource controller across agents in a serving process. `models/hardware.py` probes the host and trusted local inventory, `models/resources.py` selects limits and admits leases, and `models/routing.py` reads capability and artifact profiles. Native Ollama requests carry explicit context and output limits. Role selection and verification remain in the orchestrator. The serving process can use compatible inference engines on the same host. Project-authorized research and integrations use separate clients and grants. [Configuration and provider boundaries](docs/ADAPTIVE_HARDWARE.md)
 
 ## Repository work and comparative evaluation
 
@@ -74,27 +90,8 @@ The task benchmark observes the registered manager’s final structured reply in
 
 The validation harness sits outside the serving process. It runs bounded suites against disposable state. Compose recovery, broker isolation, interactive browser behavior and installed-model quality have individual evidence gates. SQLite write serialization, process-local admission, bounded retrieval and the broker's two execution slots constrain scaling. The backlog ties each boundary to a workload and measurement. [Validation backlog](docs/VALIDATION_BACKLOG.md)
 
-```mermaid
-flowchart LR
-    UI[Operator console] --> API[FastAPI and RBAC]
-    API --> Admission[Shared bounded admission]
-    Admission --> Chat[Conversation scheduler and planner]
-    Admission --> Engine[Task desk and recipe engine]
-    Chat --> GW[Model gateway]
-    Chat --> Registry[Scoped tool registry]
-    Chat --> DB[(SQLite)]
-    Engine --> GW
-    Engine --> Registry
-    Engine --> DB
-    Registry --> DB
-    Registry --> Files[Dedicated project workspace]
-    GW --> Mock[Deterministic mock]
-    GW --> Local[Local model server]
-    DB --> Progress[Authenticated progress stream]
-    Progress --> UI
-```
 
-Single-tenant roles share one personal workspace. Projects separate context within that workspace. The database and dedicated file tree must travel together during migration. Model weights and credentials have independent lifecycles. Multiple server processes require a different job lease and cancellation design.
+Single-tenant roles share one personal workspace. Projects separate context within that workspace. The database and dedicated file tree must travel together during migration. Model weights and credentials have independent lifecycles. One ASGI process holds the workbench state lock and owns its schedulers.
 
 The bilingual Workspace composes existing project, history, readiness, metric, approval and schedule APIs. Destination screens retain their action policies and scoped approval challenges. Recent legacy task usage comes from the shown records. Runtime memory is a process high-water mark. An optional bounded file projection exposes completed lab experiment scores to the administrator. The operator exports it from the separate lab and grants the application read-only access. Release review and mutation remain in the lab operator path. [Acceptance matrix](docs/PLATFORM_ACCEPTANCE.md)
 
@@ -121,7 +118,7 @@ The composer sends an optional ordered `replies` array alongside the general `pr
 3. Independent steps can run concurrently. Dependent steps consume persisted results from their prerequisites. Only the registry can dispatch the typed shared-note call, using the step's project and role. Tool outcomes have receipt IDs and bounded data. Model usage is reserved before a request and recorded with progress and checkpoints.
 4. Verification records the available checks and their limits. The runtime checks requested exact strings, recomputes supported literal arithmetic and compares numeric and reference anchors against available evidence. The model can review proposed criteria and attempt a correction. Run completion records a saved answer. The overall verdict requires review when the checks include model judgment or anchor comparison. Worker text remains attributed and available alongside manager synthesis.
 5. Each accepted step output becomes a durable checkpoint. Run detail includes the plan, checkpoints, error and final result. The authenticated event stream relays stored events in ID order and can reconnect from a cursor. Cancellation and restart preserve finished work. An operator can resume the eligible latest run with its existing plan and the remaining cumulative token budget. Each dispatch has a time limit. Unfinished steps can be replayed, so model-call accounting is conservative and tools are replay-safe reads.
-6. Local routing can use a host catalog of capabilities, context capacity, quality, latency, availability and memory ceilings. Runtime errors can temporarily remove a candidate. The default Mock route is explicitly simulated. Conversations use local or Mock adapters. Operator-approved external handoff remains a separate host command.
+6. Local routing can use a host catalog of capabilities, context capacity, quality, latency, availability and memory ceilings. Runtime errors can temporarily remove a candidate. Ordinary conversations use the installed local engine. Test fixtures explicitly identify simulated responses.
 
 ## Software engineering strategy
 
@@ -278,17 +275,3 @@ If a supervised task exits before it can record a terminal state, readiness and 
 ## Dynamic Evaluation
 
 The private Laboratory runs seeded cohorts through the existing model gateway or an explicitly selected OCI runtime. Its read-only projection feeds the administrator dashboard. [Execution and data flow](docs/DYNAMIC_EVALUATION.md)
-
-## Distributed Relay
-
-The optional PostgreSQL Coordinator arbitrates scoped worker leases, shared knowledge and published evaluation evidence. The workbench and private evaluator retain their local SQLite stores. [Distributed data flow](docs/DISTRIBUTED_RELAY.md)
-
-## Shared RABEN Relay
-
-A companion Relay pairs once to a pinned coordinator identity, uses separate member and worker credentials, and forwards explicitly scoped operations. Unsent transfers remain in the companion's private outbox. [RABEN enrollment](docs/RABEN_SHARED_RELAY.md)
-
-## Hosted control plane
-
-`backend/control_plane.py` mounts the shared Frontend and PostgreSQL-backed Coordinator without importing the local workbench, model gateway, or agent runtime. `relay_cluster/control_identity.py` holds independent named browser identities and project grants. `relay_cluster/worker.py` pulls authorized tasks and `relay_cluster/worker_tasks.py` dispatches them locally, including explicitly enabled adaptive workflows. PostgreSQL leases and authentication state survive function replacement. [Deployment and topology](docs/VERCEL_CONTROL_PLANE.md)
-
-`relay_cluster/queue.py` serializes daily token reservations with a transaction-level advisory lock. The Vercel runtime reads cluster policy with a limited database role. A Worker retries keepalive within a conservative lease deadline. Hosted browser tasks use one execution attempt, and the same submission key retrieves the same stored task.

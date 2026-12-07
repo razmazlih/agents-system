@@ -1,22 +1,21 @@
 # Relay Visual Intelligence
 
-From **Work tools → Intelligence center**, select a project in the workbench header. **Overview** shows a bounded snapshot of the project’s run ledger. Choose a source and a 7-, 30- or 90-day window. **Decision center** links to authorized evidence and accepts a documented comparison file. **Simulators** contains three editable scenarios. The hosted Coordinator exposes the decision tools and links to shared views. This deployment mode has no local workbench ledger.
+From **Work tools → Intelligence center**, select a project in the workbench header. **Overview** shows a bounded snapshot of the project’s run ledger. Choose a source and a 7-, 30- or 90-day window. **Decision center** links to authorized evidence and accepts a documented comparison file. **Simulators** contains three editable scenarios.
 
-בעברית, פתחו **כלי עבודה ← מרכז בקרה**. בחרו פרויקט בסרגל העליון, ואז מקור הרצות ותקופה. לחצו על **כיצד חושב השיעור** או **כיסוי המדידות** כדי לבדוק את המכנה ואת הנתונים החסרים. **מרכז החלטות** מאפשר לייבא השוואה מתועדת. **סימולטורים** מחשבים תחזית לפי ההנחות שהוזנו. לבדיקת תוצאות הערכה, מחשבים ומחקר פתחו את **מעבדה** או **מחשוב ולמידה**, לפי ההרשאות.
+בעברית, פתחו **כלי עבודה ← מרכז בקרה**. בחרו פרויקט בסרגל העליון, ואז מקור הרצות ותקופה. לחצו על **כיצד חושב השיעור** או **כיסוי המדידות** כדי לבדוק את המכנה ואת הנתונים החסרים. **מרכז החלטות** מאפשר לייבא השוואה מתועדת. **סימולטורים** מחשבים תחזית לפי ההנחות שהוזנו. לבדיקת תוצאות הערכה פתחו את **מעבדה** בהרשאת מנהל.
 
 ## Screens from the Chromium test environment
 
-The captured screens use synthetic run rows, simulated chat output, evaluator controls or disposable PostgreSQL fixtures. They document how evidence appears in the UI.
+The captured screens use synthetic run rows, simulated chat output, evaluator controls. They document how evidence appears in the UI.
 
 ![Intelligence overview in English on desktop with a synthetic project ledger](screenshots/intelligence-en.png)
 
 | Screen | Capture |
 | --- | --- |
 | Intelligence overview | [Desktop, English, light](screenshots/intelligence-en.png) |
+| Background learning | [Mobile, Hebrew, administrator](screenshots/local-learning-mobile-he.png) |
 | Learning economics simulator | [Mobile, Hebrew, dark](screenshots/decision-simulator-mobile-he.png) |
 | Dynamic evaluation | [Mobile, Hebrew](screenshots/dynamic-evidence-mobile-he.png) |
-| Compute comparison | [Mobile, Hebrew](screenshots/compute-comparison-mobile-he.png) |
-| Learning lifecycle and paired results | [Desktop, English, dark](screenshots/learning-lifecycle-en-dark.png) |
 | Visual response in chat | [Mobile, Hebrew](screenshots/chat-visual-mobile-he.png) |
 | Execution trace | [Trace guide and screenshots](EXECUTION_TRACE.md) |
 
@@ -29,8 +28,6 @@ The captured screens use synthetic run rows, simulated chat output, evaluator co
 | Failure causes | Allowlisted failure codes on failed conversation runs. Count coded outcomes against all failed runs. | The most common code is a diagnostic lead. Standalone task failures lack comparable structured codes in the overview. Inspect individual traces for details. |
 | Diagnostic evidence | Administrator-only lab handoff, up to eight recent terminal workbench, conversation and automation records from the project. It is independent of the period filter. | Shows simulated, deterministic, reported local or external, and unattributed provenance. Signal denominators use the full diagnostic sample. A run can produce several signals. |
 | Controlled evaluation | Administrator-only sanitized dynamic lab exports. Passes ÷ scored outcomes. Paired view uses only cases with a scored result in both runs and an exporter-confirmed matching protocol. | Controls and local-model runs have distinct labels and filters. The matched chart requires equal recorded limits. The table shows run IDs, version, budget, elapsed time, tokens and cost. The two-sided exact McNemar p-value describes matched discordant outcomes and is unadjusted for multiple comparisons. Matching host metadata covers OS, architecture and Python. |
-| Shared learning | Coordinator project study and runtime policy receipts. Paired experiment pass counts, gains, regressions and held-out results are shown where recorded. | Synthetic evaluation, research selection, proposal, operator approval and active scope have distinct statuses. Distributed task details show the persisted applied flag when the Worker returned a runtime policy receipt. Adoption and measured impact in ordinary work are separate evidence requirements. |
-| Compute | Authorized coordinator snapshot with up to 64 workers and 60 recent cluster-wide task records. Project task counts are the matching slice of that sample. Published local-model receipts are attributed per computer and model. | Active leases represent all projects on that worker. CPU load comes from the heartbeat’s one-minute average normalized by core count. Memory reflects reported inventory. A missing VRAM inventory appears as unavailable. No temperature, power or GPU-utilization metric is inferred. |
 | External comparison | Versioned JSON declared by the operator. One protocol, grader, set of tools and frozen set of task IDs. | A least-cost result requires recorded, matchable full scored outcomes, equal documented limits, no reported overrun, a shared documented cost basis and complete costs for all quality-qualified alternatives. Budget conditions and per-metric coverage are displayed. The file remains in memory in the current view. |
 | Simulations | Manually editable illustrative assumptions in USD. Formula details are in the interface. | Learning shows experiment cost, savings and ceiling-to-whole-tasks break-even. Hardware payback divides purchase cost by positive monthly net savings. Fallback charges for detected failures and false alarms and credits only detected failures recovered by the fallback, assuming original successes are retained. |
 
@@ -77,14 +74,9 @@ Upload one JSON file of up to 128 KiB. Use 2–8 alternatives with unique names 
 - [Intelligence navigation, filters and overview](../frontend/intelligence.js) use the existing [project evidence endpoint](../backend/project_insights.py).
 - [Shared visualization components](../frontend/visualization.js) and [styles](../frontend/visualization.css) provide text-only KPI, bars, flow, table and trend renderers. Tables are keyboard operable and expose sort state. Trends provide a tabular equivalent.
 - [Comparison validation and cost selection](../frontend/decision-comparison.js) and [simulator formulas and controls](../frontend/decision-simulators.js) run locally in the browser.
-- [Lab view](../frontend/dynamic-evaluation.js), [lab export](../lab/dynamic/dashboard.py) and [worker/learning visuals](../frontend/cluster-visuals.js) use the existing evidence stores. For separate deployments, update the web reader before exporting new optional paired metadata. Old exports remain readable.
+- [Lab view](../frontend/dynamic-evaluation.js) reads the [sanitized lab export](../lab/dynamic/dashboard.py). Only the evaluator holds private grading inputs.
 - [Execution trace](EXECUTION_TRACE.md) and [structured visual chat replies](STRUCTURED_VISUAL_RESPONSES.md) consume bounded persisted data and use the same visualization primitives.
 
 When adding a visual, select the existing renderer that fits the measurement. Provide a stated source, unit and denominator. Keep domain definitions upstream of the renderer. For user or model data use text-only fields and explicit shape and size limits. Extend browser cases with disposable fixtures and keep telemetry projections scoped to existing authorization.
 
-
-## Validation and review
-
-Upstream baseline `c54c62b` passed the dynamic-evaluation, cluster, chat Markdown and execution-plan browser flows. The feature passed 1,126 offline Python checks with disposable PostgreSQL and seventeen Node checks. Chromium 156 and Playwright CLI 0.1.25 exercised the Intelligence screen, the dynamic lab export, task and chat paths, shared compute and learning, and the hosted Coordinator. [Reproduction commands](../TESTING.md#visual-intelligence)
-
-Code and visual review caught text coercion in optional sections, cramped RTL table headers, and a scope change that could be lost while the Coordinator refreshed. The fixes were exercised in Chromium. Release gates still include a real-model visual reply, installed Workers with representative workloads, and an independently graded comparison of ordinary tasks. No production database or active policy is needed to reproduce these interface checks.
+Browser fixture commands and earlier measurements are recorded in [Testing](../TESTING.md#visual-intelligence).

@@ -15,7 +15,7 @@ from scripts.local_runtime import runtime_environment
 
 
 def create_dev_app():
-    env, _, mac_path = runtime_environment()
+    env, mac_path = runtime_environment()
     app = create_app(env, mac_login_path=mac_path)
     frontend = ROOT / "frontend"
     refresh_script = ROOT / "scripts/dev_reload.js"
@@ -92,7 +92,7 @@ class SourceReload(BaseReload):
 
 def main():
     # Validate configuration before binding or spawning the serving process.
-    env, _, mac_path = runtime_environment()
+    env, mac_path = runtime_environment()
     create_app(env, mac_login_path=mac_path)
     config = uvicorn.Config("scripts.dev_server:create_dev_app", factory=True, host="127.0.0.1",
                             port=8780, limit_concurrency=64, proxy_headers=False, access_log=False,

@@ -23,8 +23,6 @@ Legacy workers return validated JSON reports with a summary, findings and limita
 MODEL_PROVIDER=local
 MODEL_LOCAL_NAME=qwen2.5:7b
 MODEL_LOCAL_MODELS={"manager":"qwen2.5:14b","editor":"qwen2.5:7b"}
-MODEL_ROUTES={"quality_assurance":"local"}
-MODEL_FALLBACK=
 ```
 
 Conversation routing can use a host-defined model catalog. The memory limit is per candidate and reflects the host operator's estimates. Provider limits still govern total residency and concurrency. Availability can be disabled in the manifest. A failed local route temporarily loses eligibility and the gateway may use another eligible candidate. The fixed routing above still works with an empty catalog.

@@ -11,11 +11,11 @@ from .budget import ModelError
 
 
 class ProviderUnavailable(ModelError):
-    """The configured provider failed; an explicitly permitted fallback may run."""
+    """The local inference provider failed."""
 
-    def __init__(self, message, *, reason="provider", status=None, retry_after=None):
+    def __init__(self, message, *, reason="provider"):
         super().__init__(message)
-        self.reason, self.status, self.retry_after = reason, status, retry_after
+        self.reason = reason
 
 
 class ProviderIdentityError(ModelError):
@@ -80,20 +80,17 @@ def _token_value(value):
     return value
 
 
-def chat_payload(model, system, prompt, max_output, *, external, json_object=False, stream=False,
-                 cloud_endpoint=None, reasoning_effort=None):
-    """The exact JSON object submitted to the provider, also used for owner review."""
+def chat_payload(model, system, prompt, max_output, *, json_object=False, stream=False,
+                 reasoning_effort=None):
+    """Construct a request for the configured local OpenAI-compatible endpoint."""
     payload = {
         "model": model, "stream": stream,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-        (cloud_endpoint.token_parameter if cloud_endpoint else
-         "max_completion_tokens" if external else "max_tokens"): max_output,
+        "max_tokens": max_output,
     }
-    if cloud_endpoint and cloud_endpoint.free:
-        payload["provider"] = {"max_price": {"prompt": 0, "completion": 0, "request": 0}}
     if reasoning_effort is not None:
         payload["reasoning_effort"] = reasoning_effort
-    elif not external and model == "qwen3.6:27b":
+    elif model == "qwen3.6:27b":
         # Keep Relay's bounded output allowance available for the final response.
         payload["reasoning_effort"] = "none"
     if stream:
@@ -231,17 +228,15 @@ async def _stream_reply(response, model, require_response_model, max_output, inp
                  truncated=finish == "length")
 
 
-async def chat_reply(*, url, model, key, system, prompt, max_output, input_estimate,
-                     timeout, transport, external, json_object=False, require_response_model=False, on_delta=None,
-                     cloud_endpoint=None, reasoning_effort=None, ollama_context=None, ollama_keep_alive=None,
+async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
+                     timeout, transport, json_object=False, require_response_model=False, on_delta=None,
+                     reasoning_effort=None, ollama_context=None, ollama_keep_alive=None,
                      on_status=None):
     headers = {"Accept-Encoding": "identity"}
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
     target = url + "/chat/completions"
     if ollama_context is None:
-        payload = chat_payload(model, system, prompt, max_output, external=external, json_object=json_object,
-                               stream=on_delta is not None, cloud_endpoint=cloud_endpoint,
+        payload = chat_payload(model, system, prompt, max_output, json_object=json_object,
+                               stream=on_delta is not None,
                                reasoning_effort=reasoning_effort)
     else:
         target = url.removesuffix("/v1") + "/api/chat"
@@ -267,15 +262,14 @@ async def chat_reply(*, url, model, key, system, prompt, max_output, input_estim
                     if status == 404 and ollama_context is not None:
                         raise ProviderUnavailable(
                             f"Local chat model {model!r} is unavailable. Choose an installed model in Settings.",
-                            reason="model_not_installed", status=status)
-                    if status == 500 and not external and response.headers.get("content-encoding", "identity") == "identity":
+                            reason="model_not_installed")
+                    if status == 500 and response.headers.get("content-encoding", "identity") == "identity":
                         async for chunk in response.aiter_bytes():
                             if any(marker in chunk[:4096].lower() for marker in
                                    (b"out of memory", b"requires more system memory", b"failed to allocate")):
                                 reason = "out_of_memory"
                             break
-                    raise ProviderUnavailable(f"Model provider returned HTTP {status}", reason=reason,
-                                              status=status, retry_after=response.headers.get("Retry-After"))
+                    raise ProviderUnavailable(f"Model provider returned HTTP {status}", reason=reason)
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
                     raise ProviderUnavailable("Unexpected model response encoding")
                 if ollama_context is not None:

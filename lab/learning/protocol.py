@@ -1,0 +1,302 @@
+"""Frozen synthetic cohorts, balanced trial order and independent grading."""
+
+from dataclasses import asdict
+from functools import lru_cache
+from math import comb
+from secrets import token_hex
+
+from lab.dynamic.cohort import GENERATOR_VERSION, digest, generate
+from strategy_contract import DynamicStrategy
+
+from . import research
+from .cohorts import diagnostic_cases, diagnostic_manifest
+from .contracts import LearningError, identity
+from .receipts import RECEIPT_PROTOCOL, VERSIONS, score_case, valid_versions
+
+VERSION = f"{GENERATOR_VERSION}/local-learning-1"
+TOKENS = 12000
+SECONDS = 60
+BATCH_SIZE = 1
+CONTEXT_TOKENS = 8192
+CORE_STAGES = ("development", "fresh", "regressions")
+ARMS = ("baseline", "candidate")
+SIZES = {"development": 30, "fresh": 30, "regressions": 6, "diagnostic": 6, "reference": 6}
+STAGES = ("diagnostic", "reference", *CORE_STAGES)
+FAMILIES = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21, 22, 24, 25)
+CONTROLS = (23, 26, 27, 28, 29, 30)
+
+
+def variant(mode, settings=None):
+    return {"version": 1, "mode": mode, "settings": settings.as_data() if settings else None}
+
+
+DEFAULT = variant("dynamic", DynamicStrategy())
+
+
+@lru_cache(maxsize=24)
+def _cohort(seed, stage):
+    regression = stage == "regressions"
+    return generate(
+        "quick" if stage in ("regressions", "reference") else "standard",
+        seed,
+        family_ids=CONTROLS if regression else FAMILIES,
+    )
+
+
+@lru_cache(maxsize=32)
+def _selected_cohort(seed, stage, selection):
+    return generate(
+        "quick" if SIZES[stage] == 6 else "standard",
+        seed,
+        family_ids=CONTROLS if stage == "regressions" else FAMILIES,
+        selection=selection,
+    )
+
+
+def stages(plan, stage):
+    if stage == "diagnostic":
+        return diagnostic_cases(plan["diagnostic"])
+    return _selected_cohort(plan["seeds"][stage], stage, tuple(plan["selections"][stage]))
+
+
+def _commitment(cases):
+    return digest(
+        [
+            {
+                "task": asdict(case.public),
+                "family": case.family.number,
+                "expected": case.expected,
+                "rubric": case.rubric,
+            }
+            for case in cases
+        ]
+    )
+
+
+def new_plan(*, adaptive, observations=(), changed_paths=(), approved=(), prior_cases=()):
+    plan = {"version": VERSION, "seeds": {}, "commitments": {}}
+    used = {digest(case.public.inputs) for case in prior_cases}
+    ids = {case.public.id for case in prior_cases}
+    fixed = []
+    plan.update(adaptive=2, scope=adaptive, versions=dict(VERSIONS), rule=dict(research.RULE), selections={})
+    for stage in ("reference", *CORE_STAGES):
+        for _ in range(8):
+            plan["seeds"][stage] = research.REFERENCE_SEED if stage == "reference" else token_hex(16)
+            try:
+                cases = _cohort(plan["seeds"][stage], stage)
+            except ValueError:
+                continue
+            hashes = {digest(case.public.inputs) for case in cases}
+            case_ids = {case.public.id for case in cases}
+            if len(case_ids) == len(hashes) == SIZES[stage] and not (hashes & used or case_ids & ids):
+                used.update(hashes)
+                ids.update(case_ids)
+                fixed.extend(cases)
+                plan["selections"][stage] = [case.family.number for case in cases]
+                plan["commitments"][stage] = _commitment(cases)
+                break
+        else:
+            raise LearningError("capacity")
+    repair = bool(adaptive["repair_image"])
+    try:
+        plan["diagnostic"] = diagnostic_manifest(
+            token_hex(16),
+            SIZES["diagnostic"],
+            family_ids=(*FAMILIES, 12) if repair else FAMILIES,
+            required_family=12 if repair else None,
+            observations=observations,
+            approved=approved,
+            changed_paths=changed_paths,
+            reserved_cases=(*fixed, *prior_cases),
+        )
+        plan["commitments"]["diagnostic"] = _commitment(stages(plan, "diagnostic"))
+    except ValueError:
+        raise LearningError("capacity") from None
+    return plan
+
+
+def steps(names):
+    return tuple(
+        (stage, arm, offset)
+        for index, stage in enumerate(names)
+        for offset in range(0, SIZES[stage], BATCH_SIZE)
+        for arm in (ARMS if (offset // BATCH_SIZE + index) % 2 == 0 else ARMS[::-1])
+    )
+
+
+STEPS = steps(STAGES)
+
+
+def check_registration(experiment):
+    plan = experiment["plan"]
+    if plan.get("version") != VERSION or plan.get("preregistration") != research.preregistration(
+        plan, experiment["baseline"], experiment["candidate"]
+    ):
+        raise LearningError("conflict")
+
+
+def batch(experiment, step):
+    check_registration(experiment)
+    stage, arm, offset = STEPS[step]
+    full = stages(experiment["plan"], stage)
+    if _commitment(full) != experiment["plan"]["commitments"][stage]:
+        raise LearningError("conflict")
+    cases = full[offset : offset + BATCH_SIZE]
+    cases_data = [asdict(case.public) for case in cases]
+    body = {
+        "protocol": RECEIPT_PROTOCOL,
+        "versions": experiment["plan"]["versions"],
+        "experiment_id": experiment["id"],
+        "strategy": experiment[arm],
+        "cohort_digest": digest(cases_data),
+        "cases": cases_data,
+    }
+    return body, cases
+
+
+def grade_batch(experiment, step, task, result, *, artifact_grader=None):
+    """Accept answers only. Recreate the grader's frozen inputs and persist sanitized scores."""
+    expected, cases = batch(experiment, step)
+    protocol = expected["protocol"]
+    names = {"protocol", "experiment_id", "cohort_digest", "model_digest", "cases", "versions"}
+    if (
+        set(result) != names
+        or type(result["protocol"]) is not int
+        or result["protocol"] != protocol
+        or result["experiment_id"] != experiment["id"]
+        or result["cohort_digest"] != expected["cohort_digest"]
+        or result["model_digest"] != experiment["model_digest"]
+        or identity(task["payload"]) != identity(expected)
+        or (task["selected_model"] or {}).get("digest") != experiment["model_digest"]
+        or type(result["cases"]) is not list
+        or len(result["cases"]) != len(cases)
+        or not valid_versions(expected["versions"])
+        or not valid_versions(result["versions"])
+    ):
+        raise LearningError("invalid_input")
+    scores = [
+        score_case(
+            case,
+            received,
+            expected["strategy"],
+            protocol=protocol,
+            max_tokens=task["max_tokens"],
+            max_seconds=task["timeout_seconds"],
+            artifact_grader=artifact_grader,
+        )
+        for case, received in zip(cases, result["cases"], strict=True)
+    ]
+    if (
+        sum(row["tokens"] for row in scores) > task["max_tokens"]
+        or sum(row["elapsed_ms"] for row in scores) > (task["timeout_seconds"] + 1) * 1000
+    ):
+        raise LearningError("invalid_input")
+    receipt = {
+        "cohort_digest": expected["cohort_digest"],
+        "evidence_digest": digest(result),
+        "scores": scores,
+    }
+    receipt["versions"] = result["versions"]
+    return receipt
+
+
+def compare(batches, experiment, *, partial=False):
+    check_registration(experiment)
+    by_stage = {stage: {arm: [] for arm in ARMS} for stage in STAGES}
+    for batch_row in batches:
+        stage, arm, _ = STEPS[batch_row["step"]]
+        by_stage[stage][arm].extend(batch_row["result"]["scores"])
+    metrics = {}
+    for stage, arms in by_stage.items():
+        baseline, candidate = (sorted(arms[arm], key=lambda row: row["id"]) for arm in ARMS)
+        if not (
+            [row["id"] for row in baseline] == [row["id"] for row in candidate]
+            and len({row["id"] for row in baseline}) == len(baseline)
+            and (partial or len(baseline) == SIZES[stage])
+        ):
+            raise LearningError("conflict")
+        pairs = tuple(zip(baseline, candidate, strict=True))
+        gains = sum(not b["passed"] and c["passed"] for b, c in pairs)
+        losses = sum(b["passed"] and not c["passed"] for b, c in pairs)
+        changed = gains + losses
+        probability = min(1.0, 2 * sum(comb(changed, k) for k in range(min(gains, losses) + 1)) / 2**changed)
+        if stage not in research.RULE["confirmatory"] or len(pairs) != SIZES[stage]:
+            probability = None
+        row = {
+            "paired": len(pairs),
+            "gains": gains,
+            "regressions": losses,
+            "exact_mcnemar_p": probability,
+            "security_losses": sum(b["security"] > c["security"] for b, c in pairs),
+        }
+        for arm, scores in (("baseline", baseline), ("candidate", candidate)):
+            row.update(
+                {
+                    f"{arm}_passed": sum(s["passed"] for s in scores),
+                    f"{arm}_tokens": sum(s["tokens"] for s in scores),
+                    f"{arm}_ms": sum(s["elapsed_ms"] for s in scores),
+                    f"{arm}_calls": sum(s["calls"] for s in scores),
+                    f"{arm}_dynamic": sum(s["mode"] == "dynamic" for s in scores),
+                    f"{arm}_unanswered": sum(s["outcome"] != "answered" for s in scores),
+                }
+            )
+        row["planned_pairs"] = SIZES[stage]
+        row["strata"] = _strata(pairs)
+        row["evidence_role"] = {
+            "diagnostic": "exploratory",
+            "reference": "stable_reference",
+            "regressions": "regression_controls",
+        }.get(stage, stage)
+        metrics[stage] = row
+    diagnostic, reference = metrics["diagnostic"], metrics["reference"]
+    if diagnostic["paired"] < SIZES["diagnostic"] or reference["paired"] < SIZES["reference"]:
+        return None, None, metrics
+    if any(metrics[stage]["security_losses"] for stage in ("diagnostic", "reference")):
+        return "rejected", "screen_security_loss", metrics
+    if any(metrics[stage]["regressions"] for stage in ("diagnostic", "reference")):
+        return "rejected", "screen_regression", metrics
+    if any(diagnostic[f"{arm}_unanswered"] or reference[f"{arm}_unanswered"] for arm in ARMS):
+        return "inconclusive", "screen_incomplete", metrics
+    if not diagnostic["gains"] and not reference["gains"]:
+        return "inconclusive", "screen_no_signal", metrics
+    if any(metrics[stage]["regressions"] or metrics[stage]["security_losses"] for stage in CORE_STAGES):
+        return "rejected", "regression", metrics
+    if partial:
+        return None, None, metrics
+    if metrics["regressions"]["candidate_passed"] < SIZES["regressions"]:
+        return "rejected", "required_controls_failed", metrics
+    if any(row[f"{arm}_unanswered"] for row in metrics.values() for arm in ARMS):
+        return "inconclusive", "incomplete_measurements", metrics
+    if any(
+        experiment[arm]["mode"] in ("dynamic", "single_agent") and not metrics[stage][f"{arm}_dynamic"]
+        for arm in ARMS
+        for stage in CORE_STAGES[:2]
+    ):
+        return "inconclusive", "dynamic_execution_not_observed", metrics
+    alpha = experiment["plan"]["rule"]["alpha"]
+    if all(metrics[stage]["gains"] and metrics[stage]["exact_mcnemar_p"] <= alpha for stage in CORE_STAGES[:2]):
+        return "reviewable", "repeatable_quality_gain", metrics
+    return "inconclusive", "benefit_not_established", metrics
+
+
+def _strata(pairs):
+    counts = {}
+    for before, after in pairs:
+        key = (before["family"], before["difficulty"], before["language"])
+        if key != (after["family"], after["difficulty"], after["language"]):
+            raise LearningError("conflict")
+        row = counts.setdefault(
+            key,
+            {
+                "family": key[0],
+                "difficulty": key[1],
+                "language": key[2],
+                "paired": 0,
+                "baseline_passed": 0,
+                "candidate_passed": 0,
+            },
+        )
+        row["paired"] += 1
+        row["baseline_passed"] += before["passed"]
+        row["candidate_passed"] += after["passed"]
+    return list(counts.values())

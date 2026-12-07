@@ -14,18 +14,15 @@ ROOT = Path(__file__).resolve().parents[1]
 SELECTORS = {
     "unit": {
         "test_push_commits", "test_strategy_evolution.StrategyContractTests",
-        "test_cluster_worker", "test_learning_worker", "test_personal_learning_worker", "test_local_learning_launcher.LauncherTests",
-        "test_cluster_learning.LearningProtocolTests",
-        "test_learning_cohorts", "test_learning_artifacts.RepairTests", "test_case_proposals.ProposalControlTests",
-        "test_runtime_policy.RuntimeEligibilityTests", "test_adaptive_learning.AdaptivePlanTests",
-        "test_cluster_peer", "test_compose_local", "test_cluster_shared.SharedProjectionTests",
-        "test_cluster_postgres.ClusterConfigTests",
+        "test_learning_protocol", "test_learning_receipts", "test_learning_cohorts",
+        "test_case_proposals", "test_runtime_policy.RuntimeEligibilityTests",
+        "test_adaptive_learning", "test_compose_local", "test_shared_postgres.ConnectionPolicyTests",
         "test_dynamic_workflow", "test_dynamic_families", "test_dynamic_system_cases", "test_dynamic_evaluation.GeneratorTests",
         "test_dynamic_evaluation.GradeTests", "test_dynamic_artifacts",
         "test_research_evidence", "test_verification",
         "test_web_intent", "test_sports_research", "test_research_links",
         "test_bilingual_memory",
-        "test_cloud_policy", "test_hardware_resources",
+        "test_hardware_resources",
         "test_automation_triggers",
         "test_engine.ProfileTest",
         "test_execution_delivery.BrowserProtocolTests",
@@ -40,10 +37,8 @@ SELECTORS = {
     },
     "integration": {
         "test_research_workflow",
-        "test_cluster_api", "test_cluster_postgres", "test_cluster_learning", "test_cluster_shared", "test_cluster_process", "test_cluster_join_process",
-        "test_cluster_membership", "test_control_identity", "test_control_plane",
-        "test_adaptive_learning", "test_runtime_policy", "test_case_proposals",
-        "test_local_learning_launcher.BootstrapTests", "test_learning_artifacts.RepairQueueTests",
+        "test_single_host", "test_shared_postgres", "test_runtime_policy", "test_local_learning",
+        "test_learning_artifacts.RepairTests",
         "test_dynamic_conversation", "test_strategy_evolution.StrategyExperimentTests",
         "test_dynamic_evaluation", "test_dynamic_live",
         "test_commit_checks",
@@ -57,7 +52,7 @@ SELECTORS = {
         "test_broker_admission", "test_compose_state", "test_conversation_runs",
         "test_engine", "test_engineering", "test_evaluate", "test_execution_delivery",
         "test_execution_sandbox", "test_execution_workspace", "test_extensions",
-        "test_external", "test_history", "test_ingress", "test_integration_providers",
+        "test_history", "test_ingress", "test_integration_providers",
         "test_integrations", "test_lab_evaluation", "test_lab_handoff",
         "test_lab_maintenance", "test_lab_proposals", "test_lab_release",
         "test_lab_general", "test_lab_config_release", "test_lab_config_experiments", "test_lab_engineering",
@@ -80,8 +75,6 @@ SELECTORS = {
         "test_dynamic_artifacts.DynamicArtifactTests.test_real_app_browser_and_persistence",
         "test_dynamic_artifacts.DynamicArtifactTests.test_real_isolated_repair_rejects_unfixed_starter",
     },
-    "cluster-model": {"test_cluster_process.ClusterProcessTests.test_control_plane_with_one_installed_model"},
-    "hosted-chat-model": {"test_cluster_process.ClusterProcessTests.test_hosted_chat_two_real_prompt_turns"},
 }
 
 
@@ -146,7 +139,7 @@ def main(argv=None):
     if args.with_postgres:
         if args.lane not in {"all", "integration"}:
             parser.error("--with-postgres requires integration or all")
-        from scripts.cluster_test_database import main as run_with_postgres
+        from scripts.postgres_test_database import main as run_with_postgres
         return run_with_postgres([sys.executable, "-m", "scripts.test_offline", args.lane])
     if args.lane == "container":
         for variable in ("RELAY_LAB_TEST_IMAGE", "RELAY_TEST_PARSER_IMAGE", "RELAY_DYNAMIC_TEST_IMAGE"):

@@ -560,7 +560,7 @@ def _anchored_claim(row, question, evidence, titles=None):
 
 
 async def _model_claims(gateway, question, sources, budget=None):
-    if gateway is None or gateway.settings.routes.get("research", gateway.settings.provider) == "mock":
+    if gateway is None or gateway.settings.provider == "mock":
         return []
     try:
         budget = budget or RunBudget(max_tokens=12_000, max_cost_usd=0, timeout_seconds=40)
@@ -841,7 +841,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
     async def prioritize_citations(links, excerpt):
         order = {row["url"]: i for i, row in enumerate(links)}
         if (len(order) < 4 or limits.model_calls < 3 or gateway is None
-                or gateway.settings.routes.get("research", gateway.settings.provider) != "local"):
+                or gateway.settings.provider != "local"):
             return order
         if model_budget().calls >= limits.model_calls - 2:
             return order
@@ -935,7 +935,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
             unused = await read_candidates(urls, first)
             remaining = primary_limit - first + unused
             if (remaining and len(evidence) >= 2 and not sufficient() and gateway is not None
-                    and gateway.settings.routes.get("research", gateway.settings.provider) == "local"):
+                    and gateway.settings.provider == "local"):
                 await interpret(shortlist())
             if not remaining or sufficient():
                 return

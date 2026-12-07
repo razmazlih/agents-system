@@ -2,6 +2,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 umask 077
+case "$#:${1:-}" in
+    0:) requirements=requirements.txt ;;
+    1:--with-postgres) requirements=requirements-postgres.txt ;;
+    *) echo 'Usage: ./scripts/setup [--with-postgres]' >&2; exit 2 ;;
+esac
 python_bin=.venv/bin/python
 if [ ! -x "$python_bin" ]; then
     python_bin=${PYTHON:-python3.12}
@@ -11,7 +16,7 @@ if [ ! -x .venv/bin/python ]; then
     "$python_bin" -m venv .venv
 fi
 .venv/bin/python -m pip install --disable-pip-version-check --upgrade -r infrastructure/pip-bootstrap.txt
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r "$requirements"
 .venv/bin/python -m scripts.config
 if [ -e .git ] && command -v git >/dev/null 2>&1; then
     .venv/bin/python -m scripts.commit_checks --install

@@ -15,6 +15,36 @@ async page => {
   }
   await signIn(FIXTURE_ADMIN_KEY);
   await button("Open laboratory dashboard").click();
+  const local = panel("Background learning");
+  const control = local.getByLabel("Run learning when this host is idle", {exact:true});
+  const tokenLimit = local.getByLabel("Daily learning token limit", {exact:true});
+  const path = "/api/projects/default/learning";
+  const url = suffix => new URL(path + suffix, page.url()).href;
+  const headers = {Authorization:"Bearer " + FIXTURE_ADMIN_KEY};
+  await local.getByText("Off", {exact:true}).waitFor();
+  ensure(!await control.isChecked(), "Learning enabled without an administrator");
+  await control.check();
+  await tokenLimit.fill("2048");
+  const saved = page.waitForResponse(response => response.url() === url("") && response.request().method() === "PATCH");
+  await button("Save learning settings", local).click();
+  ensure((await saved).ok(), "Could not save project learning settings");
+  const configuration = await (await page.request.get(url(""), {headers})).json();
+  ensure(configuration.enabled && configuration.daily_tokens === 2048, "Opt-in or daily token cap was not persisted");
+  const proposed = await page.request.post(url("/cases"), {headers, data:{descriptor:{
+    family:2, variation:"partial_correction", difficulty:"hard",
+  }}});
+  ensure(proposed.ok(), "Could not prepare the diagnostic case");
+  await button("Refresh experiments").click();
+  const entry = local.locator("details").filter({hasText:"Partial correction"});
+  await entry.locator("summary").click();
+  await button("Validate case", entry).click();
+  await entry.locator("summary").filter({hasText:"Validated"}).click();
+  await button("Approve for diagnostic use", entry).click();
+  await entry.locator("summary").filter({hasText:"Approved"}).waitFor();
+  await control.uncheck();
+  await button("Save learning settings", local).click();
+  await local.getByText("Off", {exact:true}).waitFor();
+  ensure(await tokenLimit.inputValue() === "2048", "Disabling learning reset its budget");
   const pending=panel("Pending proposals"),history=panel("Experiment history"),learning=panel("Learning records");
   await pending.waitFor();
   ensure(await pending.locator("article").count()===1,"Only the routing candidate should qualify");
@@ -58,8 +88,32 @@ async page => {
   await page.setViewportSize({width:390,height:844});
   ensure(await page.evaluate(()=>document.documentElement.dir==="rtl" && document.documentElement.scrollWidth<=innerWidth),
     "Hebrew laboratory overflows on mobile");
+  if (FIXTURE_LEARNING_SCREENSHOT) {
+    await heading("למידה ברקע").scrollIntoViewIfNeeded();
+    await page.screenshot({path:FIXTURE_LEARNING_SCREENSHOT,animations:"disabled"});
+  }
   await shell.account("English");await heading("Experiment history").waitFor();
   ensure(calls.length && calls.every(method=>method==="GET"),"Unexpected dashboard mutation");
+  // Supply only the bounded selector projection. The message goes through the normal API;
+  // backend lifecycle tests supply independently evaluated evidence for actual adoption.
+  await page.route("**/api/projects/default/learning/strategies", route =>
+    route.fulfill({json:{strategies:[{family:2,language:"en"}]}}));
+  await shell.navigate("Conversations");
+  await shell.mode("dynamic");
+  await button("Chat options").click();
+  const chooser = page.getByLabel("Approved strategy (when compatible)", {exact:true});
+  await chooser.selectOption("2-en");
+  await chooser.press("Escape");
+  const posted = page.waitForRequest(request => request.method() === "POST" &&
+    /\/api\/projects\/default\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname));
+  await page.getByLabel("Message Relay", {exact:true}).fill("Compare two document revisions");
+  await button("Send message").click();
+  const message = await posted;
+  const body = message.postDataJSON();
+  ensure(body.runtime_family === 2 && body.runtime_language === "en" && body.strength === "medium" &&
+    body.mode === "dynamic" && (await message.response())?.status() === 202,
+    "The selected strategy scope did not reach the ordinary conversation API");
+  await page.unroute("**/api/projects/default/learning/strategies");
   for(const key of [FIXTURE_OPERATOR_KEY,FIXTURE_VIEWER_KEY]){
     const count = calls.length;
     await shell.account("Sign out");await signIn(key);
@@ -68,6 +122,10 @@ async page => {
       "Non-administrator queried the lab dashboard");
     const response=await page.request.get(new URL("/api/lab/dashboard",page.url()).href,{headers:{Authorization:"Bearer "+key}});
     ensure(response.status()===403,"Dashboard API role denial missing");
+    for (const suffix of ["", "/cases", "/runtime-policies"]) {
+      ensure((await page.request.get(url(suffix), {headers:{Authorization:"Bearer "+key}})).status() === 403,
+        "Local learning data visible without administrator authorization");
+    }
   }
   return "RELAY_LAB_DASHBOARD_BROWSER_PASS";
 }

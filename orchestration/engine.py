@@ -240,7 +240,7 @@ class _Run:
         gateway = self.engine.gateway
         if isinstance(gateway, Gateway):
             cfg = gateway.settings
-            if cfg.routes.get(manager.agent.model, cfg.provider) == "mock":
+            if cfg.provider == "mock":
                 return graph
         prompt = json.dumps({"task": self.prompt, "requested_mode": "multi_agent",
                              "max_workers": min(len(graph), 4),
@@ -368,7 +368,8 @@ class _Run:
             allow_external=False, max_output_tokens=limit,
         )
         self.event("model.call", node, provider=generated.provider, model=generated.model, stage=stage,
-                   simulated=generated.simulated, estimated=generated.estimated,
+                   simulated=generated.simulated or getattr(self.engine.gateway, "uses_injected_transport", False) is True,
+                   estimated=generated.estimated,
                    input_tokens=generated.input_tokens,
                    output_tokens=generated.output_tokens, cost_usd=float(generated.cost_usd),
                    latency_ms=round((time.monotonic() - started) * 1000), attempt=attempt)

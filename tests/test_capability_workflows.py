@@ -11,6 +11,7 @@ import unittest
 
 from fastapi.testclient import TestClient
 
+from tests.legacy_storage import before_local_learning
 from backend.app import create_app
 from memory.store import (SCHEMA, CONVERSATION_SCHEMA, ENGINEERING_SCHEMA, INTEGRATION_SCHEMA,
                           KNOWLEDGE_SCHEMA, AUTOMATION_SCHEMA, SCHEMA_VERSION, STRENGTH_COLUMN, Store, check_schema)
@@ -23,6 +24,7 @@ class CapabilityMigrationTests(unittest.TestCase):
             with closing(Store(path)):
                 pass
             with closing(sqlite3.connect(path)) as previous, previous:
+                before_local_learning(previous)
                 previous.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
                 previous.execute("ALTER TABLE chat_search_policy DROP COLUMN pasted_sources")
                 previous.execute("ALTER TABLE chat_search_policy DROP COLUMN secondary_search")
@@ -42,6 +44,7 @@ class CapabilityMigrationTests(unittest.TestCase):
             with closing(Store(path)):
                 pass
             with closing(sqlite3.connect(path)) as previous, previous:
+                before_local_learning(previous)
                 previous.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
                 previous.execute("ALTER TABLE chat_search_policy DROP COLUMN pasted_sources")
                 previous.execute("ALTER TABLE chat_search_policy DROP COLUMN secondary_search")
@@ -60,6 +63,7 @@ class CapabilityMigrationTests(unittest.TestCase):
             with closing(Store(path)):
                 pass
             with closing(sqlite3.connect(path)) as previous, previous:
+                before_local_learning(previous)
                 previous.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
                 previous.execute("ALTER TABLE chat_search_policy DROP COLUMN pasted_sources")
                 previous.execute("ALTER TABLE chat_search_policy DROP COLUMN secondary_search")
@@ -78,6 +82,7 @@ class CapabilityMigrationTests(unittest.TestCase):
             with closing(Store(path)):
                 pass
             with closing(sqlite3.connect(path)) as previous, previous:
+                before_local_learning(previous)
                 previous.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
                 previous.execute("ALTER TABLE chat_search_policy DROP COLUMN pasted_sources")
                 previous.execute("ALTER TABLE chat_search_policy DROP COLUMN secondary_search")
@@ -94,6 +99,7 @@ class CapabilityMigrationTests(unittest.TestCase):
             with closing(Store(path)):
                 pass
             with closing(sqlite3.connect(path)) as previous, previous:
+                before_local_learning(previous)
                 previous.execute("ALTER TABLE chat_search_policy DROP COLUMN pasted_sources")
                 previous.execute("INSERT INTO chat_search_policy VALUES('default', 1, 1, 1, 1)")
                 previous.execute("PRAGMA user_version=16")
@@ -112,6 +118,7 @@ class CapabilityMigrationTests(unittest.TestCase):
                 old = history.create_run("default", chat, "Existing task", "auto", 1600, actor="operator")
                 history.finish(old["id"], "cancelled")
             with closing(sqlite3.connect(path)) as previous, previous:
+                before_local_learning(previous)
                 previous.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
                 previous.execute("DROP TABLE chat_search_policy")
                 previous.execute("ALTER TABLE conversation_runs DROP COLUMN strength")
@@ -134,6 +141,7 @@ class CapabilityMigrationTests(unittest.TestCase):
                 old = before.conversations.create_run("default", chat, "Earlier", "auto", 1600, actor="operator")
                 before.conversations.finish(old["id"], "cancelled")
             with closing(sqlite3.connect(path)) as previous, previous:
+                before_local_learning(previous)
                 previous.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")
                 previous.execute("DROP TABLE chat_search_policy")
                 previous.execute("ALTER TABLE conversation_runs DROP COLUMN strength")

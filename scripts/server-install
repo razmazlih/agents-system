@@ -2,7 +2,7 @@
 # Ubuntu 24.04, dedicated Compose server. A plan is the default action.
 set -euo pipefail
 usage() {
-    echo 'Usage: ./scripts/server-install [--dry-run | --apply] [--profile mock|cpu|gpu|vllm] [--nvidia] [--tailscale]'
+    echo 'Usage: ./scripts/server-install [--dry-run | --apply] [--profile cpu|gpu|vllm] [--nvidia] [--tailscale]'
 }
 fail() { echo "$*" >&2; exit 1; }
 apply=false
@@ -15,7 +15,7 @@ while (($#)); do
         --apply) apply=true ;;
         --dry-run) plan=true ;;
         --profile) (($# >= 2)) || fail 'A profile is required'; profile=$2; shift
-            case "$profile" in mock|cpu|gpu|vllm) ;; *) fail 'Unknown profile';; esac ;;
+            case "$profile" in cpu|gpu|vllm) ;; *) fail 'Unknown profile';; esac ;;
         --nvidia) nvidia=true ;;
         --tailscale) tailscale=true ;;
         --help|-h) usage; exit 0 ;;
@@ -26,7 +26,7 @@ done
 if "$plan" && "$apply"; then fail 'Choose --dry-run or --apply'; fi
 echo "Target: dedicated Ubuntu Server 24.04 LTS, root-owned release in /opt/relay."
 echo "Install Docker/Compose and the host admin venv, generate/reuse private role keys, build the app."
-echo "Compose profile: ${profile:-existing RELAY_PROFILE or mock}; pull only its runtime image; weights staged separately."
+echo "Compose profile: ${profile:-existing RELAY_PROFILE or cpu}; pull only its runtime image; weights staged separately."
 echo "Enable relay-workbench.service. On boot use local images, expose only the console on host loopback."
 if "$nvidia"; then echo "Install the NVIDIA server driver/toolkit as needed and configure the Docker runtime."; fi
 if "$tailscale"; then echo "Install tailscaled. Tailnet enrollment, access grants and Serve are separate operator steps."; fi
@@ -97,6 +97,9 @@ REPO
     apt_install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 fi
 systemctl enable --now docker.service
+# The systemd workbench runs beside this daemon even if root previously selected another context.
+unset DOCKER_CONTEXT DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+export DOCKER_HOST=unix:///var/run/docker.sock
 docker compose version >/dev/null || fail 'Install the Compose v2 plugin for the existing engine'
 docker buildx version >/dev/null || fail 'Install the buildx plugin for the existing engine'
 engine=$(docker version --format '{{.Server.Version}}')

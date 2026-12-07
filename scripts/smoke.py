@@ -59,14 +59,8 @@ def main():
             return
         session = call("GET", "/api/session")
         models = session["models"]
-        if (
-            models["provider"] != "mock"
-            or any(v != "mock" for v in models["routes"].values())
-            or models["fallback"]
-        ):
-            raise SystemExit(
-                "This smoke test requires Mock, no alternate routes and no fallback."
-            )
+        if models["provider"] != "mock":
+            raise SystemExit("This smoke test requires the simulated provider.")
         project = "smoke-" + uuid4().hex[:12]
         payload = {
             "project": project,

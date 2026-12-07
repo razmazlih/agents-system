@@ -6,6 +6,8 @@ The [answer quality follow-up](docs/INTELLIGENCE_FOLLOWUP_EVALUATION.md) compare
 
 The [release evaluation](docs/INTELLIGENCE_RELEASE_EVALUATION.md) adds a fresh registered cohort and an interleaved native timing probe. The earlier protected cohort is reused strictly as a regression set. Browser streaming tests include an authenticated Hebrew correction that resolves without calling the model.
 
+Historical measurements of the earlier architecture follow. The [single-host review](docs/validation/single-host.md) records the gates exercised for this change.
+
 The retained implementation at `d68e1a171d0bcaf78a9f0ee48298fa04aad7ef1e` passed all 1,216 tests in the full offline Linux lane with disposable PostgreSQL, and all 387 unit tests in the macOS post-commit hook. Chrome 158 passed the streaming and Markdown scenarios with disposable servers and scripted transport. The declined selective candidate separately passed its software suite. Its model regressions blocked release.
 
 The full Linux unit and integration suite passed 1,202 tests on the exact follow-up implementation tree `632402781b30eab89e73fcfa12625fb74d3ffd66`, using the installed test image, disposable PostgreSQL, two CPU cores and an offline container. The macOS commit hook independently passed 377 unit tests on `b5849c337aabbc6c7f8f661317c729284ec567e6`. Chrome 158 with scripted model transport verified the final chat streaming, value-only normalization, reconnect and cancellation.
@@ -62,16 +64,17 @@ node --test tests/decision-comparison.test.mjs tests/decision-simulators.test.mj
 
 Use the locked Playwright CLI with Chromium. The Intelligence flow uses local HTTP and disposable SQLite. It verifies project boundaries, day windows, denominator exclusions, failed-refresh recovery, lazy administrator-only diagnostic evidence, sorting, file import and simulator edits. It checks both languages, both themes and 390/1440 px layouts. The comparison and chat cases verify that fixtures stay labeled and invalid visual payloads retain readable Markdown.
 
-The `cluster` and `control-plane` flows require migrated disposable PostgreSQL. They verify authorized worker data, paired learning and policy receipts, including a browser fixture for the runtime applied flag. Optional flags `--cluster-screenshot` and `--learning-lifecycle-screenshot` regenerate these captures. The test environments use fixtures and evaluator controls. [Evidence sources and screenshots](docs/VISUAL_INTELLIGENCE.md)
+## Learning, storage and inference
 
-## Continuous Learning
+Install the hashed test dependencies with `./scripts/setup --with-postgres`. Run the unit and integration lanes against isolated state. Use a temporary PostgreSQL instance for the optional reader and shared-archive tests. These targeted gates exercise administrator review, foreground admission, restart and policy selection, including denied paths.
 
 ```sh
-RELAY_TEST_PG_BIN="$(pg_config --bindir)" .venv/bin/python -m scripts.cluster_test_database \
-  .venv/bin/python -m unittest -v tests.test_cluster_learning tests.test_learning_worker
+.venv/bin/python -m unittest -v tests.test_single_host tests.test_local_learning tests.test_runtime_policy
+RELAY_TEST_PG_BIN="$(pg_config --bindir)" .venv/bin/python -m scripts.postgres_test_database \
+  .venv/bin/python -m unittest -v tests.test_shared_postgres
 ```
 
-The database lane uses real PostgreSQL, Coordinator and queue code with synthetic answers. It exercises a full paired study, restart, promotion and rollback. Separate cases cover deduplication, foreign and expired leases, token admission, policy edits, retirement and a rejected regression. The Worker lane includes an injected local provider transport and checks response identity, isolation and resource admission. [Browser gate and study conditions](docs/CONTINUOUS_LEARNING.md#verification)
+For inference from installed weights run `./scripts/start verify`. For stricter browser, cancellation and timing checks, use the [real chat gate](docs/SINGLE_MACHINE.md#verify-a-release). A study on representative cases and a real broker/artifact check each have additional prerequisites. [Local study](docs/CONTINUOUS_LEARNING.md)
 
 ## Adaptive conversation and strategy tests
 
@@ -82,7 +85,7 @@ The database lane uses real PostgreSQL, Coordinator and queue code with syntheti
 .venv/bin/python -m scripts.test_offline all --with-postgres
 ```
 
-The integration lane uses disposable PostgreSQL, OpenSSL and GnuPG for cluster enrollment, TLS and encrypted backup/restore. Set `RELAY_TEST_PG_BIN` when `initdb` is outside PATH. The ordinary offline lanes require all assigned tests to run. The separate `oci` receipt requires an enforcing engine and the immutable execution fixture image. The installed-model cluster proof stays a separate opt-in `cluster-model` lane with disposable PostgreSQL, `RELAY_CONTROL_MODEL_PROOF` set to an installed model and zero external spend.
+Set `RELAY_TEST_PG_BIN` to the directory containing `initdb` when it is outside PATH. The PostgreSQL test launcher creates and removes its own database using synthetic credentials. Use a non-root account. Run the OCI gate separately with the immutable image and an enforcing local engine.
 
 The adaptive conversation fixture runs the real scheduler, SQLite and model transport protocol with scripted responses. The Browser flow uses synthetic events and saved checkpoints. The strategy tests exercise candidate review and private grading paths with synthetic inputs. Model quality and cross-machine generalization have separate gates. [Adaptive comparison and reproduction](docs/validation/adaptive-workflow-2026-12-03.md)
 
@@ -229,7 +232,7 @@ Use the approved public Bottle wheel fixture and synthetic projects in the selec
 
 ```sh
 results=$(mktemp -d)
-.venv/bin/python -m scripts.test_offline all
+.venv/bin/python -m scripts.test_offline all --with-postgres
 .venv/bin/python -m scripts.accept_development acquisition --allow-wheel-download --output "$results/acquisition.json"
 # Select the trusted Cloud registry proxy explicitly when required.
 .venv/bin/python -m scripts.accept_development acquisition --cloud-registry-proxy --allow-wheel-download --output "$results/proxied-acquisition.json"
@@ -265,7 +268,7 @@ Use a fresh feature checkout in the remote Codex Cloud environment. With Python 
 ```sh
 .venv/bin/python -m pip check
 .venv/bin/python -m scripts.check_validation_inputs
-.venv/bin/python -m scripts.test_offline all
+.venv/bin/python -m scripts.test_offline all --with-postgres
 mkdir -p output/validation
 .venv/bin/python -m scripts.validation_evidence unit --output output/validation/unit.json
 .venv/bin/python -m scripts.validation_evidence integration --output output/validation/integration.json
@@ -273,7 +276,7 @@ mkdir -p output/validation
 .venv/bin/python -m scripts.validation_evidence browser --output output/validation/browser.json
 ```
 
-The suite inventory assigns each discovered unittest to one lane. `all` runs unit and integration. Named lanes require zero skips. Three tests that need an immutable execution image have a separate OCI gate. The container command builds only the app and rehearses Mock persistence on a disposable Compose project. It requires a local Docker daemon, Compose and access to the pinned build inputs. The browser command uses the locked CLI setup in the browser section below. Run the following checks independently.
+The suite inventory assigns each discovered unittest to one lane. `all` runs unit and integration. Named lanes require zero skips. Tests that need an immutable execution image have a separate OCI gate. The container command builds only the app and rehearses Mock persistence on a disposable Compose project. It requires a local Docker daemon, Compose and access to the pinned build inputs. The browser command uses the locked CLI setup in the browser section below. Run the following checks independently.
 
 ```sh
 # Use an approved Cloud Docker daemon with enforced resource limits.
@@ -394,7 +397,7 @@ Run from the release checkout after setup.
 
 ```sh
 .venv/bin/python -m pip check
-.venv/bin/python -m scripts.test_offline all
+.venv/bin/python -m scripts.test_offline all --with-postgres
 docker compose --profile cpu --profile gpu config --quiet
 ```
 
@@ -402,7 +405,7 @@ The discovery suite uses temporary data and injected HTTP transports. It require
 
 | Coverage | Test modules |
 |---|---|
-| Scoped role routing, provider errors, fallbacks, time/token/cost budgets, simultaneous reservations | test_models, test_external |
+| Local model routing, provider errors, time/token budgets and simultaneous reservations | test_models, test_adaptive_gateway |
 | Fan-out, parent/child evidence, multiline task division, follow-ups, output repair, cancellation, backpressure and restart | test_engine, test_api |
 | Scoped retrieval, knowledge changes, workspace access, traversal, links, special files, expiry, changed files and replay | test_memory, test_tools, test_api |
 | Project-bound history cursors, export, confirmed terminal deletion and audit | test_history |
@@ -422,7 +425,7 @@ Use `--flow console` to exercise the task desk, including its delegation ceiling
 
 Use `--flow integrations` to check that a newly created project appears as the active project in the chat sidebar. The scenario continues through role-scoped approval, the saved research report, and the exact fixture transport call sequence. It uses the same checks in a fresh standalone run and in the full suite.
 
-In Codex Cloud, use an installed Google Chrome or Chromium, Node 20 or later and the locked Python environment. Install the integrity-locked Playwright CLI and its two dependencies into a disposable directory, then run the eleven browser flows.
+In Codex Cloud, use an installed Google Chrome or Chromium, Node 20 or later and the locked Python environment. Install the integrity-locked Playwright CLI and its two dependencies into a disposable directory, then run the configured browser flows.
 
 ```sh
 browser_tools=$(mktemp -d)
@@ -445,7 +448,7 @@ A separate native HTTP check used existing Qwen 2.5 7B weights against disposabl
 
 ## Installed-service smoke
 
-Start Relay with Mock, default routing and no fallback. The smoke creates a separate synthetic project in that instance and returns a task ID. It checks viewer denial and expects two workers, a depth-two delegate and manager consolidation.
+Use a disposable test instance with the explicit Mock fixture. The smoke creates a separate synthetic project in that instance and returns a task ID. It checks viewer denial and expects two workers, a depth-two delegate and manager consolidation.
 
 ```sh
 .venv/bin/python -m scripts.smoke
@@ -484,7 +487,7 @@ Run the local benchmarks on the machine hosting the model. On NVIDIA hardware ad
 
 ## Physical-server acceptance tools
 
-- `./scripts/server-install --dry-run --profile mock` prints the Ubuntu deployment plan.
+- `./scripts/server-install --dry-run --profile cpu` prints the Ubuntu deployment plan.
 - `.venv/bin/python -m scripts.rehearse_restore --run` builds the local app, verifies a synthetic task and file on two independent volumes, exercises rollback and removes its randomly named test projects. Requires a local Docker daemon and package registry access for a cold build.
 - `.venv/bin/python -m scripts.check_server` samples a running private server without submitting work. `--inference` verifies a real local model path.
 - Run host telemetry, queue/load tests and bilingual comparisons according to the [benchmark guide](BENCHMARK_GUIDE.md). [Current test results](STATUS.md)
@@ -496,11 +499,3 @@ The regression suite covers scheduler readiness after failed state publication, 
 ## Dynamic Evaluation
 
 The dynamic evaluator's tests run in the existing offline lanes. Use `python tests/browser/run.py --flow dynamic-evaluation` for the new admin UI and reviewed workflow. Set `RELAY_DYNAMIC_TEST_IMAGE` for the explicitly approved OCI probes. [Reproduction and coverage](docs/DYNAMIC_EVALUATION.md#files-and-verification)
-
-## Distributed Relay
-
-The shared coordinator tests use disposable PostgreSQL via `python -m scripts.cluster_test_database`, including independent worker processes, sync recovery and encrypted backup restore. [Exact commands](docs/DISTRIBUTED_RELAY.md#test-entry-points)
-
-## Shared RABEN Relay
-
-The disposable PostgreSQL lane includes two full Relay companion applications, v1-to-v2 schema upgrade, hostname-verified TLS and invitation/credential isolation. [RABEN enrollment](docs/RABEN_SHARED_RELAY.md)

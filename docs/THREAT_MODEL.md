@@ -26,7 +26,7 @@ The Cloud checks below used disposable databases, synthetic credentials and fixe
 
 ```sh
 .venv/bin/python -m unittest -q tests.test_automations_api tests.test_automation_state tests.test_compose_state tests.test_lab_handoff tests.test_capability_workflows tests.test_skill_acceptance tests.test_lab_observations tests.test_automation_webhooks
-RELAY_TEST_BROKER_SOCKET=1 .venv/bin/python -m unittest -q tests.test_ingress tests.test_tools tests.test_integration_providers tests.test_mcp tests.test_external tests.test_integrations tests.test_broker_admission tests.test_lab_general tests.test_lab_model_policy tests.test_lab_config_release
+RELAY_TEST_BROKER_SOCKET=1 .venv/bin/python -m unittest -q tests.test_ingress tests.test_tools tests.test_integration_providers tests.test_mcp tests.test_models tests.test_integrations tests.test_broker_admission tests.test_lab_general tests.test_lab_model_policy tests.test_lab_config_release
 ```
 
 The broker now watches for disconnect before admitting a queued request. It cancels active work on disconnect and keeps the slot occupied while the worker cleans up. A disposable Unix-socket regression held two jobs open, closed a queued client and verified the abandoned request never reached the worker. It then closed an active client and verified the replacement waited until cleanup completed. Use `RELAY_TEST_BROKER_SOCKET=1 .venv/bin/python -m unittest tests.test_broker_admission -v` on a host that allows Unix sockets.

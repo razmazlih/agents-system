@@ -3,9 +3,13 @@ import test from "node:test";
 import { areaOf, areas, readRoute, routeURL } from "../frontend/routes.js";
 
 const root = "http://127.0.0.1:8780/";
-test("every original destination has one home", () => {
+test("each single-host destination has one home", () => {
   const ids = Object.values(areas).flat();
-  assert.equal(ids.length, 16);
+  assert.equal(ids.length, 14);
+  for (const retired of ["cluster", "clusterPeer"]) {
+    assert.equal(areaOf(retired), undefined);
+    assert.equal(readRoute(root + "?relay-view=" + retired, {tasks:"Tasks"}, "tasks").unavailable, true);
+  }
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(areaOf("operations"),"management");
 });

@@ -38,7 +38,7 @@ def main(argv=None, *, validation_env=None):
         if not k.startswith(("MODEL_", "COMPOSE_", "TASK_", "RELAY_", "DOCKER_HOST", "DOCKER_CONTEXT"))
     }
     env.update({r + "_TOKEN": secrets.token_urlsafe(40) for r in ("ADMIN", "VIEWER", "OPERATOR")})
-    env.update(COMPOSE_DISABLE_ENV_FILE="1", RELAY_PORT="0", MODEL_PROVIDER="mock", MODEL_MOCK_DELAY_MS="10",
+    env.update(COMPOSE_DISABLE_ENV_FILE="1", RELAY_PORT="0",
                RELAY_AUTOMATIONS_DISABLED="1", RELAY_COMPOSE_REQUIRE_KEY="1")
 
     def cmd(*args, check=True, capture=False):
@@ -54,7 +54,8 @@ def main(argv=None, *, validation_env=None):
     source_manifest = ROOT / "compose.yaml"
     def compose(project, *args, **kw):
         manifest = source_manifest if project == first else ROOT / "compose.yaml"
-        return cmd("docker", "compose", "-f", str(manifest), "-p", project, *args, **kw)
+        return cmd("docker", "compose", "-f", str(manifest), "-f", str(ROOT / "tests/fixtures/compose-mock.yaml"),
+                   "-p", project, *args, **kw)
 
     def connect(project):
         addr = compose(project, "port", "app", "8780", capture=True).stdout.strip()

@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
+from models import Gateway
 from backend.chat_research import research_source_limit
 from integrations import sports
 from integrations.net import HTTPResponse, NetworkDenied
@@ -791,7 +792,7 @@ class ChatResearchTests(unittest.TestCase):
         self.call("POST", "/integrations/chat-search/policy",
                   {"enabled": True, "expanded_discovery": True}, role="ADMIN")
         gateway = self.api.app.state.integrations.gateway
-        original = gateway.generate
+        original = Gateway.from_env({"MODEL_PROVIDER": "mock"}).generate
         classify = AsyncMock(return_value=SimpleNamespace(text='{"intent":"current"}', simulated=False))
 
         async def generate(**request):
@@ -807,7 +808,7 @@ class ChatResearchTests(unittest.TestCase):
             "תמציא לי סיפור על חדשות מהיום", "Write a poem about today's news",
             "מה חדש?", "Tell me more", "What should I learn today?", "What's the latest Python release? Don't browse.",
         )
-        with patch.dict(gateway.settings.routes, {"research": "local"}), patch.object(gateway, "generate", generate):
+        with patch.object(gateway, "settings", Gateway.from_env({"MODEL_PROVIDER": "local"}).settings), patch.object(gateway, "generate", generate):
             for prompt in prompts:
                 with self.subTest(prompt=prompt):
                     conversation = self.call("POST", "/conversations", {"title": "Local chat"}, status=201)

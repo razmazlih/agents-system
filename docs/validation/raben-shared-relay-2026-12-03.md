@@ -14,4 +14,4 @@ Tested clean implementation: `2854499dcf2641d55b03739314f6f5b0ea0ff936`. Parent:
 
 No connection to Render, production credentials, production migration, deployment, or inference through an external provider was used. The two-instance path exercised scripted model transports. Existing isolated Laboratory mechanisms and the earlier real local-model checkpoint retain their separate evidence. The hosted workflow configuration includes these tests when the branch is published through an authorized process.
 
-[Coordinator secrets, one-time enrollment and production activation steps](../RABEN_SHARED_RELAY.md)
+[Coordinator secrets, one-time enrollment and production activation steps](https://github.com/razmazlih/agents-system/blob/4198fca65d94bbe4391cea2568b4ceb535e93495/docs/RABEN_SHARED_RELAY.md)

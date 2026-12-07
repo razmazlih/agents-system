@@ -16,12 +16,9 @@ The exact Hebrew shift request and two other synthetic websites passed with scri
 
 | Capability | Status | Next observation |
 |---|---|---|
-| Paired Coordinator research and adjudication | VERIFIED | Disposable PostgreSQL, real HTTP administrative and Worker lease endpoints, two enrolled identities and synthetic responses. Full fixture runs exercise promotion, a separate regression veto and rollback. |
-| Representative research quality | IMPLEMENTED_NOT_VERIFIED | Complete 30 development and 30 fresh pairs plus six mandatory controls with pinned installed models and two physical Workers. Repeat on a privately held evaluation cohort. |
-| Hosted operation and resource consumption | IMPLEMENTED_NOT_VERIFIED | Migrate the disposable hosted target to schema 9 and verify the relay role and Worker lifecycle. Soak within approved limits and measure research throughput, foreground latency and physical resource use. |
-| Adaptive diagnostics and proposal validation | VERIFIED with disposable synthetic data | Select and replay an adaptive plan, score through the normal queue, and review a bounded proposal through HTTP. |
-| Isolated practical diagnosis | BLOCKED in selected Cloud runtime | Run the enforcing repair-image gate for family 12. Cloud Docker reports missing CPU, memory, swap and PID controls. |
-| Scoped Runtime approval and rollback | VERIFIED with scripted local transport | Activation with protected evidence at the target scope requires separate operator approval. |
+| Independent paired studies | Installed-model qualification open | Pin the model digest, checkout, context and resource budget. Compare baseline and candidate on preregistered, independent development and fresh cohorts on the same host. Keep diagnostic and regression results. |
+| Resource headroom | Target measurements open | Submit foreground work while a real study is active. Record wait time, in-flight model behavior, RAM/VRAM and restart recovery. |
+| Scoped adoption | Protected quality gate open | Use a separate evaluator for representative real tasks, retain its private inputs, and require scoped administrator review. Check approval, matching conversation behavior and rollback. |
 
 ## Adaptive strategy gates
 
@@ -29,12 +26,7 @@ The exact Hebrew shift request and two other synthetic websites passed with scri
 | --- | --- | --- |
 | Graph compilation, durable execution and recovery | VERIFIED with scripted model transport | Run `tests.test_dynamic_workflow` and `tests.test_dynamic_conversation`. |
 | Generalization and efficiency improvement | OPEN | Use preregistered paired development, fresh and regression queues on a pinned installed model. Require shared coverage and preserve fallback rates and all failed attempts. |
-| Cross-host generalization and production activation | OPEN | Exercise two independently enrolled hosts with shared review and then qualify an approved change separately for each selected model/hardware class. |
-
-Shared RABEN enrollment was verified using two independent companions and disposable PostgreSQL. The next operational gate is read-only probing on the existing Render database followed by the separately approved schema and HTTPS coordinator activation. [Validation and handoff](validation/raben-shared-relay-2026-12-03.md)
-
-Distributed Relay has disposable PostgreSQL receipts for scoped leases, sync, backup and restore. The Vercel project now has live Render readiness with a capped runtime role and one physical Mac Worker that executed a real browser-submitted Direct task. Remaining gates include a second physical host with a different model inventory, sustained operation, hosted recovery and a cross-host improvement candidate through existing protected acceptance workflows. [Scope and restart](VERCEL_CONTROL_PLANE.md)
-
+| Hardware qualification | OPEN | Repeat the matched, preregistered comparison on the target machine when model, context, engine or hardware changes. Single-host results support only their measured conditions. |
 
 Dynamic Evaluation has a verified offline/browser workflow and scoped OCI and installed-model evidence. Open gates include an external unseen holdout, public HTTPS corroboration, real-model artifact acceptance and an authorized comparative run. Run output-contract improvement candidates on the same and a disjoint cohort before review. [Current receipts and blockers](validation/dynamic-evaluation-2026-12-03.md)
 
@@ -137,7 +129,6 @@ See the [phase checkpoint](NEXT_ITERATION_STATUS.md) and [profile limits](MANAGE
 | Autonomous SQLite application with durable UI state | FAILED | Last scored run, Phase 7. Candidates exhausted the repair budget before passing the independent persistence check. On a qualified Cloud model and broker, rerun the unchanged SQLite sample. The delivered app must retain a created note after reload and pass both viewport checks. Keep the failed attempt in the record. |
 | Cited research using a real model and approved public sources | BLOCKED | Requires a qualified local model and authorized public requests. Run scenario C with `--require-model`. Check citations for both source IDs, excerpt digests, exactly two independent hosts and persistence only in the requesting project. Search/GitHub are separate opt-ins. |
 | Reviewed HTTP and MCP with a live account | BLOCKED | Requires a reviewed nonproduction service, scoped test credentials and approval of the exact action. Run one approved read, one scope denial and one replay denial. Confirm the authorized result externally and compare the redacted receipt. Any write needs separate operator authorization. [MCP runbook](MCP.md) |
-| External inference handoff and actual billing | BLOCKED | The offline transport tests use synthetic usage. A live acceptance requires a separately approved nonproduction account, request, transfer scope and spend cap. Check the handoff's one-use approval and reconcile recorded usage and cost with the provider's record before closing this gate. [Model and provider tests](../tests/test_external.py) |
 | Historical embedding/lexical comparison on the existing four queries | FAILED | Phase 8's lexical and reranked runs each scored 0/4 cross-language recall@3 and 12/12 same-language top-1. Earlier Phase 4 Qwen 7B and 14B embedding runs reported the same scores. Compare a dedicated installed embedder with lexical on the same fixture, requiring actual hybrid retrieval, a gain in cross-language recall and zero losses on those 12 matches. Predeclare an independent representative cohort before changing defaults. [Recorded benchmark](../STATUS.md) |
 | Reviewed lab improvement and stage/rollback | BLOCKED | Requires the immutable execution image and a pinned Git baseline. For the existing recipe, require a higher held-out count, zero case regressions, a reviewed patch, successful disposable stage/rollback and unchanged source. Before adoption, also rehearse reindex of pre-existing Hebrew notes on a copy and verify rollback. [Lab procedure](LAB.md) |
 | Target throughput, GPU, storage, private access and recovery | BLOCKED | Requires an authorized target and an agreed workload. Record CPU/GPU placement, failures, p95, throughput, peak resource use and owner-set thresholds. Verify allowed and denied device access, reboot and independent-media restore with historical digests. Record observed recovery time and backup age. [Commissioning runbook](SERVER_ACCEPTANCE.md) |

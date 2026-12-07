@@ -77,8 +77,8 @@ def check(client, inference=False, timeout=120):
     if not inference:
         return readiness
     models = client.get("/api/session").raise_for_status().json()["models"]
-    if models["provider"] != "local" or models["fallback"] or any(p != "local" for p in models["routes"].values()):
-        raise ValueError("Inference check requires local-only routing and empty fallback")
+    if models["provider"] != "local":
+        raise ValueError("Inference check requires a local model")
     receipt = client.post("/api/tasks", json={"prompt": "Return the sum of 12 and 3.",
                           "workers": ["quality_assurance"], "project": "server-check"}).raise_for_status().json()
     path = "/api/tasks/" + receipt["id"]

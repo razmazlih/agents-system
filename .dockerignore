@@ -2,9 +2,9 @@
 **
 !requirements.txt
 !strategy_contract.py
-!relay_cluster/*.py
-!relay_cluster/*.sql
+!requirements-postgres.txt
 !lab/*.py
+!lab/learning/*.py
 !lab/dynamic/*.py
 !lab/dynamic/artifacts/*.py
 !infrastructure/pip-bootstrap.txt
@@ -14,6 +14,7 @@
 !backend/*.py
 !integrations/*.py
 !memory/*.py
+!memory/local_learning.sql
 !memory/schema.sql
 !memory/conversations.sql
 !memory/engineering.sql
@@ -33,6 +34,8 @@
 !scripts/*.py
 scripts/accept_*.py
 scripts/system_archive.py
+scripts/shared_archive.py
+scripts/postgres_test_database.py
 scripts/lab_archive.py
 scripts/check_application_preview.py
 scripts/repository_regression.py

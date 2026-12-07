@@ -80,7 +80,6 @@ cd agents-system
 ושומרים דרך **הגדרות → מודל Ollama מקומי**. אפשר לקבוע תג מפורש ב־`MODEL_LOCAL_NAME`
 לפני הבחירה הראשונה. [מודלים, תקלות ותחזוקה](SINGLE_MACHINE.md)
 
-**ספק חיצוני בתשלום.** בקשה חיצונית מורשית נשלחת מכלי בעלים נפרד בטרמינל. לאחר הגדרה פרטית של כתובת HTTPS, שם מודל, מפתח ותעריפי קלט ופלט, `.venv/bin/python -m scripts.external --max-usd 0.01 --max-output-tokens 256` מציגה את היעד ואת המטען המלא, עם תקרה של 0.01 דולר בדוגמה זו. רק אישור חד־פעמי של בעל המופע שולח את הבקשה. [הפעלה ואישור הוצאה](../DEPLOYMENT.md#optional-owner-operations)
 
 ### הגדרות שכדאי להכיר
 
@@ -89,7 +88,7 @@ cd agents-system
 | הגדרה | שימוש |
 |---|---|
 | `TASK_ACTIVE=2`, `TASK_QUEUED=8` | מספר המשימות שיכולות לרוץ במקביל ומספר הממתינות בתור. התחילו עם ערכים שמתאימים לזיכרון המארח. |
-| `TASK_TOKENS=24000`, `TASK_TIMEOUT_SECONDS=90`, `MODEL_TIMEOUT_SECONDS=60` | תקציב טוקנים למשימה, מגבלת זמן למשימה וזמן המתנה לקריאת מודל. לשערי הקבלה המתועדים יש תקציבים משלהם. |
+| `TASK_TOKENS=24000`, `TASK_TIMEOUT_SECONDS`, `MODEL_TIMEOUT_SECONDS` | תקציב טוקנים למשימה, מגבלת זמן למשימה וזמן המתנה לקריאת מודל. לשערי הקבלה המתועדים יש תקציבים משלהם. |
 | `MODEL_LOCAL_MODELS`, `MODEL_LOCAL_CATALOG`, `MODEL_LOCAL_MAX_MEMORY_MIB` | מיפוי תג לתפקיד או בחירה מתוך קטלוג ששייך למפעיל. ההגדרות נוגעות למודלים שכבר זמינים בשרת ההיסק. [ניתוב ומגבלות](EXTENDING.md#agents-and-model-selection) |
 | `MEMORY_EMBED_URL`, `MEMORY_EMBED_MODEL` | אופציונלי לחיפוש היברידי עם מודל הטמעה מקומי מותקן. חיפוש טקסט בסיסי זמין גם בלעדיו. [חיפוש בזיכרון](KNOWLEDGE.md) |
 
@@ -98,13 +97,12 @@ cd agents-system
 
 ## Docker Compose ושרת פרטי
 
-**Compose עם Mock.** זהו מסלול חלופי להפעלה המקומית. נדרשים Docker עם תוסף Compose, פורט 8780 פנוי ו־`.env` עם שלושת המפתחות. לאחר `./scripts/setup` הקובץ כבר קיים. בהתקנת Compose חדשה אפשר ליצור אותו בלבד באמצעות `python3.12 -m scripts.config`. בנייה ראשונה דורשת תמונת בסיס ותלויות זמינות.
+**Compose עם מודל מקומי.** בצעו את ההגדרה החד־פעמית ובחרו ב־CPU, ב־GPU, ב־Ollama של ה־Mac או ב־vLLM לפי המנוע שהותקן. בדיקת בריאות תקינה אינה מוכיחה שהמשקלים נטענו. [פרופילים ופקודות](LOCAL_COMPOSE.md)
 
 ```sh
-docker compose up --build -d --wait app
+docker compose up -d
 docker compose ps
 docker compose exec -T app python -m scripts.check_server
-docker compose exec -T app python -m scripts.smoke
 ```
 
 נכנסים לאותה כתובת עם המפתח של מופע Compose. עצירה באמצעות `docker compose stop app` והפעלה חוזרת באמצעות `docker compose up -d --wait app` שומרות את הנתונים בכרך `state` של אותו פרויקט Compose. כרך זה נפרד מ־`.data` המקומי. שינוי `RELAY_PORT` משנה את פורט המארח ב־Compose. [הפעלה, יומנים והעברת מצב](../DEPLOYMENT.md)
@@ -113,7 +111,7 @@ docker compose exec -T app python -m scripts.smoke
 |---|---|
 | Ollama ב־Compose | בוחרים פרופיל אחד, `cpu` או `gpu`. מכינים את תמונת השירות ואת המשקלים בכרך `weights`, בודקים מלאי עם `python3 -m scripts.model_admin list --profile cpu` ובוחרים תג עם `switch`. מפעילים את `app` ואת שירות המודל של אותו פרופיל. כתובת שרת ההיסק מנקודת המבט של מכולת האפליקציה היא `http://ollama:11434/v1`. [פקודות CPU ו־GPU לפי סדר](../MODEL_COMPATIBILITY.md#stage-and-select-ollama-models) |
 | vLLM ב־Compose | מכינים NVIDIA ועותק מקומי מאומת של safetensors עם tokenizer ותבנית שיחה, מבצעים `model_admin stage` ו־`switch` ומפעילים את פרופיל `vllm`. [הכנת vLLM](../MODEL_COMPATIBILITY.md#stage-and-select-vllm) |
-| שרת Ubuntu 24.04 עם systemd | מעמידים גרסה בדוקה בבעלות root ב־`/opt/relay`. משם `./scripts/server-install --dry-run --profile mock` מציגה את התוכנית. לאחר אישור מנהל שרת, `sudo ./scripts/server-install --apply --profile mock` מתקינה ומפעילה. לבדיקת הסטטוס משתמשים ב־`sudo systemctl status relay-workbench.service`. [מדריך השרת בעברית, כולל עצירה, אתחול ו־NVIDIA](../SERVER_SETUP.md) |
+| שרת Ubuntu 24.04 עם systemd | מעמידים גרסה בדוקה בבעלות root ב־`/opt/relay`. משם `./scripts/server-install --dry-run --profile cpu` מציגה את התוכנית. לאחר אישור מנהל שרת, `sudo ./scripts/server-install --apply --profile cpu` מתקינה ומפעילה. לבדיקת הסטטוס משתמשים ב־`sudo systemctl status relay-workbench.service`. [מדריך השרת בעברית, כולל עצירה, אתחול ו־NVIDIA](../SERVER_SETUP.md) |
 
 לדוגמה, ב־Compose עצמאי עם תמונת CPU מוכנה ותג המודל `qwen2.5:7b` שכבר נמצא בכרך `weights`, מסיימים משימות פעילות ועוברים למודל עם הפקודות הבאות. השתמשו בשם המדויק שמופיע ב־`list`. אחרי העלייה אפשר לבדוק היסק מורשה עם `docker compose exec -T app python -m scripts.check_server --inference`. עצירה מסודרת של הפרופיל נעשית עם `docker compose --profile cpu stop app ollama-cpu`.
 
@@ -212,7 +210,7 @@ with httpx.Client(base_url="http://127.0.0.1:8780", trust_env=False, timeout=5,
 PY
 ```
 
-בהתקנה ראשונה הפלט הצפוי הוא `operator mock`. לשיחה תכנותית יוצרים פרויקט ב־`POST /api/projects`, פותחים שיחה ב־`POST /api/projects/{project}/conversations` ושולחים בקשה ל־`POST /api/projects/{project}/conversations/{conversation}/messages`. שומרים את מזהה הריצה שהוחזר ועוקבים אחר `/runs/{id}` ו־`/runs/{id}/events` תחת אותה שיחה. מסלול המשימות הוותיק זמין גם ב־`/api/tasks`. [נקודות קצה, הרשאות ודוגמת לקוח](EXTENDING.md#api-entry-points)
+בהתקנה ראשונה הפלט הצפוי הוא `operator local`. לשיחה תכנותית יוצרים פרויקט ב־`POST /api/projects`, פותחים שיחה ב־`POST /api/projects/{project}/conversations` ושולחים בקשה ל־`POST /api/projects/{project}/conversations/{conversation}/messages`. שומרים את מזהה הריצה שהוחזר ועוקבים אחר `/runs/{id}` ו־`/runs/{id}/events` תחת אותה שיחה. מסלול המשימות הוותיק זמין גם ב־`/api/tasks`. [נקודות קצה, הרשאות ודוגמת לקוח](EXTENDING.md#api-entry-points)
 
 <a id="checks"></a>
 
@@ -224,7 +222,7 @@ PY
 |---|---|
 | כתובת הדפדפן לא נפתחת | בדקו שהטרמינל של `scripts/start` עדיין רץ, או ש־`docker compose ps` מציג `app` בריא. נסו `curl --fail http://127.0.0.1:8780/healthz`. שגיאת פורט תפוס מצריכה לבדוק אם כבר פועל מופע אחר. |
 | המפתח נדחה או הפעולה מחזירה 403 | ודאו שזהו הערך מהמפתח של המופע שאליו התחברתם. למשימות נדרש מפעיל, ולאישורי אימוץ וניהול נדרש מנהל. אם קובץ ההגדרות פתוח מדי, `./scripts/setup` מחזירה הרשאות בעלים ושומרת את המפתחות התקינים הקיימים. |
-| התשובה מסומנת Mock אחרי שינוי תצורה | בדקו את `/api/session` בדוגמה למעלה, משתני `MODEL_*` שיוצאו בטרמינל ואת קובץ `.env` של המופע הפעיל. הפעילו מחדש את התהליך. ב־Compose יש לעדכן את תצורת השירות עם `docker compose up -d --wait app`. |
+| המודל הנבחר אינו עונה אחרי שינוי תצורה | בדקו את `/api/session` בדוגמה למעלה, משתני `MODEL_*` שיוצאו בטרמינל ואת קובץ `.env` של המופע הפעיל. הפעילו מחדש את התהליך. ב־Compose יש לעדכן את תצורת השירות עם `docker compose up -d --wait app`. |
 | `endpoint_unavailable` או `model_missing` | במבחן ה־CRM בדקו את שרת Ollama, הפורט והתג המדויק ב־`ollama list`. בתוך מכולה `127.0.0.1` הוא המכולה עצמה. שער ה־CRM פונה ל־Ollama ב־loopback של המארח שעליו השער רץ. |
 | כלי פיתוח חסרים או `broker_unavailable` | ודאו שה־broker רץ, ששני התהליכים באותו חשבון וש־`RELAY_EXECUTION_SOCKET` ב־Relay תואם לנתיב `--socket` של ה־broker. בדקו שהפרופיל שנבחר תומך בסוג העבודה ושהמארח אוכף את דרישות הבידוד שלו. |
 | HTTP 429 או 503 | 429 יכול לציין תור מלא או מגבלת קצב. בדקו עומס והמתינו לפני ניסיון נוסף. ב־503 בדקו מוכנות, מקום פנוי ואת הרכיב המדווח. יומני השרת זמינים בטרמינל, ב־`docker compose logs --tail 80 app` או ב־`journalctl -u relay-workbench.service`. |
@@ -233,7 +231,7 @@ PY
 
 ```sh
 .venv/bin/python -m scripts.test_offline unit
-.venv/bin/python -m scripts.test_offline integration
+.venv/bin/python -m scripts.test_offline integration --with-postgres
 ```
 
 **בדיקת מוכנות ל־CRM בלי להפעיל מודל.** על מארח היעד השתמשו בתג המותקן ובנתיב ל־`playwright-cli` המקובע. הדוגמה משתמשת בכלי שב־PATH ושומרת דוח בתיקייה פרטית חדשה.

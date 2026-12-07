@@ -1,4 +1,12 @@
-# Transfer to the first physical server
+# Moving a single-host installation
+
+## Moving from a distributed release
+
+Keep the earlier release and a verified cold backup. Rehearse on fresh, private destinations with disposable credentials. Preserve the existing private settings, workspace, workbench SQLite file, broker roots and protected evaluator ledger. Reuse the existing PostgreSQL reader credential and project allowlist. Keep historical queue, study and knowledge tables for archival access. Never copy pending remote tasks into local work queues. Stop earlier launch agents, services and schedulers under the operator’s change procedure before a live cutover. The new process cannot stop another installed service remotely. Restore the complete pre-upgrade generation to reverse an incompatible SQLite change. [Storage and backup procedures](BACKUP_AND_RECOVERY.md) · [Reader permissions](docs/SINGLE_MACHINE.md#existing-shared-database)
+
+Workbench SQLite v18 adds tables for learning settings, registered experiments and steps, case proposals and runtime approvals. The old workbench rows retain their identifiers and history. A v17 binary rollback requires the verified pre-upgrade state. Restoring to the new host requires a new check of its identity and resource scope before applying a pinned strategy.
+
+## Earlier schema history
 
 Schema 15 adds the secondary publisher search permission. Existing projects keep their earlier grants. Administrators can enable the additional provider under Integrations.
 
@@ -22,7 +30,7 @@ Phase 6 keeps production data at SQLite v6 and creates a separate lab ledger. Th
 
 ## 1. Move the reviewed code
 
-If a trusted private remote is configured, clone it and check out the reviewed commit in /opt/relay. This checkout has no configured remote. The following alternative uses the existing repository history and works with encrypted removable media or an authenticated private SSH transfer.
+If a trusted private remote is configured, clone it and check out the reviewed commit in /opt/relay. The following alternative uses the existing repository history and works with encrypted removable media or an authenticated private SSH transfer.
 
 ```sh
 # Source, using a new filename on an already-mounted private destination
@@ -41,17 +49,17 @@ On the Ubuntu machine compare the expected commit through a trusted channel. The
 sudo git clone -b codex/private-ai-foundation /mnt/relay-transfer/relay.bundle /opt/relay
 sudo git -C /opt/relay rev-parse HEAD
 cd /opt/relay
-./scripts/server-install --dry-run --profile mock
-sudo ./scripts/server-install --apply --profile mock
+./scripts/server-install --dry-run --profile cpu
+sudo ./scripts/server-install --apply --profile cpu
 ```
 
 ## 2. Copy and verify state
 
-Record a completed source task's ID and original result digest. For Mock, the installed smoke prints both. Also record a known workspace file and an expected knowledge record. Drain active jobs and pause owner-managed scheduled recipes on the source. Take and verify a stopped snapshot. Record SHA-256 of its manifest independently. Transfer the complete directory on encrypted media or over SSH to an authenticated host. Verify the manifest against the independent digest and run archive verification again. The archive does not authenticate its own origin. [Backup commands](BACKUP_AND_RECOVERY.md)
+Record a completed source task's ID and original result digest. Also record a known workspace file and an expected knowledge record. Drain active jobs and pause owner-managed scheduled recipes on the source. Take and verify a stopped snapshot. Record SHA-256 of its manifest independently. Transfer the complete directory on encrypted media or over SSH to an authenticated host. Verify the manifest against the independent digest and run archive verification again. The archive does not authenticate its own origin. [Backup commands](BACKUP_AND_RECOVERY.md)
 
 ## 3. Restore and select a project
 
-Use a root shell on the Ubuntu host. Install and smoke-test the empty Mock deployment first. Stop its unit before changing the configured project. Choose a fresh identifier, for example relay-cutover-01.
+Use a root shell on the Ubuntu host. Verify readiness of the new, empty installation and stage the authorized local model. Stop its unit before changing the configured project. Choose a fresh identifier, for example relay-cutover-01.
 
 ```sh
 cd /opt/relay
@@ -73,7 +81,7 @@ Use the candidate release to build the target image before import. If import fai
 ## Upgrades and rollback
 
 1. In a maintenance window record the current commit, project, profile, bind mounts, model digests and app image ID. Back up the private config outside Git on encrypted storage with mode 0600. Store the release bundle or retain the old Git refs. Stop scheduled submissions and the unit before exporting a verified snapshot. Keep the old code, old project volumes and installed runtime images throughout acceptance.
-2. Review changes to Compose, package versions, model licenses, schema and service unit. Import the approved commit into the same repo, require a clean tracked tree, then use `git switch --detach APPROVED_COMMIT`. Select a **new** project name in the private configuration while the unit is stopped. Build the candidate app. Use the snapshot's release to verify/export and the candidate to import. Phase 5 accepts exact v1 through v5 snapshots and adds schedules, run checkpoints and deduplication ledgers in SQLite v6 on first start. The archive also includes integration profiles, receipts, memory revisions, compactions and the derived local index. Set RELAY_AUTOMATIONS_DISABLED=1 on a restore rehearsal until the target is approved for cutover. Restore any needed credentials separately and review or reissue pending integration actions. Keep the original volume for rollback to the old release. Back up an enabled broker separately. Never open the sole production database with untested code.
+2. Review changes to Compose, package versions, model licenses, schema and service unit. Import the approved commit into the same repo, require a clean tracked tree, then use `git switch --detach APPROVED_COMMIT`. Select a **new** project name in the private configuration while the unit is stopped. Build the candidate app. Use the snapshot's release to verify/export and the candidate to import. The current reader validates the exact schema of snapshots from v1 through v18. First startup upgrades the restored copy to v18 in a transaction, keeping the original snapshot available for rollback. The archive also includes integration profiles, receipts, memory revisions, compactions and the derived local index. Set RELAY_AUTOMATIONS_DISABLED=1 on a restore rehearsal until the target is approved for cutover. Restore any needed credentials separately and review or reissue pending integration actions. Keep the original volume for rollback to the old release. Back up an enabled broker separately. Never open the sole production database with untested code.
 3. Import into the candidate project as above. Stage matching weights for that project. Run the installer plan and apply for its profile. If a shipped systemd unit changed, compare it with the installed unit, preserve the old unit and explicitly install the reviewed replacement while stopped. Run synthetic acceptance, observe queue load, verify the historical digest, and test a return to the old release before enabling real traffic.
 4. **Rollback before writes.** Stop the candidate unit while its config still selects the candidate project. Return the checkout to the recorded commit, restore its mode-0600 configuration (including its original project and profile) and original unit. If a host administration virtual environment changed, rebuild it from the old release lock or use the retained version. Run `systemctl daemon-reload` and `systemctl start relay-workbench.service`. The old project still owns its original data and image. Verify its digest and health. An OS kernel or driver change has an independent rollback path via the previous known-good kernel or host backup.
 5. **Rollback after writes.** Stop the candidate and preserve a second verified snapshot before any switch. Record the new task IDs and changes and decide with the owner how to reconcile them. An old release serving its old data will omit subsequent writes. Retain both copies until reconciliation and acceptance finish.

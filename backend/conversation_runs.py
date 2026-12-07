@@ -128,7 +128,7 @@ class ConversationRuns:
         self.store = store.conversations
         self.orchestrator = orchestrator
         gateway = getattr(orchestrator, "gateway", None)
-        self.single_machine = getattr(getattr(gateway, "settings", None), "single_machine", False)
+        self.native_selection = getattr(gateway, "native_selection", False)
         self.engineering = engineering
         self.repository = repository
         self.application = application
@@ -214,7 +214,7 @@ class ConversationRuns:
                 raise EngineUnavailable("Scheduler unavailable")
             query = await select_research_query(self.store, self.integrations.gateway, self.capacity,
                                                 project, conversation, prompt,
-                                                allow_model_classifier=not self.single_machine)
+                                                allow_model_classifier=not self.native_selection)
             if query:
                 return await submit_research(self.store, self.integrations, project, conversation, prompt,
                                              self.limits.max_tokens, actor, query=query, strength=strength,
@@ -455,8 +455,9 @@ class ConversationRuns:
                 previous = next((row["content"] for row in reversed(context) if row["role"] == "user"), "")
                 query = goal[:390] + (" " + previous[:100] if previous else "")
                 remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens
-                options = {"shared_query": goal[:390]} if self.single_machine else {}
-                memory = await self.memory.evidence(record["project"], query, (remaining - len(goal)) // 5, **options)
+                memory = await self.memory.evidence(
+                    record["project"], query, (remaining - len(goal)) // 5, shared_query=goal[:390],
+                )
             if memory and memory["items"]:
                 emit("memory.retrieved", {"method": memory["method"], "sources": [
                     {"id": row["id"], "revision": row["revision"]} for row in memory["items"]
@@ -476,7 +477,7 @@ class ConversationRuns:
             raise InvalidTask("The saved runtime policy is no longer active or compatible")
         model = assignment["scope"]["model"] if assignment else None
         if not assignment and exact is None:
-            if self.single_machine:
+            if self.native_selection:
                 await runner.gateway.refresh_hardware()
                 model = runner.gateway.selected_model
             elif getattr(getattr(runner, "gateway", None), "model_selection_enabled", False):
@@ -497,9 +498,8 @@ class ConversationRuns:
                 plan = parse_plan(raw_plan)
                 runtime_trace = None
                 if assignment:
-                    from relay_cluster.runtime_policy import trace
-
-                    runtime_trace = {**trace(assignment, True), "mode": plan.mode, "scope": assignment["scope"]}
+                    runtime_trace = {"id": assignment["id"], "version": assignment["version"], "applied": True,
+                                     "mode": plan.mode, "scope": assignment["scope"]}
                 self.store.set_plan(run_id, raw_plan, runtime_policy=runtime_trace)
             else:
                 plan = parse_plan(record["plan"])

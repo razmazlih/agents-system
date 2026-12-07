@@ -1,5 +1,10 @@
 # Engineering checkpoint
 
+## Single-host migration
+
+The current review starts from upstream `4198fca65d94bbe4391cea2568b4ceb535e93495`. Resume from the [single-host verification report](validation/single-host.md). The following entries are historical, including retired hosted and distributed checkpoints.
+
+
 ## Grounded values and release decision · 2026-12-07
 
 Work continued on `codex/relay-adaptive-intelligence` above `0d67cce0943c72bc3a7829d42a423574a19047ca`. GitHub `main` remained `902ca67f5ea4dc973df95e6f7cd3074372d3959c`. The source-backed value changes were retained locally. The separately tested selective reasoning default lost public and replayed successes and was dropped. The retained candidate missed the preregistered broader release gates. [Release measurements](INTELLIGENCE_RELEASE_EVALUATION.md)
@@ -34,7 +39,7 @@ The clean upstream baseline was `2ee1d53dfce28183ffc22fd85346a2a1979f4e16`. Resu
 
 Implementation `0d8f1157eeb4002d26f05790637e4d720000bceb` built locally. Disposable PostgreSQL, two Worker processes, two Chrome flows and one real Direct model task were exercised. The 24 existing Mac Offline failures match the earlier baseline. Resume at the approved Vercel team and capped Render application role gate. [Validation and restart](validation/vercel-control-plane-2026-12-03.md)
 
-The later live rollout starts from personal-repository `main` at `200d1f517d5176f97483c6300de4f8230ed546c7`. The approved Vercel project reached Render schema 5 with the capped TLS role. The first physical Mac Worker completed a real browser-submitted Direct run and the result was displayed afterward. Its arithmetic answer was wrong. Keep the second physical host, resource soak and hosted recovery gates open. [Live operator guide](VERCEL_CONTROL_PLANE.md) · [Paired local evidence](validation/local-laboratory-release-2026-12-03.md)
+The later live rollout starts from personal-repository `main` at `200d1f517d5176f97483c6300de4f8230ed546c7`. The approved Vercel project reached Render schema 5 with the capped TLS role. The first physical Mac Worker completed a real browser-submitted Direct run and the result was displayed afterward. Its arithmetic answer was wrong. Keep the second physical host, resource soak and hosted recovery gates open. [Live operator guide](https://github.com/razmazlih/agents-system/blob/4198fca65d94bbe4391cea2568b4ceb535e93495/docs/VERCEL_CONTROL_PLANE.md) · [Paired local evidence](validation/local-laboratory-release-2026-12-03.md)
 
 ## RABEN shared enrollment · 2026-12-03
 

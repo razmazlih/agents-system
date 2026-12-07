@@ -15,6 +15,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from automation.state import AutomationStore, utc_now
+from tests.legacy_storage import before_local_learning
 from backend.app import create_app
 from backend.runtime import AUTOMATION_RESTORE_HOLD
 from integrations.net import HTTPResponse
@@ -40,7 +41,7 @@ class AutomationAPITests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.data.cleanup)
         self.keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
         self.transport = FixtureTransport()
-        self.app = create_app({**self.keys, "DATA_DIR": self.data.name, "MODEL_MOCK_DELAY_MS": "160"},
+        self.app = create_app({**self.keys, "DATA_DIR": self.data.name, "MODEL_PROVIDER": "mock", "MODEL_MOCK_DELAY_MS": "160"},
                               integration_transport=self.transport)
         lifespan = self.app.router.lifespan_context(self.app)
         await lifespan.__aenter__()
@@ -494,6 +495,7 @@ class SchedulerDefaultTests(unittest.TestCase):
                                 store.audit("admin", "automation.create", {"project": "other", "schedule": old["id"]})
                         if version == 7:
                             with store._write():
+                                before_local_learning(store._db)
                                 store._db.execute("ALTER TABLE conversation_messages DROP COLUMN replies")
                                 store._db.execute("ALTER TABLE conversation_runs DROP COLUMN strength")
                                 store._db.execute("ALTER TABLE conversation_runs DROP COLUMN dynamic_requested")

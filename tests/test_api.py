@@ -27,7 +27,7 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             role: secrets.token_urlsafe(32) for role in ("admin", "operator", "viewer")
         }
         self.env = {k.upper() + "_TOKEN": v for k, v in self.keys.items()}
-        self.env.update(DATA_DIR=self.directory.name, MODEL_MOCK_DELAY_MS="8")
+        self.env.update(DATA_DIR=self.directory.name, MODEL_PROVIDER="mock", MODEL_MOCK_DELAY_MS="8")
 
     @asynccontextmanager
     async def server(self):
@@ -316,7 +316,7 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(json.loads(request.content)["stream"])
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=PausedReply())
 
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(answer))
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"}, transport=httpx.MockTransport(answer))
         with patch("backend.app.Gateway.from_env", return_value=gateway):
             async with self.server() as client:
                 path = await self.new_conversation(client)
@@ -375,7 +375,7 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(json.loads(request.content)["stream"])
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Reply(calls > 1))
 
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(answer))
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"}, transport=httpx.MockTransport(answer))
         with patch("backend.app.Gateway.from_env", return_value=gateway):
             async with self.server() as client, asyncio.timeout(5):
                 path = await self.new_conversation(client)
@@ -399,7 +399,7 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], [corrected])
 
     async def test_chat_run_deadline_remains_resumable_when_local_provider_stalls(self):
-        self.env.update(MODEL_PROVIDER="local", TASK_TIMEOUT_SECONDS=".2", MODEL_TIMEOUT_SECONDS="2")
+        self.env.update(MODEL_PROVIDER="local", MODEL_LOCAL_NAME="fixture:local", TASK_TIMEOUT_SECONDS=".2", MODEL_TIMEOUT_SECONDS="2")
         calls = 0
         first_dispatch = True
 
@@ -497,7 +497,7 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"choices": [{"message": {"content": "A fixture explanation."}}],
                                              "usage": {"prompt_tokens": 10, "completion_tokens": 4}})
 
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(answer))
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"}, transport=httpx.MockTransport(answer))
         with patch("backend.app.Gateway.from_env", return_value=gateway):
             async with self.server() as client:
                 path = await self.new_conversation(client)
@@ -695,13 +695,12 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["compose"], {
                 "model": {"status": "simulated"}, "isolated_execution": "not_started",
-                "learning": "not_started",
             })
 
     async def test_compose_local_profile_rejects_inherited_mock_fallback(self):
-        self.env.update(RELAY_COMPOSE="1", RELAY_COMPOSE_LOCAL_ONLY="1",
+        self.env.update(RELAY_COMPOSE="1",
                         MODEL_PROVIDER="local", MODEL_FALLBACK="mock")
-        with self.assertRaisesRegex(ValueError, "local-only model routing"):
+        with self.assertRaisesRegex(ValueError, "without provider routes or fallback"):
             create_app(self.env)
 
     async def test_terminal_write_failure_closes_admission_until_restart(self):

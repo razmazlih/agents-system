@@ -61,8 +61,6 @@ def model_config(path):
     env.setdefault("MODEL_PROVIDER", settings.provider)
     env.setdefault("MODEL_LOCAL_NAME", settings.local_model)
     env.setdefault("MODEL_LOCAL_URL", settings.local_url)
-    if "external" in {settings.provider, settings.fallback, *settings.routes.values()}:
-        raise ValueError("External inference is outside this evaluator's zero-cost scope")
     if settings.local_url and urlsplit(settings.local_url).hostname not in {"127.0.0.1", "::1", "localhost"}:
         raise ValueError("Use a loopback model endpoint")
     return env

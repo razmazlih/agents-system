@@ -33,7 +33,7 @@ class ExecutionStrengthTests(unittest.IsolatedAsyncioTestCase):
         return await self.runner.prepare(goal, [], mode, RunBudget(), lambda *_: None, strength=strength)
 
     async def stored_chat(self, goal, strength, handler):
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(handler))
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"}, transport=httpx.MockTransport(handler))
         runner = AdaptiveRun(self.registry, gateway, None, self.limits)
         with tempfile.TemporaryDirectory() as directory, closing(Store(Path(directory) / "chat.db")) as store:
             scheduler = ConversationRuns(store, runner, self.limits)

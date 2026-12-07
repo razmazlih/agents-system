@@ -33,7 +33,7 @@ class ProjectMemoryTests(unittest.TestCase):
         keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
         self.headers = {role: {"Authorization": "Bearer " + keys[role + "_TOKEN"]}
                         for role in ("ADMIN", "OPERATOR", "VIEWER")}
-        self.app = create_app(dict(keys, DATA_DIR=str(self.root / "data")))
+        self.app = create_app(dict(keys, DATA_DIR=str(self.root / "data"), MODEL_PROVIDER="mock"))
         self.client = TestClient(self.app)
         self.client.__enter__()
         self.addCleanup(self.client.__exit__, None, None, None)

@@ -27,7 +27,7 @@ export async function recipesPage(view, { project, session, agents }) {
   const workerField = el(
     "details",
     {},
-    el("summary", {}, t("Assign workers", "בחירת עובדים")),
+    el("summary", {}, t("Assign agents", "בחירת סוכנים")),
     ...workerList.map((agent, i) =>
       el("label", { class: "row" }, checks[i], agent.label),
     ),
@@ -114,7 +114,7 @@ export async function recipesPage(view, { project, session, agents }) {
           el(
             "p",
             { class: "muted" },
-            t("Workers", "עובדים") +
+            t("Agents", "סוכנים") +
               " · " +
               (recipe.workers?.join(", ") || t("Automatic", "בחירה אוטומטית")),
           ),
@@ -159,7 +159,7 @@ export async function recipesPage(view, { project, session, agents }) {
           .map((check) => check.value);
         if (workers.length > session.limits.max_workers) {
           throw Error(
-            t("Worker limit exceeded", "נבחרו יותר מדי עובדים") +
+            t("Agent limit exceeded", "נבחרו יותר מדי סוכנים") +
               " · " +
               session.limits.max_workers,
           );

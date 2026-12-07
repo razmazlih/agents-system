@@ -13,7 +13,7 @@ class RecipeTests(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.tokens = {role: c * 40 for role, c in (("admin", "a"), ("viewer", "v"), ("operator", "o"))}
         app = create_app({**{r.upper() + "_TOKEN": t for r, t in self.tokens.items()},
-                          "DATA_DIR": self.tmp.name})
+                          "MODEL_PROVIDER": "mock", "DATA_DIR": self.tmp.name})
         self.lifespan = app.router.lifespan_context(app)
         await self.lifespan.__aenter__()
         self.store = app.state.store

@@ -9,8 +9,6 @@ async def model_status(settings, transport=None, *, selected_model=None):
     provider, model = settings.provider, selected_model or settings.local_model
     if provider != "local":
         return {"status": "simulated" if provider == "mock" else "not_local"}
-    if settings.fallback or any(value != "local" for value in settings.routes.values()):
-        return {"status": "invalid_routing", "name": model}
     try:
         async with asyncio.timeout(3), httpx.AsyncClient(
             trust_env=False, follow_redirects=False, timeout=2, transport=transport

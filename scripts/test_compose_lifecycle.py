@@ -12,8 +12,7 @@ from time import monotonic, sleep
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from scripts.compose_setup import configure
-from scripts.config import ROOT, read_env, update_env
+from scripts.config import ROOT, initialize, read_env, update_env
 
 
 def main():
@@ -21,7 +20,7 @@ def main():
     with TemporaryDirectory(prefix="relay-compose-local-") as directory:
         root = Path(directory)
         (root / ".env.example").write_bytes((ROOT / ".env.example").read_bytes())
-        configure(root, "mock", None)
+        initialize(root)
         with closing(socket.socket()) as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
@@ -32,9 +31,21 @@ def main():
         )}
         key = role_keys["admin"]
         compose = ["docker", "compose", "--project-name", project, "--env-file", str(path),
-                   "--file", str(ROOT / "compose.yaml")]
-        env = {key: value for key, value in os.environ.items()
-               if key in {"PATH", "HOME", "LANG", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"}}
+                   "--file", str(ROOT / "compose.yaml"), "--file", str(ROOT / "tests/fixtures/compose-mock.yaml")]
+        proxy_keys = {"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
+        keep = {"PATH", "HOME", "LANG", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"} | proxy_keys
+        env = {key: value for key, value in os.environ.items() if key in keep}
+        env["BUILDX_CONFIG"] = str(root / "buildx")
+        # Build-only configuration. Keep proxy values out of files and the running app.
+        build = {"args": sorted(proxy_keys.intersection(env))}
+        override = {"services": {"app": {"build": build}}}
+        ca = Path("/etc/ssl/certs/ca-certificates.crt")
+        if ca.is_file():
+            override["secrets"] = {"build_ca": {"file": str(ca)}}
+            build["secrets"] = ["build_ca"]
+        build_file = root / "build.json"
+        build_file.write_text(json.dumps(override))
+        compose.extend(["--file", str(build_file)])
         origin = f"http://127.0.0.1:{port}"
 
         def run(*args, capture=False):

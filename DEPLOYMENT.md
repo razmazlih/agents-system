@@ -2,13 +2,12 @@
 
 Commands below run from the release checkout. Record its Git commit and keep a private copy of the matching configuration. A native installation and a Compose installation can exchange the same archive.
 
-Use the dedicated [Vercel Coordinator and Render guide](docs/VERCEL_CONTROL_PLANE.md) for the central RABEN site.
 
 ## Physical Ubuntu deployment
 
 For a new dedicated host, follow the [day-one Ubuntu installer](SERVER_SETUP.md). It installs the systemd service from a reviewed root-owned checkout. The native development launcher below is still useful on a workstation. Use the [migration and rollback sequence](MIGRATION_GUIDE.md), [backup and restore commands](BACKUP_AND_RECOVERY.md), and [disaster recovery checklist](DISASTER_RECOVERY.md) when transferring production state.
 
-The managed profiles are mock, cpu, gpu and vllm. Keep one active per installation. From the host, authenticated readiness reports the database read check and current running/queued counts. To check actual inference, the operator can submit a synthetic task that requires local model-call events. This prints the resulting summary for separate quality review. Commands run from /opt/relay.
+The managed profiles are cpu, gpu and vllm. Keep one active per installation. From the host, authenticated readiness reports the database read check and current running/queued counts. To check actual inference, the operator can submit a synthetic task that requires local model-call events. This prints the resulting summary for separate quality review. Commands run from /opt/relay.
 
 ```sh
 sudo /opt/relay-admin-venv/bin/python -B -m scripts.check_server
@@ -25,7 +24,7 @@ Clean Ubuntu Server 24.04.5 on ARM64 passed the installer, local-only HTTP check
 | Mode | Installation and application lifecycle | Persistent state and model |
 | --- | --- | --- |
 | Native Single Machine, macOS or Linux | Run `./scripts/setup` once, then `./scripts/start`. Use `./scripts/start status`, `./scripts/start stop` or `./scripts/start restart`. | Preserve the private `.env` and `DATA_DIR`. Ollama uses existing local weights. Shared project knowledge can read the existing PostgreSQL database. [Native setup](docs/SINGLE_MACHINE.md) |
-| Managed private Ubuntu 24.04 host | From the reviewed root-owned release at `/opt/relay`, run `./scripts/server-install --dry-run --profile mock`. An authorized administrator applies the reviewed plan and operates the systemd unit. | `COMPOSE_PROJECT_NAME` selects the state and Ollama weights volumes. The app binds the host loopback port. Select one of `mock`, Ollama `cpu` or `gpu`, or `vllm`. |
+| Managed private Ubuntu 24.04 host | From the reviewed root-owned release at `/opt/relay`, run `./scripts/server-install --dry-run --profile cpu`. An authorized administrator applies the reviewed plan and operates the systemd unit. | `COMPOSE_PROJECT_NAME` selects the state and Ollama weights volumes. The app binds the host loopback port. Select Ollama `cpu` or `gpu`, or `vllm`. |
 
 For repeatable native setup without an index, stage the exact locked wheels for the operating system, architecture and CPython version in an owner-managed directory. Include the pip wheel from `infrastructure/pip-bootstrap.txt`. Both lock files enable pip hash checking. In a new checkout run the following with the absolute path to the wheel directory.
 
@@ -35,6 +34,8 @@ PIP_NO_INDEX=1 PIP_FIND_LINKS="$wheelhouse" ./scripts/setup
 ```
 
 Use a dedicated unprivileged account and independent state for a native execution broker. The standard Compose systemd unit starts the app and its selected model service. Managed application editing, sandbox execution, lab workers and deliveries each require their documented private runtime and storage. See the commissioning matrix for the conditions under which those capabilities can be enabled. [Host topology](docs/SERVER_ACCEPTANCE.md) · [Execution setup](docs/ENGINEERING.md)
+
+The managed systemd unit allows 150 seconds for shutdown. The native launcher and local Compose stop allow 120 seconds for draining active work. When an older installed systemd unit differs from the reviewed version, the installer requires the host administrator to inspect and replace it before the upgrade.
 
 ## Operate a managed host
 
@@ -189,19 +190,6 @@ Build the target app from the release you intend to run. The importer runs in th
 A Docker Desktop rehearsal exported and restored a completed task and a workspace file between two independent named volumes. The receiving app reopened the saved result and contents as UID/GID 10001, with mode 0700 on the state directory and 0600 on the database and file. A second import into the populated destination was refused. Physical Ubuntu, CUDA, model-volume provisioning and tailnet connectivity require checks on the target host.
 
 ## Optional owner operations
-
-For an owner-approved handoff of a completed local task, run the host CLI below with its 32-character task ID. The CLI retrieves only from loopback, shows the external destination, exact outbound messages and budget, and requires a fresh one-time confirmation. The first line of the manager result and the newly entered owner instruction form the payload. Full history, worker reports, task ID and the workspace role key stay out of that payload. Receipts are kept in the private native owner ledger. This flow was verified with synthetic transports.
-
-```sh
-cd /opt/relay
-sudo /opt/relay-admin-venv/bin/python -B -m scripts.external --local-task TASK_ID --max-usd 0.01 --max-output-tokens 256
-```
-
-For one external inference request, set the endpoint, model name, key and both positive USD-per-million-token prices in the host's private environment. The native owner terminal shows the exact payload and recipient for a one-time confirmation. The CLI records its decision in the host's `DATA_DIR` database. For Compose-only hosts, set a separate private native owner data directory for this CLI. To archive a standalone owner ledger which has never had a workspace, finish all owner requests and run `.venv/bin/python -m scripts.archive backup OWNER_DATA_DIR NEW_ARCHIVE_DIR --allow-missing-workspace`. The same verify and restore commands apply. External keys are omitted from the Compose app environment. A dispatch that loses its receipt still consumes its reserved local allowance.
-
-```sh
-.venv/bin/python -m scripts.external --max-usd 0.01 --max-output-tokens 256
-```
 
 Saved recipes have an optional local command for crontab. Use the command displayed in Automations from the checkout's directory. Each invocation submits one new task and prints its ID. Role keys remain in the private environment. The host operator maintains scheduling, run frequency and any desired deduplication.
 

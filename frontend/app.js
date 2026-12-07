@@ -14,8 +14,6 @@ import { integrationsPage } from "./integrations.js";
 import { researchPage } from "./research.js";
 import { automationsPage } from "./automations.js";
 import { laboratoryPage } from "./laboratory.js";
-import { clusterPage } from "./cluster.js";
-import { clusterPeerPage } from "./cluster-peer.js";
 import { skillsPage } from "./skills.js";
 import { projectTools } from "./project-tools.js";
 import { workspacePage } from "./workspace.js";
@@ -41,12 +39,7 @@ let sectionTarget;
 let lastChatProject = null;
 const main = document.querySelector("#app");
 export const t = (en, he) => (language === "he" ? he : en);
-const isHosted = () => session?.mode === "control";
-const pages = () => isHosted() ? {
-  clusterPeer: t("Shared Relay", "Relay משותפת"),
-  intelligence: t("Intelligence center", "מרכז בקרה"),
-  ...(session.role === "admin" && { cluster: t("Compute cluster", "אשכול מחשוב") }),
-} : ({
+const pages = () => ({
   ...(session.features?.workspace && {
     workspace: t("Workspace", "סביבת עבודה"),
   }),
@@ -68,8 +61,6 @@ const pages = () => isHosted() ? {
     research: t("Research", "מחקר"),
   }),
   ...(session.role === "admin" && session.features?.lab_dashboard && { laboratory:t("Laboratory","מעבדה") }),
-  ...(session.role === "admin" && session.features?.cluster && { cluster:t("Compute cluster","אשכול מחשוב") }),
-  ...(session.role === "admin" && session.features?.cluster_peer && { clusterPeer:t("Shared Relay","Relay משותפת") }),
   operations: t("Operations", "תפעול"),
 });
 export function notify(message) {
@@ -176,7 +167,7 @@ function logout({preserveRoute = false} = {}) {
 let pairingNoticeShown = false;
 async function openSession(localErrors = false) {
   const info = await api("session", "GET", undefined, undefined, {localErrors});
-  agents = info.mode === "control" ? [] : await api("agents");
+  agents = await api("agents");
   setReportSession(info);
   session = info;
   applyLocation();
@@ -317,7 +308,7 @@ function login() {
 
 }
 function fallbackPage() {
-  return isHosted() ? "clusterPeer" : pages().conversations ? "conversations" :
+  return pages().conversations ? "conversations" :
     session.features?.workspace ? "workspace" : "tasks";
 }
 function writeRoute(route, replace = false) {
@@ -417,7 +408,6 @@ function render() {
     t, titles, page, project, role:session.role, choose, chooseProject, languageButton:langButton, logout, view,
     localModelStatus: session.role === "viewer" ? null : session.models?.ollama,
     requestLocalModels: (method, body, signal) => api("local-models", method, body, signal, {localErrors:true}),
-    showProjectInput: !isHosted() || page === "cluster", hosted:isHosted(),
     localAccess: signInConfig.localAccess && !token,
     reuse:activeChrome?.session === session ? activeChrome.shell : null,
     recents:conversationState.get(project)?.recents ?? [],
@@ -430,7 +420,7 @@ function render() {
     } : null,
     safe,
     returnToChat,
-    loadProjectChoices: titles.conversations || (isHosted() && page === "cluster")
+    loadProjectChoices: titles.conversations
       ? (signal) => api("projects", "GET", undefined, signal) : null,
   });
   disposeShell = dispose;
@@ -468,11 +458,7 @@ function render() {
       setSubview: tab => { saved.subview = routeSubview = tab; writeRoute(currentRoute()); }});
     disposePage = intelligenceView.dispose;
   }
-  if (page === "laboratory") disposePage = laboratoryPage(view);
-  if (page === "cluster") disposePage = clusterPage(view,project,{hosted:isHosted(),chooseProject});
-  if (page === "clusterPeer") disposePage = clusterPeerPage(view,project,{
-    hosted:isHosted(),admin:session.role==="admin",hostedChatFlag:session.features?.hosted_chat_pilot,
-  });
+  if (page === "laboratory") disposePage = laboratoryPage(view, project);
   if (page === "skills") disposePage = skillsPage(view,state);
   if (page === "knowledge") disposePage = knowledgePage(view, state);
   if (page === "recipes") safe(() => recipesPage(view, state))();

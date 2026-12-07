@@ -3,7 +3,7 @@ export const areas = {
   chat: ["conversations", "research"],
   work: ["workspace", "tasks", "tools", "knowledge", "automations", "recipes", "skills"],
   decisions: ["intelligence", "laboratory"],
-  management: ["clusterPeer", "cluster", "agents", "integrations", "operations"],
+  management: ["agents", "integrations", "operations"],
 };
 export const areaOf = view => Object.keys(areas).find(area => areas[area].includes(view));
 const key = /^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/;

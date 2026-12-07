@@ -3,8 +3,6 @@
 For the default one-machine setup, [run the native launcher](SINGLE_MACHINE.md).
 The Compose profiles below are available for separately managed installations.
 
-Use this path for the local workbench only. It does not connect to a shared Coordinator.
-To contribute to shared learning, use the separate [Docker learning Worker](DOCKER_LEARNING_WORKER.md).
 The host-installed service is documented separately in [Server setup](../SERVER_SETUP.md).
 
 ## One-time setup
@@ -18,7 +16,6 @@ From the checkout run `./scripts/setup` once, then choose **one** profile:
 | NVIDIA GPU | `.venv/bin/python -m scripts.compose_setup gpu --model YOUR_INSTALLED_MODEL` | App and Ollama GPU |
 | Mac with native Ollama | `.venv/bin/python -m scripts.compose_setup mac --model YOUR_INSTALLED_MODEL` | App joins your existing Ollama through Docker Desktop; it does not start or stop Ollama |
 | vLLM | Set `VLLM_MODEL_DIR` in the private `.env` to the path of an existing snapshot, then run `.venv/bin/python -m scripts.compose_setup vllm --model YOUR_SERVED_NAME` | App and vLLM with the mounted snapshot |
-| Demo only | `.venv/bin/python -m scripts.compose_setup mock` | App with simulated answers, never a test of model quality |
 
 On Mac, check `ollama list` on the host first. As Docker Desktop networking varies by
 version, verify the Docker-to-host connection in **Workspace**. If the host-only
@@ -35,6 +32,10 @@ state and weights volumes. Do not run the native and Compose workbenches on the 
 native SQLite state is separate. If changing profiles, run `docker compose down`
 before saving the new profile. Clear old shell exports for the profile, model,
 and Compose project name; Docker gives them precedence over `.env`.
+
+## Optional shared storage
+
+The app image includes the PostgreSQL driver. A default Compose app has no shared database credential. When the operator authorizes this container to read a specific project, use a private Compose override to supply the app with the reader’s `DATABASE_URL`, the exact `RELAY_SHARED_KNOWLEDGE_PROJECTS` and/or `RELAY_SHARED_LEARNING_PROJECTS`, and the existing database target and TLS pins. Keep the native workbench’s private environment separate from the container configuration. If using a private CA, bind-mount only its public certificate read-only into the app, and set `RELAY_CLUSTER_CA_FILE` to its **in-container** path. The CA signing key stays with its owner. [Reader configuration and privileges](SINGLE_MACHINE.md#existing-shared-database)
 
 ## Start and stop
 
@@ -62,8 +63,6 @@ Listed means the catalog lists it; it does not prove a successful inference.
 An unavailable selection is not replaced by a demo or cloud model. To check
 real local inference explicitly:
 `docker compose exec -T app python -m scripts.check_server --inference`.
-Local learning and Workers use the separate
-[learning installation](DISTRIBUTED_RELAY.md#add-a-computer).
 
 ### Website building on Mac
 

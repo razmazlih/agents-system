@@ -149,7 +149,7 @@ def main():
         address = f"http://127.0.0.1:{listener.getsockname()[1]}"
         root = Path(directory)
         credentials = {name + "_TOKEN": secrets.token_urlsafe(32) for name in ("ADMIN", "OPERATOR", "VIEWER")}
-        settings = {**credentials, "DATA_DIR": str(root / "data")}
+        settings = {**credentials, "DATA_DIR": str(root / "data"), "MODEL_PROVIDER": "mock"}
         if args.model_url:
             settings.update(MODEL_PROVIDER="local", MODEL_LOCAL_URL=args.model_url, MODEL_LOCAL_NAME=args.model)
         (root / "acceptance_app.py").write_text(

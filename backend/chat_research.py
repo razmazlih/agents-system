@@ -32,7 +32,7 @@ async def select_research_query(store, gateway, capacity, project, conversation,
     if intent == "ambiguous":
         if not allow_model_classifier:
             return None
-        if gateway is None or gateway.settings.routes.get("research", gateway.settings.provider) != "local":
+        if gateway is None or gateway.settings.provider != "local":
             return None
         capacity.require_space()
         capacity.admitted()
@@ -83,7 +83,7 @@ async def research_source_limit(query, gateway, capacity, limits, *, legacy_fall
     simple, complex_question = (3, 6) if legacy_fallback else (4, 8)
     fallback = min(maximum, complex_question if refinement(query) else simple)
     if (not limits.model_calls or capacity is None or gateway is None
-            or gateway.settings.routes.get("research", gateway.settings.provider) != "local"):
+            or gateway.settings.provider != "local"):
         return fallback
     try:
         capacity.require_space()

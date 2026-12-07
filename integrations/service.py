@@ -18,12 +18,13 @@ from .sdk import Capability, IntegrationError, SDK_VERSION, WriteNotSent, canoni
 from .state import IntegrationState
 
 class IntegrationService:
-    def __init__(self, store, vault, gateway, broker, *, transport=None, providers=None, research_limits=None):
+    def __init__(self, store, vault, gateway, broker, *, capacity, transport=None, providers=None, research_limits=None):
         if transport is None:
             from .net import PublicHTTP
             transport = PublicHTTP()
         self.state = IntegrationState(store, vault)
         self.gateway = gateway
+        self.capacity = capacity
         self.broker = broker
         self.transport = transport
         self.providers = ProviderRegistry(providers)
@@ -428,15 +429,16 @@ class IntegrationService:
                             self.state.research_activity(project, key, stage, host)
 
                     provider.document_reader = research_document_reader(self.broker, project)
-                    async with self.research_slots:
-                        result, chat_answer = await research.run(
-                            provider, item["arguments"], credential=secret, transport=self.transport,
-                            private=private, gateway=self.gateway, activity=activity,
-                            approved_destinations=item["destinations"], limits=self.research_limits,
-                            chat_request=self.state.is_chat_research(project, key),
-                            source_cache=self.source_cache, expires_at=deadline.when(),
-                            cache_scope=(project, profile["id"], profile["epoch"], profile["revision"]),
-                        )
+                    with self.capacity.foreground_activity():
+                        async with self.research_slots:
+                            result, chat_answer = await research.run(
+                                provider, item["arguments"], credential=secret, transport=self.transport,
+                                private=private, gateway=self.gateway, activity=activity,
+                                approved_destinations=item["destinations"], limits=self.research_limits,
+                                chat_request=self.state.is_chat_research(project, key),
+                                source_cache=self.source_cache, expires_at=deadline.when(),
+                                cache_scope=(project, profile["id"], profile["epoch"], profile["revision"]),
+                            )
                 elif profile["kind"] == "github" and capability.name == github_delivery.PUBLISH:
                     args = item["arguments"]
                     pins = {k: args[k] for k in github_delivery.PINS}

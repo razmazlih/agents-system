@@ -194,7 +194,11 @@ async def run(arm, model, tasks):
     probe = NativeHardwareProbe()
     with TemporaryDirectory(prefix="relay-intelligence-") as state:
         env = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
-        env.update(DATA_DIR=state, RELAY_SINGLE_MACHINE="1", MODEL_PROVIDER="local", MODEL_LOCAL_NAME=model,
+        # This same harness evaluates archived revisions. Keep their native-model
+        # switch in the synthetic environment so the baseline uses its original path.
+        env.update(DATA_DIR=state, RELAY_SINGLE_MACHINE="1", MODEL_HARDWARE_MODE="auto",
+                   MODEL_LOCAL_ENGINE="ollama", MODEL_LOCAL_REQUIRE_RESPONSE_MODEL="1",
+                   MODEL_PROVIDER="local", MODEL_LOCAL_NAME=model,
                    MODEL_LOCAL_URL=OLLAMA + "/v1", RELAY_LOCAL_REQUIRE_KEY="1", TASK_ACTIVE="1",
                    MODEL_CONTEXT_TOKENS=str(CONTEXT), MODEL_LOCAL_MAX_PARALLEL="1", MODEL_ENGINE_PARALLEL="1",
                    MODEL_TIMEOUT_SECONDS=str(TIMEOUT), TASK_TIMEOUT_SECONDS=str(TIMEOUT), TASK_TOKENS=str(TOKENS),

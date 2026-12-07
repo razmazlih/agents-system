@@ -1,0 +1,7 @@
+# Optional PostgreSQL client for shared reads and offline archives.
+-r requirements.txt
+psycopg==3.3.2 \
+    --hash=sha256:3e94bc5f4690247d734599af56e51bae8e0db8e4311ea413f801fef82b14a99b
+psycopg-binary==3.3.2 ; sys_platform == "linux" and python_version == "3.12" and (platform_machine == "x86_64" or platform_machine == "aarch64") \
+    --hash=sha256:d45acedcaa58619355f18e0f42af542fcad3fd84ace4b8355d3a5dea23318578 \
+    --hash=sha256:d88f32ff8c47cb7f4e7e7a9d1747dcee6f3baa19ed9afa9e5694fd2fb32b61ed

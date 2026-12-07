@@ -1,3 +1,4 @@
+import asyncio
 import json
 import secrets
 import tempfile
@@ -35,7 +36,8 @@ def make_gateway(handler, *, available=45_000, env=None):
     def transport_handler(request):
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [
-                {"name": LIGHT, "size": 4_700_000_000}, {"name": STRONG, "size": 18_800_000_000},
+                {"name": LIGHT, "size": 4_700_000_000, "capabilities": ["completion"]},
+                {"name": STRONG, "size": 18_800_000_000, "capabilities": ["completion", "thinking"]},
             ]})
         if request.url.path == "/api/ps":
             return httpx.Response(200, json={"models": []})
@@ -280,7 +282,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                                    gpus=(GPU("fixture", "metal"),)),
             inventory=OllamaInventory("http://127.0.0.1:11434/v1", transport),
         )
-        return Gateway.from_env({"RELAY_SINGLE_MACHINE": "1", "MODEL_LOCAL_NAME": model},
+        return Gateway.from_env({"MODEL_LOCAL_NAME": model},
                                 resources=manager, transport=transport, selection_path=self.directory)
 
     async def ask(self, gateway, **kwargs):
@@ -321,7 +323,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.model, self.model)
         self.assertEqual(self.calls[-1]["options"]["num_ctx"], 4096)
         self.assertIs(self.calls[-1]["think"], False)
-        self.assertTrue(gateway.ollama_status()["inference_verified"])
+        self.assertFalse(gateway.ollama_status()["inference_verified"])  # Injected transport is not inference evidence.
         await gateway.select_model(LIGHT)
         self.assertFalse(gateway.ollama_status()["inference_verified"])
         restored = self.gateway(STRONG)
@@ -358,11 +360,17 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.details_available = False
         gateway = self.gateway(self.model)
         await gateway.refresh_hardware()
-        self.assertIsNone(gateway.pinned_runtime_model())
+        self.assertIsNone(await gateway.verify_runtime_model())
+        with self.assertRaisesRegex(ProviderUnavailable, "confirm"):
+            await self.ask(gateway)
+        self.assertFalse(self.calls)
+        self.details_available = True
+        await gateway.refresh_hardware()
+        self.assertEqual(await gateway.verify_runtime_model(), (self.model, 4096))
         await gateway.select_model(STRONG)
-        self.assertEqual(gateway.pinned_runtime_model(), (STRONG, 8192))
+        self.assertEqual(await gateway.verify_runtime_model(), (STRONG, 8192))
         await gateway.select_model(LIGHT)
-        self.assertEqual(gateway.pinned_runtime_model(), (LIGHT, 8192))
+        self.assertEqual(await gateway.verify_runtime_model(), (LIGHT, 8192))
 
     async def test_missing_model_does_not_fall_back_and_ollama_can_recover(self):
         gateway = self.gateway("missing:latest")
@@ -415,7 +423,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         gateway = self.gateway()
         roles = {role: secrets.token_urlsafe(32) for role in ("admin", "operator", "viewer")}
         env = {role.upper() + "_TOKEN": key for role, key in roles.items()}
-        env.update(RELAY_SINGLE_MACHINE="1", DATA_DIR=self.directory)
+        env.update(DATA_DIR=self.directory)
         with patch("backend.app.Gateway.from_env", return_value=gateway):
             app = create_app(env)
         async with app.router.lifespan_context(app):
@@ -440,10 +448,134 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.gateway().selected_model, LIGHT)
 
     async def test_single_machine_rejects_other_providers(self):
-        for overrides in ({"MODEL_PROVIDER": "mock"}, {"MODEL_FALLBACK": "mock"},
+        for overrides in ({"MODEL_PROVIDER": "external"}, {"MODEL_FALLBACK": "mock"},
                           {"MODEL_ROUTES": '{"manager":"external"}'},
                           {"MODEL_LOCAL_SERVICE": "ollama", "MODEL_LOCAL_URL": "http://ollama:11434/v1"}):
-            with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, "Single Machine"):
-                Gateway.from_env({"RELAY_SINGLE_MACHINE": "1", **overrides})
+            with self.subTest(overrides=overrides), self.assertRaises(ValueError):
+                Gateway.from_env(overrides)
         with self.assertRaisesRegex(ValueError, "loopback"):
-            Gateway.from_env({"RELAY_SINGLE_MACHINE": "1", "MODEL_LOCAL_URL": "https://example.invalid/v1"})
+            Gateway.from_env({"MODEL_LOCAL_URL": "https://example.invalid/v1"})
+
+
+class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
+    """Exercise the real HTTP adapter with scripted local replies and synthetic machine identity."""
+
+    def setUp(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+
+        self.calls = []
+        self.tags = [{"name": "fixture:small", "size": 128 * 1024**2, "digest": "1" * 64,
+                      "capabilities": ["completion"]},
+                     {"name": "fixture:large", "size": 256 * 1024**2, "digest": "2" * 64,
+                      "capabilities": ["completion"]},
+                     {"name": "remote:latest", "size": 1, "remote_host": "example.invalid"}]
+        calls, tags = self.calls, self.tags
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def send_json(self, data):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode() + b"\n")
+
+            def do_GET(self):
+                if self.path in ("/api/tags", "/api/ps"):
+                    self.send_json({"models": tags if self.path == "/api/tags" else []})
+                else:
+                    self.send_error(404)
+
+            def do_POST(self):
+                if self.path != "/api/chat":
+                    self.send_error(404)
+                    return
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append(data["model"])
+                text = json.dumps({"summary": "Fixture summary", "findings": ["Recorded"], "limitations": []})
+                self.send_json(native(data["model"], text))
+
+            def log_message(self, *_):
+                pass
+
+        http = self.enterContext(ThreadingHTTPServer(("127.0.0.1", 0), Endpoint))
+        worker = Thread(target=http.serve_forever, kwargs={"poll_interval": .01}, daemon=True)
+        worker.start()
+        self.addCleanup(worker.join, 2)
+        self.addCleanup(http.shutdown)
+        self.env = {"MODEL_LOCAL_URL": f"http://127.0.0.1:{http.server_port}/v1", "MODEL_LOCAL_ENGINE": "ollama",
+                    "DATA_DIR": self.enterContext(tempfile.TemporaryDirectory()),
+                    **{role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}}
+        self.hardware = Hardware("Linux", "x86_64", cpu="fixture", logical_cores=8, ram_total_mib=32768,
+                                 ram_available_mib=24000, pressure="normal", thermal="nominal", power="ac")
+        self.enterContext(patch("models.resources.NativeHardwareProbe", return_value=lambda: self.hardware))
+
+    async def serve(self, overrides=None):
+        app = create_app({**self.env, **(overrides or {})})
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        client = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                        base_url="http://relay.test", headers={"Authorization": "Bearer " + self.env["ADMIN_TOKEN"]}))
+        return app, client
+
+    async def exercise_ordinary_role_routes(self, app, client):
+        job = (await client.post("/api/tasks", json={"prompt": "Review the record", "workers": ["research"]})).raise_for_status().json()
+        async with asyncio.timeout(6):
+            while True:
+                row = (await client.get("/api/tasks/" + job["id"])).raise_for_status().json()
+                if row["status"] not in ("running", "queued"):
+                    break
+                await asyncio.sleep(.02)
+        self.assertEqual(row["status"], "completed", row["error"])
+        self.assertEqual(set(self.calls), {"fixture:small", "fixture:large"})
+        self.assertFalse(app.state.engine.gateway.uses_injected_transport)
+
+    async def study_client(self, settings=None):
+        from backend.local_learning import LocalLearning
+
+        revision = "a" * 40
+        self.enterContext(patch("backend.runtime_policy.clean_revision", return_value=revision))
+        self.enterContext(patch("lab.learning.host.clean_revision", return_value=revision))
+        self.enterContext(patch("backend.local_learning.os.getloadavg", return_value=(0, 0, 0)))
+        self.enterContext(patch.object(LocalLearning, "quiet_seconds", 0))
+        return await self.serve(settings)
+
+    async def test_idle_learning_pins_one_of_multiple_installed_models(self):
+        app, client = await self.study_client()
+        status = (await client.get("/api/local-models")).raise_for_status().json()
+        self.assertEqual(status["installed"], ["fixture:small", "fixture:large"])
+        self.assertEqual(await app.state.learning.gateway.verify_runtime_model(), ("fixture:small", 8192))
+        (await client.put("/api/local-models", json={"model": "fixture:large"})).raise_for_status()
+        await self.exercise_learning_pin(client, self.tags[1])
+
+    async def test_role_routing_and_local_learning_share_the_same_host(self):
+        app, client = await self.study_client({"MODEL_LOCAL_MODELS": '{"research":"fixture:large","manager":"fixture:small"}'})
+        await self.exercise_ordinary_role_routes(app, client)
+        self.calls.clear()
+        await self.exercise_learning_pin(client, self.tags[0])
+        await self.exercise_ordinary_role_routes(app, client)
+
+    async def test_catalog_pin_requires_an_installed_compatible_chat_profile(self):
+        def profile(name):
+            return {"name": name, "context_tokens": 4096, "capabilities": ["conversation", "analysis"],
+                    "memory_mib": 500, "available": True, "quality": 4, "latency_ms": 2}
+        catalog = json.dumps([profile("fixture:large"), profile("fixture:small")])
+        app, _ = await self.serve({"MODEL_LOCAL_CATALOG": catalog, "MODEL_LOCAL_NAME": "fixture:large"})
+        gateway = app.state.learning.gateway
+        self.assertEqual(await gateway.verify_runtime_model(), ("fixture:large", 4096))
+        self.tags[1]["remote_host"] = "example.invalid"
+        gateway.resources._refresh_seconds = 0
+        self.assertIsNone(await gateway.verify_runtime_model())
+        self.assertFalse(self.calls)
+
+    async def exercise_learning_pin(self, client, tag):
+        path = "/api/projects/default/learning"
+        (await client.patch(path, json={"enabled": True, "daily_tokens": 24_000})).raise_for_status()
+        async with asyncio.timeout(8):
+            while True:
+                result = (await client.get(path)).raise_for_status().json()
+                studies = result["experiments"]
+                if studies and studies[0]["completed_steps"] >= 1:
+                    break
+                await asyncio.sleep(.03)
+        self.assertEqual(studies[0]["model_digest"], "sha256:" + tag["digest"])
+        self.assertEqual(set(self.calls), {tag["name"]})
+        (await client.patch(path, json={"enabled": False, "daily_tokens": 24_000})).raise_for_status()
+        self.calls.clear()

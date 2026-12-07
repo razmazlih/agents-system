@@ -112,7 +112,7 @@ async function main() {
     ...(process.env.DYLD_LIBRARY_PATH ? { DYLD_LIBRARY_PATH: process.env.DYLD_LIBRARY_PATH } : {}),
   };
   const settings = {
-    RELAY_SINGLE_MACHINE: "1", RELAY_LOCAL_REQUIRE_KEY: "1", DATA_DIR: path.join(privateDir, "state"),
+    RELAY_LOCAL_REQUIRE_KEY: "1", DATA_DIR: path.join(privateDir, "state"),
     MODEL_LOCAL_NAME: args.model, MODEL_CONTEXT_TOKENS: args.context, TASK_ACTIVE: "1",
     ADMIN_TOKEN: key, OPERATOR_TOKEN: randomBytes(32).toString("hex"), VIEWER_TOKEN: randomBytes(32).toString("hex"),
   };
@@ -233,8 +233,8 @@ async function main() {
     assert.equal(initial.models.inference_verified, false);
     assert.equal(initial.shared_database.state, "disabled");
     const { features } = await api("/api/session");
-    assert.equal(features.cluster, false);
-    assert.equal(features.cluster_peer, false);
+    assert.equal(Object.hasOwn(features, "cluster"), false);
+    assert.equal(Object.hasOwn(features, "cluster_peer"), false);
     const anchor = await checked("hebrew", "מה עיר הבירה של צרפת? ענה במשפט אחד.", text => /(?:פריז|פאריס|פריס)/.test(text), { compare: true });
     await checked("english", "What is the capital of Japan? Answer in one sentence.", text => /Tokyo/i.test(text), { compare: true });
     await checked("reasoning", "A notebook costs 8 dollars more than a pen. Together they cost 12 dollars. What does each cost? Explain briefly.",

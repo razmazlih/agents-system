@@ -12,26 +12,22 @@
 - [ ] Independently qualify strategy and model selection on protected tasks. [Native chat comparison](docs/INTELLIGENCE_EVALUATION.md)
 - [ ] Capture independently graded, project-scoped ordinary-run outcomes with model, evidence-lane and policy provenance so an active policy can earn a verified runtime-effect label.
 
-- [ ] After release authorization, migrate the hosted Coordinator, apply the new table grants and verify browser control with the managed Mac Worker. [Operator setup](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
 
-## Continuous Learning
+## Local learning
 
-- [x] Drive research from authorized Worker polls, checkpoint it in PostgreSQL and expose the administrative dashboard.
-- [x] Verify paired grading, pause and restart, lease expiry, duplicate submissions, regression rejection and research promotion with synthetic contestants.
-- [ ] Run one capped adaptive diagnostic pair on an authorized installed model, then qualify the full study with a protected cohort and two physical Workers.
-- [ ] Qualify the adaptive repair receipt on the immutable image and an enforcing Docker broker. Verify the hosted migration and steady-state budget after explicit release authorization. [Learning and verification](docs/CONTINUOUS_LEARNING.md)
+- [ ] Run independent, pinned baseline and candidate trials on installed models and evaluate the preregistered protected cohort.
+- [ ] Measure foreground wait time and memory headroom during learning, preemption and restart on the target computer.
+- [ ] Exercise scoped approval, normal-task application and rollback on a measured installed model. [Evidence contract](docs/RUNTIME_POLICY.md)
 
 ## Adaptive planning
 
 - Verify graph admission, parallel joins, fixed-to-dynamic compatibility, recovery and bounded refusal through the conversation integration tests.
 - Run the Laboratory on pinned local models for development, fresh and regression queues. Retain strategy coverage, case-level quality and actual graph selection.
-- Rehearse the shared strategy comparison and review export with two independently enrolled machines and a disposable PostgreSQL Coordinator. [Commands and boundaries](docs/ADAPTIVE_WORKFLOW.md)
 
 ## Adaptive inference
 
 - [x] Connect macOS and Linux probes, local model inventory, task routing and shared leases to model dispatch.
-- [x] Exercise zero-price admission, exact-route approval, overload, cancellation and verification retries with fixtures and HTTP mock transport.
-- [ ] Qualify real Linux GPU serving, sustained concurrency, comparative bilingual quality and an approved live free cloud request. [Operator procedure](docs/ADAPTIVE_HARDWARE.md)
+- [ ] Qualify real Linux GPU serving, sustained concurrency, comparative bilingual quality and one limited foreground/background overlap. [Operator procedure](docs/ADAPTIVE_HARDWARE.md)
 
 ## Research validation
 
@@ -249,9 +245,3 @@ Open research acceptance work includes grading fresh answers against contemporan
 ## Dynamic Evaluation
 
 The next evaluation gates are independent protected structures, wider live research and artifact model performance. Reuse the exact cohort for comparison, then run a disjoint cohort. [Evaluation commands](docs/DYNAMIC_EVALUATION.md)
-
-## Distributed Relay
-
-Qualify approved mixed physical hosts, vendor failover and a reviewed cross-host improvement candidate using an independently evaluated fresh cohort. [Distributed commands](docs/DISTRIBUTED_RELAY.md)
-
-The Vercel Coordinator reached Render with a capped runtime login. One physical Worker completed a scoped installed-model task. Qualify a second physical Worker and sustained operation, then rehearse hosted recovery with a reviewed backup. [Hosted acceptance path](docs/VERCEL_CONTROL_PLANE.md)

@@ -3,48 +3,97 @@
 from threading import Lock
 from time import monotonic
 
+from fastapi import APIRouter, Depends, Request
+
+from backend.api_types import Project
+from memory.postgres import KnowledgeDatabase, SharedDatabaseError
+from memory.retrieval import tokens
 from memory.scope import PROJECT_ID
-from relay_cluster.db import SCHEMA, ClusterError, Database
-from relay_cluster.shared import SharedStore
+from security.ingress import administrator
+
+
+# Versions 1 through 10 have the same knowledge row format.
+KNOWN_SCHEMAS = range(1, 11)
+router = APIRouter(dependencies=[Depends(administrator)])
+
+
+@router.get("/api/projects/{project}/learning/archive")
+def experiment_archive(request: Request, project: Project):
+    return request.app.state.memory.shared_knowledge.history(project)
+
+
+def _projects(raw):
+    values = frozenset(item.strip() for item in raw.split(",") if item.strip())
+    if len(values) > 16 or any(not PROJECT_ID.fullmatch(item) for item in values):
+        return None
+    return values
 
 
 class SharedKnowledge:
-    def __init__(self, db, projects, *, error=None):
+    def __init__(self, db, projects, history_projects, db_error):
         self._db = db
+        self._db_error = db_error
         self._projects = projects
+        self._history_projects = history_projects
+        self._history_lock = Lock()
         self._lock = Lock()
         self._checked_at = float("-inf")
-        self._status = {"state": "unchecked" if db else "disabled", "scoped_projects": len(projects)}
+        self._status = {"state": "unchecked" if db else "disabled", "scoped_projects": len(projects or ())}
+        error = "invalid_project_scope" if projects is None else db_error
         if error:
             self._status.update(state="degraded", code=error)
 
     @classmethod
     def from_env(cls, env):
-        projects = frozenset(item.strip() for item in env.get("RELAY_SHARED_KNOWLEDGE_PROJECTS", "").split(",")
-                             if item.strip())
-        if len(projects) > 16 or any(not PROJECT_ID.fullmatch(item) for item in projects):
-            return cls(None, (), error="invalid_project_scope")
-        if not env.get("DATABASE_URL"):
-            return cls(None, projects, error="database_url_missing" if projects else None)
+        projects = _projects(env.get("RELAY_SHARED_KNOWLEDGE_PROJECTS", ""))
+        history = _projects(env.get("RELAY_SHARED_LEARNING_PROJECTS", ""))
+        db, error = None, None
+        if env.get("DATABASE_URL"):
+            try:
+                db = KnowledgeDatabase(env["DATABASE_URL"], env)
+            except SharedDatabaseError as exc:
+                error = exc.code
+        elif projects or history:
+            error = "database_url_missing"
+        return cls(db, projects, history, error)
 
-        # The workbench needs existing transport settings, independent of the
-        # remote queue, learning and deployment settings used by a Coordinator.
-        transport = {key: env[key] for key in (
-            "RELAY_CLUSTER_EXPECTED_DB_HOST", "RELAY_CLUSTER_EXPECTED_DB_NAME", "RELAY_CLUSTER_DB_TRANSPORT",
-            "RELAY_CLUSTER_LOCAL_DEV", "RELAY_CLUSTER_CA_FILE",
-        ) if key in env}
+    def history(self, project):
+        if self._history_projects is None:
+            return {"state": "degraded", "code": "invalid_project_scope", "experiments": []}
+        if project not in self._history_projects:
+            return {"state": "disabled", "experiments": []}
+        if self._db_error:
+            return {"state": "degraded", "code": self._db_error, "experiments": []}
+        if not self._history_lock.acquire(blocking=False):
+            return {"state": "degraded", "code": "shared_lookup_busy", "experiments": []}
         try:
-            db = Database(env["DATABASE_URL"], transport, read_only=True)
-        except ClusterError as error:
-            return cls(None, projects, error=error.code)
-        return cls(db, projects)
-
-    def close(self):
-        if self._db is not None:
-            self._db.close()
+            with self._db.transaction() as conn:
+                version = conn.execute("SELECT max(version) AS version FROM relay_cluster.schema_version").fetchone()
+                if version["version"] not in range(6, 11):
+                    raise SharedDatabaseError("schema_unready")
+                # Only public summary columns. Protected plans, cohort seeds, full
+                # metrics, strategy configurations and pending jobs stay in storage.
+                rows = conn.execute("""
+                    SELECT left(id,64) AS id, left(state,24) AS state, left(area,80) AS area,
+                           left(model,200) AS model, left(reason,100) AS reason, created_at, updated_at,
+                           CASE WHEN gains ~ '^[0-9]{1,2}$' THEN gains::int END AS gains,
+                           CASE WHEN losses ~ '^[0-9]{1,2}$' THEN losses::int END AS regressions,
+                           CASE WHEN n ~ '^[0-9]{1,2}$' THEN n::int END AS paired
+                    FROM (SELECT id,state,area,model,reason,created_at,updated_at,
+                                 metrics#>>'{fresh,gains}' AS gains, metrics#>>'{fresh,regressions}' AS losses,
+                                 metrics#>>'{fresh,paired}' AS n
+                          FROM relay_cluster.learning_experiments WHERE project=%s
+                          ORDER BY created_at DESC,id DESC LIMIT 30) AS recent
+                    ORDER BY created_at DESC,id DESC
+                """, (project,)).fetchall()
+            return {"state": "ready", "experiments": rows}
+        except SharedDatabaseError as error:
+            return {"state": "degraded", "code": error.code, "experiments": []}
+        finally:
+            self._history_lock.release()
 
     def includes(self, project):
-        return project in self._projects
+        return self._projects is not None and project in self._projects
 
     def snapshot(self):
         return dict(self._status)
@@ -76,21 +125,21 @@ class SharedKnowledge:
         details = {"schema": schema, "tls": row["tls"], "permissions": {
             "schema": row["schema_access"], "version": row["version_access"], "knowledge": row["knowledge_access"],
         }}
-        if not row["has_version"] or not row["has_knowledge"] or (schema is not None and schema != SCHEMA):
+        if not row["has_version"] or not row["has_knowledge"] or (schema is not None and schema not in KNOWN_SCHEMAS):
             return self._record("degraded", code="schema_unready", **details)
         if not all(details["permissions"].values()):
             return self._record("degraded", code="shared_access_denied", **details)
-        if schema != SCHEMA:
+        if schema not in KNOWN_SCHEMAS:
             return self._record("degraded", code="schema_unready", **details)
         return self._record("ready", **details)
 
     def status(self):
-        if self._db is None or monotonic() - self._checked_at < 10 or not self._lock.acquire(blocking=False):
+        if self._projects is None or self._db is None or monotonic() - self._checked_at < 10 or not self._lock.acquire(blocking=False):
             return self.snapshot()
         try:
             with self._db.transaction() as conn:
                 return self._inspect(conn)
-        except ClusterError as error:
+        except SharedDatabaseError as error:
             return self._record("degraded", code=error.code)
         finally:
             self._lock.release()
@@ -114,8 +163,26 @@ class SharedKnowledge:
                     status = self._inspect(conn)
                 if status["state"] != "ready":
                     return [], status
-                return SharedStore(self._db).lookup(project, query, limit=4, conn=conn), status
-        except ClusterError as error:
+                return self._lookup(conn, project, query), status
+        except SharedDatabaseError as error:
             return [], self._record("degraded", code=error.code)
         finally:
             self._lock.release()
+
+    @staticmethod
+    def _lookup(conn, project, query):
+        if type(query) is not str or not query.strip() or "\0" in query or len(query.encode()) > 16_384:
+            raise ValueError("Invalid lookup")
+        patterns = [f"%{term}%" for term in dict.fromkeys(tokens(query))][:16]
+        if not patterns:
+            return []
+        rows = conn.execute(
+            "SELECT id,version,body FROM relay_cluster.knowledge WHERE project=%s "
+            "AND body->>'verification'='verified' "
+            "AND (lower(body->>'title') LIKE ANY(%s) OR lower(body->>'body') LIKE ANY(%s)) "
+            "ORDER BY updated_at DESC,id LIMIT 4",
+            (project, patterns, patterns),
+        ).fetchall()
+        return [dict(id=row["id"], version=row["version"], kind=row["body"]["kind"],
+                     title=row["body"]["title"], body=row["body"]["body"],
+                     provenance=row["body"]["provenance"], scope=row["body"]["scope"]) for row in rows]

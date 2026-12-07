@@ -23,7 +23,7 @@ from tools.registry import ToolRegistry
 
 class ObservedGateway:
     def __init__(self, *, block=False, malformed=0):
-        self.gateway = Gateway.from_env({"MODEL_MOCK_DELAY_MS": "3"})
+        self.gateway = Gateway.from_env({"MODEL_PROVIDER": "mock", "MODEL_MOCK_DELAY_MS": "3"})
         self.calls = []
         self.active = self.peak = self.cancelled = 0
         self.entered = asyncio.Event()
@@ -156,7 +156,7 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                     answer["delegate_objective"] = child_objective
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
 
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "local"}, transport=httpx.MockTransport(handler))
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"}, transport=httpx.MockTransport(handler))
         engine = await self.boot(gateway, max_workers=1, max_nodes=3)
         key = await engine.submit("Investigate the manuscript and determine where it originated.")
         record = await self.result(key)
@@ -374,17 +374,12 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
                 await engine.submit(**args)
         self.assertEqual(self.store.tasks(), [])
 
-    async def test_external_route_denied_with_no_transport_attempt(self):
-        gateway = Gateway.from_env({
-            "MODEL_PROVIDER": "external",
-            "MODEL_EXTERNAL_URL": "https://provider.invalid/v1",
-            "MODEL_EXTERNAL_NAME": "test", "MODEL_EXTERNAL_KEY": "offline-fixture",
-            "MODEL_EXTERNAL_INPUT_USD_PER_MTOK": "1", "MODEL_EXTERNAL_OUTPUT_USD_PER_MTOK": "1",
-        }, transport=httpx.MockTransport(lambda request: self.fail("External data transfer")))
-        engine = await self.boot(gateway)
-        record = await self.result(await engine.submit("sensitive job"))
-        self.assertEqual(record["status"], "failed")
-        self.assertEqual(record["usage"]["calls"], 0)
+    def test_external_provider_is_rejected_before_transport(self):
+        transport = httpx.MockTransport(lambda request: self.fail("External data transfer"))
+        with self.assertRaisesRegex(ValueError, "local provider"):
+            Gateway.from_env({"MODEL_PROVIDER": "external", "MODEL_EXTERNAL_URL": "https://model.test/v1"},
+                             transport=transport)
+
 
 
 class ProfileTest(unittest.TestCase):

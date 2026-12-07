@@ -1,3 +1,4 @@
+import { modelStatusLabel } from "./local-models.js";
 import { el, field, panel, actions, button, facts } from "./dom.js";
 import { api, safe, t, notify } from "./app.js";
 import { mountProjectMemory } from "./knowledge-memory.js";
@@ -253,8 +254,13 @@ export async function operationsPage(view, { project, session, redraw, sectionTa
   function focus(section) {
     if (section && view.isConnected) { section.tabIndex = -1; section.focus(); }
   }
-  const [metric, ready] = await Promise.all([api("metrics"), api("readiness").catch(() => null)]);
+  const [metric, ready] = await Promise.all([api("metrics"), api("readiness?components=true").catch(() => null)]);
   const schedulerReady = ready?.scheduler?.ready;
+  const hardware = ready?.hardware;
+  const host = hardware?.hardware;
+  const memory = mib => Number.isFinite(mib) ? mib.toLocaleString(document.documentElement.lang) + " MiB" : "—";
+  const inventory = ready?.models;
+  const cfg = session.models;
   const service = panel(t("Service status", "מצב השירותים"),
     el("div", { class: "service-state" },
       el("strong", {}, t("Scheduler", "מתזמן")),
@@ -276,23 +282,37 @@ export async function operationsPage(view, { project, session, redraw, sectionTa
         [t("Logical CPUs", "מעבדים לוגיים"), metric.cpu_count],
         [t("1-minute load", "עומס בדקה"), metric.load_1m],
       ]),
+      host && facts([
+        [t("Available RAM", "זיכרון RAM פנוי"), memory(host.ram_available_mib)],
+        [t("Total RAM", "סך זיכרון RAM"), memory(host.ram_total_mib)],
+        ...host.gpus.map(gpu => [gpu.name, host.unified_memory
+          ? t("Unified memory", "זיכרון מאוחד")
+          : t("Available / total VRAM", "זיכרון VRAM פנוי / כולל") + " · " + memory(gpu.available_mib) + " / " + memory(gpu.total_mib)]),
+      ]),
       button(t("Resample", "דגימה מחדש"), redraw),
     ),
   );
-  const cfg = session.models;
   const right = el(
     "div",
     { class: "stack" },
     panel(
       t("Model configuration", "תצורת מודלים"),
       facts([
-        [t("Default provider", "ספק ברירת מחדל"), cfg.provider],
-        [t("Local model", "מודל מקומי"), cfg.models.local],
+        [t("Inference", "הסקה"), cfg.provider === "mock" ? t("Simulated", "הדמיה") : hardware?.engine || cfg.provider],
+        [t("Selected model", "מודל נבחר"), inventory?.selected_model || inventory?.name || cfg.models[cfg.provider]],
+        ...(inventory ? [
+          [t("Model service", "שירות המודל"), modelStatusLabel(t, inventory)],
+          ...(Array.isArray(inventory.installed) ? [[t("Installed models", "מודלים מותקנים"), inventory.installed.join(" · ") || "—"]] : []),
+        ] : []),
       ]),
       toolOptions(t("Model routing and limits", "ניתוב מודלים ומגבלות"), facts([
-        [t("Role models", "מודלים לפי סוכן"), JSON.stringify(cfg.local_models)],
-        [t("Fallback", "ספק גיבוי"), cfg.fallback || "—"],
-        [t("Routing overrides", "דריסות ניתוב"), JSON.stringify(cfg.routes)],
+        ...Object.entries(cfg.local_models || {}).map(([role, model]) => [role, model]),
+        ...(hardware ? [
+          [t("Context limit", "מגבלת הקשר"), hardware.context_limit],
+          [t("Concurrent model calls", "קריאות מודל מקביליות"), hardware.parallelism],
+          [t("Active model calls", "קריאות מודל פעילות"), hardware.active],
+          [t("Queued model calls", "קריאות מודל בתור"), hardware.queued],
+        ] : []),
         [
           t("Task timeout", "זמן למשימה"),
           session.limits.timeout_seconds + " s",

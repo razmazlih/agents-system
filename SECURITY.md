@@ -1,15 +1,6 @@
 # Security model
 
-Single Machine binds the UI, API and model path to loopback. The native launcher
-allows direct same-origin browser access as operator by default. Configured and
-hosted servers require their existing credentials. Automatic access trusts local
-processes able to reach the listener. Browser request metadata limits access
-from foreign pages. Set `RELAY_LOCAL_REQUIRE_KEY=1`
-before exposing or forwarding the native port. Authenticated operators can select only
-local Ollama chat models. The launcher and gateway suppress cloud routes and Coordinator ingress in
-this mode. Shared PostgreSQL uses the existing TLS connection policy with read-only transactions and
-an explicit project allowlist. Retrieved material enters model prompts as untrusted evidence.
-[Shared knowledge scope](docs/DISTRIBUTED_RELAY.md#shared-knowledge-on-one-machine)
+The native launcher binds to loopback. Direct same-origin browser access can enter as an operator. Set `RELAY_LOCAL_REQUIRE_KEY=1` before forwarding the port through an authorized private proxy. Keep existing TLS, project and role boundaries for clients using that proxy. A machine that can access the console receives only its authorized UI/API capabilities. Model endpoints and execution control stay private. Optional PostgreSQL readers use verified transport, read-only transactions and an explicit project allowlist. Retrieved text is untrusted and can appear in the authorized project's transcript. [Shared knowledge](docs/SINGLE_MACHINE.md#existing-shared-database)
 
 The arithmetic route evaluates a fully matched expression using bounded integer operands and a fixed set of rational operations. It acquires no model, tool, file or network grant. Model review and matching anchors cannot attest independent correctness or authorize new work.
 
@@ -21,17 +12,13 @@ Scoped extraction uses the current user turn or notes already returned under the
 
 The [visual evidence views](docs/VISUAL_INTELLIGENCE.md) reuse role and project scopes. The local evidence summary projects bounded counters and allowlisted failure codes. External comparison files stay in browser memory. [Structured chat visuals](docs/STRUCTURED_VISUAL_RESPONSES.md) require a bounded allowlisted schema, render labels as text and use the safe Markdown fallback.
 
-Personal learning power and quota reset use administrator authorization on the configured project. The control poll requires the dedicated learning-only Worker identity. Reset authorization is bound to the current quota snapshot. Shared and foreground limits continue to apply, and the model endpoint is pinned to loopback. [Personal learning controls](docs/CONTINUOUS_LEARNING.md#personal-learning-controls-on-mac)
+## Local learning and policy review
 
-## Continuous Learning trust boundary
-
-Learning requires a project administrator's policy, a project-bound Worker grant and local opt-in. The usual enrollment credentials, lease expiry, scope checks and retry accounting apply. The Coordinator owns the study catalogue, cohort commitments, grading and promotion gates. Worker leases carry structured synthetic inputs and declarative strategy variants. The Coordinator accepts a bounded answer envelope and persists grades, resource reports and a receipt hash. Administrative promote, retire and rollback operations are bound to the current policy generation. Worker identity and model pins supply provenance within the operator's trust domain. Stronger execution attestation and privately held external evaluation remain open. [Learning and recovery limits](docs/CONTINUOUS_LEARNING.md)
-
-Adaptive Worker receipts carry bounded answer data across the existing lease. The Coordinator keeps reason codes, scored dimensions, measurement provenance and commitments. Proposal descriptors cannot add executable verifiers or capabilities. The repair lane requires resource-enforcing OCI with no network or project secrets. Runtime review binds aggregate protected evidence to a separate administrator approval and checks scope at execution. [Artifact boundary](docs/LEARNING_REPAIR.md) · [Runtime review](docs/RUNTIME_POLICY.md)
+A project administrator controls background learning. Its budget, registered study, grader and scoped approval are independent of model-generated suggestions. Protect evaluation prompts and answer keys under the evaluator’s account. Only aggregate evidence enters runtime review. Changing a strategy requires a separate review for the pinned revision, project, model, resources, language and task family. Operator rollback restores the scoped assignment. Check denials alongside successful adoption through an ordinary conversation. [Experiment lifecycle](docs/CONTINUOUS_LEARNING.md) · [Policy review](docs/RUNTIME_POLICY.md)
 
 ## Adaptive graph and evaluation authority
 
-The original goal, trusted acceptance checks, registry, hardware limits and operator configuration bound every graph proposal. A model-created role is untrusted job data. Only the registered, opt-in project memory read can be proposed in this graph. Code, external requests, credentials and mutable integrations remain behind their existing execution boundaries. Candidate scores and approved lessons are separate from runtime configuration. The Coordinator receives bounded evidence with exact Worker and model provenance. [Adaptive trust boundaries](docs/ADAPTIVE_WORKFLOW.md)
+The original goal, trusted acceptance checks, registry, hardware limits and operator configuration bound every graph proposal. A model-created role is untrusted job data. Only the registered, opt-in project memory read can be proposed in this graph. Code, external requests, credentials and mutable integrations remain behind their existing execution boundaries. Candidate scores and approved lessons are separate from runtime configuration. [Adaptive trust boundaries](docs/ADAPTIVE_WORKFLOW.md)
 
 ## Pinned checkouts, external delivery and evaluation
 
@@ -95,7 +82,6 @@ Use the generated .env locally with mode 0600. Role keys are independent random 
 
 The native launcher listens on 127.0.0.1. Successful top-level console HTML at the canonical `http://127.0.0.1:8780` origin permits inline stylesheets so the Codex browser can draw its annotation cursor. Inline style attributes and inline scripts are blocked. API responses, other hosts and requests identified as proxied keep the strict stylesheet policy. [Codex browser issue](https://github.com/openai/codex/issues/36222)
 
-The hosted coordinator uses SHA-256 allowlisting for the Codex annotation stylesheets on successful console HTML at `/` and `/index.html`. Inline style attributes, scripts and unlisted inline stylesheets remain blocked. If a Codex update changes these styles, verify the new stylesheet bytes before adding hashes. Vercel delegates CSP for these two paths to application ingress and sends the strict policy on all other paths.
 
 Local Compose grants operator access without a role key to same-origin requests
 at the published `127.0.0.1` address. Docker can translate the client address,
@@ -107,7 +93,7 @@ Docker publishes only on host loopback and uses a non-root application UID, read
 
 The native configuration loader rejects a group- or world-accessible credential file, links and duplicate entries. Setup can restore private permissions on an existing regular file and validates three distinct keys. Behind a TLS-terminating private proxy, retain the original Host header and use a modern browser that supplies same-origin fetch metadata. A live tailnet access test remains required. [Ingress and installation regression evidence](AUDIT_REPORT.md)
 
-API authentication uses the same route-relative path as Starlette, including ASGI mounts and configured path prefixes. Session metadata exposes only the origin of a configured external provider. The owner terminal displays the complete destination before approval. [Current regression evidence](STATUS.md)
+API authentication uses the same route-relative path as Starlette, including ASGI mounts and configured path prefixes. [Current regression evidence](STATUS.md)
 
 ## Tools and inference
 
@@ -117,11 +103,11 @@ Model output is untrusted. The conversation model may propose a versioned tool c
 
 Workspace file operations are human-operated, bound to a project root, and refuse traversal, links, special files and overwrite. Approvals bind to an exact file identity and digest, expire after ten minutes and can be consumed once. The host administrator controls the workspace directory. Verify restored files and request a fresh deletion approval after moving a database to another machine.
 
-Untrusted documents and prior replies can still influence factual answers. Always review consequential conclusions. An agent's proposed infrastructure change has no execution capability. External inference requires a separate interactive owner command, the displayed exact payload, an explicit spending ceiling and one-time confirmation. Regular tasks authorize zero external spend and zero external transfers. Unknown usage and interrupted requests consume their conservative reservation. A client-side estimate depends on server tokenization and configured prices. Use provider-side billing limits if enabling this optional command.
+Untrusted documents and prior replies can still influence factual answers. Always review consequential conclusions. An agent's proposed infrastructure change has no execution capability. The registered inference clients target engines on the execution host. Research and integration traffic requires its own authorization.
 
 Trust only locally controlled model services. For Ollama set OLLAMA_NO_CLOUD=1, select locally installed weights, and keep the inference port private. A loopback proxy administered by someone else can forward traffic. The optional container model service uses an internal network. The app's console bridge permits host access to its loopback-published port. Native and container privacy controls depend on trusted application code; use host egress policy when network isolation is required.
 
-Adaptive Ollama routes require an installed non-remote tag and check returned model identity. The trusted local daemon reports those observations. Relay leases apply within one process and use conservative memory estimates. Free cloud modes accept only classified OpenRouter free selectors, carry zero price ceilings and charge against the task token allowance. Each external request needs authorization for the selected destination and payload. The owner CLI renders both before dispatch. Transient quota and breaker state is process-local. [Adaptive inference controls](docs/ADAPTIVE_HARDWARE.md)
+Adaptive Ollama routes require an installed non-remote tag and check returned model identity. The trusted local daemon reports those observations. Relay leases apply within one process and use conservative memory estimates. [Adaptive inference controls](docs/ADAPTIVE_HARDWARE.md)
 
 ## Engineering execution boundary
 
@@ -206,24 +192,10 @@ Confirmed task deletion is logical removal from the live database. Derived repor
 
 The workspace distinguishes project IDs by exact spelling, including on case-insensitive volumes. If an older installation used two spellings for the same directory, make a verified backup and review the historical files with the owner. The application cannot infer their original project. [Independent audit, findings M3 and M9](AUDIT_REPORT.md)
 
-## Physical host and hybrid review
+## Physical host
 
-The systemd installation runs from root-owned release files. Only the administrator provisions weights or changes runtime settings. A private Ollama downloader temporarily has registry access and a weights volume after explicit operator confirmation. Inference containers have internal-only networks. The vLLM weights bind is read-only. The host owner CLI can hand off a completed task's first summary line to a paid provider after displaying the exact request, recipient and spend ceiling. Role keys are used only for the separate loopback lookup. Ordinary agent tasks still have zero external permission. [Operations and handoff commands](DEPLOYMENT.md) · [Model trust boundaries](MODEL_COMPATIBILITY.md)
+The systemd installation runs from root-owned release files. Only the administrator provisions weights or changes runtime settings. A private Ollama downloader temporarily has registry access and a weights volume after explicit operator confirmation. Inference containers have internal-only networks. The vLLM weights bind is read-only. Existing projects keep their scoped network integration grants. [Host operation](DEPLOYMENT.md) · [Model trust boundaries](MODEL_COMPATIBILITY.md)
 
 ## Dynamic Evaluation
 
 The evaluator retains private oracles. The dashboard receives a bounded scalar export. Protected submissions require separate evaluator credentials and filesystem access, and executable submissions require a reviewed immutable OCI image. [Evaluation trust boundary](docs/DYNAMIC_EVALUATION.md#evaluation-criteria-and-trust-boundary)
-
-## Distributed Relay
-
-Distributed workers receive distinct scoped credentials and verify the coordinator over TLS. The coordinator owns PostgreSQL access and fenced leases. Evaluation publication and knowledge review require the administrator. [Distributed trust boundary](docs/DISTRIBUTED_RELAY.md#routing-and-shared-work)
-
-## Shared RABEN Relay
-
-One-use cluster invitations bind separately generated member and worker credentials. Each member API call checks cluster identity and project grants. A restore preserves the cluster ID, invalidates joined credentials and invitations, and fences outstanding work. [Setup and recovery](docs/RABEN_SHARED_RELAY.md)
-
-## Hosted Coordinator
-
-The Hosted API accepts a bootstrap administrator key, hashed and revocable browser keys, and independent installation and Worker keys. Each route enforces its credential type. PostgreSQL caps Worker requests and browser mutations across instances. Serverless connections verify hostname and TLS and use an application login with a PostgreSQL connection limit. Protected evaluator inputs, local tools, private workbench state, and model execution stay on the host that owns them. [Hosted credentials and trust boundary](docs/VERCEL_CONTROL_PLANE.md)
-
-The runtime role reads schema version, cluster identity and token policy, and appends to the audit table. Reservation locking does not require write access to the policy. The schema owner stays outside Vercel.

@@ -410,7 +410,10 @@ export function executionPlan(run, events, agents, caps, {compact = false} = {})
   const runTrace = [...trace.entries()].filter(([id]) => !named.has(id)).flatMap(([, activity]) => activity)
     .sort((a, b) => a.id - b.id);
   const overlaps = concurrentPairs(trace, [...named.keys()]);
+  const applied = events.find(event => event.kind === "runtime.policy" && event.detail?.applied === true)?.detail;
   const overview = [
+    applied && el("p", {class:"plan-rationale"}, t("Approved strategy used", "הופעלה אסטרטגיה מאושרת"), " · ",
+      el("bdi", {class:"break"}, applied.id)),
     dynamic ? workflowActivity(run, events) : plannedTeam(t, run, caps),
     runUsage(run, events),
     fallback ? el("p", { class: "plan-rationale" }, localizeBuiltIn(fallback)) : null,

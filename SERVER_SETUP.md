@@ -1,6 +1,6 @@
 # התקנת Relay על שרת Ubuntu חדש
 
-המסלול מיועד לשרת ייעודי עם Ubuntu Server 24.04 LTS ו־systemd. אפשר להתחיל עם Mock ולבדוק כניסה, שמירה והתאוששות לפני שמורידים מנוע או מעבירים משקלי מודל. ההתקנה דורשת גישה למאגרי חבילות, לתמונות Docker ולתלויות הבנייה. אתחול רגיל משתמש בתמונות המקומיות. [Ubuntu Server](https://ubuntu.com/server/docs/how-to/installation/) · [Docker Engine ל־Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
+המסלול מיועד לשרת ייעודי עם Ubuntu Server 24.04 LTS ו־systemd. אפשר להתחיל עם פרופיל CPU של Ollama ולבדוק בריאות, כניסה ואחסון גם לפני שבוחרים מודל שהותקן. ההתקנה דורשת גישה למאגרי חבילות, לתמונות Docker ולתלויות הבנייה. אתחול רגיל משתמש בתמונות המקומיות. [Ubuntu Server](https://ubuntu.com/server/docs/how-to/installation/) · [Docker Engine ל־Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
 
 ## הכנת המארח והגרסה
 
@@ -26,8 +26,8 @@ sudo git -C /opt/relay checkout --detach "$release_commit"
 sudo chmod -R go-w /opt/relay
 cd /opt/relay
 sudo git rev-parse HEAD
-./scripts/server-install --dry-run --profile mock
-sudo ./scripts/server-install --apply --profile mock
+./scripts/server-install --dry-run --profile cpu
+sudo ./scripts/server-install --apply --profile cpu
 ```
 
 הסקריפט מסרב ליישום במערכת אחרת, בנתיב אחר, בעץ קוד שניתן לכתיבה על ידי משתמש אחר או כאשר יחידת Relay פעילה. המתקין יוצר לכלי ניהול המארח סביבה פרטית ב־`/opt/relay-admin-venv` ומאמת את גיבובי חבילות Python מול קובץ הדרישות. שמרו קבצים אישיים ומשקלים מחוץ לעץ ש־systemd מריץ כ־root. במארח חדש הוא מתקין Docker CE,‏ Buildx ותוסף Compose דרך מאגר APT חתום. אם Docker כבר מותקן נבדקים התוספים והגרסה. מנוע מגרסה 28 נדרש כי בגרסאות ישנות שירות שפורסם על localhost היה עשוי להיות נגיש מאותו מקטע רשת. המתקין אינו מצרף משתמש לקבוצת docker. [אבטחת daemon](https://docs.docker.com/engine/security/protect-access/) · [גישה לפורט מקומי לפי גרסה](https://docs.docker.com/engine/network/port-publishing/)
@@ -36,7 +36,6 @@ sudo ./scripts/server-install --apply --profile mock
 
 | פרופיל | השירות שמופעל לצד app | הכנה על השרת |
 | --- | --- | --- |
-| `mock` | האפליקציה בלבד | בדיקת תפעול ראשונית ללא מודל |
 | `cpu` | `ollama-cpu` | בשלב הבא טענו מודל לכרך weights ובדקו שהתג מופיע |
 | `gpu` | `ollama-gpu` | NVIDIA פעיל, Toolkit ותג מקומי ב־weights |
 | `vllm` | `vllm` | NVIDIA פעיל, Toolkit, תמונת מנוע ותיקיית safetensors עם tokenizer ותבנית שיחה |
@@ -60,7 +59,7 @@ sudo python3 -B -m scripts.model_admin switch --profile gpu --model qwen2.5:7b
 sudo systemctl restart relay-workbench
 ```
 
-ל־vLLM התחילו מהתקנת Mock. העבירו לתיקייה ייעודית מחוץ ל־checkout עותק של מודל אמין ותואם. אמתו את קובצי המשקלים מול המקור והתאימו את מגבלות הזיכרון וההקשר ב־`.env` לחומרה. פקודת stage שומרת הפניה לתיקייה ובודקת את מבנה הקבצים. נעילת ההרשאות שלה מונעת החלפה לאחר הבדיקה. בדוגמה, `local-chat` יהיה שם המודל ב־API.
+ל־vLLM מכינים תחילה את המארח ואת תצורת ההתקנה. העבירו לתיקייה ייעודית מחוץ ל־checkout עותק של מודל אמין ותואם. אמתו את קובצי המשקלים מול המקור והתאימו את מגבלות הזיכרון וההקשר ב־`.env` לחומרה. פקודת stage שומרת הפניה לתיקייה ובודקת את מבנה הקבצים. נעילת ההרשאות שלה מונעת החלפה לאחר הבדיקה. בדוגמה, `local-chat` יהיה שם המודל ב־API.
 
 ```sh
 sudo systemctl stop relay-workbench
@@ -89,7 +88,7 @@ sudo stat -c '%a %U:%G %n' .env
 
 כתובת הפרסום הצפויה היא `127.0.0.1:8780`. בדקו שלמנוע אין פורט מפורסם ושכתובת ה־LAN של השרת בפורט הזה אינה נגישה ממכשיר נוסף. `.env` צריך להיות בבעלות root ובמצב 0600. הוא מכיל מפתחות נפרדים ל־admin,‏ operator ו־viewer. פתחו את המסוף בשרת או דרך הערוץ הפרטי למטה והיכנסו עם תפקיד מתאים. אם שיניתם את `RELAY_PORT` השתמשו בפורט המעודכן גם בבדיקות וב־Serve. ברירת המחדל לשם פרויקט Compose היא `relay-workbench`. לפני החלפת `COMPOSE_PROJECT_NAME` ב־`.env`, עצרו את היחידה תחת השם הקודם. השם קובע באילו כרכי נתונים ומשקלים משתמשים. [גיבוי ושחזור](BACKUP_AND_RECOVERY.md)
 
-בפרופיל Mock הריצו מתוך /opt/relay את `sudo /opt/relay-admin-venv/bin/python -B -m scripts.smoke` ושמרו את מזהה המשימה וגיבוב התוצאה. לאחר אתחול אותה פקודה עם `--verify-task ID --result-sha256 DIGEST` בודקת את התוצאה השמורה. בפרופיל מקומי שלחו משימה סינתטית ושמרו את מזהה המשימה ואת התוצאה. בדקו ששימוש מקומי מתועד באירועי המודל כאשר נבחר GPU או CPU. רק לאחר שמירת עבודות פתוחות ובחלון מוסכם, אתחלו את המארח, פתחו הצפנה אם נדרש וחזרו על הבדיקות. אמתו שהתוצאה הקודמת עדיין זמינה והריצו משימה חדשה. `systemctl status` אמור לדווח `active (exited)` ליחידת ה־oneshot. את מצב התהליכים עצמם תראו ב־Compose. לאחר כשל בדקו `sudo journalctl -u relay-workbench -b -n 80` ו־`sudo docker compose --profile '*' logs --tail 60`. בדקו שהכרכים והתמונות קיימים, ואז הפעילו `sudo systemctl restart relay-workbench`. בעת כשל בהכנת תמונה הריצו שוב את המתקין כשהשירות עצור. עצירת היחידה משאירה את הכרכים והתמונות בדיסק.
+שלחו משימה סינתטית ושמרו את מזהה המשימה ואת התוצאה. בדקו ששימוש מקומי מתועד באירועי המודל כאשר נבחר GPU או CPU. רק לאחר שמירת עבודות פתוחות ובחלון מוסכם, אתחלו את המארח, פתחו הצפנה אם נדרש וחזרו על הבדיקות. אמתו שהתוצאה הקודמת עדיין זמינה והריצו משימה חדשה. `systemctl status` אמור לדווח `active (exited)` ליחידת ה־oneshot. את מצב התהליכים עצמם תראו ב־Compose. לאחר כשל בדקו `sudo journalctl -u relay-workbench -b -n 80` ו־`sudo docker compose --profile '*' logs --tail 60`. בדקו שהכרכים והתמונות קיימים, ואז הפעילו `sudo systemctl restart relay-workbench`. בעת כשל בהכנת תמונה הריצו שוב את המתקין כשהשירות עצור. עצירת היחידה משאירה את הכרכים והתמונות בדיסק.
 
 ## גישה פרטית דרך Tailscale
 

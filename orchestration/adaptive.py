@@ -182,7 +182,7 @@ class AdaptiveRun:
                 mode = selected = fallback_mode
         proposal = None
         settings = self.gateway.settings
-        manager_provider = settings.routes.get(self.registry["manager"].model, settings.provider)
+        manager_provider = settings.provider
         semantic = (mode == "auto" and planning_config is None and not requested_graph
                     and selected in {"direct", "specialist"} and strength in {"medium", "deep", "strong"}
                     and manager_provider == "local"
@@ -246,7 +246,7 @@ class AdaptiveRun:
     async def _prepare_graph(self, goal, history, budget, emit, candidates, worker_cap, strength, strategy):
         manager = self.registry["manager"]
         settings = self.gateway.settings
-        if not candidates or settings.routes.get(manager.model, settings.provider) == "mock":
+        if not candidates or settings.provider == "mock":
             return None
         resources = self.gateway.resources
         if resources is not None:
@@ -404,7 +404,7 @@ class AdaptiveRun:
                            "title": step.assigned_role or agent.label, "text": text, "simulated": reply.simulated}, "notes": notes}
 
     async def _answer(self, step, plan, goal, history, sources, budget, emit, replies=None, on_delta=None, *, strength=None) -> dict:
-        if (not getattr(self.gateway.settings, "single_machine", False) and plan.mode == "direct"
+        if (not getattr(self.gateway, "native_selection", False) and plan.mode == "direct"
                 and not (history or sources or replies or plan.acceptance_criteria)
                 and needs_topic_context(goal)):
             answer = ("על איזה נושא מדובר?" if any("א" <= char <= "ת" for char in goal)
@@ -430,7 +430,7 @@ class AdaptiveRun:
                     await on_delta(answer)
                 return {"answer": answer, "simulated": False, "sources": sources,
                         "verification": bound_value_verification(bound)}
-        provider = self.gateway.settings.routes.get(agent.model, self.gateway.settings.provider)
+        provider = self.gateway.settings.provider
         # A single final value can hide the reasoning needed to check several facts.
         # Give these requests room for a short check within the same model call.
         missing_data_fallback = _MISSING_DATA.search(goal)
@@ -633,13 +633,14 @@ class AdaptiveRun:
         review = verification(goal, text, plan.acceptance_criteria, assessment, differences, simulated, fallback)
         if publish_checked is not None and not simulated:
             await publish_checked(text)
-        return {"answer": text, "verification": review, "sources": sources, "simulated": simulated}
+        return {"answer": text, "verification": review, "sources": sources,
+                "simulated": simulated or getattr(self.gateway, "uses_injected_transport", False) is True}
 
     def _answer_prompt(self, plan, step, goal, history, sources, replies=None):
         if plan.mode == "direct" and not sources and not replies:
             if not history:
                 return goal
-            if getattr(self.gateway.settings, "single_machine", False):
+            if getattr(self.gateway, "native_selection", False):
                 return "Earlier conversation (context only): " + _data(turns=history) + "\n\nCurrent user request:\n" + goal
         objects = {"task": goal, "conversation": history, "evidence": sources}
         if replies:
@@ -689,7 +690,7 @@ class AdaptiveRun:
     async def _generate(self, node_id, agent_id, system, prompt, budget, emit, capability, maximum, attempt=1,
                         on_delta=None, strengthen_after=None, *, json_object=False, requirements=None):
         started = time.monotonic()
-        show_progress = on_delta is not None and getattr(self.gateway.settings, "single_machine", False)
+        show_progress = on_delta is not None and getattr(self.gateway, "native_selection", False)
         reply = await self.gateway.generate(
             agent=self.registry[agent_id].model, system=system, prompt=prompt, budget=budget,
             **({"on_status": lambda stage: emit("run.stage", {"stage": stage, "node_id": node_id})}
@@ -702,7 +703,9 @@ class AdaptiveRun:
         )
         elapsed = round((time.monotonic() - started) * 1000)
         emit("model.call", {"node_id": node_id, "agent": agent_id, "provider": reply.provider,
-                            "model": reply.model, "simulated": reply.simulated, "estimated": reply.estimated,
+                            "model": reply.model,
+                            "simulated": reply.simulated or getattr(self.gateway, "uses_injected_transport", False) is True,
+                            "estimated": reply.estimated,
                             "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
                             "cost_usd": reply.cost_usd, "latency_ms": elapsed,
                             "attempt": attempt, "capability": capability,

@@ -97,7 +97,7 @@ class HostTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertIn("Plan only", result.stdout)
             self.assertIn(f"Compose profile: {profile}", result.stdout)
-        for args in (["--profile"], ["--profile", "external"], ["--apply", "--dry-run"]):
+        for args in (["--profile"], ["--profile", "external"], ["--profile", "mock"], ["--apply", "--dry-run"]):
             result = subprocess.run([script, *args], capture_output=True)
             self.assertNotEqual(result.returncode, 0)
 
@@ -153,6 +153,8 @@ class HostTests(unittest.TestCase):
                 def run(args, **kwargs):
                     self.assertIn("relay-trial", args)
                     self.assertEqual(kwargs["env"]["RELAY_COMPOSE_REQUIRE_KEY"], "1")
+                    self.assertEqual(kwargs["env"]["DOCKER_HOST"], "unix:///var/run/docker.sock")
+                    self.assertNotIn("DOCKER_CONTEXT", kwargs["env"])
                     if "config" in args:
                         spec = manifest("cpu")
                         spec["services"]["app"]["ports"][0]["published"] = port
@@ -200,7 +202,7 @@ class HostTests(unittest.TestCase):
                 self.assertNotIn("down", args)
                 self.assertNotIn("--volumes", args)
             host.lifecycle("stop", root=root, run=run)
-            self.assertEqual(calls[-1][-3:], ["stop", "--timeout", "40"])
+            self.assertEqual(calls[-1][-3:], ["--profile", "*", "stop"])
 
             # A typo during maintenance must not leave the old project running.
             config.update_env(root / ".env", {"RELAY_PROFILE": "misspelled"})
@@ -211,7 +213,7 @@ class HostTests(unittest.TestCase):
             host.lifecycle("stop", root=root, run=run)
             self.assertEqual(len(calls), 1)
             self.assertIn("relay-restored", calls[0])
-            self.assertEqual(calls[0][-5:], ["--profile", "*", "stop", "--timeout", "40"])
+            self.assertEqual(calls[0][-3:], ["--profile", "*", "stop"])
 
     def test_invalid_effective_queue_blocks_preparation_and_boot_before_mutation(self):
         with tempfile.TemporaryDirectory() as folder:

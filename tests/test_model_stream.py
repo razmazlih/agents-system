@@ -26,7 +26,7 @@ class ModelStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(json.loads(request.content)["stream"])
             return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Body(chunks))
 
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", **(env or {})},
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local", **(env or {})},
                                    transport=httpx.MockTransport(transport))
         return gateway.generate(agent="manager", system="", prompt="hello", budget=RunBudget(), on_delta=publish)
 
@@ -62,7 +62,7 @@ class ModelStreamTests(unittest.IsolatedAsyncioTestCase):
             seen.append(fragment)
 
         with self.assertRaisesRegex(ModelError, "interrupted"):
-            await self.run_model(chunks, publish, {"MODEL_FALLBACK": "mock"})
+            await self.run_model(chunks, publish)
         self.assertEqual(seen, ["partial"])
 
     async def test_wrong_model_cannot_publish(self):

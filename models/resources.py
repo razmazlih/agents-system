@@ -24,7 +24,7 @@ class Profile:
 
 
 PROFILES = {
-    "T0": Profile("Cloud Assisted", 0, 1),
+    "T0": Profile("Low memory", 0, 1),
     "T1": Profile("Lightweight", 16 * GIB_MIB, 1),
     "T2": Profile("Balanced", 24 * GIB_MIB, 2),
     "T3": Profile("Advanced", 48 * GIB_MIB, 3),

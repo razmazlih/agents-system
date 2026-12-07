@@ -326,7 +326,9 @@ class AutomationActions:
         finally:
             self.capacity.finished()
         summary = reply.text.encode("utf-8")[:4000].decode("utf-8", "ignore")
-        return {"text": summary, "model": reply.model, "simulated": reply.simulated, "usage": limit.snapshot()}
+        return {"text": summary, "model": reply.model,
+                "simulated": reply.simulated or getattr(self.gateway, "uses_injected_transport", False) is True,
+                "usage": limit.snapshot()}
 
     async def _resume(self, project, arguments, scope, budget):
         conversation, run_id = arguments["conversation"], arguments["run_id"]

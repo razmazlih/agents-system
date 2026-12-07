@@ -7,10 +7,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import Decimal
-from urllib.parse import urlsplit
 
 from .budget import BudgetExceeded, ModelError, RunBudget, Usage
-from .cloud import CloudEndpoint, CloudPolicy
 from .hardware import Inventory, OllamaInventory
 from .providers import ProviderUnavailable, chat_reply, mock_reply
 from .resources import ResourceManager, ResourceUnavailable
@@ -43,7 +41,6 @@ class Route:
     provider: str
     model: str
     profile: LocalModelProfile | None = None
-    cloud: CloudEndpoint | None = None
     reason: str = "configured"
 
 
@@ -53,17 +50,19 @@ class Gateway:
         self._transport = transport
         self._ollama_context = ollama_context
         self._selection_path = selection_path
-        self.model_selection_enabled = settings.single_machine or settings.compose_ollama_selection
+        self.native_selection = bool(selection_path is not None and settings.provider == "local"
+                                     and settings.hardware_policy and settings.hardware_policy.engine == "ollama"
+                                     and not (settings.local_models or settings.local_catalog))
+        self.model_selection_enabled = self.native_selection or settings.compose_ollama_selection
         self._selected_model = read_model_selection(selection_path) if self.model_selection_enabled else None
-        if settings.single_machine and not self._selected_model:
+        if self.native_selection and not self._selected_model:
             self._selected_model = settings.local_model
         self._selection_saved = bool(self._selected_model or settings.compose_ollama_selection)
         self._inferred_models: set[str] = set()
-        self._older_ollama_capabilities: dict[str, tuple[str, ...] | None] = {}
+        self._older_ollama_capabilities: dict[str, tuple[str, ...]] = {}
         self._inventory_client = None
         self._compose_inventory = Inventory()
         self._unavailable_until: dict[str, float] = {}
-        self.cloud = CloudPolicy(settings.cloud_mode, settings.cloud_endpoints)
         policy = settings.hardware_policy
         self.resources = resources
         self._catalog = settings.local_catalog
@@ -88,17 +87,18 @@ class Gateway:
 
     @classmethod
     def from_env(cls, env=None, *, transport=None, resources=None, ollama_context=None, selection_path=None):
-        return cls(Settings.from_env(env), transport=transport, resources=resources, ollama_context=ollama_context,
+        settings = Settings.from_env(env, workbench=selection_path is not None)
+        return cls(settings, transport=transport, resources=resources, ollama_context=ollama_context,
                    selection_path=selection_path)
 
     async def refresh_hardware(self):
-        if self.resources is not None and self.cloud.local_allowed:
+        if self.resources is not None:
             await self.resources.refresh()
-            if self.settings.single_machine:
+            if self.native_selection:
                 if not self._selected_model:
                     for name in self._installed_chat_models()[:4]:
                         await self._discover_capabilities(name)
-                        if not self._selected_model and name in self._installed_chat_models():
+                        if not self._selected_model and "completion" in (self._model_capabilities(name) or ()):
                             try:
                                 write_model_selection(self._selection_path, name)
                             except OSError:
@@ -133,7 +133,7 @@ class Gateway:
                 and name not in self._older_ollama_capabilities
                 and name not in dict(inventory.capabilities)):
             capabilities = await self._inventory_client.model_capabilities(name)
-            if capabilities is not None or not self.settings.compose_ollama_selection:
+            if capabilities is not None:
                 self._older_ollama_capabilities[name] = capabilities
 
     @property
@@ -141,12 +141,10 @@ class Gateway:
         return self._selected_model
 
     def _local_choice(self, agent):
-        if self.settings.compose_ollama_selection:
-            pin = _runtime_pin.get()
-            selected = pin[1] if pin and pin[0] is self else self._selected_model
-            if selected:
-                return selected
-        return self.settings.local_models.get(agent, self.settings.local_model)
+        pin = _runtime_pin.get()
+        if pin and pin[0] is self:
+            return pin[1]
+        return self.settings.local_models.get(agent, self._selected_model or self.settings.local_model)
 
     async def select_model(self, name):
         if not self.model_selection_enabled:
@@ -158,7 +156,7 @@ class Gateway:
                                       reason="ollama_offline")
         await self._discover_capabilities(name)
         if (name not in self._installed_chat_models()
-                or self.settings.compose_ollama_selection and "completion" not in (self._model_capabilities(name) or ())):
+                or "completion" not in (self._model_capabilities(name) or ())):
             raise ValueError("Select a chat model installed in local Ollama")
         write_model_selection(self._selection_path, name)
         self._selected_model = name
@@ -177,7 +175,7 @@ class Gateway:
         inventory = self._model_inventory()
         return dict(inventory.capabilities).get(name, self._older_ollama_capabilities.get(name))
 
-    def _single_machine_profile(self, name):
+    def _installed_profile(self, name):
         inventory, policy = self.resources.inventory, self.settings.hardware_policy
         if name not in self._installed_chat_models():
             return None
@@ -202,28 +200,33 @@ class Gateway:
     def uses_injected_transport(self):
         return self._transport is not None
 
-    def pinned_runtime_model(self):
-        """Expose a model and context only when every model call has a single local route."""
+    async def verify_runtime_model(self):
+        """Resolve the host's model for one pinned study or explicitly requested policy."""
         cfg = self.settings
         policy = cfg.hardware_policy
-        if (cfg.provider != "local" or cfg.fallback or cfg.routes or cfg.local_models or not self.cloud.local_allowed
-                or not cfg.require_local_response_model or policy is None or policy.engine != "ollama"
-                or self.resources is None):
+        if (cfg.provider != "local" or not cfg.require_local_response_model or policy is None
+                or policy.engine != "ollama" or self.resources is None):
             return None
-        if cfg.single_machine:
-            name = self._selected_model
-            profile = self._single_machine_profile(name)
-            if (profile is None or "completion" not in (self._model_capabilities(name) or ())
-                    or (not profile.available and name in self._configured_models)):
-                return None
-            return name, min(policy.context_limit, profile.context_tokens, self._ollama_context or policy.context_limit)
-        installed = [profile for profile in self._catalog if self._available(profile)]
-        if (len(installed) != 1 or installed[0].name != cfg.local_model
-                or self.resources.installed(cfg.local_model) is not True):
-            return None
-        context = min(policy.context_limit, installed[0].context_tokens,
-                      self._ollama_context or policy.context_limit)
-        return cfg.local_model, context
+        await self.refresh_hardware()
+        # The serving selection and explicit manager route take precedence. An unavailable
+        # configured model cannot silently substitute different weights for a studied policy.
+        choice = self._selected_model or cfg.local_models.get("manager") or cfg.local_model
+        if choice:
+            candidates = (choice,)
+        else:
+            configured = ({p.name for p in cfg.local_catalog if p.available} if cfg.local_catalog
+                          else set(cfg.local_models.values()))
+            candidates = [name for name in self._installed_chat_models()
+                          if not (cfg.local_catalog or cfg.local_models) or name in configured]
+        for name in candidates:
+            profile = self._installed_profile(name)
+            if profile is None or profile.engine not in {"any", policy.engine} or not self._available(profile):
+                continue
+            await self._discover_capabilities(name)
+            if "completion" in (self._model_capabilities(name) or ()):
+                context = min(policy.context_limit, profile.context_tokens, self._ollama_context or policy.context_limit)
+                return name, context
+        return None
 
     @contextmanager
     def pin_runtime_model(self, model):
@@ -235,13 +238,11 @@ class Gateway:
 
     def describe(self):
         cfg = self.settings
-        endpoint = urlsplit(cfg.external_url)
         hardware = self.resources.describe() if self.resources else None
         tier = int(hardware["profile"][1:]) if hardware and hardware["profile"] else None
         return {
-            "provider": cfg.provider, "routes": dict(cfg.routes), "fallback": cfg.fallback,
-            "models": {"mock": "deterministic-v1", "local": self._selected_model or cfg.local_model,
-                       "external": cfg.external_model},
+            "provider": cfg.provider,
+            "models": {"mock": "deterministic-v1", "local": self._selected_model or cfg.local_model},
             **({"ollama": self.ollama_status()} if self.model_selection_enabled else {}),
             "local_models": dict(cfg.local_models),
             "local_catalog_version": MODEL_CATALOG_VERSION if self._catalog else None,
@@ -260,20 +261,19 @@ class Gateway:
                  "loaded": self.resources.loaded(profile.name) if hardware and hardware["loaded"] is not None else None}
                 for profile in self._catalog
             ],
-            "external_url": f"{endpoint.scheme}://{endpoint.netloc}" if endpoint.netloc else "",
             "timeout_seconds": cfg.timeout,
             "hardware": hardware,
-            "cloud": self.cloud.describe(),
         }
 
     async def generate(self, *, agent: str, system: str, prompt: str, budget: RunBudget,
                        allow_external: bool = False, max_output_tokens: int = 256,
                        requirements: RouteRequest | None = None, json_object: bool = False, on_delta=None,
-                       cloud_route: str | None = None, cloud_only: bool = False,
                        strengthen_after: str | None = None, on_status=None) -> Generation:
         if json_object and on_delta is not None:
             raise ModelError("Structured model output cannot be streamed to the user")
-        if type(json_object) is not bool or json_object and (allow_external or requirements is None):
+        if allow_external:
+            raise ModelError("Only local model inference is supported")
+        if type(json_object) is not bool or json_object and requirements is None:
             raise ModelError("Structured JSON output requires a local capability route")
         if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 8192:
             raise ModelError("Invalid model output limit")
@@ -287,36 +287,16 @@ class Gateway:
             raise ModelError("Invalid model input encoding") from None
         if input_bytes > 256_000:
             raise ModelError("Model input exceeded the byte limit")
-        cfg = self.settings
-        provider = cfg.routes.get(agent, cfg.provider)
-        if cloud_route is not None and (allow_external is not True or not isinstance(cloud_route, str)):
-            raise ModelError("External model use requires approval for this payload and route")
-        if cloud_only and cloud_route is None:
-            raise ModelError("Select an approved cloud route")
-        if cfg.single_machine and (cloud_only or cloud_route is not None):
-            raise ModelError("Single Machine only permits local inference")
-        if (self.resources is not None or requirements is not None or cfg.cloud_mode != "legacy"
-                or cloud_route is not None):
-            if not cloud_only:
-                await self.refresh_hardware()
-            return await self._generate_adaptive(
-                agent, system, prompt, input_bytes, max_output_tokens, budget, requirements,
-                allow_external, json_object, on_delta, cloud_route, cloud_only, strengthen_after, on_status,
-            )
-        providers = [provider]
-        if cfg.fallback and cfg.fallback != provider:
-            providers.append(cfg.fallback)
-        for index, current in enumerate(providers):
-            if current == "external" and allow_external is not True:
-                raise ModelError("External model use requires approval for this payload")
-            try:
-                cloud = self._legacy_cloud() if current == "external" else None
-                return await self._attempt(current, agent, system, prompt, input_bytes, max_output_tokens, budget,
-                                           on_delta=on_delta, cloud=cloud)
-            except ProviderUnavailable:
-                if index == len(providers) - 1:
-                    raise
-        raise AssertionError("At least one provider is required")
+        await self.refresh_local_models()
+        if self.settings.compose_ollama_selection:
+            model = self._local_choice(agent)
+            await self._discover_capabilities(model)
+            if model not in self._installed_chat_models() or "completion" not in (self._model_capabilities(model) or ()):
+                raise ProviderUnavailable("Selected chat model is not installed in local Ollama", reason="model_not_installed")
+        return await self._generate_adaptive(
+            agent, system, prompt, input_bytes, max_output_tokens, budget, requirements,
+            json_object, on_delta, strengthen_after, on_status,
+        )
 
     def _available(self, profile):
         if self.resources is None:
@@ -326,25 +306,19 @@ class Gateway:
             return installed is True and (profile.available or profile.name not in self._configured_models)
         return profile.available
 
-    def _legacy_cloud(self):
-        routes = self.cloud.candidates(True, legacy=True, available_only=False)
-        if not routes:
-            raise ProviderUnavailable("The configured external model route is unavailable")
-        return routes[0]
-
-    def _adaptive_routes(self, agent, requirements, input_bytes, max_output, budget, allow_external=False,
-                         cloud_route=None, cloud_only=False, strengthen_after=None):
+    def _adaptive_routes(self, agent, requirements, input_bytes, max_output, budget, strengthen_after=None):
         cfg = self.settings
-        primary = cfg.routes.get(agent, cfg.provider)
+        if cfg.provider == "mock":
+            return [Route("mock", "deterministic-v1")]
         now = time.monotonic()
         remaining_ms = (budget.deadline - now) * 1_000
         context = 64 + input_bytes + max_output
         policy = cfg.hardware_policy
         pin = _runtime_pin.get()
         pinned_model = pin[1] if pin and pin[0] is self else None
-        if cfg.single_machine:
+        if self.native_selection:
             name = pinned_model or self._selected_model
-            profile = self._single_machine_profile(name)
+            profile = self._installed_profile(name)
             features_fit = profile and (requirements is None or requirements.capability in profile.capabilities)
             if (features_fit and (profile.available or name not in self._configured_models)
                     and context <= profile.context_tokens and profile.memory_mib <= cfg.local_memory_mib
@@ -352,43 +326,35 @@ class Gateway:
                                             execution=profile.execution)):
                 return [Route("local", name, profile, reason="selected_local_model")]
             return []
-        providers = () if cloud_only else dict.fromkeys((primary, cfg.fallback))
+        preferred = self._local_choice(agent)
+        if not self._catalog and self.resources is None:
+            return [Route("local", preferred)] if preferred else []
+        # Explicit per-agent local model choices bind that role to its installed profile.
+        bound_model = pinned_model or cfg.local_models.get(agent)
+        profiles = self._catalog
+        if policy and policy.engine == "ollama":
+            # Ollama supplies weight and context metadata for locally installed custom tags.
+            # Never admit a remote alias, embedding-only model, or absent configured tag.
+            profiles = [profile for name in self._installed_chat_models()
+                        if (profile := self._installed_profile(name)) is not None]
+        eligible = [profile for profile in profiles
+                    if (bound_model is None or profile.name == bound_model) and self._available(profile)
+                    and (requirements is None or requirements.capability in profile.capabilities)
+                    and profile.context_tokens >= context and profile.memory_mib <= cfg.local_memory_mib
+                    and (profile.latency_ms is None or profile.latency_ms <= remaining_ms)
+                    and (policy is None or profile.engine in {"any", policy.engine}
+                         and self.resources.fits(profile.name, profile.memory_mib, context,
+                                                 profile.kv_mib_per_ktoken, execution=profile.execution))
+                    and self._unavailable_until.get(profile.name, 0) <= now]
+        prefer_quality = requirements is None or requirements.prefer_quality
+        if policy is not None:
+            prefer_quality = (strengthen_after is not None or policy.mode == "maximum-intelligence"
+                              or prefer_quality and policy.mode != "eco")
         candidates = []
-        for provider in providers:
-            if provider == "external" and cfg.cloud_mode == "legacy" and allow_external is True and not cloud_route:
-                candidates.append(Route(provider, cfg.external_model, cloud=self._legacy_cloud()))
-            elif provider == "mock" and cfg.cloud_mode in {"legacy", "offline", "local-only"}:
-                candidates.append(Route(provider, "deterministic-v1"))
-            elif provider == "local" and self.cloud.local_allowed:
-                preferred = self._local_choice(agent)
-                if not self._catalog and self.resources is None:
-                    candidates.append(Route(provider, preferred))
-                    continue
-                eligible = [profile for profile in self._catalog
-                            if (pinned_model is None or profile.name == pinned_model) and self._available(profile)
-                            and (requirements is None or requirements.capability in profile.capabilities)
-                            and profile.context_tokens >= context
-                            and profile.memory_mib <= cfg.local_memory_mib
-                            and (profile.latency_ms is None or profile.latency_ms <= remaining_ms)
-                            and (policy is None or profile.engine in {"any", policy.engine}
-                                 and self.resources.fits(profile.name, profile.memory_mib, context,
-                                                         profile.kv_mib_per_ktoken, execution=profile.execution))
-                            and self._unavailable_until.get(profile.name, 0) <= now]
-                prefer_quality = requirements is None or requirements.prefer_quality
-                if policy is not None:
-                    prefer_quality = (strengthen_after is not None or policy.mode == "maximum-intelligence"
-                                      or prefer_quality and policy.mode != "eco")
-                ranked = self._rank(eligible, preferred, prefer_quality, strengthen_after)
-                for profile in ranked[:2]:
-                    reason = "verification_retry" if strengthen_after and profile.name != strengthen_after else (
-                        "quality_fit" if prefer_quality else "lightweight_fit")
-                    candidates.append(Route(provider, profile.name, profile, reason=reason))
-        if cloud_route is not None and pinned_model is None:
-            approved = [endpoint for endpoint in self.cloud.candidates(
-                allow_external, legacy=cfg.cloud_mode == "legacy", available_only=False,
-            ) if endpoint.id == cloud_route and (endpoint.context_tokens is None or context <= endpoint.context_tokens)]
-            candidates.extend(Route("external", endpoint.model, cloud=endpoint, reason="approved_cloud")
-                              for endpoint in approved)
+        for profile in self._rank(eligible, preferred, prefer_quality, strengthen_after)[:2]:
+            reason = "verification_retry" if strengthen_after and profile.name != strengthen_after else (
+                "quality_fit" if prefer_quality else "lightweight_fit")
+            candidates.append(Route("local", profile.name, profile, reason=reason))
         return candidates
 
     def _rank(self, eligible, preferred, prefer_quality, strengthen_after):
@@ -416,14 +382,18 @@ class Gateway:
         profile = route.profile
         policy = self.settings.hardware_policy
         native = bool(self.resources is not None and profile and policy.engine == "ollama")
+        if native:
+            await self._discover_capabilities(route.model)
+            if "completion" not in (self._model_capabilities(route.model) or ()):
+                raise ProviderUnavailable("Ollama could not confirm a local chat model.", reason="model_not_installed")
         if native and profile.reasoning in {"ollama_qwen", "ollama_boolean"}:
             deep = requirements.reasoning if requirements and requirements.reasoning is not None else (
                 policy.mode == "maximum-intelligence" or (requirements and requirements.prefer_quality
                 and requirements.capability in {"analysis", "reasoning", "coding", "synthesis"}))
             effort = "medium" if deep and policy.mode != "eco" and output >= 768 else "none"
-        if self.settings.single_machine and json_object and effort is not None:
+        if self.native_selection and json_object and effort is not None:
             effort = "none"  # Preserve the planner's bounded structured output allowance.
-        kwargs = dict(json_object=json_object, on_delta=on_delta, cloud=route.cloud,
+        kwargs = dict(json_object=json_object, on_delta=on_delta,
                       reasoning_effort=effort, reasons=reasons, on_status=on_status)
         if self.resources is not None and profile:
             context = self._input_estimate(route.provider, input_bytes) + output
@@ -437,13 +407,13 @@ class Gateway:
                         if on_status is not None:
                             on_status("model_loading")
                         kwargs["ollama_keep_alive"] = "30s" if policy.mode == "eco" else "90s"
-                    elif self.settings.single_machine:
+                    elif self.native_selection:
                         kwargs["ollama_keep_alive"] = "90s"
                 try:
                     return await self._attempt(route.provider, agent, system, prompt, input_bytes, output, budget,
                                                route.model, **kwargs)
                 except ProviderUnavailable as error:
-                    if not (self.settings.single_machine and effort not in {None, "none"}
+                    if not (self.native_selection and effort not in {None, "none"}
                             and error.reason == "thinking_exhausted"):
                         raise
                     # Retain the user's chosen model and finish with the unspent run budget.
@@ -458,12 +428,11 @@ class Gateway:
                                    **kwargs)
 
     async def _generate_adaptive(self, agent, system, prompt, input_bytes, max_output, budget,
-                                 requirements, allow_external, json_object, on_delta, cloud_route, cloud_only,
+                                 requirements, json_object, on_delta,
                                  strengthen_after, on_status):
-        routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, allow_external,
-                                       cloud_route, cloud_only, strengthen_after)
+        routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after)
         if not routes:
-            if self.settings.single_machine:
+            if self.native_selection:
                 inventory = self.resources.inventory
                 pin = _runtime_pin.get()
                 name = pin[1] if pin and pin[0] is self else self._selected_model
@@ -480,15 +449,15 @@ class Gateway:
                 raise ProviderUnavailable(
                     "The selected Ollama model does not fit current resources or context. "
                     "Try a shorter prompt or select a smaller installed model.", reason="local_resources")
-            if self.settings.cloud_mode == "free-cloud-only" and not cloud_route:
-                raise ModelError("External model use requires approval for this payload and route")
-            raise ProviderUnavailable("No approved model route fits the requested capability and limits")
+            if not self._catalog and not self._local_choice(agent):
+                raise ProviderUnavailable("Set MODEL_LOCAL_NAME to an installed local model.", reason="model_not_configured")
+            raise ProviderUnavailable("No local model fits the requested capability and limits")
         reasons = []
         for index, route in enumerate(routes):
             remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens - budget.reserved_tokens
             input_estimate = self._input_estimate(route.provider, input_bytes)
             output = min(max_output, remaining - input_estimate)
-            if output < (max_output if route.cloud else min(64, max_output)):
+            if output < min(64, max_output):
                 if index < len(routes) - 1:
                     continue
                 raise BudgetExceeded("Task model token limit reached")
@@ -501,17 +470,11 @@ class Gateway:
                     raise ProviderUnavailable(str(error), reason="local_resources") from None
             except ProviderUnavailable as error:
                 reasons.append(error.reason)
-                if route.profile and not self.settings.single_machine and error.reason != "output_limit":
+                if route.profile and not self.native_selection and error.reason != "output_limit":
                     self._unavailable_until[route.model] = time.monotonic() + (60 if error.reason == "out_of_memory" else 20)
                 if index == len(routes) - 1:
                     raise
         raise AssertionError("At least one model route is required")
-
-    def _usage(self, cloud, input_tokens, output_tokens):
-        cost = Decimal(0)
-        if cloud:
-            cost = (cloud.input_price * input_tokens + cloud.output_price * output_tokens) / 1_000_000
-        return Usage(input_tokens, output_tokens, cost)
 
     @staticmethod
     def _input_estimate(provider, input_bytes):
@@ -526,25 +489,14 @@ class Gateway:
         return cls._input_estimate("local", len(system.encode()) + len(prompt.encode())) + output <= remaining
 
     async def _attempt(self, provider, agent, system, prompt, input_bytes, max_output, budget, model_name=None,
-                       *, json_object=False, on_delta=None, cloud=None, reasoning_effort=None, reasons=(),
+                       *, json_object=False, on_delta=None, reasoning_effort=None, reasons=(),
                        ollama_context=None, ollama_keep_alive=None, on_status=None):
         cfg = self.settings
         if provider == "local" and self._ollama_context is not None:
             ollama_context = min(ollama_context or self._ollama_context, self._ollama_context)
         input_estimate = self._input_estimate(provider, input_bytes)
-        estimate = self._usage(cloud, input_estimate, max_output)
-        if provider == "external":
-            if cloud is None:
-                raise ModelError("External model use requires an approved route")
-            budget.check(estimate)
-            if not self.cloud.reserve(cloud):
-                raise ProviderUnavailable("Cloud model quota or circuit is unavailable", reason="cloud_admission")
-        try:
-            budget.reserve(estimate)
-        except BudgetExceeded:
-            if cloud:
-                self.cloud.cancelled(cloud)
-            raise
+        estimate = Usage(input_estimate, max_output, Decimal(0))
+        budget.reserve(estimate)
         actual = None
         published = False
 
@@ -563,21 +515,18 @@ class Gateway:
                     if on_delta is not None:
                         await publish(reply.text)
                 else:
-                    external = provider == "external"
-                    model = cloud.model if cloud else model_name or self._local_choice(agent)
+                    model = model_name or self._local_choice(agent)
                     reply = await chat_reply(
-                        url=cloud.url if cloud else cfg.local_url, model=model,
-                        key=cloud.key if cloud else None, system=system, prompt=prompt,
+                        url=cfg.local_url, model=model,
+                        system=system, prompt=prompt,
                         input_estimate=input_estimate, max_output=max_output, timeout=timeout,
-                        transport=self._transport, external=external, json_object=json_object,
+                        transport=self._transport, json_object=json_object,
                         on_delta=publish if on_delta is not None else None,
-                        require_response_model=not external and cfg.require_local_response_model,
-                        cloud_endpoint=cloud, reasoning_effort=reasoning_effort,
+                        require_response_model=cfg.require_local_response_model,
+                        reasoning_effort=reasoning_effort,
                         ollama_context=ollama_context, ollama_keep_alive=ollama_keep_alive, on_status=on_status,
                     )
-            if cloud:
-                self.cloud.success(cloud)
-            actual = self._usage(cloud, reply.input_tokens, reply.output_tokens)
+            actual = Usage(reply.input_tokens, reply.output_tokens, Decimal(0))
             if reply.input_tokens > input_estimate or reply.output_tokens > max_output:
                 raise BudgetExceeded("Model usage exceeded the reserved allowance")
             if json_object and self.resources is not None:
@@ -589,28 +538,21 @@ class Gateway:
                         raise ValueError("Expected a complete JSON object")
                 except (ValueError, RecursionError):
                     raise ProviderUnavailable("Model returned invalid structured output", reason="invalid_output") from None
-            if self.model_selection_enabled and provider == "local" and not reply.truncated:
+            if (self.model_selection_enabled and provider == "local" and not reply.truncated
+                    and not self.uses_injected_transport):
                 self._inferred_models.add(model)
             return Generation(reply.text, provider, model, reply.input_tokens, reply.output_tokens,
                               float(actual.cost), round((time.monotonic() - started) * 1_000),
                               provider == "mock", reply.estimated, reply.truncated, reasons, reply.provider_ms)
-        except ProviderUnavailable as error:
-            if cloud:
-                self.cloud.failure(cloud, error.status, error.retry_after)
+        except ProviderUnavailable:
             if published:
                 raise ModelError("Model answer was interrupted") from None
             raise
         except TimeoutError:
-            if cloud:
-                self.cloud.failure(cloud)
             if published:
                 raise ModelError("Model answer was interrupted") from None
             if time.monotonic() >= budget.deadline:
                 raise BudgetExceeded("Task model deadline reached") from None
             raise ProviderUnavailable("Model provider timed out", reason="timeout") from None
-        except BaseException:
-            if cloud:
-                self.cloud.cancelled(cloud)
-            raise
         finally:
             budget.settle(estimate, actual)

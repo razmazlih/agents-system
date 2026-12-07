@@ -1,3 +1,4 @@
+import { localLearning } from "./local-learning.js";
 import { loadDynamicEvaluation } from "./dynamic-evaluation.js";
 import { api, t } from "./app.js";
 import { actions, button, el, facts, field, panel } from "./dom.js";
@@ -33,11 +34,12 @@ function metrics(candidate, legacy=false) {
     [legacy ? t("Regressions","נסיגות") : t("Regressions across all checks","נסיגות בכלל הבדיקות"),candidate.regressions]]);
 }
 
-export function laboratoryPage(view) {
+export function laboratoryPage(view, project) {
   const life = new AbortController(), content = el("div",{class:"stack"}), status = el("p",{role:"status"});
   const refresh = button(t("Refresh experiments","רענון הניסויים"),load);
-  const dynamic = el("div",{});
-  view.append(actions(refresh),status,dynamic,content);
+  const dynamic = el("div",{}), archive = el("div",{hidden:true});
+  const learning = localLearning(project, life.signal);
+  view.append(actions(refresh),status,learning.element,archive,dynamic,content);
   function render(data) {
     if (!data.available) {
       content.replaceChildren(data.configured
@@ -104,10 +106,36 @@ export function laboratoryPage(view) {
     }
     if (older) content.append(older);
   }
+  async function loadArchive() {
+    const title = t("Archived experiments", "ניסויים מהארכיון");
+    try {
+      const data = await api("projects/" + encodeURIComponent(project) + "/learning/archive",
+        "GET", undefined, life.signal, {localErrors:true});
+      if (life.signal.aborted) return;
+      archive.hidden = data.state === "disabled";
+      archive.replaceChildren();
+      if (archive.hidden) return;
+      if (data.state !== "ready") throw Error("Unavailable");
+      archive.append(panel(title, data.experiments.length ? data.experiments.map(row =>
+        el("details", {class:"note"}, el("summary", {}, label(row.state), " · ", el("bdi", {}, row.model)),
+          facts([
+            [t("Experiment", "ניסוי"), row.id], [t("Area", "תחום"), row.area],
+            [t("Outcome", "תוצאה"), label(row.reason)],
+            [t("Held-out pairs", "זוגות במדגם הנפרד"), row.paired],
+            [t("Held-out gains", "שיפורים במדגם הנפרד"), row.gains],
+            [t("Held-out regressions", "נסיגות במדגם הנפרד"), row.regressions],
+          ]))) : text("No archived experiments for this project.", "אין ניסויים בארכיון לפרויקט הזה.")));
+    } catch (error) {
+      if (life.signal.aborted) return;
+      archive.hidden = error.status === 403;
+      archive.replaceChildren(panel(title, text("The archive could not be read. Check database access and refresh.",
+        "קריאת הארכיון נכשלה. בדקו את הגישה למסד הנתונים ורעננו.")));
+    }
+  }
   async function load() {
     if (refresh.disabled) return;
     refresh.disabled=true; status.textContent=t("Loading…","בטעינה…");
-    const evaluation = loadDynamicEvaluation(dynamic,life.signal);
+    const evaluation = Promise.all([learning.refresh(), loadArchive(), loadDynamicEvaluation(dynamic,life.signal)]);
     try { const data=await api("lab/dashboard","GET",undefined,life.signal); if (!life.signal.aborted) {render(data);status.textContent="";} }
     catch { if(!life.signal.aborted){content.replaceChildren();status.textContent=t("Lab review snapshot unavailable.","תמונת המצב של המעבדה אינה זמינה.");} }
     finally {await evaluation;refresh.disabled=false;}

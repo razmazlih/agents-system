@@ -35,7 +35,7 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.events.append((name, detail))
 
     def runtime(self, handler=None, env=None):
-        gateway = Gateway.from_env(env or {"MODEL_PROVIDER": "local" if handler else "mock"},
+        gateway = Gateway.from_env(env or {"MODEL_PROVIDER": "local" if handler else "mock", "MODEL_LOCAL_NAME": "fixture:local"},
                                    transport=httpx.MockTransport(handler) if handler else None)
         return AdaptiveRun(self.registry, gateway, self.tools, self.limits)
 
@@ -637,24 +637,11 @@ class AdaptiveRoutingTest(unittest.IsolatedAsyncioTestCase):
                                    requirements=RouteRequest("structured"))
         self.assertEqual(gateway.describe()["local_catalog_version"], 1)
 
-    async def test_adaptive_model_never_uses_external_route_without_explicit_approval(self):
-        used = []
-
-        def handler(request):
-            used.append(str(request.url))
-            return response("unused")
-
-        gateway = Gateway.from_env({"MODEL_PROVIDER": "external", "MODEL_EXTERNAL_URL": "https://model.test/v1",
-                                    "MODEL_EXTERNAL_NAME": "external", "MODEL_EXTERNAL_KEY": "test-token",
-                                    "MODEL_EXTERNAL_INPUT_USD_PER_MTOK": "1",
-                                    "MODEL_EXTERNAL_OUTPUT_USD_PER_MTOK": "1"},
-                                   transport=httpx.MockTransport(handler))
-        budget = RunBudget(max_cost_usd=10)
-        with self.assertRaises(ProviderUnavailable):
-            await gateway.generate(agent="manager", system="test", prompt="private input", budget=budget,
-                                   requirements=RouteRequest("conversation"))
-        self.assertEqual(used, [])
-        self.assertEqual(budget.calls, 0)
+    def test_external_provider_is_rejected_before_transport(self):
+        transport = httpx.MockTransport(lambda request: self.fail("External data transfer"))
+        with self.assertRaisesRegex(ValueError, "local provider"):
+            Gateway.from_env({"MODEL_PROVIDER": "external", "MODEL_EXTERNAL_URL": "https://model.test/v1"},
+                             transport=transport)
 
     def test_rejects_unknown_catalog_version(self):
         with self.assertRaises(ValueError):

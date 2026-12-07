@@ -124,8 +124,8 @@ class AcceptanceProfileTests(unittest.TestCase):
             gateway = Gateway.from_env(profile.settings())
         self.assertEqual((gateway.settings.provider, gateway.settings.local_model, gateway.settings.local_url),
                          ("local", profile.model, profile.endpoint))
-        self.assertEqual((gateway.settings.routes, gateway.settings.fallback, gateway.settings.external_key),
-                         ({}, None, ""))
+        self.assertNotIn("external", gateway.describe()["models"])
+        self.assertNotIn("synthetic-canary", repr(gateway.settings))
         self.assertTrue(gateway.settings.require_local_response_model)
 
     def test_invalid_profiles_are_rejected_before_connecting(self):

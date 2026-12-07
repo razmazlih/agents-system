@@ -1,4 +1,3 @@
-import asyncio
 import os
 import sqlite3
 import sys
@@ -22,9 +21,14 @@ from automation.state import AutomationError, AutomationStore, utc_now
 from automation.webhooks import router as automation_webhooks
 from backend.automations import controls as automation_controls, router as automation_api
 from backend.build_info import source_checkout
+from backend.compose_readiness import model_status
 from backend.conversation_runs import ConversationRuns
 from backend.conversations import router as conversations
-from backend.runtime_policy import LocalRuntimePolicies
+from backend.learning_cases import router as case_api
+from lab.learning.contracts import LearningError
+from backend.local_learning import LocalLearning, router as learning_api
+from backend.runtime_policy import router as policy_api, strategies as strategy_api
+from backend.shared_knowledge import SharedKnowledge, router as shared_archive_api
 from backend.engineering import router as engineering_api
 from backend.extensions import extension_catalog
 from backend.history import router as history
@@ -68,15 +72,13 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         load_env()
         env = os.environ
     access = Access(env)
-    from relay_cluster.db import Database
-    from relay_cluster.peer import peer_config
-    single_machine = env.get("RELAY_SINGLE_MACHINE") == "1"
     require_key = env.get("RELAY_LOCAL_REQUIRE_KEY", "0")
-    if single_machine and require_key not in {"0", "1"}:
+    if require_key not in {"0", "1"}:
         raise ValueError("RELAY_LOCAL_REQUIRE_KEY must be 0 or 1")
-    local_port = local_port if single_machine and require_key == "0" else None
+    local_port = local_port if require_key == "0" else None
     compose_local_access = False
-    if not single_machine and env.get("RELAY_COMPOSE") == "1":
+    if env.get("RELAY_COMPOSE") == "1":
+        local_port = None
         compose_require_key = env.get("RELAY_COMPOSE_REQUIRE_KEY", "1")
         if compose_require_key not in {"0", "1"}:
             raise ValueError("RELAY_COMPOSE_REQUIRE_KEY must be 0 or 1")
@@ -85,24 +87,13 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
             if not 1 <= local_port <= 65535:
                 raise ValueError("Invalid RELAY_COMPOSE_PORT")
             compose_local_access = True
-    shared_config = None if single_machine else peer_config(env)
-    cluster_database = None if single_machine else Database.from_env(env)
     data = Path(env.get("DATA_DIR", ".data")).resolve()
     gateway = Gateway.from_env(env, selection_path=data)
-    shared_knowledge = None
-    if single_machine:
-        from backend.shared_knowledge import SharedKnowledge
-
-        shared_knowledge = SharedKnowledge.from_env(env)
-    if env.get("RELAY_COMPOSE") == "1" and env.get("RELAY_COMPOSE_LOCAL_ONLY") == "1":
-        model_settings = gateway.settings
-        if (model_settings.provider != "local" or model_settings.fallback
-                or any(provider != "local" for provider in model_settings.routes.values())):
-            raise ValueError("Local Compose profile requires local-only model routing without fallback")
+    shared_knowledge = SharedKnowledge.from_env(env)
     socket_path = env.get("RELAY_EXECUTION_SOCKET")
     compose_broker_tls = env.get("RELAY_COMPOSE_BROKER_TLS_DIR")
     if compose_broker_tls:
-        if socket_path or env.get("RELAY_COMPOSE") != "1" or env.get("RELAY_COMPOSE_LOCAL_ONLY") != "1":
+        if socket_path or env.get("RELAY_COMPOSE") != "1" or gateway.settings.provider != "local":
             raise ValueError("Compose broker TLS requires local-only Compose without a Unix socket")
         broker = BrokerClient.for_compose(compose_broker_tls, int(env.get("RELAY_COMPOSE_BROKER_PORT", "18782")))
     else:
@@ -121,7 +112,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         max_active=int(env.get("TASK_ACTIVE", 2)),
         max_queued=int(env.get("TASK_QUEUED", 8)),
         max_tokens=int(env.get("TASK_TOKENS", 24000)),
-        timeout_seconds=float(env.get("TASK_TIMEOUT_SECONDS") or (180 if single_machine else 90)),
+        timeout_seconds=float(env.get("TASK_TIMEOUT_SECONDS") or 180),
     )
 
     chat_limits = replace(limits, max_depth=4)
@@ -129,7 +120,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     research_limits = ResearchLimits.from_env(env)
 
     @asynccontextmanager
-    async def local_lifespan(app):
+    async def lifespan(app):
         with InstanceLock(data):
             store = Store(data / "workbench.sqlite3")
             try:
@@ -149,21 +140,26 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
                     repository = RepositoryAgent(broker, gateway, registry)
                 app.state.execution_broker = broker
                 app.state.integrations = IntegrationService(store, Vault(data / "integration-credentials"),
-                                                            gateway, broker, transport=integration_transport,
+                                                            gateway, broker, capacity=capacity,
+                                                            transport=integration_transport,
                                                             providers=integration_providers, research_limits=research_limits)
                 app.state.integrations.state.recover()
                 app.state.memory = MemoryService(store, env, broker, shared_knowledge=shared_knowledge)
                 app.state.skills = SkillService(store)
+                restore_hold = data / AUTOMATION_RESTORE_HOLD
+                restored = os.path.lexists(restore_hold)
+                learning = LocalLearning(store, gateway, capacity, limits, ROOT, broker=broker,
+                                         strategy=dynamic_strategy, restore_hold=restored)
+                app.state.learning = learning
                 app.state.conversation_runs = ConversationRuns(
                     store, AdaptiveRun(registry, gateway, tools, chat_limits, strategy=dynamic_strategy),
                     chat_limits, capacity=capacity,
                     engineering=engineering, repository=repository, application=application, memory=app.state.memory,
                     skills=app.state.skills, integrations=app.state.integrations,
-                    runtime_policies=LocalRuntimePolicies(cluster_database, ROOT) if cluster_database else None)
+                    runtime_policies=learning.policies)
                 app.state.automation_disabled = automation_disabled
                 app.state.automation_store = AutomationStore(store)
-                restore_hold = data / AUTOMATION_RESTORE_HOLD
-                if os.path.lexists(restore_hold):
+                if restored:
                     app.state.automation_store.set_global(False, "restore", utc_now())
                     restore_hold.unlink()
                 elif app.state.automation_store.global_enabled():
@@ -190,33 +186,11 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
                     lifetime.push_async_callback(app.state.conversation_runs.close)
                     await app.state.automations.start()
                     lifetime.push_async_callback(app.state.automations.close)
-                    if shared_config:
-                        from relay_cluster.peer import Peer
-
-                        peer = Peer(data / "shared-coordinator", shared_config, env)
-                        app.state.cluster_peer = peer
-                        supervision = asyncio.create_task(peer.supervise())
-
-                        async def stop_peer():
-                            supervision.cancel()
-                            await asyncio.gather(supervision, return_exceptions=True)
-                            await run_in_threadpool(peer.close)
-
-                        lifetime.push_async_callback(stop_peer)
+                    await learning.start()
+                    lifetime.push_async_callback(learning.close)
                     yield
             finally:
                 store.close()
-
-    @asynccontextmanager
-    async def lifespan(app):
-        try:
-            async with local_lifespan(app):
-                yield
-        finally:
-            if cluster_database is not None:
-                await run_in_threadpool(cluster_database.close)
-            if shared_knowledge is not None:
-                await run_in_threadpool(shared_knowledge.close)
 
     app = FastAPI(
         title="Relay · Personal AI Workbench",
@@ -226,29 +200,16 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         openapi_url=None,
         lifespan=lifespan,
     )
-    if cluster_database is not None:
-        local_port = None
     app.add_middleware(Ingress, access=access, mac_login_path=mac_login_path,
-                       worker_api=cluster_database is not None, local_port=local_port,
+                       local_port=local_port,
                        compose_local_access=compose_local_access)
-    if cluster_database is not None:
-        from backend.cluster import install
-        from backend.cluster_members import install as install_members
-        install(app, cluster_database)
-        install_members(app, cluster_database)
     if gateway.model_selection_enabled:
         from backend.local_models import router as local_models
 
         app.state.model_gateway = gateway
         app.include_router(local_models)
-    if shared_config:
-        from backend.cluster_peer import install as install_peer
-        install_peer(app)
-
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):
-        if getattr(request.scope.get("route"), "path", "").startswith(("/api/cluster/", "/api/cluster-peer/")):
-            return JSONResponse({"detail": "Invalid cluster request", "code": "invalid_input"}, 422)
         return JSONResponse(
             {
                 "detail": "Invalid request fields",
@@ -274,6 +235,14 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     app.add_exception_handler(EngineBusy, handler(429, "Task queue is full"))
     app.add_exception_handler(EngineUnavailable, handler(503, "Scheduler unavailable"))
     app.add_exception_handler(sqlite3.Error, handler(503, "State database unavailable"))
+
+    @app.exception_handler(LearningError)
+    async def learning_error(request, error):
+        if error.code == "baseline_mismatch":
+            return JSONResponse({"detail": "Compare against the strategy currently used for this task family and language",
+                                 "code": error.code}, 409)
+        status = {"invalid_input": 422, "conflict": 409, "capacity": 429, "not_found": 404}.get(error.code, 503)
+        return JSONResponse({"detail": "Learning operation unavailable", "code": error.code}, status)
 
     @app.exception_handler(AutomationError)
     async def automation_error(request, error):
@@ -333,7 +302,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
             "role": request.state.role,
             "report_build": {"version": app.version, **await run_in_threadpool(source_checkout, ROOT)},
             "models": gateway.describe(),
-            **({"shared_database": shared_knowledge.snapshot()} if shared_knowledge is not None else {}),
+            "shared_database": shared_knowledge.snapshot(),
             "limits": asdict(limits),
             "execution_strength": {"default": "medium", "caps": STRENGTH_CAPS},
             "features": {"conversations": True, "conversation_memory": request.state.role != "viewer",
@@ -344,8 +313,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
                          "development": "repository" in strategies, "integrations": True,
                          "memory": True, "automations": True, "workspace": True,
                          "lab_reviews": request.state.role == "admin", "lab_dashboard": request.state.role == "admin",
-                         "cluster": cluster_database is not None and request.state.role == "admin",
-                         "cluster_peer": shared_config is not None and request.state.role == "admin"},
+                         "local_learning": request.state.role == "admin"},
         }
 
     def review_snapshot():
@@ -446,17 +414,17 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         for state in ("queued", "running"):
             queue[state] += runs[state]
         result = {"database": "readable", "scheduler": queue}
-        if components and single_machine:
+        if components:
             await gateway.refresh_hardware()
-            result["models"] = gateway.ollama_status()
+            result["models"] = (gateway.ollama_status() if gateway.model_selection_enabled else
+                                await model_status(gateway.settings, selected_model=gateway.selected_model))
+            result["hardware"] = gateway.resources.describe() if gateway.resources else None
             result["shared_database"] = await run_in_threadpool(shared_knowledge.status)
         if components and env.get("RELAY_COMPOSE") == "1":
-            from backend.compose_readiness import model_status
-
             result["compose"] = {
-                "model": await model_status(gateway.settings, selected_model=gateway.selected_model),
+                "model": (await model_status(gateway.settings, selected_model=gateway.selected_model)
+                          if gateway.model_selection_enabled else result["models"]),
                 "isolated_execution": "not_started",
-                "learning": "not_started",
             }
         return result
 
@@ -464,6 +432,11 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     def metrics():
         return snapshot()
 
+    app.include_router(learning_api)
+    app.include_router(policy_api)
+    app.include_router(strategy_api)
+    app.include_router(case_api)
+    app.include_router(shared_archive_api)
     app.include_router(project_insights)
     app.include_router(history)
     app.include_router(knowledge)

@@ -41,7 +41,7 @@ COMMANDS = {
         "tests.test_mcp.MCPTests.test_invalid_structured_result_and_secret_echo_fail_closed",
         "tests.test_mcp.MCPTests.test_finite_sse_parsing_and_no_server_initiated_requests",
         "tests.test_mcp.MCPTests.test_production_transport_denies_private_dns_answers",
-        "tests.test_models.ModelTests.test_redirect_does_not_forward_prompt_or_key",
+        "tests.test_models.ModelTests.test_redirect_keeps_prompt_on_loopback",
         "tests.test_execution_sandbox.SandboxPolicyTests.test_oci_inspection_blocks_unexpected_host_mount_before_start",
         "tests.test_repository_workflow.RepositoryWorkflowTests.test_untrusted_source_cannot_publish_or_write_primary",
         "tests.test_automations_api.SchedulerDefaultTests.test_fresh_and_restored_copies_require_an_admin_reenable_before_dispatch",
@@ -342,7 +342,7 @@ def oci_environment(image):
     sandbox.check_available()
     return {"RELAY_TEST_DOCKER_SOCKET": str(socket), "RELAY_TEST_PARSER_IMAGE": image,
             "RELAY_LAB_TEST_IMAGE": image, "RELAY_DYNAMIC_TEST_IMAGE": image,
-            "RELAY_LEARNING_ARTIFACT_IMAGE": image, "RELAY_LEARNING_ARTIFACT_SOCKET": str(socket)}
+            "RELAY_LEARNING_ARTIFACT_IMAGE": image}
 
 
 def measure(tier, run_local_model=False, image=None):

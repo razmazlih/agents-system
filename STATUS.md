@@ -1,5 +1,12 @@
 # Status
 
+## Single-host review
+
+The execution host owns the local task and chat queues, model gateway, tool broker and learning. The existing PostgreSQL reader is independent of job execution. See the [change report and acceptance gates](docs/validation/single-host.md) for this branch.
+
+Earlier entries below record the revisions and environments at the time of each assessment. Their hosted deployments and enrollment procedures are retired.
+
+
 ## Website delivery repair · 2026-12-07
 
 Three synthetic website requests passed through the ordinary chat UI in Chromium with scripted model responses. The shift workflow repaired a failed total check, and independent browser checks passed on the preview and unchanged ZIP contents. The clean implementation passed 394 unit and 841 integration tests with disposable PostgreSQL. Installed-model delivery, genuine OCI execution and macOS Safari remain open. [Run IDs, checks and handoff](docs/validation/website-delivery-repair-2026-12-07.md)
@@ -54,7 +61,7 @@ Relay has a versioned conversation graph with temporary roles, parallel and cond
 
 ## Vercel control plane · 2026-12-03
 
-The shared frontend and Coordinator run on Vercel. The hosted application connects to Render PostgreSQL schema 5 with a capped runtime role. An Apple Silicon Worker authenticated over HTTPS and completed a Direct workflow on installed Ollama `qwen2.5:7b`. Chrome verified the correct result after reload on Hebrew mobile. A second physical Worker and sustained hosted operation remain to be qualified. [Open Relay](https://agents-system-xi.vercel.app) · [Hosted evidence](docs/validation/hosted-relay-release-2026-12-03.md) · [Setup](docs/VERCEL_CONTROL_PLANE.md)
+The shared frontend and Coordinator run on Vercel. The hosted application connects to Render PostgreSQL schema 5 with a capped runtime role. An Apple Silicon Worker authenticated over HTTPS and completed a Direct workflow on installed Ollama `qwen2.5:7b`. Chrome verified the correct result after reload on Hebrew mobile. A second physical Worker and sustained hosted operation remain to be qualified. [Open Relay](https://agents-system-xi.vercel.app) · [Hosted evidence](docs/validation/hosted-relay-release-2026-12-03.md) · [Setup](https://github.com/razmazlih/agents-system/blob/4198fca65d94bbe4391cea2568b4ceb535e93495/docs/VERCEL_CONTROL_PLANE.md)
 
 ## RABEN chat layout · 2026-12-03
 
@@ -345,11 +352,3 @@ Next acceptance step: use a representative bilingual evaluation set on the exist
 ## Dynamic Evaluation
 
 Dynamic Evaluation adds private seeded runs, artifact checks, and paired measurements. Public synthetic control passes and local model results describe different actors. [Dynamic evaluation coverage](docs/DYNAMIC_EVALUATION.md#family-status)
-
-## Distributed Relay
-
-The optional Coordinator keeps lease and project-wide state in PostgreSQL. Existing local Relay remains available through a database outage. [Distributed verification](docs/DISTRIBUTED_RELAY.md#test-entry-points)
-
-## Shared RABEN Relay
-
-Two independent Relay companions have joined one temporary PostgreSQL-backed coordinator and shared scoped work and evidence. Activation on the RABEN Render database remains an operator step. [RABEN enrollment](docs/RABEN_SHARED_RELAY.md)

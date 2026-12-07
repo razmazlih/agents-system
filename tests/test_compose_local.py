@@ -13,7 +13,7 @@ from backend.compose_readiness import model_status
 from models import Gateway
 from models.settings import Settings
 from scripts.compose_setup import configure
-from scripts.config import ROOT, ROLES, read_env
+from scripts.config import ROOT, ROLES, initialize, read_env
 
 
 class ComposeSetupTests(unittest.TestCase):
@@ -22,7 +22,7 @@ class ComposeSetupTests(unittest.TestCase):
         (self.root / ".env.example").write_text((ROOT / ".env.example").read_text())
 
     def test_profiles_preserve_existing_keys_and_choice(self):
-        configure(self.root, "mock", None)
+        initialize(self.root)
         old = read_env(self.root / ".env")
         configure(self.root, "cpu", "fixture:2")
         configure(self.root, "cpu", None)
@@ -35,7 +35,7 @@ class ComposeSetupTests(unittest.TestCase):
         self.assertEqual((self.root / ".env").stat().st_mode & 0o777, 0o600)
 
     def test_invalid_config_does_not_replace_profile(self):
-        configure(self.root, "mock", None)
+        initialize(self.root)
         original = (self.root / ".env").read_bytes()
         with self.assertRaisesRegex(ValueError, "exact installed model"):
             configure(self.root, "cpu", None)
@@ -43,7 +43,7 @@ class ComposeSetupTests(unittest.TestCase):
 
     def test_native_shared_settings_are_not_forwarded_by_compose(self):
         from scripts.config import update_env
-        configure(self.root, "mock", None)
+        initialize(self.root)
         private_env = self.root / ".env"
         update_env(private_env, {"RELAY_SHARED_URL": "https://test.invalid", "RELAY_SHARED_CLUSTER_ID": "c" * 32})
         configure(self.root, "cpu", "fixture")
@@ -66,8 +66,8 @@ class ComposeSetupTests(unittest.TestCase):
 class ComposeBrowserAccessTests(unittest.TestCase):
     def test_tls_broker_is_restricted_to_local_compose_without_unix_socket(self):
         keys = {role: secrets.token_urlsafe(32) for role in ROLES}
-        for settings in ({}, {"RELAY_COMPOSE": "1"}, {
-            "RELAY_COMPOSE": "1", "RELAY_COMPOSE_LOCAL_ONLY": "1", "MODEL_PROVIDER": "local",
+        for settings in ({}, {"RELAY_COMPOSE": "1", "MODEL_PROVIDER": "mock"}, {
+            "RELAY_COMPOSE": "1", "MODEL_PROVIDER": "local",
             "RELAY_EXECUTION_SOCKET": "/private/relay/broker.sock",
         }):
             with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, "local-only Compose"):
@@ -116,14 +116,14 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(request.url.host, "127.0.0.1")
             return httpx.Response(302, headers={"Location": "https://fixture.invalid"})
         self.assertEqual((await model_status(settings, httpx.MockTransport(respond)))["status"], "unreachable")
-        config = Settings.from_env({"MODEL_PROVIDER": "local", "MODEL_FALLBACK": "mock"})
-        self.assertEqual((await model_status(config, httpx.MockTransport(respond)))["status"], "invalid_routing")
+        with self.assertRaisesRegex(ValueError, "fallback"):
+            Settings.from_env({"MODEL_PROVIDER": "local", "MODEL_FALLBACK": "mock"})
 
     async def test_local_ollama_pick_is_persisted_and_used_by_chat(self):
         with TemporaryDirectory() as data:
             env = {role: secrets.token_urlsafe(32) for role in ROLES}
             env.update(
-                DATA_DIR=data, RELAY_COMPOSE="1", RELAY_COMPOSE_LOCAL_ONLY="1",
+                DATA_DIR=data, RELAY_COMPOSE="1",
                 MODEL_PROVIDER="local", MODEL_LOCAL_SERVICE="docker-desktop",
                 MODEL_LOCAL_URL="http://host.docker.internal:11434/v1", MODEL_LOCAL_NAME="fixture-a:latest",
             )

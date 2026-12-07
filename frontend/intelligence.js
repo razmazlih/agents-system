@@ -185,17 +185,8 @@ function diagnosticEvidence(project, signal) {
       "המעבדה דוגמת עד שמונה הרצות אחרונות שהסתיימו משולחן המשימות, משיחות ומתזמונים. זה מדגם נפרד מהסינון שלמעלה. כל תצפית יכולה לכלול כמה אותות.")),disclosure);
 }
 
-function overview(root, {project, session, navigate, saved, revoke}) {
-  const hosted = session.mode === "control", permitted = !hosted && session.features?.project_insights;
+function overview(root, {project, session, saved, revoke}) {
   const output = el("div",{class:"intelligence-stack"});
-  if (!permitted) {
-    root.append(panel(t("Operational evidence","ראיות תפעוליות"),
-      paragraph(t("This installation does not provide local project run summaries. Open the authorized shared views for worker and learning evidence.",
-        "בסביבה הזו אין סיכום מקומי של הרצות פרויקט. אפשר לפתוח את מסכי Relay המשותפת לראיות על מחשבים ולמידה.")),
-      navigate("cluster",t("Open compute and learning","פתיחת מחשוב ולמידה")),
-      navigate("clusterPeer",t("Open shared Relay","פתיחת Relay משותפת"))));
-    return () => {};
-  }
   const diagnostics = new AbortController();
   const source = el("select",{"aria-label":t("Run source","מקור הרצות"),onchange:() => { saved.source = source.value; draw(); }},
     el("option",{value:"conversation_runs"},t("Conversation runs","הרצות בשיחות")),
@@ -279,11 +270,11 @@ function decision(root, navigate, saved) {
     [t("Learning and verification","למידה ואימות"),
       t("Trace the candidate from a controlled trial to active policy. Then compare verified outcomes in ordinary project work before attributing a benefit.",
         "עקבו אחר המועמד מהניסוי המבוקר ועד הפעלת המדיניות. כדי לייחס שיפור, השוו גם תוצאות מאומתות בעבודה שוטפת."),
-      "cluster",t("Review learning and policies","בדיקת למידה ומדיניות")],
+      "laboratory",t("Review learning and policies","בדיקת למידה ומדיניות")],
     [t("Hardware and fallback","חומרה וגיבוי"),
       t("Identify the constraint on a real workload and replay it at matched quality. Use measured throughput and your operating estimates in the simulators.",
         "זהו את המגבלה בעומס עבודה אמיתי ושחזרו אותו באיכות דומה. הזינו לסימולטורים תפוקה שנמדדה והערכות תפעול."),
-      "cluster",t("Review worker evidence","בדיקת ראיות מהמחשבים")],
+      "operations",t("View host resources","הצגת משאבי המחשב")],
   ];
   root.append(el("div",{class:"intelligence-stack"},
     panel(t("Decision checks","בדיקות לפני החלטה"),
@@ -298,16 +289,14 @@ export function intelligencePage(view, {session, project, titles, choose, saved,
   const body = el("div",{class:"intelligence-stack",id:"intelligence-view"});
   const navigate = (key,label) => titles[key] ? button(label,()=>choose(key),"secondary") : null;
   const sources = el("div",{class:"intelligence-links"},
-    navigate("laboratory",t("Laboratory","מעבדה")),
-    navigate("cluster",t("Compute and learning","מחשוב ולמידה")),
-    navigate("clusterPeer",t("Shared Relay","Relay משותפת")));
+    navigate("laboratory",t("Laboratory","מעבדה")));
   view.append(el("header",{class:"intelligence-header"},
     el("div",{},el("p",{class:"intelligence-project"},t("Project","פרויקט")," · ",el("bdi",{},project)),
       el("p",{},t("Review execution, investigate evidence and test the economics of your next decision.",
         "סקירת ביצועים, חקירת ראיות ובדיקת הכדאיות של ההחלטה הבאה."))),sources),tabs,body);
   let dispose;
   const sections = [
-    [t("Overview","סקירה"),()=>overview(body,{project,session,navigate,saved:(saved.overview ??= {}), revoke:() => {
+    [t("Overview","סקירה"),()=>overview(body,{project,session,saved:(saved.overview ??= {}), revoke:() => {
       delete saved.comparison;
       delete saved.simulators;
     }})],

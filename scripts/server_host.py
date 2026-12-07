@@ -31,23 +31,20 @@ def validate_manifest(manifest, profile):
             or env.get("MODEL_LOCAL_URL") != expected["COMPOSE_MODEL_URL"]):
         raise ValueError("Provider settings disagree with RELAY_PROFILE; rerun installer with --profile")
     routes = json.loads(env.get("MODEL_ROUTES") or "{}")
-    if not isinstance(routes, dict) or any(v not in {"mock", "local"} for v in routes.values()):
-        raise ValueError("Server agent routes must use private providers")
-    if env.get("MODEL_FALLBACK") not in {None, "", "local", "mock"}:
-        raise ValueError("Server fallback must use a private provider")
+    if routes != {} or env.get("MODEL_FALLBACK"):
+        raise ValueError("Server profiles require a local model without provider routing or fallback")
     runtime = SERVICES[profile]
-    if set(services) != ({"app", runtime} if runtime else {"app"}):
+    if set(services) != {"app", runtime}:
         raise ValueError("Unexpected service in the selected managed profile")
-    if runtime:
-        service = services[runtime]
-        if any(service.get("environment", {}).get(key) for key in (*config.ROLES, "MODEL_EXTERNAL_KEY")):
-            raise ValueError("Keep application credentials outside the inference runtime")
-        if profile in {"cpu", "gpu"}:
-            validate_ollama_limits(service.get("environment", {}))
-        networks = service.get("networks", {})
-        if (service.get("ports") or service.get("network_mode") or not networks
-                or any(not manifest["networks"][net].get("internal") for net in networks)):
-            raise ValueError("Model runtime requires private internal networks and zero published ports")
+    service = services[runtime]
+    if any(service.get("environment", {}).get(key) for key in (*config.ROLES, "MODEL_EXTERNAL_KEY")):
+        raise ValueError("Keep application credentials outside the inference runtime")
+    if profile in {"cpu", "gpu"}:
+        validate_ollama_limits(service.get("environment", {}))
+    networks = service.get("networks", {})
+    if (service.get("ports") or service.get("network_mode") or not networks
+            or any(not manifest["networks"][net].get("internal") for net in networks)):
+        raise ValueError("Model runtime requires private internal networks and zero published ports")
 
 
 def _container_status(raw, runtime, port):
@@ -55,7 +52,7 @@ def _container_status(raw, runtime, port):
     # contain commands, image/registry addresses, labels and host or project names.
     rows = [] if not raw.strip() else (json.loads(raw) if raw.lstrip().startswith("[")
                                         else [json.loads(line) for line in raw.splitlines() if line.strip()])
-    expected = {"app", runtime} if runtime else {"app"}
+    expected = {"app", runtime}
     states = {}
     unexpected = 0
     bad_publish = False
@@ -99,7 +96,7 @@ def lifecycle(action, profile=None, root=config.ROOT, run=subprocess.run):
         config.initialize(root)
     settings = config.read_env(path)
     if profile is None:
-        profile = settings.get("RELAY_PROFILE") or "mock"
+        profile = settings.get("RELAY_PROFILE") or "cpu"
     # Shutdown selects the existing project across all profiles, even when the next boot is misconfigured.
     updates = routing(profile) if action != "stop" else {}
     project = settings.get("COMPOSE_PROJECT_NAME") or "relay-workbench"
@@ -109,6 +106,7 @@ def lifecycle(action, profile=None, root=config.ROOT, run=subprocess.run):
                "-p", project]
     # Only the reviewed manifest and private file configure the boot service.
     env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
+           "DOCKER_HOST": "unix:///var/run/docker.sock",
            "COMPOSE_DISABLE_ENV_FILE": "true", "RELAY_COMPOSE_REQUIRE_KEY": "1"}
     if profile == "vllm" and action in {"prepare", "start"}:
         if not settings.get("VLLM_MODEL_DIR"):
@@ -133,9 +131,10 @@ def lifecycle(action, profile=None, root=config.ROOT, run=subprocess.run):
         return result.stdout
 
     if action == "stop":
-        compose("--profile", "*", "stop", "--timeout", "40")
+        # Honor the app's own stop_grace_period while SQLite and model calls drain.
+        compose("--profile", "*", "stop")
         return
-    selected = ["--profile", profile] if profile != "mock" else []
+    selected = ["--profile", profile]
     manifest = json.loads(compose(*selected, "config", "--format", "json", capture=True))
     validate_manifest(manifest, profile)
     runtime = SERVICES[profile]
@@ -146,16 +145,15 @@ def lifecycle(action, profile=None, root=config.ROOT, run=subprocess.run):
                 **_container_status(containers, runtime, port)}
     if action == "prepare":
         compose(*selected, "build", "app")
-        if runtime:
-            compose(*selected, "pull", runtime)
+        compose(*selected, "pull", runtime)
         config.update_env(path, updates)
         return
     existing = compose("--profile", "*", "ps", "--all", "--services", capture=True)
-    conflicts = sorted(set(existing.splitlines()) & (set(SERVICES.values()) - {runtime, None}))
+    conflicts = sorted(set(existing.splitlines()) & (set(SERVICES.values()) - {runtime}))
     if conflicts:
         compose("--profile", "*", "stop", "--timeout", "40", *conflicts)
     compose(*selected, "up", "--no-build", "--pull", "never", "-d", "--wait",
-            "--wait-timeout", "750", "app", *([runtime] if runtime else []))
+            "--wait-timeout", "750", "app", runtime)
 
 
 def main():
