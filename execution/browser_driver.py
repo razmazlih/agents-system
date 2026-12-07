@@ -193,10 +193,16 @@ class Chrome:
                 element.click();
                 return true;
             }
-            if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
-                || element.disabled || element.readOnly) return false;
-            const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+            if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
+                element instanceof HTMLSelectElement) || element.disabled || element.readOnly) return false;
+            if (element instanceof HTMLSelectElement &&
+                !Array.from(element.options).some(option => option.value === ACTION.text &&
+                    !option.disabled && !(option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled)))
+                return false;
+            const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype :
+                element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLTextAreaElement.prototype;
             Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, ACTION.text);
+            if (element.value !== ACTION.text) return false;
             element.dispatchEvent(new Event('input', {bubbles: true}));
             element.dispatchEvent(new Event('change', {bubbles: true}));
             return true;
@@ -208,6 +214,10 @@ class Chrome:
                 return True
             time.sleep(.05)
         return False
+
+    def observed_text(self, selector):
+        return self.evaluate("document.querySelector(" + json.dumps(selector, ensure_ascii=True)
+                             + ")?.textContent?.trim().slice(0, 160) ?? null")
 
     def screenshot(self):
         result = self.call("Page.captureScreenshot", {"format": "png", "fromSurface": True})
@@ -252,7 +262,12 @@ def run_actions(chrome, actions, *, ready=True):
     for step in actions:
         if ready:
             ready = chrome.action(step)
-            checks.append({"type": step["type"], "passed": ready})
+            check = {"type": step["type"], "passed": ready}
+            if not ready and step["type"] in {"expect_text", "expect_text_exact"} and "selector" in step:
+                observed = chrome.observed_text(step["selector"])
+                if isinstance(observed, str):
+                    check["observed_text"] = observed
+            checks.append(check)
         else:
             checks.append({"type": step["type"], "passed": False, "skipped": True})
     return checks

@@ -130,15 +130,17 @@ class BrowserProtocolTests(TestCase):
         namespace = {"__name__": "browser_driver_fixture"}
         exec(BROWSER_DRIVER, namespace)
         run_actions = namespace["run_actions"]
-        actions = [{"type": "click"}, {"type": "expect_text"}, {"type": "click"}]
+        actions = [{"type": "click"}, {"type": "expect_text", "selector": "#total"}, {"type": "click"}]
         chrome = Mock()
+        chrome.observed_text.return_value = "16 hours"
         chrome.action.side_effect = [True, False, AssertionError("must not run after failed assertion")]
         self.assertEqual(run_actions(chrome, actions), [
             {"type": "click", "passed": True},
-            {"type": "expect_text", "passed": False},
+            {"type": "expect_text", "passed": False, "observed_text": "16 hours"},
             {"type": "click", "passed": False, "skipped": True},
         ])
         self.assertEqual(chrome.action.call_count, 2)
+        chrome.observed_text.assert_called_once_with("#total")
         chrome.reset_mock()
         chrome.action.side_effect = [True, True, True]
         self.assertTrue(all(item["passed"] for item in run_actions(chrome, actions)))

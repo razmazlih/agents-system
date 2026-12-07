@@ -112,6 +112,7 @@ class _BrowserAssertion(Strict):
     type: Literal["http_status", "click", "fill", "expect_text", "expect_text_exact", "navigate", "responsive"]
     passed: bool
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
+    observed_text: Annotated[str | None, Field(max_length=160, exclude_if=lambda value: value is None)] = None
 
     @model_validator(mode="after")
     def skipped_cannot_pass(self):
