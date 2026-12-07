@@ -1,0 +1,254 @@
+{
+  "commit_sha": "fc0ed8cbfe3403ec5f655f7f82a1e3daeb5c11e1",
+  "working_tree": "clean before and after each tier",
+  "environment": {
+    "system": "Linux",
+    "architecture": "x86_64",
+    "python": "3.12.14"
+  },
+  "validation_tiers": [
+    {
+      "suite": "unit",
+      "status": "VERIFIED",
+      "started_utc": "2026-12-07T13:19:19+00:00",
+      "executed": true,
+      "exit_code": 0,
+      "duration_seconds": 5.51,
+      "command": [
+        "python",
+        "-m",
+        "scripts.test_offline",
+        "unit"
+      ],
+      "evidence_class": "offline unit checks",
+      "counts": {
+        "run": 306,
+        "skipped": 0,
+        "errors": 0,
+        "failures": 0
+      },
+      "model": {
+        "provider": "mock/fixtures",
+        "live_inference": false
+      }
+    },
+    {
+      "suite": "integration",
+      "status": "VERIFIED",
+      "started_utc": "2026-12-07T13:19:19+00:00",
+      "executed": true,
+      "exit_code": 0,
+      "duration_seconds": 157.869,
+      "command": [
+        "python",
+        "-m",
+        "scripts.test_offline",
+        "integration",
+        "--with-postgres"
+      ],
+      "evidence_class": "offline integration and fixture transport",
+      "counts": {
+        "run": 799,
+        "skipped": 0,
+        "errors": 0,
+        "failures": 0
+      },
+      "model": {
+        "provider": "mock/fixtures",
+        "live_inference": false
+      }
+    },
+    {
+      "suite": "browser",
+      "status": "VERIFIED",
+      "started_utc": "2026-12-07T13:19:19+00:00",
+      "executed": true,
+      "exit_code": 0,
+      "duration_seconds": 421.024,
+      "command": [
+        "python",
+        "tests/browser/run.py"
+      ],
+      "evidence_class": "actual browser, Relay API and private managed app with SQLite, login, CRUD and additive migration; Mock or scripted generation, fixture egress, synthetic wheels and simulated repository/development commands",
+      "runtime": {
+        "browser": "Chromium",
+        "browser_version": "156.0.8078.79",
+        "playwright_cli": "0.1.25"
+      },
+      "model": {
+        "provider": "mock/fixtures",
+        "live_inference": false
+      }
+    },
+    {
+      "suite": "container",
+      "status": "FAILED",
+      "started_utc": "2026-12-07T13:19:19+00:00",
+      "executed": true,
+      "exit_code": 1,
+      "duration_seconds": 8.651,
+      "command": [
+        "python",
+        "-m",
+        "scripts.validate_container"
+      ],
+      "evidence_class": "Compose persistence and restore with Mock generation",
+      "container_failure_stage": "persistence_restore",
+      "model": {
+        "provider": "mock/fixtures",
+        "live_inference": false
+      }
+    },
+    {
+      "suite": "container",
+      "status": "VERIFIED",
+      "started_utc": "2026-12-07T13:20:54+00:00",
+      "executed": true,
+      "exit_code": 0,
+      "duration_seconds": 76.697,
+      "command": [
+        "python",
+        "-m",
+        "scripts.validate_container"
+      ],
+      "evidence_class": "Compose persistence and restore with Mock generation",
+      "runtime": {
+        "docker": "29.9.2",
+        "compose": "2.40.3",
+        "image_id": "sha256:0f1ec483f2336cbb21967e12d06531260c434922b3ca227ab29a8562e01d70f5"
+      },
+      "model": {
+        "provider": "mock/fixtures",
+        "live_inference": false
+      }
+    },
+    {
+      "suite": "oci",
+      "status": "BLOCKED",
+      "started_utc": "2026-12-07T13:19:19+00:00",
+      "executed": false,
+      "exit_code": null,
+      "duration_seconds": 0.262,
+      "command": [
+        "python",
+        "-m",
+        "scripts.test_offline",
+        "container"
+      ],
+      "evidence_class": "isolated OCI parser and candidate retrieval with an immutable image",
+      "image_id": "sha256:36d053ec7d628dbd9140c950dfce7aee4bbc4e62369287e29107fdebebc3d960",
+      "reason": "required_oci_isolation_or_cgroups_unavailable",
+      "model": {
+        "provider": "mock/fixtures",
+        "live_inference": false
+      }
+    },
+    {
+      "suite": "real-model",
+      "status": "BLOCKED",
+      "started_utc": "2026-12-07T13:19:19+00:00",
+      "executed": false,
+      "exit_code": null,
+      "duration_seconds": 0.031,
+      "command": [
+        "python",
+        "-m",
+        "scripts.benchmark",
+        "--provider",
+        "local",
+        "--model",
+        "qwen2.5:7b",
+        "--url",
+        "http://127.0.0.1:11434/v1",
+        "--mode",
+        "tasks",
+        "--parallel",
+        "1",
+        "--repeat",
+        "1",
+        "--timeout",
+        "90",
+        "--require-exact"
+      ],
+      "evidence_class": "Relay local task engine on four public exact-answer cases",
+      "reason": "installed_loopback_model_unavailable",
+      "model": {
+        "provider": "local",
+        "name": "qwen2.5:7b",
+        "digest": null,
+        "fallback": null
+      }
+    }
+  ],
+  "native_archive": {
+    "transport": "native loopback HTTP and verified SQLite archive",
+    "inference": "deterministic Mock",
+    "migration": {
+      "trusted_prior_release": "b2edecf079ebaea69496ccbb5760e1b3ec5a63d6",
+      "source_archive": {
+        "schema": 5,
+        "manifest_sha256": "055a1b554d6c281be20f0e07f62d2655748afdf05c83324688c45fa19f01e3e7"
+      },
+      "staged_archive": {
+        "schema": 18,
+        "manifest_sha256": "f8288bef30757a0180d7cc6d1ca5cdd3ce04d3931bfa511ae9bd65d693619700"
+      },
+      "rollback_schema": 5,
+      "rollback_verified_over_http": true,
+      "records_sha256": {
+        "project": "07d748a3bddf8e6e2d5076a094c058841e116505b2e9158df4cd0cf689f5a445",
+        "conversation": "eec4a5a9ad8972306d00b38dfc7d1433c858fe50d38ae46090aad37baf71de86",
+        "run": "46bd95293276ef04226ea6bd72148f1110c2b09cbeaef96c7e4db687b116763e",
+        "workspace_file": "6d991c650dfe06478cc514cd3749de1aec9a3a6e12ee3bcea3ba8907227b2d26",
+        "versioned_knowledge": "8cb7d910a745daa3e9bd884545b4805e4ba4fb0f507d1bbdde3640d428bfc27c",
+        "integration_configuration": "6d137c00f0b9bdf29d9e7d25798cdda720758300a4751e37a8c256eca980b117",
+        "host_configuration": "d3203e4108f4909c2009f7bc53fe49e8ad446675d1f69ba9e959f51dd4deab02"
+      }
+    },
+    "guards": {
+      "live_backup_refused": true,
+      "occupied_restore_refused": true,
+      "old_role_key_refused": true,
+      "credential_files_excluded": true,
+      "pending_external_approval_invalidated": true,
+      "target_automations_held": true
+    }
+  },
+  "full_system_restore": {
+    "status": "VERIFIED",
+    "transport": "native Unix broker, HTTP and SQLite",
+    "model": "deterministic Mock for Relay history",
+    "result": {
+      "app_rows": 1,
+      "backup_verify_seconds": 0.096,
+      "broker_files": 28,
+      "checks": [
+        "live_services_fenced",
+        "manifest_pin",
+        "failed_publication_absent",
+        "relay_history",
+        "persistent_scheduler_hold",
+        "rotated_admin_key",
+        "credential_vaults_excluded",
+        "git_branches_and_linked_worktree_relocated",
+        "project_dependency_grant_and_blob",
+        "installed_schema_and_row",
+        "app_restore_stopped",
+        "pending_app_proof_discarded",
+        "fresh_preview_and_password",
+        "reader_write_denied",
+        "master_snapshot_unchanged",
+        "original_source_preserved"
+      ],
+      "independent_evaluator": {
+        "completed_experiment": true,
+        "configuration_stage_quarantined": true,
+        "held_requests": 1,
+        "original_queue_preserved": true,
+        "private_report_verified": true
+      },
+      "restore_and_rehearse_seconds": 2.499,
+      "workbench_records_checked": 9
+    }
+  }
+}

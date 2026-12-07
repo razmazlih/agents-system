@@ -66,7 +66,7 @@ when configured. [Broker setup](ENGINEERING.md)
 
 ## Existing shared database
 
-To use an authorized PostgreSQL reader install the optional dependency with `./scripts/setup --with-postgres`. Reuse the existing private settings and database role. Leave the connection unset on installations that use only local memory.
+To use an authorized PostgreSQL reader install the optional dependency with `./scripts/setup --with-postgres`. On platforms outside the pinned Linux binary wheels, including macOS, Psycopg also needs a locally available `libpq` client library. Reuse the existing private settings and database role. Leave the connection unset on installations that use only local memory.
 
 | Private setting | Purpose |
 | --- | --- |
