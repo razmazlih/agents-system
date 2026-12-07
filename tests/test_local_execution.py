@@ -141,8 +141,8 @@ class ChatCallLimitTests(unittest.IsolatedAsyncioTestCase):
                     job = (await api.post(endpoint + "/messages", json={"prompt": "Write a short greeting.",
                                                                        "mode": "direct"})).raise_for_status().json()
                     receipt = {}
-                    run, _ = await gate.repository.observe_run(api, f"{endpoint}/runs/{job['id']}",
-                                                               timeout=5, receipt=receipt)
+                    run, events = await gate.repository.observe_run(api, f"{endpoint}/runs/{job['id']}",
+                                                                    timeout=5, receipt=receipt)
             self.assertEqual(len(seen), cap)
             self.assertEqual(run["usage"]["calls"], cap)
             self.assertEqual(receipt["run_id"], job["id"])
@@ -153,3 +153,10 @@ class ChatCallLimitTests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertEqual(run["status"], "completed")
                 self.assertEqual(run["result"]["answer"], "A complete short answer.")
+                model_calls = [event["detail"] for event in events if event["kind"] == "model.call"]
+                self.assertEqual(len(model_calls), cap)
+                for call in model_calls:
+                    self.assertEqual(call["provider"], "local")
+                    self.assertEqual(call["model"], "fixture:local")
+                    self.assertEqual(call["transport"], "injected")
+                    self.assertIs(call["simulated"], True)

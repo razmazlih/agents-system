@@ -1,11 +1,15 @@
 """Exercise the website grader's provenance, immutable delivered bytes, policies and deny paths."""
 
 import asyncio
+from contextlib import closing
 from copy import deepcopy
+from http.client import HTTPConnection
 from pathlib import Path
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 import unittest
 from unittest.mock import patch
 
@@ -90,6 +94,26 @@ class WebsiteAcceptanceTests(unittest.TestCase):
         with patch.object(gate, "check_browser", side_effect=[(rendered(), None), (rendered(), None)]):
             with self.assertRaisesRegex(gate.Failed, "isolated_delivery_policy_check"):
                 gate.grade_export(object(), files, exam, headers)
+
+    def test_policy_server_serves_assets_while_another_connection_waits(self):
+        scope = {"__name__": "policy_fixture"}
+        exec(gate.POLICY_SERVER, scope)
+        with TemporaryDirectory() as temporary, scope["Server"](("127.0.0.1", 0), scope["Serve"]) as server:
+            root = Path(temporary)
+            scope["Path"] = root.joinpath
+            scope["headers"] = {"app.js": {"Content-Type": "text/javascript"}}
+            (root / "app.js").write_bytes(b"void 0")
+            listener = Thread(target=server.serve_forever)
+            listener.start()
+            try:
+                with socket.create_connection(server.server_address, timeout=1):
+                    with closing(HTTPConnection(*server.server_address, timeout=1)) as client:
+                        client.request("GET", "/app.js")
+                        response = client.getresponse()
+                        self.assertEqual((response.status, response.read()), (200, b"void 0"))
+            finally:
+                server.shutdown()
+                listener.join()
 
     def test_blocked_preflight_never_submits_and_refuses_unpinned_images(self):
         with patch.object(gate.AcceptanceProfile, "inventory", return_value=(None, "model_missing")), patch.object(gate, "attempt") as submit:

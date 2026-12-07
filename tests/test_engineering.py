@@ -27,7 +27,7 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
-from orchestration.engineering import EngineeringRun, _repair_evidence
+from orchestration.engineering import EngineeringRun, _one_source_proposal, _repair_evidence
 
 
 BROWSER = {"server": "static", "entry": ".", "actions": [
@@ -512,6 +512,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(kwargs["json_object"])
             self.assertEqual(request["design"]["browser"]["selectors"],
                              [action["selector"] for action in actions])
+            self.assertEqual(request["design"]["browser"]["assertions"], BROWSER["actions"])
             self.assertEqual(request["required_source_files"], sorted(sources))
             return SimpleNamespace(text=sources[request["target_file"]], provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
@@ -535,6 +536,14 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["type"] for item in plan["browser"]["actions"]],
                          ["fill", "click", "expect_text", "navigate", "expect_text"])
         self.assertEqual(plan["browser"]["actions"][0], {"type": "fill", "selector": "#new", "text": "proof"})
+
+    def test_single_file_response_accepts_an_exact_path_envelope(self):
+        raw = json.dumps({"edits": [{"path": "./app.js", "content": "const saved = true;\n"}]})
+        self.assertEqual(_one_source_proposal(raw, "app.js"),
+                         {"edits": [{"path": "app.js", "content": "const saved = true;\n"}]})
+        with self.assertRaisesRegex(ValueError, "requested file only"):
+            _one_source_proposal(raw, "index.html")
+        self.assertEqual(_one_source_proposal(raw, "data.json")["edits"][0]["content"], raw + "\n")
 
     async def test_single_file_sources_are_bound_to_the_declared_entry(self):
         async def generate(**kwargs):
@@ -588,6 +597,57 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 2)
         self.assertEqual(edits[0]["content"], prior[0]["content"].replace("const fixed = false;", "const fixed = true;"))
         self.assertEqual(edits[1:], prior[1:])
+
+    async def test_focused_repair_fits_without_repeating_the_frozen_browser_actions(self):
+        prior = {"path": "app.js", "content": "const saved = false;", "expected_sha256": None}
+        entry = {"path": "index.html", "content": "<h1>Verified</h1>", "expected_sha256": None}
+        failure = '{"failed_actions":[{"action":{"selector":"#result","text":"Verified"}}]}'
+        design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js"]}
+
+        async def generate(**kwargs):
+            prompt = json.loads(kwargs["prompt"])
+            self.assertEqual(prompt["failure_evidence"], failure)
+            self.assertEqual(prompt["target_file"], "app.js")
+            self.assertNotIn("actions", prompt["design"]["browser"])
+            return SimpleNamespace(text='{"replacements":[{"old":"false","new":"true"}]}',
+                                   provider="local", model="fixture", simulated=False, input_tokens=1,
+                                   output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        adapter._fits = lambda _step, _system, data, *_args, **_kwargs: "actions" not in data["design"]["browser"]
+        plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+        edits = await adapter._implementation(
+            plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+            lambda *_: None, previous=[prior, entry], failure=failure,
+        )
+        self.assertEqual(edits[0]["content"], "const saved = true;")
+        self.assertEqual(edits[1], entry)
+        self.assertEqual(design["browser"], BROWSER)
+
+    async def test_broken_new_script_can_be_regenerated_when_the_source_will_not_fit(self):
+        design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js", "index.html"]}
+        prior = [{"path": "app.js", "content": "function render() {", "expected_sha256": None},
+                 {"path": "index.html", "content": '<h1 id="result">Verified</h1>', "expected_sha256": None}]
+        failure = '{"commands":[{"argv":["node","--check","app.js"],"exit_code":1}]}'
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertFalse(kwargs["json_object"])
+            self.assertEqual(data["target_file"], "app.js")
+            self.assertEqual(data["failure_evidence"], failure)
+            self.assertEqual(data["siblings"], [{"path": "index.html", "bindings": [{"tag": "h1", "id": "result"}]}])
+            return SimpleNamespace(text="function render() {}", provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        adapter._fits = lambda *_args, **kwargs: kwargs.get("structured") is False
+        plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+        edits = await adapter._implementation(
+            plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+            lambda *_: None, previous=prior, failure=failure,
+        )
+        self.assertEqual(edits[0]["content"], "function render() {}\n")
+        self.assertEqual(edits[1], prior[1])
 
     def test_backend_startup_failure_keeps_its_log_tail_and_command_status(self):
         log = "Earlier backend output\n" * 100 + "Could not start the server"

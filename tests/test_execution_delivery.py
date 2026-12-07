@@ -3,7 +3,7 @@ from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 import json
@@ -160,6 +160,43 @@ class BrowserProtocolTests(TestCase):
         desktop.screenshot.assert_called_once()
         mobile.close.assert_called_once()
         desktop.close.assert_called_once()
+
+    def test_browser_awaits_the_expected_committed_document(self):
+        namespace = {"__name__": "browser_driver_fixture"}
+        exec(BROWSER_DRIVER, namespace)
+        chrome = object.__new__(namespace["Chrome"])
+        chrome.deadline = float("inf")
+        chrome.documents = {}
+
+        def command(method, _params=None):
+            if method == "Page.navigate":
+                chrome.documents["page", "new"] = 200
+                return {"frameId": "page", "loaderId": "new"}
+            self.assertEqual(method, "Page.getFrameTree")
+            loader = "old" if chrome.call.call_count == 2 else "new"
+            return {"frameTree": {"frame": {"id": "page", "loaderId": loader}}}
+
+        chrome.call = Mock(side_effect=command)
+        chrome.evaluate = Mock(return_value=True)
+        namespace["time"] = Mock()
+        namespace["time"].monotonic.return_value = 0
+        self.assertEqual(chrome.navigate("/"), 200)
+        self.assertEqual([entry.args[0] for entry in chrome.call.call_args_list],
+                         ["Page.navigate", "Page.getFrameTree", "Page.getFrameTree"])
+        chrome.evaluate.assert_called_once()
+
+    def test_browser_reaps_adopted_children_between_viewports(self):
+        namespace = {"__name__": "browser_driver_fixture"}
+        exec(BROWSER_DRIVER, namespace)
+        chrome = object.__new__(namespace["Chrome"])
+        chrome.pid, chrome.reader, chrome.writer = 42, 10, 11
+        process = Mock()
+        process.waitpid.side_effect = [(42, 0), (43, 0), ChildProcessError]
+        namespace["os"] = process
+
+        chrome.close()
+
+        self.assertEqual(process.waitpid.call_args_list, [call(42, 0), call(-42, 0), call(-42, 0)])
 
     def test_dependent_checks_stop_after_first_failure_without_losing_evidence(self):
         namespace = {"__name__": "browser_driver_fixture"}

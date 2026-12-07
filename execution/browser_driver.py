@@ -64,10 +64,12 @@ class Chrome:
         self.frame = None
         self.context = None
         self.pid = None
+        # A spare renderer and unreaped Chromium children can exhaust the sandbox PID cap.
         args = [executable, "--headless=new", "--no-sandbox", "--disable-gpu",
                 "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
                 "--disable-extensions", "--disable-background-networking", "--no-proxy-server",
-                "--remote-debugging-pipe", "--user-data-dir=" + profile, "about:blank"]
+                "--renderer-process-limit=2", "--remote-debugging-pipe",
+                "--user-data-dir=" + profile, "about:blank"]
         try:
             with open(os.devnull, "wb") as null:
                 ops = [(os.POSIX_SPAWN_DUP2, null.fileno(), 1), (os.POSIX_SPAWN_DUP2, null.fileno(), 2),
@@ -92,6 +94,11 @@ class Chrome:
             except ProcessLookupError:
                 pass
             os.waitpid(self.pid, 0)
+            while True:
+                try:
+                    os.waitpid(-self.pid, 0)
+                except ChildProcessError:
+                    break
 
     def _timeout(self):
         remaining = self.deadline - time.monotonic()
@@ -172,9 +179,13 @@ class Chrome:
         key = self.frame, result["loaderId"]
         end = min(self.deadline, time.monotonic() + 5)
         while time.monotonic() < end:
-            loaded = self.evaluate("location.origin === " + json.dumps(ORIGIN)
-                                   + " && document.readyState === 'complete'")
-            if loaded and key in self.documents and isinstance(self.documents[key], (int, float)):
+            # Creating the isolated world before the expected document commits can
+            # bind it to the previous renderer, particularly for a CSP-sandboxed page.
+            frame = self.call("Page.getFrameTree").get("frameTree", {}).get("frame", {})
+            if ((frame.get("id"), frame.get("loaderId")) == key
+                    and isinstance(self.documents.get(key), (int, float))
+                    and self.evaluate("location.origin === " + json.dumps(ORIGIN)
+                                      + " && document.readyState === 'complete'")):
                 return int(self.documents[key])
             time.sleep(.05)
         raise BrowserError("navigation_failed")
@@ -299,6 +310,9 @@ def run(spec, isolated_backend):
     try:
         # Project children must not open the runner's private pipes through /proc.
         libc = ctypes.CDLL(None, use_errno=True)
+        # Reap Chromium descendants so later viewports start with the same PID allowance.
+        if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+            raise BrowserError("browser_runtime_error")
         if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
             raise BrowserError("browser_runtime_error")
         if (spec["server"] != "static") != isolated_backend:

@@ -674,6 +674,22 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
         await self.exercise_learning_pin(client, self.tags[0])
         await self.exercise_ordinary_role_routes(app, client)
 
+    async def test_normal_chat_attributes_loopback_http_to_the_selected_model(self):
+        from scripts import accept_local_execution as gate
+
+        _, client = await self.serve({"MODEL_LOCAL_NAME": "fixture:small"})
+        base = "/api/projects/default/conversations"
+        chat = (await client.post(base, json={"title": "Local transport"})).raise_for_status().json()
+        endpoint = f"{base}/{chat['id']}"
+        run = (await client.post(endpoint + "/messages", json={
+            "prompt": "Write a short greeting.", "mode": "direct",
+        })).raise_for_status().json()
+        row, events = await gate.repository.observe_run(client, f"{endpoint}/runs/{run['id']}", timeout=5)
+
+        self.assertEqual(self.calls, ["fixture:small"])
+        self.assertEqual(row["status"], "completed", row["error"])
+        self.assertEqual(gate.provenance(row, events, "fixture:small"), {"confirmed_model_events": 1})
+
     async def test_catalog_pin_requires_an_installed_compatible_chat_profile(self):
         def profile(name):
             return {"name": name, "context_tokens": 4096, "capabilities": ["conversation", "analysis"],

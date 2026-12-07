@@ -26,8 +26,10 @@ from scripts.validation_evidence import MODEL, revision, write_receipt
 GOAL = """Build a responsive offline website called Field Journal. Deliver exactly three source files:
 index.html, styles.css and app.js. Use no packages, build script or external assets.
 Show an h1 Field Journal, a labelled text input #note, an Add button #add, a list #entries and a live
-count #count starting at zero. Add each submitted note to the list, preserve earlier notes and update
-the count. Make it work on both a phone and a desktop. Check the interaction in your browser plan:
+count #count starting at zero. Append each submitted note at the end in submission order, preserve
+earlier notes and update the count. Make it work on both a phone and a desktop, including the
+sandboxed preview where storage access may be unavailable and form submissions are blocked. Add must
+be a type="button" with an app.js click handler that updates the page. Check the interaction in your browser plan:
 fill #note with "Sample log", click #add, and expect "Sample log" in #entries."""
 URL = "http://127.0.0.1:11434/v1"
 FILES = {"index.html", "styles.css", "app.js"}
@@ -140,12 +142,9 @@ async def fetch_delivery(delivery, observed_url):
 
 # This grader-owned backend serves only the three exact downloaded assets and the observed delivery
 # headers, rebased to the isolated origin. It executes separately from the grading Chromium.
-POLICY_SERVER = b'''from http.server import BaseHTTPRequestHandler, HTTPServer
+POLICY_SERVER = b'''from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
-
-headers = json.loads(Path("policy.json").read_bytes())
-
 
 class Serve(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -162,7 +161,16 @@ class Serve(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-HTTPServer(("127.0.0.1", 4173), Serve).serve_forever()
+class Server(ThreadingHTTPServer):
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(1.5)
+        return connection, address
+
+
+if __name__ == "__main__":
+    headers = json.loads(Path("policy.json").read_bytes())
+    Server(("127.0.0.1", 4173), Serve).serve_forever()
 '''
 
 
