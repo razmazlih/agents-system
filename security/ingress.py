@@ -104,10 +104,12 @@ def _secure_worker_transport(request):
 class Ingress:
     limit = 384 * 1024
 
-    def __init__(self, app, access, mac_login_path=None, *, worker_api=False, hosted=False, local_port=None):
+    def __init__(self, app, access, mac_login_path=None, *, worker_api=False, hosted=False, local_port=None,
+                 compose_local_access=False):
         self.worker_api = worker_api
         self.hosted = hosted
         self.local_port = None if hosted or worker_api else local_port
+        self.compose_local_access = compose_local_access
         self.app = app
         self.access = access
         self.windows = Windows()
@@ -195,7 +197,8 @@ class Ingress:
                     from .mac_login import canonical_loopback_request
 
                     origin = f"http://127.0.0.1:{self.local_port}"
-                    if (not canonical_loopback_request(request, self.local_port)
+                    # Docker forwards the host loopback binding through its bridge.
+                    if (not canonical_loopback_request(request, self.local_port, compose=self.compose_local_access)
                             or request.headers.getlist("sec-fetch-site") != ["same-origin"]
                             or request.headers.getlist("origin") not in ([], [origin])):
                         return await reject(403, "Direct local browser connection required")

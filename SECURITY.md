@@ -97,6 +97,12 @@ The native launcher listens on 127.0.0.1. Successful top-level console HTML at t
 
 The hosted coordinator uses SHA-256 allowlisting for the Codex annotation stylesheets on successful console HTML at `/` and `/index.html`. Inline style attributes, scripts and unlisted inline stylesheets remain blocked. If a Codex update changes these styles, verify the new stylesheet bytes before adding hashes. Vercel delegates CSP for these two paths to application ingress and sends the strict policy on all other paths.
 
+Local Compose grants operator access without a role key to same-origin requests
+at the published `127.0.0.1` address. Docker can translate the client address,
+so this mode trusts the loopback port binding and the attached Docker networks.
+Require a key with `RELAY_COMPOSE_REQUIRE_KEY=1` before adding a proxy, tunnel
+or an external binding. The managed server launcher always requires a key.
+
 Docker publishes only on host loopback and uses a non-root application UID, read-only image, limited CPU/memory, dropped capabilities and a dedicated data volume. Developer and container processes have no Docker socket mount. Only the optional model service receives the GPU. Linux namespaces isolate the application container. Individual agents are data and trusted Python execution paths within a single process. Do not install arbitrary plugins or untrusted Python in that process.
 
 The native configuration loader rejects a group- or world-accessible credential file, links and duplicate entries. Setup can restore private permissions on an existing regular file and validates three distinct keys. Behind a TLS-terminating private proxy, retain the original Host header and use a modern browser that supplies same-origin fetch metadata. A live tailnet access test remains required. [Ingress and installation regression evidence](AUDIT_REPORT.md)

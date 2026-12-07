@@ -99,10 +99,10 @@ def valid_session(path, header, operator_key):
     return hmac.compare_digest(signature, expected.hex())
 
 
-def canonical_loopback_request(request, port=8780):
+def canonical_loopback_request(request, port=8780, *, compose=False):
     headers = request.headers
     return (request.scope["scheme"] == "http" and not request.scope.get("root_path")
-            and request.client is not None and request.client.host == "127.0.0.1"
+            and request.client is not None and (compose or request.client.host == "127.0.0.1")
             and headers.getlist("host") == [f"127.0.0.1:{port}"]
             and not any(name in {"forwarded", "via", "x-real-ip"} or name.startswith("x-forwarded-")
                         for name in headers))

@@ -1,9 +1,12 @@
 from pathlib import Path
+import secrets
 from tempfile import TemporaryDirectory
 import unittest
 
 import httpx
+from fastapi.testclient import TestClient
 
+from backend.app import create_app
 from backend.compose_readiness import model_status
 from models.settings import Settings
 from scripts.compose_setup import configure
@@ -55,6 +58,32 @@ class ComposeSetupTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Settings.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_SERVICE": "docker-desktop",
                                    "MODEL_LOCAL_URL": url})
+
+
+class ComposeBrowserAccessTests(unittest.TestCase):
+    def test_direct_browser_session_and_key_requirement(self):
+        origin = "http://127.0.0.1:18780"
+        headers = {"Sec-Fetch-Site": "same-origin", "X-Relay-Local": "1"}
+        keys = {role: secrets.token_urlsafe(32) for role in ROLES}
+        for setting, expected in (("0", 200), ("1", 401)):
+            with self.subTest(require_key=setting), TemporaryDirectory() as data:
+                app = create_app({**keys, "DATA_DIR": data, "MODEL_PROVIDER": "mock",
+                                  "RELAY_COMPOSE": "1", "RELAY_COMPOSE_PORT": "18780",
+                                  "RELAY_COMPOSE_REQUIRE_KEY": setting})
+                with TestClient(app, base_url=origin, client=("172.19.0.1", 54321)) as client:
+                    config = client.get("/login-key-limit.js").text
+                    self.assertEqual("localAccess = true" in config, setting == "0")
+                    session = client.get("/api/session", headers=headers)
+                    self.assertEqual(session.status_code, expected)
+                    if setting == "0":
+                        self.assertEqual(session.json()["role"], "operator")
+                        for extra in ({"Host": "relay.example"}, {"X-Forwarded-Host": "relay.example"},
+                                      {"Sec-Fetch-Site": "cross-site"}, {"Origin": "https://relay.example"}):
+                            self.assertEqual(client.get("/api/session", headers={**headers, **extra}).status_code, 403)
+                        self.assertEqual(client.get("/api/lab/dashboard", headers=headers).status_code, 403)
+                    self.assertEqual(client.get("/api/session").status_code, 401)
+                    admin = client.get("/api/session", headers={"Authorization": "Bearer " + keys["ADMIN_TOKEN"]})
+                    self.assertEqual(admin.json()["role"], "admin")
 
 
 class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):

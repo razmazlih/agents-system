@@ -152,6 +152,7 @@ class HostTests(unittest.TestCase):
             def status(rows, *, array=False, port="18780"):
                 def run(args, **kwargs):
                     self.assertIn("relay-trial", args)
+                    self.assertEqual(kwargs["env"]["RELAY_COMPOSE_REQUIRE_KEY"], "1")
                     if "config" in args:
                         spec = manifest("cpu")
                         spec["services"]["app"]["ports"][0]["published"] = port

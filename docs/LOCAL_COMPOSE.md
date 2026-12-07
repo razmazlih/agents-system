@@ -46,9 +46,15 @@ docker compose down
 ```
 
 Use the commands separately; the second stops the first. Open
-[the local workbench](http://127.0.0.1:8780/) and use the existing
-`OPERATOR_TOKEN` from the private `.env` for normal work. For setup changes use `ADMIN_TOKEN` privately. Do not print or share
-the configuration. Never add the volume-deletion flag to `down`.
+[the local workbench](http://127.0.0.1:8780/) for automatic operator access.
+If you changed `RELAY_PORT`, use that port with `127.0.0.1`. For admin access,
+choose **Sign in with a key** and use the private `ADMIN_TOKEN`.
+Set `RELAY_COMPOSE_REQUIRE_KEY=1` in `.env` before exposing Relay through a
+proxy or tunnel. Keep the host port published only on loopback and the Docker
+networks limited to trusted services. Never add the volume-deletion flag to `down`.
+
+When updating an existing installation, run `docker compose up -d --build app`
+to rebuild and recreate the app with the new code.
 
 `docker compose ps` reports process health, not model readiness. In **Workspace**,
 the selected model has its own status: listed, missing, unavailable, or simulated.

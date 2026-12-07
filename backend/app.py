@@ -75,6 +75,16 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     if single_machine and require_key not in {"0", "1"}:
         raise ValueError("RELAY_LOCAL_REQUIRE_KEY must be 0 or 1")
     local_port = local_port if single_machine and require_key == "0" else None
+    compose_local_access = False
+    if not single_machine and env.get("RELAY_COMPOSE") == "1":
+        compose_require_key = env.get("RELAY_COMPOSE_REQUIRE_KEY", "1")
+        if compose_require_key not in {"0", "1"}:
+            raise ValueError("RELAY_COMPOSE_REQUIRE_KEY must be 0 or 1")
+        if compose_require_key == "0":
+            local_port = int(env.get("RELAY_COMPOSE_PORT", "8780"))
+            if not 1 <= local_port <= 65535:
+                raise ValueError("Invalid RELAY_COMPOSE_PORT")
+            compose_local_access = True
     shared_config = None if single_machine else peer_config(env)
     cluster_database = None if single_machine else Database.from_env(env)
     data = Path(env.get("DATA_DIR", ".data")).resolve()
@@ -210,8 +220,11 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         openapi_url=None,
         lifespan=lifespan,
     )
+    if cluster_database is not None:
+        local_port = None
     app.add_middleware(Ingress, access=access, mac_login_path=mac_login_path,
-                       worker_api=cluster_database is not None, local_port=local_port)
+                       worker_api=cluster_database is not None, local_port=local_port,
+                       compose_local_access=compose_local_access)
     if cluster_database is not None:
         from backend.cluster import install
         from backend.cluster_members import install as install_members

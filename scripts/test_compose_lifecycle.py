@@ -44,8 +44,12 @@ def main():
 
         def request(route, *, body=None, key=key):
             data = json.dumps(body).encode() if body is not None else None
-            req = Request(origin + route, data=data, headers={"Authorization": f"Bearer {key}",
-                                                              "Content-Type": "application/json"})
+            headers = {"Content-Type": "application/json"}
+            if key is None:
+                headers.update({"X-Relay-Local": "1", "Sec-Fetch-Site": "same-origin"})
+            else:
+                headers["Authorization"] = f"Bearer {key}"
+            req = Request(origin + route, data=data, headers=headers)
             try:
                 with urlopen(req, timeout=3) as response:
                     return response.status, json.load(response)
@@ -53,10 +57,10 @@ def main():
                 return error.code, None
 
         def verify_roles():
-            for role, token in role_keys.items():
+            for role, token in [*role_keys.items(), ("operator", None)]:
                 status, session = request("/api/session", key=token)
                 if status != 200 or session.get("role") != role:
-                    raise RuntimeError(f"Saved {role} key did not retain its scope")
+                    raise RuntimeError(f"Session did not grant the expected {role} role")
 
         def ready():
             deadline = monotonic() + 80
@@ -96,7 +100,7 @@ def main():
                 raise RuntimeError("Synthetic project was not retained across restart")
             if request("/api/readiness", key="wrong-fixture-key")[0] != 401:
                 raise RuntimeError("Wrong local key was not rejected after restart")
-            print("PASS: simulated local model, Compose restart, preserved project and key, wrong key rejected")
+            print("PASS: simulated local model, Compose restart, preserved project and keys, automatic operator access, wrong key rejected")
         finally:
             # Only this uniquely named disposable test project is ever removed.
             run("down", "--volumes")

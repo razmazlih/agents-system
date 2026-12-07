@@ -38,7 +38,7 @@ cd agents-system
 | מסלול | מתי להשתמש | נקודת כניסה |
 | --- | --- | --- |
 | Native במחשב אחד | שיחה פרטית עם SQLite ו־Ollama מקומי | `./scripts/start` · [המדריך המקומי](docs/SINGLE_MACHINE.md) |
-| Docker Compose מקומי או בשרת פרטי | הפעלה בקונטיינרים עם מצב מתמשך משלה | אחרי הגדרה חד־פעמית, `docker compose up -d` להפעלה ו־`docker compose down` לכיבוי. [התקנה מקומית](docs/LOCAL_COMPOSE.md) · [שרת פרטי](SERVER_SETUP.md) |
+| Docker Compose מקומי או בשרת פרטי | הפעלה בקונטיינרים עם מצב מתמשך משלה | אחרי הגדרה חד־פעמית, `docker compose up -d` להפעלה ו־`docker compose down` לכיבוי. בהרצה מקומית ניגשים ל־`127.0.0.1` בלי קוד. [התקנה מקומית](docs/LOCAL_COMPOSE.md) · [שרת פרטי](SERVER_SETUP.md) |
 | למידה על מחשב אחד | Coordinator, ‏PostgreSQL, ‏Worker ו־Ollama באותו מארח | [למידה מקומית](docs/CONTINUOUS_LEARNING.md#standalone-local-learning) |
 | Relay משותפת | Coordinator עם PostgreSQL ומחשבים מורשים שמריצים מודלים מקומית | [חיבור Worker](docs/DISTRIBUTED_RELAY.md#add-a-computer) · [Coordinator ב־Vercel](docs/VERCEL_CONTROL_PLANE.md) |
 

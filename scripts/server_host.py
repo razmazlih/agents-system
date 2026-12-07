@@ -109,7 +109,7 @@ def lifecycle(action, profile=None, root=config.ROOT, run=subprocess.run):
                "-p", project]
     # Only the reviewed manifest and private file configure the boot service.
     env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
-           "COMPOSE_DISABLE_ENV_FILE": "true"}
+           "COMPOSE_DISABLE_ENV_FILE": "true", "RELAY_COMPOSE_REQUIRE_KEY": "1"}
     if profile == "vllm" and action in {"prepare", "start"}:
         if not settings.get("VLLM_MODEL_DIR"):
             raise ValueError("Stage the safetensors directory with scripts.model_admin before starting vLLM")
