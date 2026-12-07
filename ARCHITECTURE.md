@@ -122,7 +122,7 @@ The composer sends an optional ordered `replies` array alongside the general `pr
 
 ## Software requests and model envelopes
 
-Chat selects delivery intent and the scoped workspace before it starts any model work. The broker advertises and enforces project capabilities separately. Ordinary chat can include a few verbatim older excerpts resolved to message, character range and source digest. The current user instruction and quoted or older evidence retain distinct roles.
+Auto chat resolves explicit build and discussion requests directly. For ambiguous software requests, the existing local gateway classifies the current instruction with bounded recent user turns and an application-owned artifact kind. One call can select a validated intent and target. Its measured usage counts toward the task budget. The API resolves the actual project, conversation and prior revision, and the broker independently enforces capabilities. Excerpts and earlier turns remain untrusted data.
 
 Engineering and repository prompts can declare a minimum viable output. The gateway fits that minimum and the requested maximum against the effective context, estimated input and remaining run budget before admission. Native Ollama receives the selected context and output allowance. The resource manager still accounts for configured and resident KV allocation. A conservative UTF-8 estimate with chat framing is separate from the byte ceiling and measured usage. The design and verification contract stays fixed while per-file generation sends source interfaces and selectors.
 
@@ -136,7 +136,7 @@ Repository conversations store an application-owned controller cursor in the exi
 
 The broker owns a per-project SQLite journal outside the source tree. It records verified candidates and applies approved changes under the workspace lock. A reader completes an interrupted write before opening managed source. Adoption and rollback compare source and dependency revisions and mutate only reviewed paths. Restart keeps project review records, while outstanding HTTP approval challenges expire with the process. [Repository operator and recovery guide](docs/REPOSITORY_ENGINEERING.md)
 
-The conversation scheduler records the selected engineering strategy in SQLite v3. Phase 1 runs retain their plan shapes and controls. A deterministic stage graph includes technical design, source proposal, verification and delivery. The model sees a bounded source manifest, excerpts, symbol matches and dependency manifests. Its JSON source proposals are validated against the source revision. An immutable browser plan remains in force during the bounded correction attempt.
+The conversation scheduler persists the engineering route and prior revision along with the submitted turn. A fixed stage graph covers design, implementation, verification and delivery. It assigns the work to the software engineer and the broker-backed verification step. The model sees a bounded manifest, targeted source excerpts and dependencies. App code validates its output against the selected source. Browser and supported Python or Node CLI plans stay fixed during correction. Check-only turns can run against a retained revision without generating edits or publishing a new version.
 
 ```mermaid
 flowchart LR
@@ -145,13 +145,14 @@ flowchart LR
     Run --> Client[Unix socket client]
     Client --> Broker[Trusted native broker]
     Broker --> Source[Managed source and local Git]
+    Broker --> Revisions[(Private conversation revisions)]
     Broker --> OCI[Disposable OCI sandboxes]
     OCI --> Browser[Chromium and separate backend UID]
     Broker --> Delivery[Separate loopback preview and ZIP]
     Run --> DB[(Run checkpoints and receipts)]
 ```
 
-The broker copies candidate source as bytes over a bounded channel. The sandbox uses temporary storage and prohibits network egress. Engine inspection and in-container checks confirm resource and privilege boundaries before staging. A failed check produces evidence for correction; only a successful verification ticket can deliver the exact tested snapshot. Transient broker outages can be retried by resuming the run. A lost verification ticket requires fresh verification. [Runtime setup](docs/ENGINEERING.md)
+The broker stages candidate bytes in network-isolated temporary storage and requires an enforcing runtime. A failed check produces evidence for a bounded correction. Only a successful verification ticket can publish a ZIP, and the supervisor checks the matching digest before completing the turn. Source, selected build outputs and check parameters are retained in a bounded private broker store. Renewing the short-lived links republishes those exact bytes. Follow-ups read the pinned conversation revision and make a new candidate while the owner's managed source stays intact. Managed application and repository candidates require review before adoption. [Runtime and delivery](docs/ENGINEERING.md)
 
 The engineering strategy validates declared source files before starting builds. A new static site with a longer browser workflow can start with bounded per-file generation. The same path can recover an aggregate proposal from an empty project that was truncated or omitted files. Browser correction uses the observed failed action and keeps the frozen checks. The broker retains capacity during cleanup after active disconnect and skips disconnected requests still waiting for admission.
 

@@ -2,7 +2,7 @@
 
 import json
 
-from execution.app_schema import AppError, revision, validate_spec
+from execution.app_schema import AppError, compatible, revision, validate_spec
 from execution.protocol import ExecutionError
 from models.routing import RouteRequest
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
@@ -33,8 +33,35 @@ class ApplicationEngineer:
     def __init__(self, broker, gateway, registry):
         self.broker, self.gateway, self.registry = broker, gateway, registry
 
-    async def run(self, project, goal, budget, emit, persist, state=None, *, replies=None):
+    async def run(self, project, goal, budget, emit, persist, state=None, *, replies=None, delivery=None):
         current = await self.broker.call(project, "application.inspect")
+        route = delivery or {}
+        bound = route.get("base") or {}
+        intent = route.get("intent")
+        reference = current["spec"]
+        revision_id = bound.get("revision") or current["revision"]
+        pending = bool(bound and current["revision"] != revision_id)
+        if pending:
+            prior = await self.broker.call(project, "application.review",
+                                           {"base_revision": bound["base"], "candidate_revision": revision_id})
+            reference = prior["spec"]
+            if revision(reference) != revision_id:
+                raise ExecutionError("conflict", "The prior conversation application has changed")
+        elif intent == "build" and not bound and revision_id is not None:
+            raise ExecutionError("workspace_required", "This project already has an application. Open its conversation or create a new project.")
+        if intent in {"edit", "repair", "continue", "test"} and reference is None:
+            raise ExecutionError("workspace_required", "This project has no managed application to change or test.")
+        if intent == "test":
+            emit("application.stage", {"stage": "verify", "attempt": 1})
+            proof = await self.broker.call(project, "application.test", {
+                "base_revision": bound.get("base", current["revision"]), "candidate_revision": revision_id,
+            })
+            if proof["revision"] != revision_id:
+                raise InvalidReport("Application test receipt refers to another revision")
+            checks = self._verified_checks(proof, reference)
+            return {"answer": f"Checked the selected application revision. {checks['passed']} declared cases passed.",
+                    "verification": {"status": "passed", "method": "broker", "tests": checks, "revision": revision_id},
+                    "completion": {"status": "verified_checks"}, "simulated": False, "sources": []}
         if state is None:
             state = {"base": current["revision"], "decisions": 0, "provenance": [],
                      "candidate": None, "correction": None}
@@ -50,7 +77,7 @@ class ApplicationEngineer:
                 emit("application.stage", {"stage": "design", "attempt": state["decisions"]})
                 reply = await self.gateway.generate(
                     agent=self.registry["software_engineer"].model, system=GUIDE + ("\n" + EXCERPT_INSTRUCTIONS if replies else ""),
-                    prompt=json.dumps({"operator_request": goal, "approved_application": current["spec"],
+                    prompt=json.dumps({"operator_request": goal, "approved_application": reference,
                                        **({"replies": replies} if replies else {}),
                                        "validation_error": state["correction"]}, ensure_ascii=False),
                     budget=budget, requirements=RouteRequest("structured", prefer_quality=True),
@@ -66,8 +93,12 @@ class ApplicationEngineer:
                                         usage_estimated=reply.estimated, truncated=reply.truncated,
                                         cost_usd=reply.cost_usd, latency_ms=reply.latency_ms))
                 try:
+                    if reply.truncated:
+                        raise InvalidReport("Application descriptor was truncated")
                     proposal = validate_spec(read_object(reply.text, 32_768))
-                    if revision(proposal) == state["base"]:
+                    if pending and not compatible(reference, proposal):
+                        raise AppError("incompatible_migration", "The proposal must preserve the previous conversation candidate")
+                    if revision(proposal) in {state["base"], revision_id}:
                         raise AppError("unchanged_application", "The requested change requires a new revision")
                     state["candidate"] = proposal
                 except (InvalidReport, AppError) as error:
@@ -87,17 +118,25 @@ class ApplicationEngineer:
                 state.update(candidate=None, correction=error.code)
                 persist(state)
                 continue
-            checks = proof["tests"]
-            cases = [{"name": case["name"], "passed": True} for case in state["candidate"]["tests"]]
-            if (proof["base_revision"] != state["base"] or proof["candidate_revision"] != revision(state["candidate"])
-                    or not isinstance(checks, dict)
-                    or any(type(checks.get(k)) is not int for k in ("total", "passed", "failed"))
-                    or checks["total"] != len(cases) or checks["passed"] != len(cases)
-                    or checks["failed"] != 0 or checks.get("cases") != cases):
-                raise InvalidReport("The broker did not verify the candidate's declared cases")
+            if proof["base_revision"] != state["base"] or proof["candidate_revision"] != revision(state["candidate"]):
+                raise InvalidReport("Application receipt refers to another revision")
+            checks = self._verified_checks(proof, state["candidate"])
             emit("application.stage", {"stage": "review", "candidate_revision": proof["candidate_revision"],
                                        "tests_passed": checks["passed"]})
             summary = {k: proof[k] for k in ("base_revision", "candidate_revision", "tests")}
             return {"answer": f"Prepared an application for administrator review. {checks['passed']} declared cases passed.",
                     "application": dict(summary, provenance=state["provenance"]),
+                    "verification": {"status": "passed", "method": "broker", "tests": checks},
+                    "completion": {"status": "review_required"},
                     "simulated": any(p["simulated"] for p in state["provenance"]), "sources": []}
+
+    @staticmethod
+    def _verified_checks(proof, spec):
+        checks = proof.get("tests")
+        cases = [{"name": case["name"], "passed": True} for case in spec["tests"]]
+        if (not cases or not isinstance(checks, dict)
+                or any(type(checks.get(k)) is not int for k in ("total", "passed", "failed"))
+                or checks["total"] != len(cases) or checks["passed"] != len(cases)
+                or checks["failed"] != 0 or checks.get("cases") != cases):
+            raise InvalidReport("The broker did not verify the application's declared cases")
+        return checks

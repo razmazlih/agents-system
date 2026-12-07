@@ -337,6 +337,13 @@ class RepositoryAgent:
                 deadline = iteration.started + state["limits"]["seconds"] - iteration.previous_ms / 1000
                 budget.deadline = min(budget.deadline, deadline)
                 timeout.reschedule(budget.deadline)
+                if scope.get("test_only"):
+                    checks, _ = await iteration.broker("verify", iteration.args())
+                    if not checks["ok"]:
+                        raise ExecutionError("checks_failed", f"Repository checks failed ({checks['tests']['run']} tests ran).")
+                    return {"answer": f"Checked the selected repository. {checks['tests']['run']} tests passed.",
+                            "verification": {"status": "passed", "method": "broker", **checks},
+                            "completion": {"status": "verified_checks"}, "sources": [], "simulated": False}
                 while state["stage"] != "complete":
                     await iteration.advance()
                 iteration.save()
@@ -405,6 +412,8 @@ class _Iteration:
         if (not isinstance(base, str) or not BASE.fullmatch(base) or not isinstance(paths, list) or
                 not all(isinstance(p, str) and p == source_path(p) for p in paths)):
             raise InvalidReport("Invalid broker inventory")
+        if self.scope.get("expected_base") and base != self.scope["expected_base"]:
+            raise ExecutionError("conflict", "The prior repository candidate is not the active revision. Adopt it, or start from the current checkout.")
         if args and set(paths) != set(args["editable_paths"]):
             raise ExecutionError("denied", "Broker returned an unexpected editable scope")
         original = receipt.get("source_sha256")
@@ -440,7 +449,7 @@ class _Iteration:
                                        "dependencies": packed(receipt.get("dependencies", []))[:800]},
                           guidance=packed(receipt.get("guidance"))[:2000],
                           remaining_tasks=["Plan the change using the inspected inventory"])
-        if not paths or not receipt["checks"]["files"]:
+        if (not paths and not self.scope.get("test_only")) or not receipt["checks"]["files"]:
             if development and development["authorization_request"]:
                 self.request_dependencies("inspection")
             if development and development["status"] == "supported":
@@ -784,4 +793,5 @@ class _Iteration:
                 "verification": {"status": "passed", "method": "broker", "tests": s["verification"]["tests"],
                                  **({"test_files": s["verification"]["test_files"]} if "test_files" in s["verification"] else {}),
                                  **({"checkout": s["verification"]["checkout"]} if "checkout" in s["verification"] else {})},
+                "completion": {"status": "review_required"},
                 "simulated": any(p["simulated"] for p in s["provenance"]), "sources": []}

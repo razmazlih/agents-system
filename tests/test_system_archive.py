@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from execution.app_runtime import CATALOG
 from execution.broker import Broker
+from execution.engineering_revisions import EngineeringRevision, EngineeringRevisions
 from execution.protocol import ExecutionError, digest
 from execution.repository_adoption import _SCHEMA, _PENDING_SCHEMA
 from memory.store import Store
@@ -104,6 +105,19 @@ class SystemRecoveryTests(unittest.TestCase):
         with patch.object(system_archive.archive, "restore", replace_binding), self.assertRaises(ValueError):
             system_archive.restore(self.bundle, self.target, pin)
         self.assertFalse(self.target.exists())
+
+    def test_retains_immutable_delivery_with_workbench_state(self):
+        history = EngineeringRevisions(self.broker)
+        chat = "1" * 32
+        sources = {"index.html": b"<h1>Stock</h1>"}
+        release = EngineeringRevision(sources, sources, "index.html", None,
+                                      {"browser": None, "cli": None, "build_outputs": []}, None)
+        revision = history.retain("inventory", chat, release)
+        pin = self.backup()
+        system_archive.restore(self.bundle, self.target, pin)
+        restored = EngineeringRevisions(self.target / "broker")
+        self.assertEqual(restored.read("inventory", chat, revision), release)
+        self.assertEqual(restored.database.stat().st_mode & 0o777, 0o600)
 
     def test_orphan_session_refuses_backup_and_pending_review_is_not_transferred(self):
         apps = self.broker / "applications"

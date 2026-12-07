@@ -1,0 +1,134 @@
+"""Grade an Auto chat build and follow-up from the exact downloaded expense app."""
+
+import asyncio
+import secrets
+from time import monotonic
+
+from execution.browser import BrowserCheck, check_browser
+from scripts import accept_website as website
+from scripts.accept_development import services
+from scripts.accept_repository_model import observe_run
+
+
+BUILD = """אני רוצה שתיצור לי מערכת לניהול הוצאות.
+מסור יישום סטטי שעובד ללא רשת ובדיוק בשלושה קבצים: index.html, styles.css ו-app.js.
+יש להוסיף, לערוך ולמחוק הוצאות ולחשב סכום מדויק כולל אגורות. הנתונים נשמרים אחרי טעינה מחדש
+בפתיחה עצמאית של התוצר, ובתצוגה מקדימה ללא אחסון יש לעבוד עם זיכרון זמני.
+השתמש בבוררים הבאים לצורך בדיקה עצמאית: #description לתיאור, #amount לסכום ו-#save לשמירה,
+#expenses לרשימה, ובכל שורה כפתורי .edit ו-.delete. הצג סכום מספרי בלבד בשתי ספרות אחרי
+הנקודה ב-#total. עריכה טוענת את ההוצאה לטופס הקיים. שמור על סדר הוספת השורות."""
+
+FOLLOW_UP = """תוסיף אפשרות חיפוש למערכת שבנית.
+הוסף שדה #search לסינון מיידי לפי תיאור ההוצאה, בהתאמה חלקית ללא תלות ברישיות.
+שמור על כל ההתנהגות הקודמת, שמות הבוררים ונתוני ההוצאות. אין צורך בחבילות או בקבצים נוספים."""
+
+
+def fill(selector, text):
+    return {"type": "fill", "selector": selector, "text": text}
+
+
+def click(selector):
+    return {"type": "click", "selector": selector}
+
+
+def exact(selector, text):
+    return {"type": "expect_text_exact", "selector": selector, "text": text}
+
+
+def challenge(*, search=False):
+    first, second = (f"{prefix}-{secrets.token_hex(6)}" for prefix in ("Oak", "Spruce"))
+    amounts = [125 + secrets.randbelow(600), 840 + secrets.randbelow(400), 170 + secrets.randbelow(950)]
+    small, large, updated = amounts
+
+    def money(cents):
+        return f"{cents // 100}.{cents % 100:02}"
+
+    actions = [
+        fill("#description", first), fill("#amount", money(small)), click("#save"),
+        fill("#description", second), fill("#amount", money(large)), click("#save"),
+        exact("#total", money(small + large)),
+        click("#expenses .edit"), fill("#amount", money(updated)), click("#save"),
+        exact("#total", money(updated + large)),
+        {"type": "navigate", "path": "/"},
+        exact("#total", money(updated + large)),
+        click("#expenses .delete"),
+        exact("#total", money(large)),
+        {"type": "expect_text", "selector": "#expenses", "text": second},
+        {"type": "navigate", "path": "/"},
+        exact("#total", money(large)),
+    ]
+    checks = [BrowserCheck(actions=actions)]
+    if search:
+        checks.append(BrowserCheck(actions=[
+            *actions[:6],
+            fill("#search", second[-6:].upper()),
+            {"type": "expect_text", "selector": "#expenses > :only-child", "text": second},
+            fill("#search", ""),
+            {"type": "expect_text", "selector": "#expenses > :first-child", "text": first},
+            {"type": "expect_text", "selector": "#expenses > :nth-child(2):last-child", "text": second},
+        ]))
+    return checks
+
+
+def grade(sandbox, files, checks):
+    outcomes = []
+    for check in checks:
+        browser, _ = check_browser(sandbox, files, check)
+        kinds = ["http_status", *(action.type for action in check.actions), "responsive"]
+        website.need(browser["passed"] and browser["error"] is None, "expense_browser_behavior_failed")
+        website.need([row["width"] for row in browser["viewports"]] == check.viewports, "expense_viewports_missing")
+        for view in browser["viewports"]:
+            website.need(view["status"] == 200 and 0 < (view["document_width"] or 0) <= view["width"]
+                         and [row["type"] for row in view["checks"]] == kinds
+                         and all(row["passed"] for row in view["checks"]), "expense_browser_evidence_incomplete")
+        outcomes.append({"checks_per_width": len(kinds), "widths": check.viewports})
+    return outcomes
+
+
+async def attempt(root, sandbox, model_settings, model, observation, *, provenance, run_seconds):
+    """Exercise the same conversation twice, retaining evidence even when a turn fails."""
+    observation["turns"] = turns = []
+    async with services(root, sandbox, model_settings=model_settings, client_role="OPERATOR") as (api, delivery):
+        (await api.get("/api/readiness")).raise_for_status()
+        project = "expenses-acceptance"
+        (await api.post("/api/projects", json={"id": project, "title": "Expenses acceptance"})).raise_for_status()
+        base = f"/api/projects/{project}/conversations"
+        created = (await api.post(base, json={"title": "Expenses acceptance"})).raise_for_status().json()
+        chat = f"{base}/{created['id']}"
+        previous = None
+        for name, goal in (("build", BUILD), ("search", FOLLOW_UP)):
+            started = monotonic()
+            turn = {"turn": name, "submitted": False}
+            turns.append(turn)
+            try:
+                response = await api.post(chat + "/messages", json={"prompt": goal, "mode": "auto"})
+                turn["http_status"] = response.status_code
+                body = response.json()
+                if response.status_code != 202:
+                    turn["terminal_code"] = body.get("code")
+                    raise website.Failed("expense_turn_rejected")
+                turn.update(submitted=True, strategy=body["strategy"])
+                observation["submitted"] = True
+                route = f"{chat}/runs/{body['id']}"
+                run, events = await observe_run(api, route, timeout=run_seconds, receipt=turn)
+                turn["strategy"] = run["strategy"]
+                website.need(run["strategy"] == "engineering", "expense_goal_not_routed_to_engineering")
+                website.need(run["status"] == "completed", "expense_turn_not_completed")
+                turn.update(provenance(run, events, model))
+                result = run["result"]
+                website.need(result["verification"]["status"] == "passed", "expense_completion_gate_not_passed")
+                artifact = result["delivery"]
+                files, _ = await website.fetch_delivery(artifact, delivery.last_url)
+                website.need(artifact["parent_revision"] == (previous["revision"] if previous else None),
+                             "expense_revision_parent_mismatch")
+                if previous:
+                    website.need(artifact["source_sha256"] != previous["source_sha256"], "expense_revision_did_not_change")
+                    await website.fetch_delivery(previous, previous["download_url"])
+                    turn["previous_download_preserved"] = True
+                turn["artifact"] = {key: artifact[key] for key in
+                                    ("revision", "parent_revision", "source_sha256", "sha256", "bytes")}
+                previous = artifact
+                turn["browser"] = await asyncio.to_thread(grade, sandbox, files, challenge(search=name == "search"))
+            finally:
+                turn["wall_seconds"] = round(monotonic() - started, 3)
+    return {"verified_turns": len(turns)}

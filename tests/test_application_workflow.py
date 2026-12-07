@@ -113,7 +113,10 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(delivery_intent("Add 12 and 24").follows_project_work)
 
     async def test_automatic_managed_request_uses_discovered_strategy_and_keeps_adoption_pending(self):
-        async with self.system([SPEC, SPEC], managed_only=True) as (client, observed, _):
+        revised = dict(SPEC, fields=[*SPEC["fields"], {"key": "location", "label": "מיקום", "type": "text", "required": False}])
+        without_predecessor = dict(revised, fields=[field for field in revised["fields"] if field["key"] != "location"])
+        final = dict(revised, fields=[*revised["fields"], {"key": "note", "label": "הערה", "type": "text", "required": False}])
+        async with self.system([revised, without_predecessor, final], managed_only=True) as (client, observed, _):
             chat = CHAT + "/" + (await client.post(CHAT, json={"title": "Inventory"})).json()["id"]
             job = (await client.post(chat + "/messages", json={"prompt": "בנה לי מערכת ניהול מלאי", "strength": "weak"})).raise_for_status().json()
             run = await wait_finished(client, chat + "/runs/" + job["id"], timeout=15)
@@ -125,6 +128,11 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             more = (await client.post(chat + "/messages", json={"prompt": "Add an equipment field"})).raise_for_status().json()
             followup = await wait_finished(client, chat + "/runs/" + more["id"], timeout=15)
             self.assertEqual((followup["strategy"], followup["status"]), ("application", "completed"))
+            self.assertEqual(followup["result"]["completion"]["status"], "review_required")
+            self.assertEqual(observed[1]["approved_application"], observed[2]["approved_application"])
+            self.assertEqual(observed[2]["validation_error"], "incompatible_migration")
+            self.assertNotEqual(followup["result"]["application"]["candidate_revision"],
+                                run["result"]["application"]["candidate_revision"])
 
     async def test_failed_generation_never_stages_or_activates_a_candidate(self):
         async with self.system([{}, {}]) as (client, observed, _):
@@ -213,7 +221,20 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 ("Create a database-backed CRM application", "application"),
                 ("Add a field to the existing app", "application"), ("צור לי אתר קטן", "engineering"),
                 ("Build an offline website", "engineering"), ("Fix a bug in the repository", "repository"),
+                ("Create an application that converts Celsius to Fahrenheit", "auto"),
+                ("Create a full-stack application", "engineering"),
                 ("How can I build a website?", "auto"), ("Explain this: build an app", "auto"),
                 ("The document says: fix a bug in the repository", "auto"), ("Please build a websiteplan", "auto")]:
             self.assertEqual(delivery_mode("auto", goal), mode)
             self.assertEqual(delivery_mode("direct", goal), "direct")
+
+    async def test_generic_app_followup_uses_conversation_source_and_explicit_crm_uses_managed(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+
+        context = {"artifact": {"mode": "engineering"}, "recent": []}
+        for prompt, expected in (("Add search to the existing app", "engineering"),
+                                 ("Add a field to the CRM", "application")):
+            decision = await select_strategy(ConversationMessage(prompt=prompt), context,
+                                             gateway=None, capacity=None, limits=None)
+            self.assertEqual((decision.mode, decision.intent), (expected, "edit"), prompt)

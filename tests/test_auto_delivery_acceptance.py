@@ -1,0 +1,206 @@
+"""Ordinary Auto messages exercise dispatch with local transport fixtures."""
+
+from io import BytesIO
+import json
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import httpx
+
+from execution.protocol import digest, fingerprint
+from models import Gateway
+from scripts.accept_development import services
+from scripts.accept_local_execution import chat_api
+from scripts.accept_repository_model import observe_run
+
+
+BUILDS = (
+    ("תבנה לי אתר לעסק שלי", None, "engineering"),
+    ("אני רוצה שתיצור לי מערכת לניהול הוצאות", "source", "engineering"),
+    ("אני צריך מערכת שתאפשר לי לנהל מלאי", "managed", "application"),
+    ("תיצור משחק קטן שאפשר לשחק בו", "source", "engineering"),
+    ("תבנה תוכנה שמארגנת קבצים לפי סוג", "source", "engineering"),
+    ("Build me a working personal budget application", "source", "engineering"),
+    ("אפשר שיהיה לי כלי offline שעוקב אחרי השאלת ציוד?", "source", "engineering"),
+    ("I could use a tiny dashboard to track my watering schedule. Can you put one together?", "source", "engineering"),
+    ("אשמח למערכנת משחק קטנה שבה מנחשים מספר", "source", "engineering"),
+)
+DISCUSSIONS = (
+    "תסביר לי איך בונים אתר",
+    "תן לי דוגמה לקוד Python",
+    "תכנן אפליקציה אבל אל תתחיל לבנות אותה",
+)
+REPAIR = "תתקן את התקלה בטופס הקיים"
+MALFORMED = "I need an offline workflow tool for a screen-printing shop"
+ORGANIZE = "תבנה תוכנה שמארגנת קבצים לפי סוג"
+CHECK = "תריץ שוב את הבדיקות על התוצר"
+CLI = """from pathlib import Path
+import shutil
+
+for source in Path('samples').iterdir():
+    target = Path('organized') / source.suffix[1:] / source.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(source, target)
+print('Organized')
+"""
+CLI_EXPECTED = {"organize.py": CLI.encode()}
+FIXTURES = {"samples/note.txt": "memo", "samples/items.csv": "name,qty\nA,3"}
+OUTPUTS = {"organized/txt/note.txt": "memo", "organized/csv/items.csv": "name,qty\nA,3"}
+
+
+def run_reviewed_cli(files, fixtures, argv):
+    """Exercise exact reviewed test bytes in disposable state."""
+    if files != CLI_EXPECTED or argv not in (("python", "-m", "compileall", "-q", "."), ("python", "organize.py")):
+        raise AssertionError("Unknown CLI fixture source or command")
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name, data in {**files, **fixtures}.items():
+            target = root / name
+            target.parent.mkdir(exist_ok=True, parents=True)
+            target.write_bytes(data)
+        process = subprocess.run([sys.executable, "-I", *argv[1:]], cwd=root, capture_output=True, timeout=8, check=False)
+        items = {p.relative_to(root).as_posix(): p.read_bytes()
+                 for p in (root / "organized").glob("*/*") if p.is_file()}
+        return SimpleNamespace(exit_code=process.returncode, stdout=process.stdout.decode(), stderr=process.stderr.decode(),
+                               duration_ms=0, artifacts=items)
+
+
+class CliSandbox:
+    def run(self, files, argv, *, artifacts=(), **_kwargs):
+        fixtures = {name: text.encode() for name, text in FIXTURES.items()} if artifacts else {}
+        if files != {**CLI_EXPECTED, **fixtures} or set(artifacts) != (set(OUTPUTS) if fixtures else set()):
+            raise AssertionError("Unknown CLI source or test fixtures")
+        return run_reviewed_cli(CLI_EXPECTED, fixtures, argv)
+
+
+class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unavailable_broker_blocks_builds_while_discussion_completes_in_chat(self):
+        classifications = {prompt: target for prompt, target, _ in BUILDS if target}
+        seen = []
+
+        def send(request):
+            data = json.loads(request.content)
+            messages = data["messages"]
+            if messages[0]["content"].startswith("Software delivery intent"):
+                prompt = json.loads(messages[-1]["content"])["request"]
+                seen.append(prompt)
+                if prompt == MALFORMED:
+                    decision = {"intent": "build", "target": "source", "approved": True}
+                elif prompt == DISCUSSIONS[-1]:
+                    decision = {"intent": "plan", "target": "none"}
+                else:
+                    decision = {"intent": "build", "target": classifications[prompt]}
+                return httpx.Response(200, json={
+                    "model": "fixture:local",
+                    "choices": [{"message": {"content": json.dumps(decision)},
+                                 "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 150, "completion_tokens": 15},
+                })
+            chunk = {"choices": [{"delta": {"content": "A brief explanation."}, "finish_reason": "stop"}],
+                     "model": "fixture:local", "usage": {"prompt_tokens": 150, "completion_tokens": 15}}
+            if data.get("stream"):
+                return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                      text="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
+            chunk["choices"][0]["message"] = chunk["choices"][0].pop("delta")
+            return httpx.Response(200, json=chunk)
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(send))
+        with TemporaryDirectory() as root, patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with chat_api(root, {"MODEL_PROVIDER": "local", "RELAY_AUTOMATIONS_DISABLED": "1"}) as api:
+                for prompt, _, strategy in (*BUILDS, (REPAIR, None, "repository")):
+                    with self.subTest(prompt=prompt):
+                        _, response = await self.submit(api, prompt)
+                        self.assertEqual(response.status_code, 503, response.text)
+                        self.assertEqual(response.json()["execution_route"], strategy)
+                        self.assertEqual(response.json()["code"], "execution_not_configured")
+                for prompt in DISCUSSIONS:
+                    with self.subTest(prompt=prompt):
+                        chat, response = await self.submit(api, prompt)
+                        self.assertEqual(response.status_code, 202, response.text)
+                        row, _ = await observe_run(api, f"{chat}/runs/{response.json()['id']}", timeout=10)
+                        self.assertEqual(row["status"], "completed")
+                        self.assertTrue(row["result"]["answer"])
+                        self.assertFalse(row["result"].get("delivery"))
+                _, rejected = await self.submit(api, MALFORMED)
+                self.assertEqual(rejected.status_code, 503, rejected.text)
+                self.assertEqual(rejected.json()["code"], "intent_unavailable")
+        self.assertEqual([prompt for prompt in seen if prompt != DISCUSSIONS[-1]], [*classifications, MALFORMED])
+        self.assertLessEqual(seen.count(DISCUSSIONS[-1]), 1)
+
+    async def test_cli_delivery_and_tests_only_follow_up_share_verified_revision(self):
+        stages = []
+
+        def send(request):
+            messages = json.loads(request.content)["messages"]
+            payload = json.loads(messages[-1]["content"])
+            if messages[0]["content"].startswith("Software delivery intent"):
+                current = payload["request"]
+                self.assertIn(current, {ORGANIZE, CHECK})
+                if current == CHECK:
+                    self.assertEqual(payload["current_artifact_kind"], "engineering")
+                decision = ("test", "current") if current == CHECK else ("build", "source")
+                result = {"intent": decision[0], "target": decision[1]}
+                stages.append(decision[0])
+            elif "browser_test_date" in payload:
+                self.assertEqual(payload["requirements"], ORGANIZE)
+                result = {"summary": "Organizer", "design": "Move matching file types into output folders.",
+                          "steps": ["Write an organizer and verify its output."], "source_files": ["organize.py"],
+                          "cli": {"runtime": "python", "entry": "organize.py", "fixtures": FIXTURES, "outputs": OUTPUTS,
+                                  "stdout_contains": "Organized"}}
+                stages.append("design")
+            else:
+                self.assertEqual(payload["requirements"], ORGANIZE)
+                result = {"edits": [{"path": "organize.py", "content": CLI}]}
+                stages.append("implementation")
+            return httpx.Response(200, json={"model": "fixture:local",
+                                             "choices": [{"message": {"content": json.dumps(result)}, "finish_reason": "stop"}],
+                                             "usage": {"prompt_tokens": 150, "completion_tokens": 30}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(send))
+        with TemporaryDirectory(prefix="auto-cli-", dir="/tmp") as root, patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with services(Path(root), CliSandbox(), client_role="OPERATOR") as (api, publication):
+                chat, response = await self.submit(api, ORGANIZE)
+                self.assertEqual(response.status_code, 202, response.text)
+                row, _ = await observe_run(api, f"{chat}/runs/{response.json()['id']}", timeout=12)
+                self.assertEqual((row["strategy"], row["status"]), ("engineering", "completed"), row.get("error"))
+                result = row["result"]
+                self.assertTrue(result["engineering"]["cli"]["passed"])
+                delivery = result["delivery"]
+                self.assertIsNone(delivery["preview_url"])
+                self.assertEqual(delivery["download_url"], publication.last_url)
+                async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=5) as public:
+                    archive = (await public.get(publication.last_url)).raise_for_status().content
+                self.assertEqual(digest(archive), delivery["sha256"])
+                with ZipFile(BytesIO(archive)) as bundle:
+                    self.assertEqual(bundle.namelist(), ["organize.py"])
+                    files = {"organize.py": bundle.read("organize.py")}
+                self.assertEqual(fingerprint(files), delivery["source_sha256"])
+                private = secrets.token_hex(8).encode()
+                observed = run_reviewed_cli(files, {"samples/holdout.md": private}, ("python", "organize.py"))
+                self.assertEqual(observed.exit_code, 0, observed.stderr)
+                self.assertEqual(observed.artifacts, {"organized/md/holdout.md": private})
+
+                again = await api.post(chat + "/messages", json={"mode": "auto", "prompt": CHECK})
+                self.assertEqual(again.status_code, 202, again.text)
+                checked, _ = await observe_run(api, f"{chat}/runs/{again.json()['id']}", timeout=12)
+                self.assertEqual((checked["strategy"], checked["status"]), ("engineering", "completed"), checked.get("error"))
+                self.assertFalse(checked["result"].get("delivery"))
+                self.assertEqual(checked["result"]["engineering"]["source_sha256"], delivery["source_sha256"])
+                self.assertEqual(delivery["download_url"], publication.last_url)
+        self.assertEqual(stages, ["build", "design", "implementation", "test"])
+
+    @staticmethod
+    async def submit(api, prompt):
+        route = "/api/projects/default/conversations"
+        created = (await api.post(route, json={"title": "Auto delivery"})).raise_for_status().json()
+        chat = f"{route}/{created['id']}"
+        return chat, await api.post(chat + "/messages", json={"prompt": prompt, "mode": "auto"})

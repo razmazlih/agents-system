@@ -2,7 +2,7 @@
 
 ## Software execution acceptance
 
-Compare the same local model and context on independently checked repository and website tasks after the scripted regression gate. Collect measured attempts and task coverage, including blocked and failed assignments. [Current changes and remaining gates](docs/validation/relay-execution.md)
+Auto chat now has scripted gates for semantic dispatch, software and CLI delivery, and same-thread continuation. Compare the base and feature revisions with the same installed local model, context and budgets. Independently grade the delivered software, retain blocked and failed runs, and record model usage and intervention. [Execution-first validation](docs/validation/execution-first-chat.md)
 
 ## Single Machine acceptance
 

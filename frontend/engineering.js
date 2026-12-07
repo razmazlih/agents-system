@@ -1,22 +1,93 @@
-import { brokerLink, el } from "./dom.js";
+import { brokerLink, button, el, field } from "./dom.js";
 import { api, t } from "./app.js";
+import { chatError } from "./chat-research.js";
 
 export function engineeringRequest(project, endpoint, operation, args, signal, approval) {
   return api("projects/" + encodeURIComponent(project) + "/engineering/" + endpoint,
     "POST", { operation, arguments: args, ...(approval ? { approval } : {}) }, signal);
 }
 
-export function engineeringDeliveryLinks(result) {
+function workspaceFiles(path, signal) {
+  const label = t("Open verified project files", "פתיחת קובצי הפרויקט המאומתים");
+  const name = t("Source file", "קובץ מקור");
+  const files = el("select", { dir: "ltr" });
+  const content = el("pre", { dir: "ltr", tabindex: 0, "aria-label": name, hidden: true });
+  const notice = el("p", { class: "muted", role: "status", hidden: true });
+  const source = field(name, files);
+  source.hidden = true;
+  const details = el("details", { class: "chat-delivery-files" }, el("summary", {}, label), source, notice, content);
+  const status = (value) => {
+    notice.textContent = value;
+    notice.hidden = !value;
+  };
+  let loaded = false;
+  let reading = 0;
+  const get = (file) => api(path + "/files" + (file ? "?path=" + encodeURIComponent(file) : ""),
+    "GET", undefined, signal, {localErrors: true});
+  async function read() {
+    const current = ++reading;
+    content.hidden = true;
+    status(t("Loading file…", "הקובץ בטעינה…"));
+    try {
+      const {files: [file]} = await get(files.value);
+      if (current !== reading) return;
+      content.textContent = file.content || "";
+      content.hidden = file.binary === true;
+      status(file.binary ? t("Download this binary file in the project ZIP.", "אפשר להוריד את הקובץ הבינארי בארכיון הפרויקט.")
+        : file.truncated ? t("The ZIP contains the full file.", "הקובץ המלא נמצא בארכיון הפרויקט.") : "");
+    } catch (error) {
+      if (current === reading && !signal?.aborted) status(chatError(error));
+    }
+  }
+  files.addEventListener("change", read);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || loaded) return;
+    loaded = true;
+    status(t("Loading verified files…", "הקבצים המאומתים בטעינה…"));
+    try {
+      const manifest = await get();
+      files.replaceChildren(...manifest.files.map(row => el("option", { value: row.path }, row.path)));
+      source.hidden = false;
+      await read();
+    } catch (error) {
+      if (!signal?.aborted) status(chatError(error));
+      loaded = false;
+    }
+  });
+  return details;
+}
+
+export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
   const delivery = result?.delivery;
   if (!delivery || !result?.engineering) return null;
-  const links = [
-    brokerLink(delivery.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
-    brokerLink(delivery.preview_url, "p", t("Open local preview", "פתיחת תצוגה מקומית")),
+  const links = (record) => [
+    brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
+    brokerLink(record.preview_url, "p", t("Open local preview", "פתיחת תצוגה מקומית")),
   ].filter(Boolean);
-  if (!links.length) return null;
+  const existing = links(delivery);
+  if (!existing.length) return null;
+  const retained = delivery.revision && workspacePath;
+  const downloads = el("span", { class: "row" }, existing);
+  const notice = el("small", { class: "muted", role: "status", hidden: true });
+  const renew = retained ? button(t("Renew links", "חידוש קישורים"), async () => {
+    renew.disabled = true;
+    try {
+      const reopened = await api(workspacePath + "/links", "POST", undefined, signal, {localErrors: true});
+      downloads.replaceChildren(...links(reopened));
+      notice.textContent = t("Links are ready.", "הקישורים זמינים.");
+    } catch (error) {
+      if (!signal?.aborted) notice.textContent = chatError(error);
+    } finally {
+      notice.hidden = !notice.textContent;
+      renew.disabled = false;
+    }
+  }) : null;
   return el("section", {class:"chat-delivery", "aria-label":t("Project delivery", "תוצר הפרויקט")},
-    el("strong", {}, t("Project delivery", "תוצר הפרויקט")),
-    el("div", {class:"row"}, links),
+    el("strong", {}, t("Project delivery", "תוצר הפרויקט"), retained ? [" · ",
+      el("code", {dir: "ltr", title: delivery.revision}, delivery.revision.slice(0, 12))] : null),
+    el("div", {class:"row"}, downloads, renew),
+    retained ? workspaceFiles(workspacePath, signal) : null,
+    notice,
     el("small", {class:"muted"}, t("Open on the computer running the execution service.",
       "הקישורים נפתחים במחשב שמריץ את שירות הביצוע.")));
 }
@@ -24,8 +95,8 @@ export function engineeringDeliveryLinks(result) {
 export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
   const delivery = result?.delivery;
   const evidence = result?.engineering;
-  if (!delivery || !evidence) return null;
-  const screenshot = brokerLink(delivery.screenshot?.screenshot_url, "s",
+  if (!evidence) return null;
+  const screenshot = brokerLink(delivery?.screenshot?.screenshot_url, "s",
     t("Open test screenshot", "פתיחת צילום מסך מהבדיקה"));
   const viewports = evidence.browser?.viewports?.map((row) =>
     el("li", { dir: "auto" }, `${row.width} × ${row.height} · `,
@@ -40,13 +111,20 @@ export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
         : null,
     ),
   );
+  const cli = evidence.cli;
+  const cliChecks = cli ? [
+    cli.stdout === null ? null : el("li", {}, t("Terminal output", "פלט מסוף"), " · ",
+      cli.stdout ? t("Passed", "עבר") : t("Failed", "נכשל")),
+    Object.entries(cli.files ?? {}).map(([path, passed]) => el("li", {},
+      el("code", {dir: "ltr"}, path), " · ", passed ? t("Passed", "עבר") : t("Failed", "נכשל"))),
+  ] : null;
   const sandbox = el("details", { class: "plan-evidence", "data-plan-section": "sandbox-evidence" },
     el("summary", {}, t("Sandbox execution evidence", "תיעוד הביצוע בסביבה המבודדת")),
     withDeliveryLinks ? null : screenshot,
-    el("ul", {}, commands, viewports),
-    el("p", { dir: "ltr" }, delivery.source_sha256),
+    el("ul", {}, commands, viewports, cliChecks),
+    delivery ? el("p", { dir: "ltr" }, delivery.source_sha256) : null,
   );
-  if (!withDeliveryLinks) return sandbox;
+  if (!withDeliveryLinks || !delivery) return sandbox;
   return el("section", { class: "plan-criteria" },
     el("h3", {}, t("Engineering delivery", "מסירת הפרויקט")),
     el("div", { class: "row" },

@@ -13,6 +13,7 @@ from pydantic import Field
 from backend.schemas import Confirm, ConversationCreate, ConversationMessage, Project, ProjectCreate
 from backend.strategy_routing import EXECUTION_MODES, select_strategy
 from execution.protocol import ExecutionError
+from memory.conversations import ConversationConflict
 from security.ingress import writer
 
 
@@ -102,16 +103,24 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         saved = store.submitted_run(project, conversation, submission)
         if saved is not None:
             return saved
-    def latest_strategy():
-        latest = store.conversation(project, conversation, limit=1)["runs"]
-        return latest[-1].get("strategy") if latest and latest[-1]["status"] == "completed" else None
-
     def routing_error(status, code, detail):
         return JSONResponse({"code": code, "detail": detail, "execution_route": mode, "project": project}, status)
 
-    mode, blocker = select_strategy(message, latest_strategy)
+    supervisor = request.app.state.conversation_runs
+    context = store.delivery_context(project, conversation)
+    if context["active"]:
+        raise ConversationConflict("Finish or cancel the active conversation run before sending another message")
+    selected = await select_strategy(
+        message, context, gateway=getattr(supervisor.orchestrator, "gateway", None), capacity=supervisor.capacity,
+        limits=supervisor.limits, model_call_limit=supervisor.model_call_limit)
+    mode, blocker = selected.mode, selected.blocker
     if blocker == "discussion_requested":
         return routing_error(422, blocker, "The request asks for discussion or excludes edits. Choose a conversation mode to continue.")
+    if blocker == "intent_unavailable":
+        return routing_error(503, blocker, selected.detail)
+    if blocker == "intent_unclear":
+        return routing_error(422, blocker, "Specify whether Relay should build, edit or test software, or only describe it.")
+    route = None
     if mode in EXECUTION_MODES:
         broker = request.app.state.execution_broker
         if broker is None:
@@ -133,9 +142,17 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
                     422, blocker,
                     "Which repository should Relay change? Attach it or choose repository mode for existing project files.",
                 )
-    return await request.app.state.conversation_runs.submit(
+        artifact = context["artifact"]
+        base = artifact if artifact and artifact["mode"] == mode else None
+        if base is not None and mode == "engineering" and not base["revision"]:
+            return routing_error(422, "prior_delivery_unavailable",
+                                 "This older delivery has no retained source. Import its downloaded source into the project to continue.")
+        route = {"head": context["head"], "mode": mode, "intent": selected.intent, "base": base,
+                 "explicit": message.mode != "auto", "semantic": selected.model_usage is not None}
+    return await supervisor.submit(
         project, conversation, message.prompt, mode=mode, strength=message.strength, actor=request.state.role,
         editable_paths=message.editable_paths, replies=[reply.model_dump() for reply in message.replies],
+        delivery_route=route, routing_usage=selected.model_usage,
         **({"submission": submission} if submission else {}),
         **({"runtime_route": (message.runtime_family, message.runtime_language)}
            if message.runtime_family is not None or message.runtime_language is not None else {}))
