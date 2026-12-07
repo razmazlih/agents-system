@@ -1,5 +1,9 @@
 # Validation backlog for phases 8–14
 
+## Website delivery through ordinary chat
+
+The exact Hebrew shift request and two other synthetic websites passed with scripted local responses in Chromium. Qualify autonomous delivery through the same chat entry point with an installed model and an enforcing broker. Complete the Safari check on the unchanged shift ZIP from its successful run. [Replay and remaining prerequisites](validation/website-delivery-repair-2026-12-07.md)
+
 ## Native chat intelligence
 
 - Repeat the [native chat comparison](INTELLIGENCE_EVALUATION.md) with an independently controlled holdout, including real research, code execution and project delivery receipts.
