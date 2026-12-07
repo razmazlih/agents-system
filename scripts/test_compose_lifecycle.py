@@ -36,6 +36,8 @@ def main():
         keep = {"PATH", "HOME", "LANG", "DOCKER_HOST", "DOCKER_CONFIG", "XDG_RUNTIME_DIR"} | proxy_keys
         env = {key: value for key, value in os.environ.items() if key in keep}
         env["BUILDX_CONFIG"] = str(root / "buildx")
+        # Compose builds with BuildKit directly so its CA secret needs no Bake filesystem entitlement.
+        env["COMPOSE_BAKE"] = "false"
         # Build-only configuration. Keep proxy values out of files and the running app.
         build = {"args": sorted(proxy_keys.intersection(env))}
         override = {"services": {"app": {"build": build}}}
