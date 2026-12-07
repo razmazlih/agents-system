@@ -41,9 +41,11 @@ cli, source_files, build_outputs and single_file. Choose one of browser or cli; 
 For a new project list all source files. For a change list files to read and edit. List exact dist/ outputs.
 Keep existing working behavior. Verify the main actions requested, including changes and any persistence.
 browser: server (static/python/node), entry (. or dist for static; server script otherwise),
-path (usually /), viewports (include requested widths plus desktop), actions.
-Use at most {MAX_BROWSER_ACTIONS} browser actions in the whole array. For a follow-up, design a
-short flow for the new behavior and its setup, plus an assertion for the behavior most affected.
+path (usually /), actions, and optional viewports. Omit viewports to use [390,1280].
+If needed, use an array of integer widths, for example [375,1280], with a phone and desktop.
+Do not use strings, objects or units in viewports.
+Use at most {MAX_BROWSER_ACTIONS} browser actions in the whole array, usually 6–12.
+For a follow-up, design a short flow for the new behavior and its setup, plus an assertion for the behavior most affected.
 Use earlier verification as context. Do not copy its full action sequence into the new plan.
 Each action is a JSON object with exactly the fields shown here:
 {{"type":"click","selector":"#button"}}
@@ -218,6 +220,7 @@ _PROPOSAL_ISSUES = {
     "missing": "required field missing",
     "extra_forbidden": "remove fields outside the requested schema",
     "string_type": "expected a string",
+    "int_type": "expected a whole number without units",
     "string_too_short": "provide nonempty text",
     "string_too_long": "shorten the text",
     "list_type": "expected an array",
