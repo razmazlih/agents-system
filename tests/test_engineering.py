@@ -1,6 +1,7 @@
 """Phase 2 offline infrastructure checks. Real inference is exercised by scripts.accept_engineering."""
 
 from contextlib import asynccontextmanager, closing
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -124,6 +125,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         calls, events = [], []
 
         async def generate(**kwargs):
+            self.assertEqual(json.loads(kwargs["prompt"])["browser_test_date"], "2026-12-07")
             calls.append(kwargs["system"])
             proposal = invalid if len(calls) == 1 else valid
             return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture",
@@ -134,10 +136,12 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         adapter = EngineeringRun(SimpleNamespace(call=inspect), SimpleNamespace(generate=generate), AgentRegistry.load())
         plan = await adapter.prepare("Build a shift planner", [], "workflow", RunBudget(), lambda *_: None)
-        result = await adapter.execute_step(
-            plan.nodes[0], plan=plan, goal="Build a shift planner", context=[], budget=RunBudget(),
-            project="fixture", prior={}, run_id="fixture", emit=lambda kind, detail: events.append((kind, detail)),
-        )
+        with patch("orchestration.engineering.date") as calendar:
+            calendar.today.return_value = date(2026, 12, 7)
+            result = await adapter.execute_step(
+                plan.nodes[0], plan=plan, goal="Build a shift planner", context=[], budget=RunBudget(),
+                project="fixture", prior={}, run_id="fixture", emit=lambda kind, detail: events.append((kind, detail)),
+            )
         self.assertEqual(result["design"]["steps"], ["Build", "Verify"])
         self.assertIn("steps[0]: expected a string", calls[1])
         self.assertIn("proposal: remove fields outside the requested schema", calls[1])

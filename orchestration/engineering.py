@@ -1,6 +1,7 @@
 """The software engineering strategy. Models propose source, the broker produces evidence."""
 
 from dataclasses import dataclass
+from datetime import date
 import json
 import re
 from typing import Annotated
@@ -43,10 +44,12 @@ index.html, "python" for app.py, or "node" for server.js), entry ("." for static
 "navigate", or "expect_text". Click needs selector, fill and expect_text need selector and text,
 navigate needs path. Use stable IDs, e.g. #task, #add, #result, and ensure at least one expect_text.
 Test one complete user workflow against an initially clean browser. Fill every prerequisite field before clicking submit.
-For date/time inputs pass YYYY-MM-DD and HH:MM values. For a select, fill its option value.
-Assert the state created by that workflow, using the inputs you actually entered. If testing a filtered summary,
-select the group or period that contains the test record. Keep sample-data loading in a separate workflow
-from single-record totals. Use the eight actions for the central behavior instead of mixing unrelated workflows.
+For date/time inputs pass YYYY-MM-DD and HH:MM values. Use browser_test_date for a newly created
+record in a current-period test, and use that date's YYYY-MM for its month selector if needed.
+Use a different date only when the workflow requires it and explicitly select its period before
+asserting any filtered summary. For a select, fill its option value. Assert the state created by
+the workflow using the inputs you entered. Omit sample-data loading from single-record total tests.
+Prefer user-entered text to incidental formatting when checking record visibility.
 Select a simple dependency-free stack when it can meet the request. For a dynamic server listen on local port 4173.
 Set build_outputs to an array of the exact generated dist/ file paths for a project with a build,
 or [] otherwise. A static project with output dist/index.html must set the browser entry to dist.
@@ -460,7 +463,7 @@ class EngineeringRun:
             history = [{"role": item["role"], "content": item["content"][:450]} for item in context[-4:]]
             older = next((item["content"] for item in context if item["role"] == "compacted"), None)
             proposal = await self._model(step, _DESIGN, {
-                "requirements": goal, "earlier_conversation": history,
+                "requirements": goal, "browser_test_date": date.today().isoformat(), "earlier_conversation": history,
                 **({"replies": replies} if replies else {}),
                 "workspace": self._model_workspace(workspace, excerpts=False),
                 **({"older_conversation_extracts": older} if older else {}),

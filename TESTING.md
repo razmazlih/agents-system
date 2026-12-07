@@ -355,7 +355,7 @@ Supply the full installed image ID and a loopback Ollama API with the local mode
 
 ## Phase 2 engineering acceptance
 
-The offline tests use sandbox, browser or model transport fixtures for deny cases and reproducible failures. The live harness uses an actual local model, the Unix broker, the immutable runtime image, Chromium and a disposable authenticated Relay process. It verifies delivery by re-running independent browser assertions against the downloaded ZIP. The static scenario requires an actual npm build and a working separate-origin preview. The Python scenario checks persistence after a fresh navigation inside the isolated backend. [Commands](docs/ENGINEERING.md) · [Observed results](STATUS.md)
+The offline tests use sandbox, browser or model transport fixtures for deny cases and reproducible failures. Engineering planning supplies the current test date for date-filtered workflows. When a scenario uses a different date, select the record's period before asserting the summary. The live harness uses an actual local model, the Unix broker, the immutable runtime image, Chromium and a disposable authenticated Relay process. It verifies delivery by re-running independent browser assertions against the downloaded ZIP. The static scenario requires an actual npm build and a working separate-origin preview. The Python scenario checks persistence after a fresh navigation inside the isolated backend. [Commands](docs/ENGINEERING.md) · [Observed results](STATUS.md)
 
 ## Offline regression
 
