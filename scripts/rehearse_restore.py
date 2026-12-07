@@ -39,7 +39,7 @@ def main(argv=None, *, validation_env=None):
     }
     env.update({r + "_TOKEN": secrets.token_urlsafe(40) for r in ("ADMIN", "VIEWER", "OPERATOR")})
     env.update(COMPOSE_DISABLE_ENV_FILE="1", RELAY_PORT="0", MODEL_PROVIDER="mock", MODEL_MOCK_DELAY_MS="10",
-               RELAY_AUTOMATIONS_DISABLED="1")
+               RELAY_AUTOMATIONS_DISABLED="1", RELAY_COMPOSE_REQUIRE_KEY="1")
 
     def cmd(*args, check=True, capture=False):
         return subprocess.run(args, cwd=ROOT, env=env, check=check, text=True, capture_output=capture)
