@@ -625,13 +625,20 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             if target is None or estimate + kwargs["min_output_tokens"] > 8192:
                 raise ProviderUnavailable("Requested context does not fit", reason="local_context")
             if target == paths[0]:
-                text = '<input id="query" type="search">'
+                if not kwargs["json_object"]:
+                    raise ProviderUnavailable("Incomplete raw source", reason="output_limit")
+                self.assertEqual(payload["existing_source"], current[0]["content"])
+                text = '{"replacements":[{"old":"<input","new":"<input type=search"}]}'
             else:
                 self.assertTrue(kwargs["json_object"])
                 self.assertEqual(kwargs["min_output_tokens"], 512)
                 self.assertEqual(payload["existing_source"], current[1]["content"])
                 self.assertEqual(payload["siblings"][0]["path"], paths[0])
                 self.assertEqual(payload["browser"]["assertions"], BROWSER["actions"])
+                self.assertEqual(payload["browser"]["selectors"], [])
+                if calls.count((target, True)) == 1:
+                    raise ProviderUnavailable("Incomplete structured output", reason="output_limit")
+                self.assertIn("Previous patch exceeded output", kwargs["system"])
                 text = '{"replacements":[{"old":"showAll();","new":"showMatching();"}]}'
             return SimpleNamespace(text=text, provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
@@ -642,6 +649,9 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             plan.nodes[1], "Add title filtering", design, workspace, RunBudget(), lambda *_: None,
             sources=current,
         )
+        self.assertEqual(calls.count((paths[0], False)), 1)
+        self.assertIn((paths[0], True), calls)
+        self.assertEqual(edits[0]["content"], '<input type=search id="query">')
         self.assertIn((paths[1], False), calls)
         self.assertEqual(calls[-1], (paths[1], True))
         self.assertEqual(edits[1]["content"], current[1]["content"].replace("showAll();", "showMatching();"))
