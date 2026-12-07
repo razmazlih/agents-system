@@ -129,12 +129,23 @@ class ConversationStore:
             self._db.execute("INSERT OR IGNORE INTO projects VALUES(?,?,?,?)",
                              (project, project, timestamp, timestamp))
 
-    def create_conversation(self, project, title, *, actor):
-        data = {"id": uuid.uuid4().hex, "project": _project(project), "title": _title(title),
+    def created_conversation(self, project, conversation):
+        with self._store._lock:
+            try:
+                return self._conversation(project, conversation)
+            except KeyError:
+                return None
+
+    def create_conversation(self, project, title, *, actor, conversation=None):
+        data = {"id": conversation or uuid.uuid4().hex, "project": _project(project), "title": _title(title),
                 "created_at": now()}
         data["updated_at"] = data["created_at"]
         with self._store._write():
             self._require_project(project)
+            if conversation and (saved := self.created_conversation(project, conversation)) is not None:
+                if saved["title"] != data["title"]:
+                    raise ConversationConflict("This request key belongs to a different conversation")
+                return saved
             self._db.execute(
                 "INSERT INTO conversations VALUES(:id,:project,:title,:created_at,:updated_at)", data)
             self._db.execute("UPDATE projects SET updated_at=? WHERE id=?", (data["updated_at"], project))
@@ -357,7 +368,7 @@ class ConversationStore:
             (timestamp, conversation))
 
     def submitted_run(self, project, conversation, submission):
-        """Resolve a scoped retry without inspecting the user's message text."""
+        """Resolve a scoped receipt, validating the payload digest on write retries."""
         if submission is None:
             return None
         run_id, digest = submission
@@ -370,7 +381,7 @@ class ConversationStore:
             """, (run_id, conversation, project)).fetchone()
             if row is None:
                 return None
-            if json.loads(row["detail"])["digest"] != digest:
+            if digest is not None and json.loads(row["detail"])["digest"] != digest:
                 raise ConversationConflict("This request key belongs to a different message")
             return self._run(project, conversation, run_id)
 

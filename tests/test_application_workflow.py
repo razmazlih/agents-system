@@ -88,6 +88,10 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
         from backend.strategy_routing import broker_strategy, continues_project_work
         for prompt, expected in (("Create a private inventory tracker", "application"),
                                  ("Build a static website for the workshop", "engineering"),
+                                 ("Build a responsive standalone recipe-scaling website", "engineering"),
+                                 ("Build a responsive standalone recipe-scaling website plan", None),
+                                 ("Build a responsive standalone recipe-scaling website. Don't write any files.", None),
+                                 ("Build a website. Do not create any files.", None),
                                  ("Fix the import bug in this repository", "repository"),
                                  ("תקן את הבדיקה במאגר הקוד הזה", "repository"),
                                  ("Explain how to create a website", None),

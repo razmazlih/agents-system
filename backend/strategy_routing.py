@@ -46,12 +46,11 @@ def broker_strategy(prompt):
         return "application"
     explicit = delivery_mode("auto", prompt)
     if explicit != "auto":
-        return explicit
+        return None if explicit == "engineering" and _NO_FILE_WRITE.search(prompt) else explicit
     if not _NO_FILE_WRITE.search(prompt) and (
             _ENTRY_REQUEST.match(prompt) or
-            _DEMO_ENTRY_REQUEST.match(prompt)):
-        return "engineering"
-    if _SOURCE_APP.match(prompt):
+            _DEMO_ENTRY_REQUEST.match(prompt) or
+            _SOURCE_APP.match(prompt)):
         return "engineering"
     if _REPOSITORY.match(prompt):
         return "repository"

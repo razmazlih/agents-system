@@ -11,7 +11,7 @@ import json
 from pydantic import ValidationError
 
 from execution import delivery
-from execution.browser import BrowserCheck, check_browser
+from execution.browser import MAX_BROWSER_ACTIONS, BrowserCheck, check_browser
 from execution.browser_driver import BROWSER_DRIVER
 
 
@@ -108,6 +108,41 @@ class DeliveryTests(TestCase):
 
 
 class BrowserProtocolTests(TestCase):
+    def test_stateful_workflow_fits_the_action_and_receipt_bounds(self):
+        actions = [
+            {"type": "fill", "selector": "#date", "text": "2024-01-15"},
+            {"type": "fill", "selector": "#start", "text": "22:00"},
+            {"type": "fill", "selector": "#end", "text": "06:00"},
+            {"type": "click", "selector": "#save"},
+            {"type": "fill", "selector": "#month", "text": "2024-01"},
+            {"type": "expect_text_exact", "selector": "#hours", "text": "8"},
+            {"type": "navigate", "path": "/"},
+            {"type": "fill", "selector": "#month", "text": "2024-01"},
+            {"type": "expect_text_exact", "selector": "#hours", "text": "8"},
+            {"type": "click", "selector": "#edit"},
+            {"type": "fill", "selector": "#end", "text": "07:00"},
+            {"type": "click", "selector": "#save"},
+            {"type": "expect_text_exact", "selector": "#hours", "text": "9"},
+            {"type": "click", "selector": "#delete"},
+            {"type": "expect_text_exact", "selector": "#hours", "text": "0"},
+        ]
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": actions})
+        with self.assertRaises(ValidationError):
+            BrowserCheck.model_validate({"actions": [actions[0]] * (MAX_BROWSER_ACTIONS + 1)})
+        result = {"passed": True, "error": None, "screenshot": True, "isolated_backend": False, "viewports": [{
+            "width": 390, "height": 800, "document_width": 390, "status": 200,
+            "checks": [{"type": action, "passed": True} for action in
+                       ("http_status", *(item["type"] for item in actions), "responsive")],
+        }]}
+        bitmap = b"\x89PNG\r\n\x1a\nfixture"
+        response = SimpleNamespace(exit_code=0, stdout=json.dumps(result), duration_ms=17,
+                                   artifacts={"preview.png": bitmap})
+        sandbox = Mock()
+        sandbox.run.return_value = response
+        receipt, screenshot = check_browser(sandbox, {}, check)
+        self.assertTrue(receipt["passed"])
+        self.assertEqual(screenshot, bitmap)
+
     def test_viewports_use_distinct_browser_profiles(self):
         namespace = {"__name__": "browser_driver_fixture"}
         exec(BROWSER_DRIVER, namespace)

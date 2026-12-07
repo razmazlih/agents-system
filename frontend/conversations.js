@@ -18,6 +18,8 @@ import { localModelsControl } from "./local-models.js";
 
 const active = (run) => ["queued", "running"].includes(run?.status);
 const route = (part) => encodeURIComponent(part);
+const writeRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, "0")).join("");
 const folderIcon = "M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v10a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V8z";
 
 function lineIcon(pathData) {
@@ -708,10 +710,16 @@ export function conversationsPage(
     );
     deliveryChoices.hidden = true;
     const sendError = el("div", {class:"chat-send-error", hidden:true}, errorText, retrySend, deliveryChoices);
-    function checkReceipt(receipt) {
+    async function checkReceipt(receipt) {
+      const saved = session.features?.conversation_receipts
+        ? await read(`${url}/messages/receipts/${route(receipt.requestId)}`, request.signal) : null;
+      if (!visible() || draftState.receipt !== receipt) return true;
+      if (saved?.run_id) {
+        failedSubmission = null;
+        resolveDraft(true);
+        return true;
+      }
       const match = matchingMessage(receipt);
-      // The transcript can arrive before the original POST. Retain its key
-      // until a definitive response or an explicit draft decision.
       if (!match) return false;
       // Matching text can also come from another operator. Only the user can resolve this draft.
       errorText.textContent = t("A matching message is already in this chat. Your draft is saved.",
@@ -899,11 +907,39 @@ export function conversationsPage(
       }
     }
 
+    async function createChat(title) {
+      if (!session.features?.conversation_receipts) return api(base, "POST", {title});
+      const previous = draftState.creationReceipt;
+      const receipt = previous ?? {title, requestId:writeRequestId()};
+      draftState.creationReceipt = receipt;
+      drafts.set(null, draftState);
+      const lookup = () => api(`${base}/receipts/${route(receipt.requestId)}`);
+      if (previous) {
+        const saved = await lookup();
+        if (saved.conversation || !isSessionCurrent()) return saved.conversation;
+      }
+      try {
+        return await api(base, "POST", {title:receipt.title, request_id:receipt.requestId},
+          undefined, {localErrors:true});
+      } catch (error) {
+        if (error.status && error.status < 500) {
+          delete draftState.creationReceipt;
+          throw error;
+        }
+        if (!isSessionCurrent()) return null;
+        const saved = await lookup();
+        if (saved.conversation) return saved.conversation;
+        throw error;
+      }
+    }
+
     async function postMessage(payload, receipt) {
       if (!id) {
         const words = Array.from(payload.prompt.trim().replace(/\s+/gu, " "));
         const title = words.length > 64 ? words.slice(0, 63).join("") + "…" : words.join("");
-        const created = await api(base, "POST", { title });
+        const created = await createChat(title);
+        if (!created) return null;
+        delete draftState.creationReceipt;
         id = created.id;
         url = base + "/" + route(id);
         conversation.title = created.title;
@@ -964,12 +1000,12 @@ export function conversationsPage(
       receipt.payload = JSON.stringify(payload);
       const previousReceipt = draftState.receipt;
       receipt.requestId = previousReceipt?.payload === receipt.payload ? previousReceipt.requestId
-        : Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+        : writeRequestId();
       async function submit() {
         if (draftState.receipt) {
           // Reconnect first when both a POST response and the subsequent transcript read were lost.
           if (!await refreshConversation()) return null;
-          if (checkReceipt(draftState.receipt)) {
+          if (await checkReceipt(draftState.receipt)) {
             runPanels.get(conversation.runs.at(-1)?.id)?.watch();
             return null;
           }
@@ -1034,8 +1070,10 @@ export function conversationsPage(
               "ההודעה לא נמצאה בשיחה. הטיוטה מוכנה לשליחה חוזרת.");
           }
           if (!visible()) return;
-          if (checkReceipt(receipt)) {
-            runPanels.get(conversation.runs.at(-1)?.id)?.watch();
+          try {
+            if (await checkReceipt(receipt)) runPanels.get(conversation.runs.at(-1)?.id)?.watch();
+          } catch (readError) {
+            if (visible()) errorText.textContent = readError.message;
           }
         }
       } finally {
@@ -1073,9 +1111,15 @@ export function conversationsPage(
     const liveRow = el("div", {class:"chat-live-row"});
     const dock = el("div", { class: "chat-dock" }, jump, liveRow, sendError, composer, starters);
     thread.replaceChildren(scroller, welcome, dock);
-    if (draftState.receipt) checkReceipt(draftState.receipt);
     renderConversation();
     updateControls();
+    if (draftState.receipt) {
+      checkReceipt(draftState.receipt).catch(error => {
+        if (!visible()) return;
+        errorText.textContent = error.message;
+        sendError.hidden = false;
+      });
+    }
     if (focus || (!id && document.activeElement === document.body)) draft.focus({ preventScroll: true });
     runPanels.get(conversation.runs.at(-1)?.id)?.watch();
 

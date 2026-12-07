@@ -116,12 +116,24 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         async with self.server() as client:
             path = await self.new_conversation(client)
             endpoint = path + "/messages"
+            receipt = endpoint + "/receipts/" + request["request_id"]
+            self.assertEqual((await client.get(receipt, headers=credentials)).raise_for_status().json(),
+                             {"run_id": None})
             outcomes = await asyncio.gather(*(client.post(endpoint, json=request, headers=credentials)
                                               for _ in range(2)))
             self.assertEqual([response.status_code for response in outcomes], [202, 202])
             run_id = outcomes[0].json()["id"]
             self.assertEqual(run_id, outcomes[1].json()["id"])
         async with self.server() as client:
+            self.assertEqual((await client.get(receipt, headers=credentials)).raise_for_status().json(),
+                             {"run_id": run_id})
+            self.assertEqual((await client.get(receipt, headers=self.auth("viewer"))).status_code, 403)
+            for other, headers in (
+                (receipt, self.auth("admin")),
+                (receipt.replace("/lab/", "/other/"), credentials),
+            ):
+                self.assertEqual((await client.get(other, headers=headers)).raise_for_status().json(),
+                                 {"run_id": None})
             retry = await client.post(endpoint, json=request, headers=credentials)
             self.assertEqual(retry.status_code, 202, retry.text)
             self.assertEqual(retry.json()["id"], run_id)
@@ -132,6 +144,33 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(transcript["runs"]), 1)
             self.assertEqual([msg["content"] for msg in transcript["messages"] if msg["role"] == "user"],
                              ["A durable turn"])
+
+    async def test_conversation_creation_receipt_survives_restart(self):
+        credentials = self.auth()
+        endpoint = "/api/projects/default/conversations"
+        request = {"title": "New draft", "request_id": "b" * 32}
+        receipt = endpoint + "/receipts/" + request["request_id"]
+        async with self.server() as client:
+            self.assertEqual((await client.get(receipt, headers=credentials)).raise_for_status().json(),
+                             {"conversation": None})
+            outcomes = await asyncio.gather(*(client.post(endpoint, json=request, headers=credentials)
+                                              for _ in range(2)))
+            self.assertEqual([response.status_code for response in outcomes], [201, 201])
+            saved = outcomes[0].json()
+            self.assertEqual(outcomes[1].json(), saved)
+        async with self.server() as client:
+            self.assertEqual((await client.get(receipt, headers=credentials)).raise_for_status().json(),
+                             {"conversation": saved})
+            self.assertEqual((await client.get(receipt, headers=self.auth("viewer"))).status_code, 403)
+            for other, headers in (
+                (receipt, self.auth("admin")),
+                (receipt.replace("/default/", "/other/"), credentials),
+            ):
+                self.assertEqual((await client.get(other, headers=headers)).raise_for_status().json(),
+                                 {"conversation": None})
+            conflict = await client.post(endpoint, json={**request, "title": "Different draft"}, headers=credentials)
+            self.assertEqual(conflict.status_code, 409)
+            self.assertEqual((await client.get(endpoint, headers=credentials)).raise_for_status().json(), [saved])
 
     async def test_static_demo_creation_cannot_fall_back_to_text_without_broker(self):
         prompt = ("בנה דמו מקומי בעברית לחנות מוצרי חשמל. אל תכתוב לי תוכנית בלבד: "

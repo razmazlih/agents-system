@@ -14,6 +14,7 @@ from .protocol import ExecutionError, Strict, digest, source_path
 
 
 _PNG = b"\x89PNG\r\n\x1a\n"
+MAX_BROWSER_ACTIONS = 20
 _ERRORS = Literal[
     "chromium_unavailable", "server_entry_missing", "server_unavailable", "browser_timeout",
     "browser_exited", "browser_output_limit", "browser_command_failed", "navigation_failed",
@@ -86,7 +87,7 @@ class BrowserCheck(Strict):
     path: Annotated[str, Field(min_length=1, max_length=240)] = "/"
     viewports: list[Annotated[int, Field(ge=320, le=1600)]] = Field(
         default_factory=lambda: [390, 1280], min_length=1, max_length=3)
-    actions: list[Action] = Field(default_factory=list, max_length=8)
+    actions: list[Action] = Field(default_factory=list, max_length=MAX_BROWSER_ACTIONS)
     require_responsive: bool = True
 
     _local_path = field_validator("path")(_page_path)
@@ -126,7 +127,7 @@ class _Viewport(Strict):
     height: Literal[800]
     document_width: Annotated[int, Field(ge=0)] | None
     status: Annotated[int, Field(ge=100, le=599)]
-    checks: list[_BrowserAssertion] = Field(min_length=1, max_length=10)
+    checks: list[_BrowserAssertion] = Field(min_length=1, max_length=MAX_BROWSER_ACTIONS + 2)
 
 
 class _Report(Strict):

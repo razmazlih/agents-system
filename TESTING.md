@@ -12,6 +12,27 @@ The full Linux unit and integration suite passed 1,202 tests on the exact follow
 
 For the December 7 change, the offline Linux suite with disposable PostgreSQL passed 1,190 tests on candidate tree `9c48d28ad48bb196a39b29df6a49962151904e1d`. After the final visual admission fix and evaluator provider guard, 101 affected tests passed on implementation tree `b82ebbf9b50de833fd5595d95a0e66bb91307268` in the same local Linux image. The Mac commit hook verified all 372 unit tests on the final implementation commit. Chrome 158 and Playwright CLI 0.1.25 passed the chat streaming, plan and research flows through isolated servers with scripted model or web inputs. The Mac baseline suite reported 13 failures and 14 errors in its native full run with disposable PostgreSQL. Linux is the full-suite gate for this change.
 
+## Website delivery through ordinary chat
+
+Install the locked JavaScript dependencies with `npm ci --prefix tests/browser`. Then run the three reviewed website fixtures with the installed Chromium executable.
+
+```sh
+.venv/bin/python -m tests.website_delivery_replay \
+  --cli tests/browser/node_modules/.bin/playwright-cli \
+  --output output/website-delivery-replay
+```
+
+The test types each request into the authenticated chat UI. It exercises automatic engineering routing, the production broker protocol and browser driver, file-by-file generation, truncation fallback, correction after a failed total check, and delivery links. It independently checks the preview and unedited ZIP contents at 390 and 1280 px. The fixture uses Codex-authored synthetic site bytes and scripted local HTTP responses. Its browser runs on the host against allowlisted fixture bytes. The installed-model gate uses an enforcing OCI engine and evaluates the model's own output. [Installed-model setup and commands](docs/ENGINEERING.md#acceptance)
+
+## Safari check for the delivered shift site
+
+In the ordinary Relay chat on the Mac, open the completed turn for **המשמרות שלי**. Record the run ID and the downloaded ZIP's displayed digest from the run receipt when available. Use the **Preview** and **Download ZIP** actions from that same turn.
+
+1. In Safari, open the Relay preview and add a synthetic 22:00–06:00 shift for the selected month. Confirm the entry and 8-hour total appear. Edit and delete the entry. Preview storage can be temporary.
+2. In Finder, expand the ZIP and open its `index.html` in Safari. Keep all three extracted files as delivered. Add a synthetic shift for the selected month, confirm the 8-hour total, reload that same page and check that the entry and total persist.
+3. Change the end time to 07:00 and confirm a 9-hour total. Try identical start and end times and verify the Hebrew validation message. Delete the shift and confirm the total returns to zero. Load the example data and check that it appears for its selected month.
+4. Use Safari’s Responsive Design Mode at 390 px. Confirm the controls remain usable, content reads right to left and the page has no horizontal scrolling. Record the Safari version, run ID, observed results and any effect of Safari's local storage settings.
+
 ## Single Machine real chat
 
 The opt-in real gate starts the native launcher against disposable SQLite
