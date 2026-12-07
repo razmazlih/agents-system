@@ -42,7 +42,9 @@ For a new project list all source files. For a change list files to read and edi
 Keep existing working behavior. Verify the main actions requested, including changes and any persistence.
 browser: server (static/python/node), entry (. or dist for static; server script otherwise),
 path (usually /), viewports (include requested widths plus desktop), actions.
-Use at most {MAX_BROWSER_ACTIONS} browser actions.
+Use at most {MAX_BROWSER_ACTIONS} browser actions in the whole array. For a follow-up, design a
+short flow for the new behavior and its setup, plus an assertion for the behavior most affected.
+Use earlier verification as context. Do not copy its full action sequence into the new plan.
 Each action is a JSON object with exactly the fields shown here:
 {{"type":"click","selector":"#button"}}
 {{"type":"fill","selector":"#field","text":"sample"}}
@@ -242,6 +244,8 @@ def _proposal_feedback(error, schema):
             if label.startswith("actions[") and len(tail) > 2 and tail[2] in {"selector", "text", "path", "type"}:
                 label += "." + tail[2]
         issue = _PROPOSAL_ISSUES.get(item["type"], "use the expected field format")
+        if label == "actions" and item["type"] == "too_long":
+            issue = f"keep the entire array at or below {MAX_BROWSER_ACTIONS} actions"
         feedback = f"{label}: {issue}"
         if feedback not in issues:
             issues.append(feedback)
