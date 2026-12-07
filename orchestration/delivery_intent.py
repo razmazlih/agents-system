@@ -85,6 +85,14 @@ _TEXT_ONLY = re.compile(
     r"^(?:תן|תני|תראה|תראי|הראה|הראי)(?: לי)? (?:דוגמה|דוגמא|קטע קוד)\b|"
     r"^(?:what (?:is|are|was|were)|מה (?:זה|הם|הן|היה|הייתה|היו))(?:\s|$)", re.I,
 )
+_INLINE_CODE_REQUEST = re.compile(
+    r"^(?:write|show|give|כתוב|תכתוב|הראה)\b[^.?!\n]{0,100}\b(?:function|method|snippet|פונקציה|קטע קוד)\b", re.I,
+)
+_CODE_BLOCK_REPLY = re.compile(r"\b(?:code block|בלוק קוד|בלוק של קוד)\b", re.I)
+_CODE_DELIVERY_SCOPE = re.compile(
+    r"\b(?:files?|repo(?:sitory)?|workspace|deliver|download|artifact|zip|קובץ|קבצים|ריפו|מאגר|תוצר)\b"
+    r"|\b[\w-]+\.(?:[cm]?js|tsx?|jsx|py|html|css)\b", re.I,
+)
 # This is an admission hint for a model call. It neither selects a tool nor
 # infers whether a request is for production, learning or an example.
 _SOFTWARE_SURFACE = re.compile(
@@ -140,6 +148,10 @@ def delivery_intent(prompt):
     line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
     if _REPOSITORY_EDIT.match(line) and (repository or _REPO.search(_QUOTES.sub("", line))):
         return DeliveryIntent(mode="repository")
+    if _INLINE_CODE_REQUEST.match(line) and not repository:
+        explicit = _QUOTES.sub("", directive)
+        if _CODE_BLOCK_REPLY.search(explicit) and not _CODE_DELIVERY_SCOPE.search(directive):
+            return DeliveryIntent(discussion=True)
     needs_scope = bool(_UNSCOPED_REPAIR.match(line))
     return DeliveryIntent(repository_scope_needed=needs_scope,
                           follows_project_work=bool(_EDIT.match(line) and (_PROJECT_TARGET.search(line) or needs_scope)))

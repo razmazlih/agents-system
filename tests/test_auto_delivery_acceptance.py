@@ -28,6 +28,7 @@ BUILDS = (
     ("תיצור משחק קטן שאפשר לשחק בו", "source", "engineering"),
     ("תבנה תוכנה שמארגנת קבצים לפי סוג", "source", "engineering"),
     ("Build me a working personal budget application", "source", "engineering"),
+    ("Write a JavaScript function in `calculator.js`. Include a code block in the explanation.", "source", "engineering"),
     ("אפשר שיהיה לי כלי offline שעוקב אחרי השאלת ציוד?", "source", "engineering"),
     ("I could use a tiny dashboard to track my watering schedule. Can you put one together?", "source", "engineering"),
     ("אשמח למערכנת משחק קטנה שבה מנחשים מספר", "source", "engineering"),
@@ -35,6 +36,7 @@ BUILDS = (
 DISCUSSIONS = (
     "תסביר לי איך בונים אתר",
     "תן לי דוגמה לקוד Python",
+    "Write a JavaScript function named square that returns the square of a number. Include a code block and explain it in English.",
     "תכנן אפליקציה אבל אל תתחיל לבנות אותה",
 )
 REPAIR = "תתקן את התקלה בטופס הקיים"
