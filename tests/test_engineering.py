@@ -512,6 +512,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(kwargs["json_object"])
             self.assertEqual(request["design"]["browser"]["selectors"],
                              [action["selector"] for action in actions])
+            self.assertEqual(request["design"]["browser"]["assertions"], BROWSER["actions"])
             self.assertEqual(request["required_source_files"], sorted(sources))
             return SimpleNamespace(text=sources[request["target_file"]], provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)

@@ -28,7 +28,8 @@ index.html, styles.css and app.js. Use no packages, build script or external ass
 Show an h1 Field Journal, a labelled text input #note, an Add button #add, a list #entries and a live
 count #count starting at zero. Append each submitted note at the end in submission order, preserve
 earlier notes and update the count. Make it work on both a phone and a desktop, including the
-sandboxed preview where storage access may be unavailable. Check the interaction in your browser plan:
+sandboxed preview where storage access may be unavailable and form submissions are blocked. Add must
+be a type="button" with an app.js click handler that updates the page. Check the interaction in your browser plan:
 fill #note with "Sample log", click #add, and expect "Sample log" in #entries."""
 URL = "http://127.0.0.1:11434/v1"
 FILES = {"index.html", "styles.css", "app.js"}
