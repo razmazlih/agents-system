@@ -279,7 +279,8 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
 
     @app.exception_handler(ExecutionError)
     async def execution_error(request, error):
-        status = {"broker_unavailable": 503, "sandbox_unavailable": 503, "parser_unavailable": 503,
+        status = {"execution_not_configured": 503, "broker_unavailable": 503,
+                  "sandbox_unavailable": 503, "parser_unavailable": 503,
                   "index_timeout": 504, "parser_timeout": 504, "capability_denied": 403,
                   "approval_required": 403, "destination_denied": 403, "conflict": 409,
                   "app_running": 409, "app_stopped": 409, "app_busy": 503, "app_storage": 503,

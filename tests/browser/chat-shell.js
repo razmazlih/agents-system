@@ -498,6 +498,24 @@ async (page) => {
   await button("שימוש בהודעה הקיימת").click();
   await page.waitForFunction(() => !document.querySelector(".conversation-composer textarea").value);
   ensure(sendCount() === beforeRecovery + 1, "Retry sent an already accepted message twice");
+  await button("פתיחת שיחה חדשה").click();
+  const siteRequest = "תבנה אתר לניהול משמרות";
+  await message.fill(siteRequest);
+  const blocked = page.waitForResponse(response => response.request().method() === "POST"
+    && new URL(response.url()).pathname.endsWith("/messages"));
+  await button("שליחת הודעה").click();
+  const blockedResponse = await blocked;
+  ensure(blockedResponse.status() === 503 && (await blockedResponse.json()).code === "execution_not_configured",
+    "Missing execution configuration did not reject the build explicitly");
+  await page.getByText("כדי לבנות או לערוך פרויקט צריך להפעיל את Relay עם שירות ביצוע מבודד ומודל מקומי אמיתי. הטיוטה שלך עדיין כאן.", {exact:true}).waitFor();
+  ensure(await message.inputValue() === siteRequest, "Blocked build lost the draft");
+  ensure(!await dialog.isVisible(), "Missing execution configuration opened a generic error report");
+  await message.fill("6 * 7");
+  const accepted = page.waitForResponse(response => response.request().method() === "POST"
+    && new URL(response.url()).pathname.endsWith("/messages"));
+  await button("שליחת הודעה").click();
+  ensure((await accepted).status() === 202, "Ordinary chat could not be sent after a blocked build");
+  await page.waitForFunction(() => !document.querySelector(".conversation-composer textarea").value);
   await shell.account("יציאה");
   await page.removeLocatorHandler(dialog);
   ensure(!errors.length, "Conversation shell raised errors: " + errors.join(" | "));

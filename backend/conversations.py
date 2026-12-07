@@ -78,7 +78,10 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         if latest and latest[-1]["status"] == "completed":
             candidate = latest[-1].get("strategy")
     if candidate in {"application", "repository", "engineering"}:
-        strategies = await broker.strategies(project) if broker else ()
+        if broker is None:
+            raise ExecutionError("execution_not_configured",
+                                 "Project execution requires a configured broker and a real local model")
+        strategies = await broker.strategies(project)
         if not strategies:
             raise ExecutionError("broker_unavailable", "The execution broker is unavailable")
         if candidate not in strategies:

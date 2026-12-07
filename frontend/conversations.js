@@ -923,6 +923,7 @@ export function conversationsPage(
       pending = true;
       reloadNeeded = false;
       retrySend.textContent = retryLabel;
+      retrySend.hidden = false;
       sendError.hidden = true;
       sendingStatus.textContent = t("Sending…", "שולח…");
       updateControls();
@@ -971,9 +972,19 @@ export function conversationsPage(
         if (!visible() || !result) return;
         await refreshConversation();
       } catch (error) {
-        if (error.status && error.status < 500 && draftState.receipt === receipt)
+        if ((error.code === "execution_not_configured" || (error.status && error.status < 500))
+            && draftState.receipt === receipt)
           delete draftState.receipt;
         if (!visible()) return;
+        if (!posted && error.code === "execution_not_configured") {
+          errorText.textContent = t(
+            "Building or editing a project needs a Relay instance with an execution broker and a real local model. Your draft is still here.",
+            "כדי לבנות או לערוך פרויקט צריך להפעיל את Relay עם שירות ביצוע מבודד ומודל מקומי אמיתי. הטיוטה שלך עדיין כאן.",
+          );
+          retrySend.hidden = true;
+          sendError.hidden = false;
+          return;
+        }
         reloadNeeded = posted;
         errorText.textContent = posted ? t("Message sent. The conversation could not be refreshed.",
           "ההודעה נשלחה. לא ניתן היה לטעון את השיחה המעודכנת.") : error.message;

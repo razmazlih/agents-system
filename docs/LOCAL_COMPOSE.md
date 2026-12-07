@@ -65,7 +65,10 @@ real local inference explicitly:
 Isolated execution and local learning/Worker do not start in this container;
 those require the separate [native broker](ENGINEERING.md) and
 [Worker or learning installation](DISTRIBUTED_RELAY.md#add-a-computer).
-Compose does not mount a broker socket or a Docker socket.
+Compose does not mount a broker socket or a Docker socket. Requests to build
+a website or edit a project require the native workbench with the private
+execution broker and a real local model. The chat keeps the draft and explains
+the missing setup. [Native engineering setup](ENGINEERING.md#start-the-private-runtime)
 
 ## Local acceptance checks
 

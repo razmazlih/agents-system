@@ -108,10 +108,11 @@ export async function apiResponse(path, method = "GET", body, signal, {allowMiss
     const data = await response.json().catch(() => null);
     const error = new Error(data?.detail || String(response.status));
     error.status = response.status;
+    error.code = data?.code;
     if (!signal?.aborted && token === activeToken) {
       const expired = response.status === 401 && session;
       if (expired) logout({preserveRoute:true});
-      if (!localErrors && !(allowMissing && error.status === 404)) {
+      if (!localErrors && error.code !== "execution_not_configured" && !(allowMissing && error.status === 404)) {
         const observation = expired ? {...diagnostic, epoch:undefined, facts:["The active session returned to sign-in"]} : diagnostic;
         reportError(error, "API response", {...observation, code:data?.code, accessKey:activeToken});
       }

@@ -114,12 +114,22 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         prompt = ("בנה דמו מקומי בעברית לחנות מוצרי חשמל. אל תכתוב לי תוכנית בלבד: "
                   "צור קובץ index.html בתיקייה חדשה ומבודדת בשם relay-store-demo. "
                   "בדוק שבקשה למקרר עד 60 ס״מ מחזירה מוצר אחד.")
+        self.env.update(RELAY_COMPOSE="1", MODEL_PROVIDER="mock")
         async with self.server() as client:
             path = await self.new_conversation(client)
-            rejected = await client.post(path + "/messages", headers=self.auth(),
-                                         json={"prompt": prompt, "mode": "auto", "strength": "medium"})
-            self.assertEqual(rejected.status_code, 503, rejected.text)
-            self.assertEqual(rejected.json()["code"], "broker_unavailable")
+            for payload in (
+                {"prompt": prompt, "mode": "auto"},
+                {"prompt": "תבנה אתר לניהול משמרות", "mode": "auto"},
+                {"prompt": "Build a website", "mode": "engineering"},
+                {"prompt": "Build a CRM", "mode": "application"},
+                {"prompt": "Update a component", "mode": "repository"},
+            ):
+                with self.subTest(mode=payload["mode"], prompt=payload["prompt"]):
+                    rejected = await client.post(path + "/messages", headers=self.auth(), json={
+                        **payload, "strength": "strong", "request_id": "a" * 32,
+                    })
+                    self.assertEqual(rejected.status_code, 503, rejected.text)
+                    self.assertEqual(rejected.json()["code"], "execution_not_configured")
             original = (await client.get(path, headers=self.auth())).raise_for_status().json()
             self.assertEqual(original["messages"], [])
             self.assertEqual(original["runs"], [])
@@ -134,6 +144,16 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             result = (await client.get(run_path, headers=self.auth())).raise_for_status().json()
             self.assertEqual(result["status"], "completed", result["error"])
             self.assertIsNone(result.get("strategy"))
+
+    async def test_configured_broker_outage_is_distinct_from_missing_configuration(self):
+        self.env["RELAY_EXECUTION_SOCKET"] = str(Path(self.directory.name) / "absent.sock")
+        async with self.server() as client:
+            path = await self.new_conversation(client)
+            response = await client.post(path + "/messages", headers=self.auth(),
+                                         json={"prompt": "Build a website for tracking shifts.", "mode": "auto"})
+            self.assertEqual(response.status_code, 503, response.text)
+            self.assertEqual(response.json()["code"], "broker_unavailable")
+            self.assertEqual((await client.get(path, headers=self.auth())).json()["messages"], [])
 
     async def test_conversation_stream_with_project_scope_followup_and_restart(self):
         async with self.server() as client:
