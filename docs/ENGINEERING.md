@@ -4,7 +4,7 @@ Relay's **Software engineering** conversation mode designs a candidate from the 
 
 ## Start the private runtime
 
-Use a trusted host with rootless Podman or Docker on Linux, or Docker Desktop on macOS. The broker verifies cgroup v2 limits and uses a preinstalled image ID. The explicit image build below uses the pinned Python base and signed Debian packages. Run these commands only on a host where you authorize image provisioning.
+Use a trusted host with rootless Podman or Docker on Linux, or Docker Desktop on macOS. The broker verifies cgroup v2 limits and uses a preinstalled image ID. The explicit image build below uses the pinned Python base and signed Debian packages. The execution image includes fonts with Hebrew coverage so isolated Chromium can render Hebrew text in screenshots. Run these commands only on a host where you authorize image provisioning.
 
 ```sh
 relay_dir="$HOME/.relay-execution"
