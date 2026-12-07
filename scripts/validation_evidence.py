@@ -137,7 +137,9 @@ def run_gate(tier, env):
         proc = subprocess.Popen(
             [sys.executable, *COMMANDS[tier]], cwd=ROOT, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL if offline else stream,
-            stderr=stream if offline else subprocess.DEVNULL, start_new_session=True,
+            # Browser failure phase codes arrive through the runner's traceback.
+            # The private stream is filtered before writing the public receipt.
+            stderr=stream if offline or tier == "browser" else subprocess.DEVNULL, start_new_session=True,
         )
         try:
             code = proc.wait(timeout=TIMEOUTS[tier])

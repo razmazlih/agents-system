@@ -154,6 +154,23 @@ class ValidationEvidenceTests(unittest.TestCase):
                      prefix + suffix.replace(b"chat-markdown", b"integrations")):
             self.assertNotIn("checkpoint", evidence.browser_failure_metadata(data)["browser_failure"])
 
+    def test_browser_subprocess_stderr_only_contributes_allowlisted_receipt_fields(self):
+        with TemporaryDirectory() as tmp:
+            fixture = Path(tmp) / "browser_fixture.py"
+            fixture.write_text(
+                "import sys\n"
+                "print('RELAY_BROWSER_FAILURE scenario chat-markdown.js', flush=True)\n"
+                "print('Error: RELAY_CHAT_MARKDOWN_FAILURE quote_send timeout PRIVATE_CANARY', file=sys.stderr)\n"
+                "raise SystemExit(1)\n"
+            )
+            with patch.dict(evidence.COMMANDS, {"browser": [str(fixture)]}):
+                receipt = evidence.measure("browser")
+        self.assertEqual(receipt["status"], "FAILED")
+        self.assertEqual(receipt["browser_failure"], {
+            "stage": "scenario", "scenario": "chat-markdown.js", "checkpoint": "quote_send", "kind": "timeout",
+        })
+        self.assertNotIn("PRIVATE_CANARY", json.dumps(receipt))
+
     def test_untrusted_tool_version_lines_never_become_receipt_fields(self):
         for data in (b"", b"RELAY_BROWSER_RUNTIME Chromium NOT_A_VERSION 0.1.25", b"RELAY_BROWSER_RUNTIME Chrome 1.2 2.3 extra"):
             with self.subTest(data=data), patch.object(evidence, "run_gate", return_value=(0, data)):
