@@ -21,7 +21,12 @@ from execution.client import BrokerClient
 from execution.dependencies import ApprovedDependencies
 from execution.protocol import ExecutionError, digest, fingerprint
 from memory.store import CONVERSATION_SCHEMA, SCHEMA, SCHEMA_VERSION, Store
-from models import RunBudget
+from models import Gateway, ProviderUnavailable, RunBudget
+from models.hardware import OllamaInventory
+from models.resources import ResourceManager
+from tests.test_adaptive_gateway import LIGHT, native
+from tests.test_hardware_resources import mac
+from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.engineering import EngineeringRun, _repair_evidence
 
 
@@ -119,6 +124,73 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_native_envelope_progresses_at_same_budget_and_refuses_large_required_input(self):
+        shift_goal, sources = CASES["shifts"]
+
+        async def exercise(limit, goal):
+            requests = []
+            async def inspect(*_args):
+                return {"base": "a" * 64, "files": [], "wheels": []}
+
+            def ollama(request):
+                if request.url.path == "/api/tags":
+                    models = [{"name": LIGHT, "size": 4_700_000_000, "capabilities": ["completion"]}]
+                    return httpx.Response(200, json={"models": models})
+                if request.url.path == "/api/ps":
+                    return httpx.Response(200, json={"models": []})
+                self.assertEqual(request.url.path, "/api/chat")
+                body = json.loads(request.content)
+                self.assertEqual(body["options"]["num_ctx"], limit)
+                system, user = (msg["content"] for msg in body["messages"])
+                self.assertLessEqual(64 + len(system.encode()) + len(user.encode())
+                                     + body["options"]["num_predict"], limit)
+                data = json.loads(user)
+                self.assertEqual(data["requirements"], goal)
+                target = data.get("target_file")
+                requests.append(target or "design")
+                reply = sources[target] if target else json.dumps(
+                    website_plan("shifts", data["browser_test_date"]), ensure_ascii=False)
+                return httpx.Response(200, json=native(LIGHT, reply))
+
+            transport = httpx.MockTransport(ollama)
+            resources = ResourceManager(context_limit=limit, probe=mac,
+                                        inventory=OllamaInventory("http://127.0.0.1:11434/v1", transport))
+            with TemporaryDirectory() as state:
+                gateway = Gateway.from_env({"MODEL_CONTEXT_TOKENS": str(limit), "MODEL_LOCAL_NAME": LIGHT},
+                                           resources=resources, transport=transport, selection_path=Path(state))
+                runner = EngineeringRun(SimpleNamespace(call=inspect), gateway, AgentRegistry.load())
+                budget = RunBudget(24_000)
+                def ignore(*_args):
+                    pass
+                plan = await runner.prepare(goal, [], "engineering", budget, ignore)
+                prior = {}
+                for step in plan.nodes[:2]:
+                    try:
+                        prior[step.id] = await runner.execute_step(
+                            step, plan=plan, goal=goal, context=[], prior=prior, budget=budget, project="test",
+                            run_id="0" * 32, emit=ignore,
+                        )
+                    except ProviderUnavailable as error:
+                        return requests, (error.reason, str(error))
+            edits = prior["implementation"]["edits"]
+            self.assertEqual({item["path"]: item["content"].strip() for item in edits},
+                             {name: text.strip() for name, text in sources.items()})
+            return requests, None
+
+        for limit, goal in (
+                (4096, "Build a Hebrew shift website. Include all planned files and exact checked interactions."),
+                (4096, "בנה אתר לניהול משמרות עם שלושת קובצי התכנון והממשק שנבדק."),
+                (8192, shift_goal), (16384, shift_goal)):
+            with self.subTest(limit=limit, goal=goal[:22]):
+                calls, failure = await exercise(limit, goal)
+                self.assertIsNone(failure)
+                self.assertEqual(calls, ["design", "index.html", "app.js", "styles.css"])
+        calls, failure = await exercise(4096, "Build a website with a required literal: " + "א" * 4000)
+        self.assertEqual(calls, [])
+        self.assertEqual(failure[0], "local_context")
+        self.assertIn("design:", failure[1])
+        self.assertIn("minimum output", failure[1])
+
     async def test_design_retry_identifies_invalid_fields_without_echoing_proposal(self):
         valid = {"summary": "Planner", "design": "Static application", "steps": ["Build", "Verify"],
                  "browser": BROWSER, "source_files": ["index.html"]}
@@ -247,11 +319,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([edit["path"] for edit in result], ["index.html", "styles.css"])
         self.assertEqual([request.get("target_file") for request in requests],
                          [None, None, None, "index.html", "styles.css"])
-        self.assertEqual(requests[-1]["siblings"], [{"path": "index.html", "content": "<h1>Verified</h1>\n"}])
+        self.assertEqual(requests[-1]["siblings"], [{"path": "index.html"}])
 
     async def test_long_workflow_starts_with_individual_files_and_keeps_the_frozen_design(self):
         requests = []
-        sources = {"index.html": "<h1>Verified</h1>", "app.js": "const saved = [];", "styles.css": "h1 {}"}
+        sources = {"index.html": '<h1 id="result">Verified</h1>', "app.js": "const saved = [];", "styles.css": "h1 {}"}
         actions = [{"type": "fill", "selector": f"#field-{i}", "text": str(i)} for i in range(7)]
         actions.extend([{"type": "click", "selector": "#save"}, *BROWSER["actions"]])
         design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "source_files": list(sources)}
@@ -262,7 +334,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             requests.append(request)
             self.assertIs(kwargs["budget"], budget)
             self.assertFalse(kwargs["json_object"])
-            self.assertEqual(request["design"], design)
+            self.assertEqual(request["design"]["browser"]["selectors"],
+                             [action["selector"] for action in actions])
             self.assertEqual(request["required_source_files"], sorted(sources))
             return SimpleNamespace(text=sources[request["target_file"]], provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
@@ -273,7 +346,10 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         edits = await adapter._implementation(plan.nodes[1], "Build a website", design,
                                               {"files": [], "wheels": []}, budget, emit)
         self.assertEqual([request["target_file"] for request in requests], list(sources))
-        self.assertEqual(requests[1]["siblings"], [{"path": "index.html", "content": "<h1>Verified</h1>\n"}])
+        self.assertEqual(requests[1]["siblings"],
+                         [{"path": "index.html", "bindings": [{"tag": "h1", "id": "result"}]}])
+        self.assertEqual(requests[2]["siblings"][1], {"path": "app.js", "references": ["saved"]})
+        self.assertEqual(design["browser"]["actions"], actions)
         self.assertEqual({edit["path"]: edit["content"].strip() for edit in edits}, sources)
 
     def test_explicit_browser_flow_is_preserved_when_proposal_omits_interactions(self):

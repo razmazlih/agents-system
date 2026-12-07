@@ -1,6 +1,7 @@
 """The engineering glossary acts only on opposite-language vocabulary."""
 
 import json
+from hashlib import sha256
 import unittest
 
 from memory.bilingual import translated_keywords
@@ -19,6 +20,21 @@ class BilingualMemoryTests(unittest.IsolatedAsyncioTestCase):
         turns = [{"role": "user", "content": text} for text in ["yesterday", "morning", "evening"]]
         recent = PassageQuery("what?").pack_turns(turns, 14, 20)
         self.assertEqual([row["content"] for row in recent], ["morning", "evening"])
+
+    def test_second_pass_shortening_preserves_original_unicode_message_range(self):
+        source = "פתיחה. " * 80 + "The file name is FERN-19."
+        offset = len(source) - 130
+        row = {"role": "user", "content": source[offset:],
+               "source": {"message_id": 19, "start": offset, "end": len(source),
+                          "sha256": sha256(source.encode()).hexdigest()}}
+        query = PassageQuery("Which file name is FERN-19?")
+        first, = query.pack_turns([row], 112, 112)
+        last = query.trim_turn(first, 42)
+        self.assertIn("FERN-19", last["content"])
+        self.assertLessEqual(len(last["content"].encode()), 42)
+        loc = last["source"]
+        self.assertEqual(source[loc["start"]:loc["end"]], last["content"])
+        self.assertEqual((loc["message_id"], loc["sha256"]), (19, row["source"]["sha256"]))
 
     async def test_preserve_baseline_and_improve_legacy_cohort(self):
         data = json.loads(FIXTURE.read_text())

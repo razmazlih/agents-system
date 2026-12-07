@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 from zipfile import ZipFile
 
 import httpx
@@ -23,6 +24,8 @@ import httpx
 from execution.broker import Broker
 from execution.browser_driver import BROWSER_DRIVER
 from execution.protocol import digest
+from models.resources import ResourceManager
+from tests.test_hardware_resources import mac
 from scripts.accept_development import services
 from scripts.accept_website import fetch_delivery, need
 from scripts.check_application_preview import chromium_check
@@ -46,28 +49,45 @@ def listening(handler):
 
 
 @contextmanager
-def provider(case, prompt, source, responses):
+def provider(case, prompt, source, responses, context=None):
     class Reply(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
 
+        def send_payload(self, value):
+            body = json.dumps(value).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if context and self.path in {"/api/tags", "/api/ps"}:
+                models = [{"name": MODEL, "size": 4_700_000_000, "capabilities": ["completion"]}]
+                self.send_payload({"models": models if self.path == "/api/tags" else []})
+            else:
+                self.send_error(404)
+
         def do_POST(self):
             try:
-                need(self.path == "/v1/chat/completions", "provider_path")
+                need(self.path == ("/api/chat" if context else "/v1/chat/completions"), "provider_path")
                 size = int(self.headers.get("Content-Length", "0"))
                 need(0 < size <= 100_000, "provider_payload_size")
                 payload = json.loads(self.rfile.read(size))
                 request = json.loads(payload["messages"][-1]["content"])
                 need(request["requirements"] == prompt, "exact_prompt_changed")
                 content, finish = self.answer(request)
-                body = json.dumps({"model": MODEL, "choices": [{
-                    "message": {"content": content}, "finish_reason": finish,
-                }], "usage": {"prompt_tokens": 150, "completion_tokens": 100}}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                if context:
+                    options = payload["options"]
+                    need(options["num_ctx"] == context, "effective_context_changed")
+                    responses[-1]["requested_output"] = options["num_predict"]
+                    self.send_payload({"model": MODEL, "message": {"content": content}, "done": True,
+                                       "done_reason": finish, "prompt_eval_count": 150, "eval_count": 100})
+                else:
+                    self.send_payload({"model": MODEL, "choices": [{
+                        "message": {"content": content}, "finish_reason": finish,
+                    }], "usage": {"prompt_tokens": 150, "completion_tokens": 100}})
             except (ValueError, KeyError) as error:
                 responses.append({"stage": "fixture_error", "reason": type(error).__name__, "detail": str(error)})
                 self.send_error(400)
@@ -167,39 +187,52 @@ class ReviewedStaticSandbox:
                                    artifacts={"preview.png": (evidence / "preview.png").read_bytes()})
 
 
-async def run_case(root, output, case, cli, chromium, receipt):
+async def run_case(root, output, case, cli, chromium, receipt, *, context=None, submit_api=False):
     prompt, expected = CASES[case]
     sandbox = ReviewedStaticSandbox(case, chromium)
     responses = receipt["provider_responses"] = []
-    with provider(case, prompt, expected, responses) as url:
+    with provider(case, prompt, expected, responses, context) as url:
         settings = {
             "MODEL_PROVIDER": "local", "MODEL_LOCAL_URL": url, "MODEL_LOCAL_NAME": MODEL,
             "MODEL_LOCAL_REQUIRE_RESPONSE_MODEL": "1", "MODEL_FALLBACK": "", "MODEL_ROUTES": "{}",
             "TASK_TIMEOUT_SECONDS": "120", "TASK_TOKENS": "36000",
         }
-        async with services(root, sandbox, model_settings=settings, client_role="OPERATOR") as (relay, delivery):
-            await submit_case(relay, delivery, output, case, cli, chromium, receipt)
+        if context:
+            settings.update(MODEL_LOCAL_ENGINE="ollama", MODEL_CONTEXT_TOKENS=str(context), TASK_TOKENS="24000")
+        # Only host telemetry is synthetic. Allocation and the provider protocol
+        # still run through the real ResourceManager and Gateway.
+        def native_resources(**kwargs):
+            return ResourceManager(probe=mac, **kwargs)
+
+        with patch("models.gateway.ResourceManager", side_effect=native_resources):
+            async with services(root, sandbox, model_settings=settings, client_role="OPERATOR") as (relay, delivery):
+                await submit_case(relay, delivery, output, case, cli, chromium, receipt,
+                                  context=context, submit_api=submit_api)
 
 
-async def submit_case(relay, delivery, output, case, cli, chromium, receipt):
+async def submit_case(relay, delivery, output, case, cli, chromium, receipt, *, context=None, submit_api=False):
     prompt, expected = CASES[case]
     project = f"fixture-{case}"
     (await relay.post("/api/projects", json={"id": project, "title": project})).raise_for_status()
     base = f"/api/projects/{project}/conversations"
     conversation = (await relay.post(base, json={"title": project})).raise_for_status().json()
     conversation_url = base + "/" + conversation["id"]
-    console_url = str(relay.base_url.copy_merge_params({
-        "relay-view": "conversations", "relay-project": project, "relay-item": conversation["id"],
-    }))
-    submitted = await asyncio.to_thread(chromium_check, BROWSER_SCRIPT, cli, chromium, {
-        "submit": {
-            "url": console_url,
-            "path": conversation_url + "/messages",
-            "prompt": prompt,
-            "token": relay.headers["Authorization"].removeprefix("Bearer "),
-        }
-    }, timeout=145)
-    start = submitted["run"]
+    if submit_api:
+        response = await relay.post(conversation_url + "/messages", json={"prompt": prompt})
+        start = response.raise_for_status().json()
+    else:
+        console_url = str(relay.base_url.copy_merge_params({
+            "relay-view": "conversations", "relay-project": project, "relay-item": conversation["id"],
+        }))
+        submitted = await asyncio.to_thread(chromium_check, BROWSER_SCRIPT, cli, chromium, {
+            "submit": {
+                "url": console_url,
+                "path": conversation_url + "/messages",
+                "prompt": prompt,
+                "token": relay.headers["Authorization"].removeprefix("Bearer "),
+            }
+        }, timeout=145)
+        start = submitted["run"]
     route = conversation_url + "/runs/" + start["id"]
     receipt.update(run_id=start["id"], strategy=start.get("strategy"))
     need(start.get("strategy") == "engineering", "goal_not_routed_to_engineering")
@@ -217,7 +250,7 @@ async def submit_case(relay, delivery, output, case, cli, chromium, receipt):
         if len(chunk) < 100:
             break
     checks = [event["detail"] for event in events if event["kind"] == "engineering.checked"]
-    receipt.update(run_status=run["status"], accounting=run["usage"], checks=checks)
+    receipt.update(run_status=run["status"], accounting=run["usage"], checks=checks, error=run.get("error"))
     need(run["status"] == "completed", "run_not_completed")
     need({"engineering.designed", "engineering.proposed", "engineering.delivered"}
          <= {event["kind"] for event in events}, "engineering_stage_inventory")
@@ -226,17 +259,18 @@ async def submit_case(relay, delivery, output, case, cli, chromium, receipt):
     responses = receipt["provider_responses"]
     generations = [row["target"] for row in responses if row["stage"] == "generate"]
     project_files = ["index.html", "app.js", "styles.css"]
-    if case == "shifts":
+    if case == "shifts" and not context:
         need(generations == project_files and any(row["stage"] == "repair" for row in responses),
              "expected_planned_file_generation_and_repair")
-    elif case == "converter":
+    elif case == "converter" and not context:
         need(generations == [None, *project_files] and responses[1]["finish_reason"] == "length",
              "expected_truncation_and_file_fallback")
 
     artifact = run["result"]["delivery"]
-    need(submitted["preview"] == artifact["preview_url"] and submitted["download"] == artifact["download_url"],
-         "chat_delivery_links_match_result")
-    receipt["chat_delivery_links"] = True
+    if not submit_api:
+        need(submitted["preview"] == artifact["preview_url"] and submitted["download"] == artifact["download_url"],
+             "chat_delivery_links_match_result")
+        receipt["chat_delivery_links"] = True
     exported, _headers = await fetch_delivery(artifact, delivery.last_url)
     need(exported.keys() == expected.keys()
          and all(value.strip() == expected[name].strip().encode() for name, value in exported.items()),
@@ -266,13 +300,14 @@ async def submit_case(relay, delivery, output, case, cli, chromium, receipt):
                    preview_archive_match=True, browser=score, status="VERIFIED")
 
 
-async def replay(output, cli, chromium, receipt):
-    for case in CASES:
+async def replay(output, cli, chromium, receipt, *, context=None, cases=None, submit_api=False):
+    for case in cases or CASES:
         row = {"case": case, "status": "FAILED"}
         receipt["cases"].append(row)
         with TemporaryDirectory(prefix=f"relay-website-{case}-") as directory:
             try:
-                await run_case(Path(directory), output, case, cli, chromium, row)
+                await run_case(Path(directory), output, case, cli, chromium, row,
+                               context=context, submit_api=submit_api)
             except (ValueError, RuntimeError, TimeoutError, OSError, httpx.HTTPError) as error:
                 row["reason"] = f"{type(error).__name__}: {error}"
 
@@ -282,6 +317,10 @@ def main():
     parser.add_argument("--cli", default="playwright-cli")
     parser.add_argument("--chromium", default="chromium")
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--context", type=int, choices=(4096, 8192, 16384),
+                        help="Use scripted native Ollama, fixed 24,000-token budget and synthetic host counters")
+    parser.add_argument("--case", choices=tuple(CASES), action="append")
+    parser.add_argument("--submit-api", action="store_true", help="Submit through authenticated chat HTTP")
     args = parser.parse_args()
     cli, chromium = shutil.which(args.cli), shutil.which(args.chromium)
     if not cli or not chromium:
@@ -293,7 +332,11 @@ def main():
                "execution": "Relay chat UI in Chromium, HTTP, Unix broker and production Chromium driver",
                "sandbox": "reviewed static fixtures on host Chromium",
                "independent_browser": "Playwright Chromium grading the real sandboxed iframe and extracted ZIP"}
-    asyncio.run(replay(args.output, str(Path(cli).resolve()), chromium, receipt))
+    if args.submit_api:
+        receipt["execution"] = "Relay authenticated chat HTTP, Unix broker and production Chromium driver"
+    receipt["context_tokens"] = args.context
+    asyncio.run(replay(args.output, str(Path(cli).resolve()), chromium, receipt,
+                       context=args.context, cases=args.case, submit_api=args.submit_api))
     receipt["status"] = "VERIFIED" if all(row["status"] == "VERIFIED" for row in receipt["cases"]) else "FAILED"
     write_receipt(args.output / "receipt.json", receipt)
     print(json.dumps(receipt, ensure_ascii=False))

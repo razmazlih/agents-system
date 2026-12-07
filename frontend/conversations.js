@@ -4,7 +4,7 @@ import { messageMemory } from "./message-memory.js";
 import { depthLabel, depthSlider } from "./strength.js";
 import { actions, button, el, field } from "./dom.js";
 import { api, apiResponse, badge, notify, safe, t } from "./app.js";
-import { chatModeChoices, currentStage, executionPlan, verificationSummary } from "./plan.js";
+import { chatModeChoices, currentStage, executionPlan, modeLabels, verificationSummary } from "./plan.js";
 import { memorySources } from "./knowledge-memory.js";
 import { projectInstructions, repositoryProgress, repositoryReview } from "./repository.js";
 import { engineeringDeliveryLinks } from "./engineering.js";
@@ -16,6 +16,30 @@ import { forgetHistoryEntry, historyEntries, historyRow } from "./chat-history.j
 import { quotedPassage, replyCards, selectionReply } from "./chat-quotes.js";
 import { chatError, researchPlan, updateWebReview, webActivity } from "./chat-research.js";
 import { localModelsControl } from "./local-models.js";
+
+function projectRunLabel(mode, projectName) {
+  if (!["application", "engineering", "repository"].includes(mode)) return null;
+  return el("span", {class:"muted", "data-execution-route":mode}, modeLabels()[mode], " · ",
+    t("Workspace", "סביבת עבודה"), " ", el("bdi", {}, projectName));
+}
+
+function routingFailure(code) {
+  switch (code) {
+    case "execution_not_configured": return t(
+      "Building or editing a project needs a Relay instance with an execution broker and a real local model. Your draft is still here.",
+      "כדי לבנות או לערוך פרויקט צריך להפעיל את Relay עם שירות ביצוע מבודד ומודל מקומי אמיתי. הטיוטה שלך עדיין כאן.",
+    );
+    case "broker_unavailable": return t("The execution broker is unavailable. Your draft is still here.",
+      "שירות הביצוע אינו זמין. הטיוטה שלך עדיין כאן.");
+    case "capability_denied": return t("The execution broker does not support this route. Your draft is still here.",
+      "שירות הביצוע אינו תומך במסלול הזה. הטיוטה שלך עדיין כאן.");
+    case "workspace_required": return t("Which repository should Relay change? Choose the project and repository mode.",
+      "איזה מאגר קוד Relay צריכה לשנות? בחרו את הפרויקט ואת מצב הנדסת מאגר הקוד.");
+    case "discussion_requested": return t("This request asks for advice or excludes edits. Choose a chat mode to continue.",
+      "הבקשה מיועדת לייעוץ או מגבילה עריכה. בחרו מצב שיחה כדי להמשיך.");
+    default: return null;
+  }
+}
 
 const active = (run) => ["queued", "running"].includes(run?.status);
 const route = (part) => encodeURIComponent(part);
@@ -688,6 +712,7 @@ export function conversationsPage(
       if (!jump.hidden && nearLatest()) jump.hidden = true;
     }, {passive:true});
     const errorText = el("span", {role:"alert"});
+    const errorRoute = el("div", {hidden:true});
     let reloadNeeded = false;
     const retryLabel = t("Try again", "ניסיון חוזר");
     let failedSubmission = null;
@@ -715,7 +740,7 @@ export function conversationsPage(
       button(t("Keep editing draft", "המשך עריכת הטיוטה"), () => resolveDraft(false)),
     );
     deliveryChoices.hidden = true;
-    const sendError = el("div", {class:"chat-send-error", hidden:true}, errorText, retrySend, deliveryChoices);
+    const sendError = el("div", {class:"chat-send-error", hidden:true}, errorRoute, errorText, retrySend, deliveryChoices);
     async function checkReceipt(receipt) {
       const saved = session.features?.conversation_receipts
         ? await read(`${url}/messages/receipts/${route(receipt.requestId)}`, request.signal) : null;
@@ -728,6 +753,7 @@ export function conversationsPage(
       const match = matchingMessage(receipt);
       if (!match) return false;
       // Matching text can also come from another operator. Only the user can resolve this draft.
+      errorRoute.hidden = true;
       errorText.textContent = t("A matching message is already in this chat. Your draft is saved.",
         "הודעה זהה כבר מופיעה בשיחה. הטיוטה שלך שמורה.");
       retrySend.hidden = true;
@@ -1041,16 +1067,21 @@ export function conversationsPage(
         if (!visible() || !result) return;
         await refreshConversation();
       } catch (error) {
-        if ((error.code === "execution_not_configured" || (error.status && error.status < 500))
-            && draftState.receipt === receipt)
+        const refused = !posted && (error.executionRoute || error.code === "execution_not_configured")
+          ? routingFailure(error.code) : null;
+        if ((refused || (error.status && error.status < 500)) && draftState.receipt === receipt)
           delete draftState.receipt;
         if (!visible()) return;
-        if (!posted && error.code === "execution_not_configured") {
-          errorText.textContent = t(
-            "Building or editing a project needs a Relay instance with an execution broker and a real local model. Your draft is still here.",
-            "כדי לבנות או לערוך פרויקט צריך להפעיל את Relay עם שירות ביצוע מבודד ומודל מקומי אמיתי. הטיוטה שלך עדיין כאן.",
-          );
-          retrySend.hidden = true;
+        errorRoute.replaceChildren();
+        errorRoute.hidden = true;
+        if (refused) {
+          const selected = projectRunLabel(error.executionRoute, projectName);
+          if (selected) {
+            errorRoute.append(selected);
+            errorRoute.hidden = false;
+          }
+          errorText.textContent = refused;
+          retrySend.hidden = error.code !== "broker_unavailable";
           sendError.hidden = false;
           return;
         }
@@ -1165,7 +1196,9 @@ export function conversationsPage(
       const runRow = el("div", {class:"chat-run-row"}, progress, resume, reviewNotice);
       const webReview = el("section", { hidden: true, "aria-label": t("Web research", "בדיקה באינטרנט") });
       const deliveryPanel = el("div", {hidden:true});
-      const runPanel = el("li", { class: "chat-run", "data-run-id": run.id }, webReview, runRow, deliveryPanel, runDetails, runError, sharedStatus, resend, streamIssue);
+      const initialRoute = projectRunLabel(run.strategy, projectName);
+      const routeStatus = el("p", {hidden:!initialRoute}, initialRoute);
+      const runPanel = el("li", { class: "chat-run", "data-run-id": run.id }, webReview, routeStatus, runRow, deliveryPanel, runDetails, runError, sharedStatus, resend, streamIssue);
       let deliveryRecord;
       let runRecord = run;
       let controller;
@@ -1305,6 +1338,24 @@ export function conversationsPage(
             const hadFocus = deliveryPanel.contains(document.activeElement);
             const focusedURL = hadFocus ? document.activeElement.href : null;
             const delivery = runRecord.status === "completed" ? engineeringDeliveryLinks(runRecord.result) : null;
+            const routeLabel = projectRunLabel(runRecord.strategy, projectName);
+            if (routeLabel) {
+              let artifact;
+              if (runRecord.status === "completed" && delivery)
+                artifact = t("Verified ZIP", "קובץ ZIP מאומת");
+              else if (runRecord.status === "completed" &&
+                  (runRecord.result?.repository?.adoption?.candidate_id || runRecord.result?.application?.candidate_revision))
+                artifact = t("Candidate available for review", "תוצר זמין לסקירה");
+              else if (active(runRecord))
+                artifact = t("Preparing deliverable", "מכין תוצר");
+              else
+                artifact = t("No deliverable available", "אין תוצר זמין");
+              const commit = runRecord.result?.verification?.checkout?.commit;
+              const revision = /^[a-f0-9]{40,64}$/.test(commit ?? "")
+                ? el("code", {dir:"ltr", title:commit}, commit.slice(0, 12)) : null;
+              routeStatus.replaceChildren(routeLabel, " · ", artifact, ...(revision ? [" · ", revision] : []));
+              routeStatus.hidden = false;
+            }
             deliveryPanel.replaceChildren(...(delivery ? [delivery] : []));
             deliveryPanel.hidden = !delivery;
             if (hadFocus) {

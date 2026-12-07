@@ -125,15 +125,24 @@ def _inputs(before, after):
 
 def _efficiency(before, after):
     """A two-sided sign test over measurable, same-case token ratios."""
+    def observed_tokens(row):
+        usage = row.get("provider_usage")
+        if usage is not None:
+            if usage["unmeasured_calls"] or usage["measured_calls"] != row["calls"]:
+                return 0
+            return usage["input_tokens"] + usage["output_tokens"]
+        # Historical rows have only transport attribution from execution events.
+        return row["tokens"] if row.get("execution", {}).get("estimated_tokens") is False else 0
+
     ratios = []
     candidate_by_id = {row["id"]: row for row in after["rows"]}
     for incumbent in before["rows"]:
-        candidate = candidate_by_id[incumbent["id"]]
-        if min(incumbent["tokens"], candidate["tokens"]) <= 0 or any(
-            row.get("execution", {}).get("estimated_tokens") is not False for row in (incumbent, candidate)
-        ):
-            return {"measured": len(ratios), "improvement": None, "sign_p": None}
-        ratios.append(1 - candidate["tokens"] / incumbent["tokens"])
+        baseline_tokens = observed_tokens(incumbent)
+        candidate_tokens = observed_tokens(candidate_by_id[incumbent["id"]])
+        if baseline_tokens > 0 and candidate_tokens > 0:
+            ratios.append(1 - candidate_tokens / baseline_tokens)
+    if not ratios or len(ratios) != len(before["rows"]):
+        return {"measured": len(ratios), "improvement": None, "sign_p": None}
     reductions, increases = sum(value > 0 for value in ratios), sum(value < 0 for value in ratios)
     changed = reductions + increases
     probability = (min(1.0, 2 * sum(comb(changed, k) for k in range(min(reductions, increases) + 1))

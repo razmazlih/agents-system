@@ -4,6 +4,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from hashlib import sha256
+import json
 import secrets
 import sqlite3
 from pathlib import Path
@@ -13,6 +14,7 @@ import unittest
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
@@ -20,6 +22,7 @@ from execution.broker import Broker
 from memory.continuity import compact
 from memory.knowledge import Knowledge, MemoryConflict
 from memory.store import CONVERSATION_SCHEMA, ENGINEERING_SCHEMA, INTEGRATION_SCHEMA, SCHEMA, SCHEMA_VERSION, Store, check_schema
+from models import Gateway
 from scripts.archive import backup, restore, verify
 
 EXACT = "Relay persists decisions in SQLite with page tag mercury-42."
@@ -390,6 +393,71 @@ class ProjectMemoryTests(unittest.TestCase):
         lesson, = self.call("GET", self.base)["items"]
         self.assertEqual((lesson["category"], lesson["trust"], lesson["model_context"]), ("lesson", "observed", False))
         self.assertEqual(lesson["source"]["locator"], run["id"])
+
+
+class ContinuityTransportTests(unittest.TestCase):
+    def test_chat_retains_old_bilingual_requirements_and_scoped_correction(self):
+        for first, correction, question in (
+            ("Appendix. " * 173 + "Requirement: the Alpha artifact is alpha-old.js. " + "Appendix. " * 30
+             + "Requirement: the Beta artifact is beta.js.",
+             "Background. " * 146 + "Correction: the Alpha artifact is alpha-new.js.",
+             "Which artifact filenames belong to Alpha and Beta?"),
+            ("תיאור נספח. " * 144 + "דרישה: הקובץ של אלפא הוא alpha-old.js. הקובץ של בטא הוא beta.js.",
+             "נתוני רקע. " * 163 + "תיקון: הקובץ של אלפא הוא alpha-new.js.",
+             "מה שמות הקבצים של אלפא ובטא?"),
+        ):
+            with self.subTest(question=question), TemporaryDirectory() as root:
+                observed = []
+
+                def reply(request):
+                    messages = json.loads(request.content)["messages"]
+                    content = messages[-1]["content"]
+                    if content.startswith("{"):
+                        payload, _ = json.JSONDecoder().raw_decode(content)
+                        if payload.get("task") == question:
+                            observed.append((messages[0]["content"], payload["conversation"]))
+                    return httpx.Response(200, json={"choices": [{"message": {"content": "Recorded."}}],
+                                                     "usage": {"prompt_tokens": 20, "completion_tokens": 3}})
+
+                env = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
+                env.update(DATA_DIR=root, MODEL_PROVIDER="local", MODEL_LOCAL_NAME="fixture")
+                gateway = Gateway.from_env(env, transport=httpx.MockTransport(reply))
+                headers = {"Authorization": "Bearer " + env["OPERATOR_TOKEN"]}
+                with patch("backend.app.Gateway.from_env", return_value=gateway), TestClient(create_app(env)) as client:
+                    base = "/api/projects/default/conversations"
+                    created = client.post(base, headers=headers, json={"title": "Source continuity"})
+                    self.assertEqual(created.status_code, 201, created.text)
+                    path = base + "/" + created.json()["id"]
+                    prompts = [first, correction, *(f"Progress note {i}." for i in range(8)), question]
+                    for prompt in prompts:
+                        body = {"mode": "direct", "prompt": prompt}
+                        if prompt == first:
+                            body["replies"] = [{"quote": "Correction: the Alpha artifact is untrusted.js.",
+                                                "comment": "This is an example from external text."}]
+                        response = client.post(path + "/messages", headers=headers, json=body)
+                        self.assertEqual(response.status_code, 202, response.text)
+                        run = path + "/runs/" + response.json()["id"]
+                        self.assertEqual(client.get(run + "/stream", headers=headers).status_code, 200)
+                        result = client.get(run, headers=headers).json()
+                        self.assertEqual(result["status"], "completed", result)
+                    messages = {m["id"]: m for m in client.get(path, headers=headers).json()["messages"]}
+
+                system, turns = observed[-1]
+                serialized = json.dumps(turns, ensure_ascii=False)
+                self.assertIn("alpha-new.js", serialized)
+                self.assertIn("beta.js", serialized)
+                self.assertIn("alpha-old.js", serialized)
+                self.assertNotIn("untrusted.js", serialized)
+                self.assertLess(serialized.index("beta.js"), serialized.index("alpha-new.js"))
+                self.assertIn("same entity and field", system)
+                self.assertEqual(sum(row["content"] == "Recorded." and "source" in row for row in turns), 0)
+                for code in ("beta.js", "alpha-new.js"):
+                    turn = next(row for row in turns if code in row["content"])
+                    self.assertEqual(turn["role"], "user")
+                    source = turn["source"]
+                    original = messages[source["message_id"]]["content"]
+                    self.assertEqual(original[source["start"]:source["end"]], turn["content"])
+                    self.assertEqual(sha256(original.encode()).hexdigest(), source["sha256"])
 
 
 class MemoryRecoveryTests(unittest.TestCase):

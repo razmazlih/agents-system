@@ -62,6 +62,36 @@ class GradeTests(unittest.TestCase):
         self.assertEqual(report["calls"], 7)
         self.assertGreater(report["wilson_95"][1], .2)
 
+    def test_attempt_cost_keeps_failures_and_unknown_usage_visible(self):
+        base = {"seconds": 2, "calls": 1, "tokens": 12, "cost_usd": 0, "dimensions": {}}
+        first = dict(base, outcome="blocked", reason="provider_failure", calls=2, tokens=26,
+                     provider_usage={"measured_calls": 1, "input_tokens": 6, "output_tokens": 2,
+                                     "unmeasured_calls": 1, "elapsed_ms": 30, "duration_calls": 1})
+        second = dict(base, outcome="pass",
+                      provider_usage={"measured_calls": 1, "input_tokens": 7, "output_tokens": 5,
+                                      "unmeasured_calls": 0, "elapsed_ms": 50, "duration_calls": 1})
+        report = metrics([first, second])
+        self.assertEqual((report["success_rate"], report["assigned_success_rate"]), (1., .5))
+        self.assertEqual((report["seconds"], report["attempt_seconds_per_success"]), (2, 4))
+        self.assertEqual((report["calls"], report["charged_tokens_per_success"]), (3, 38))
+        self.assertEqual(report["provider_usage"], {
+            "measured_calls": 2, "unmeasured_calls": 1, "input_tokens": 13, "output_tokens": 7,
+            "elapsed_ms": 80, "duration_calls": 2, "token_usage_complete": False, "tokens_per_success": None,
+        })
+        failure = metrics([first])
+        for key in ("attempt_seconds_per_success", "charged_tokens_per_success", "cost_per_success_usd",
+                    "all_assigned_cost_per_success_usd"):
+            self.assertIsNone(failure[key])
+        self.assertIsNone(failure["provider_usage"]["tokens_per_success"])
+
+    def test_unobserved_interrupted_duration_is_not_reported_as_measured_time(self):
+        row = {"outcome": "interrupted", "reason": "uncertain_execution",
+               "seconds": 25, "calls": 0, "tokens": 4_000, "uncertain_calls": 1, "cost_usd": 0, "dimensions": {}}
+        result = metrics([row])
+        self.assertEqual((result["seconds"], result["attempt_seconds_observed"], result["timed_rows"]), (25, 0, 0))
+        self.assertEqual(result["provider_usage"]["unmeasured_calls"], 1)
+        self.assertFalse(result["provider_usage"]["token_usage_complete"])
+
 
 class PairedComparisonTests(unittest.TestCase):
     def receipt(self, config, *observations):
@@ -93,6 +123,34 @@ class PairedComparisonTests(unittest.TestCase):
         self.assertEqual(result["regressions"], ["a"])
         self.assertEqual(result["gains"], ["b"])
         self.assertEqual((result["baseline_paired_passed"], result["candidate_paired_passed"]), (1, 1))
+
+    def test_assigned_comparison_exposes_blocked_regression_without_changing_scored_rate(self):
+        before = self.receipt("baseline", ("a", "pass"), ("b", "pass"))
+        after = self.receipt("candidate", ("a", "pass"), ("b", "blocked"))
+        result = paired(before, after)
+        self.assertEqual(result["baseline"]["success_rate"], result["candidate"]["success_rate"])
+        self.assertEqual(result["baseline"]["assigned_success_rate"], 1.)
+        self.assertEqual(result["candidate"]["assigned_success_rate"], .5)
+        self.assertEqual(result["candidate"]["scoring_coverage"], .5)
+        self.assertEqual(result["regressions"], [])
+        self.assertEqual(result["assignment_comparison"]["regressions"], ["b"])
+
+    def test_manifest_keeps_missing_cases_and_shared_blockers_in_comparison(self):
+        before = self.receipt("baseline", ("a", "pass"), ("b", "pass"), ("c", "blocked"))
+        after = self.receipt("candidate", ("a", "pass"), ("c", "blocked"))
+        before["rows"][2]["reason"] = after["rows"][1]["reason"] = "broker_unavailable"
+        for run in (before, after):
+            run["inputs"]["case_ids"] = ["a", "b", "c"]
+        result = paired(before, after)
+        self.assertEqual((result["paired"], result["unpaired"]), (1, 2))
+        self.assertEqual(result["assignment_comparison"], {
+            "assigned": 3, "regressions": ["b"], "gains": [], "shared_blockers": ["c"],
+            "baseline_missing": [], "candidate_missing": ["b"],
+        })
+        self.assertEqual(result["candidate"]["assigned_success_rate"], .333333)
+        self.assertIsNone(result["candidate"]["charged_tokens_per_success"])
+        self.assertIsNone(result["candidate"]["all_assigned_cost_per_success_usd"])
+        self.assertFalse(result["candidate"]["provider_usage"]["token_usage_complete"])
 
     def test_similar_counts_do_not_make_budget_or_source_comparable(self):
         before = self.receipt("baseline", ("a", "pass"))
@@ -136,6 +194,8 @@ class EvaluationTests(unittest.IsolatedAsyncioTestCase):
                              git_revision=REVISION)
             first = await evaluate(ledger, cases, pause_after=2, **arguments)
             self.assertEqual(first["state"], "paused")
+            self.assertEqual((first["metrics"]["overall"]["assigned"], first["metrics"]["overall"]["missing"]),
+                             (6, 4))
             final = await evaluate(ledger, cases, resume=first["run_id"], **arguments)
             self.assertEqual(final["rows"][:2], first["rows"])
             other = await evaluate(ledger, cases, **arguments)
@@ -154,6 +214,9 @@ class EvaluationTests(unittest.IsolatedAsyncioTestCase):
             projection = json.loads(contents)
             last_run = projection["runs"][0]
             self.assertEqual(last_run["limits"], asdict(Limits()))
+            self.assertEqual(last_run["overall"]["assigned"], 6)
+            self.assertEqual(last_run["paired"]["assignments"]["assigned"], 6)
+            self.assertTrue(last_run["accounting"]["provider_usage"]["token_usage_complete"])
             self.assertEqual(last_run["paired"]["matched"], {
                 "baseline_paired_passed": 6, "candidate_paired_passed": 6, "unpaired": 0,
                 "exact_mcnemar_p": 1.0, "host_metadata_match": True,
@@ -165,8 +228,14 @@ class EvaluationTests(unittest.IsolatedAsyncioTestCase):
             for record in projection["runs"]:
                 record.pop("limits")
                 record.pop("revision_dirty")
+                record.pop("accounting")
+                record["overall"].pop("assigned")
+                for group in record["groups"].values():
+                    for stats in group.values():
+                        stats.pop("assigned")
                 if record["paired"]:
                     record["paired"].pop("matched")
+                    record["paired"].pop("assignments")
             self.assertIs(validate(projection), projection)
 
     async def test_restart_does_not_duplicate_uncertain_attempt(self):

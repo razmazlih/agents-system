@@ -66,6 +66,9 @@ async def run_detached_conversation(gateway, prompt, mode, budget, *, title, rea
                     usage = store.conversations.run("default", conversation, run_id)["usage"] or {}
                     for key in ("calls", "uncertain_calls", "input_tokens", "output_tokens"):
                         setattr(budget, key, usage.get(key, 0))
+                    provider = usage.get("provider_usage", {})
+                    for key in budget.provider_usage:
+                        budget.provider_usage[key] = provider.get(key, 0)
                     budget.cost = Decimal(str(usage.get("cost_usd", 0)))
             finally:
                 store.close()

@@ -1,7 +1,7 @@
 """Public-only local inference through the existing Gateway and conversation runtime."""
 
 from backend.local_conversation import MAX_PROMPT_CHARS, run_detached_conversation
-from models import BudgetExceeded, ModelError
+from models import BudgetExceeded, ModelError, ProviderUnavailable
 from models.routing import RouteRequest
 from strategy_contract import EVALUATION_MODES as MODES, DynamicStrategy, SINGLE_AGENT_STRATEGY
 from scripts.benchmark import make_gateway
@@ -79,6 +79,8 @@ class LocalSolver:
                 raise TimeoutError
             if code == "budget_exhausted":
                 raise BudgetExceeded("Task model budget exhausted")
+            if code in {"local_context", "local_resources", "output_limit"}:
+                raise ProviderUnavailable("Relay conversation model request did not fit", reason=code)
             raise ModelError("Relay conversation did not complete")
         plan = record["plan"] or {}
         steps = record["steps"]

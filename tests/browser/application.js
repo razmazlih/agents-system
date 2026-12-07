@@ -33,6 +33,8 @@ async page => {
   ensure(submission.status()===202,"Application mode was not accepted");
   const id = (await submission.json()).id;
   const run=page.locator('.chat-run[data-run-id="'+id+'"]');
+  await run.locator("[data-execution-route=application]").filter({hasText:"Workspace"}).waitFor();
+  await run.getByText("Candidate available for review", {exact:false}).waitFor();
   try {
     await run.locator(".run-status .badge").filter({hasText:/completed/i}).waitFor();
   } catch {

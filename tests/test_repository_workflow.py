@@ -189,6 +189,35 @@ class RepositoryWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await snapshot(client), adopted)
             self.assertTrue(any(s == "review" for s, _, _ in self.model.seen))
 
+    async def test_malformed_action_is_repaired_in_chat_before_any_broker_effect(self):
+        model = self.model
+        prompts = []
+
+        async def respond(request):
+            payload = json.loads(json.loads(request.content)["messages"][-1]["content"])
+            if payload["stage"] == "act":
+                prompts.append(payload)
+                if len(prompts) == 1:
+                    return httpx.Response(200, json={"choices": [{"message": {"content": "not a JSON action"}}],
+                                                     "usage": {"prompt_tokens": 64, "completion_tokens": 5}})
+                if len(prompts) == 2:
+                    self.assertEqual(self.operations.count("repository.explore"), 0)
+            return await model.respond(request)
+
+        self.model = SimpleNamespace(respond=respond)
+        async with self.app() as client:
+            chat = await seed(client)
+            row = await self.run_turn(client, chat, REPAIR)
+            self.assertEqual(self.sandbox.failures, [2, 1, 0])
+            self.assertEqual(prompts[1]["action_format"]["code"], "invalid_json")
+            observation = prompts[2]["observation"]["data"]
+            self.assertEqual(observation["path"], "invoice.py")
+            self.assertEqual(observation["offset"], 0)
+            self.assertEqual(len(observation["sha256"]), 64)
+            self.assertNotIn(observation, prompts[2].get("recent_reads", []))
+            self.assertEqual(row["usage"]["calls"], len(model.seen) + 1)
+            self.assertIsNotNone(row["result"]["repository"]["adoption"])
+
     async def test_historical_report_regression_uses_original_protected_checks(self):
         fixture = repository_regression
         baseline = fixture.BODY

@@ -30,17 +30,36 @@ def _number(value, maximum):
 
 
 def _score(row):
-    if (type(row) is not dict or set(row) != {"passed", "scored", "sample"}
+    counts = {"passed", "scored", "sample"}
+    if (type(row) is not dict or not counts <= row.keys() or row.keys() - (counts | {"assigned"})
             or not all(_count(value) for value in row.values())
-            or not 0 <= row["passed"] <= row["scored"] <= row["sample"] <= 300):
+            or not 0 <= row["passed"] <= row["scored"] <= row["sample"] <= row.get("assigned", row["sample"]) <= 300):
         raise ValueError("Invalid dynamic score")
+
+
+def _accounting(row, score):
+    seconds = {"attempt_seconds_observed", "attempt_seconds_per_success", "charged_tokens_per_success"}
+    if (type(row) is not dict or row.keys() != seconds | {"timed_rows", "provider_usage"}
+            or not _count(row["timed_rows"]) or row["timed_rows"] > score["sample"]
+            or not _number(row["attempt_seconds_observed"], 345_600)
+            or any(row[key] is not None and not _number(row[key], 10_000_000)
+                   for key in ("attempt_seconds_per_success", "charged_tokens_per_success"))):
+        raise ValueError("Invalid dynamic accounting")
+    usage = row["provider_usage"]
+    counters = {"measured_calls", "unmeasured_calls", "input_tokens", "output_tokens", "duration_calls"}
+    if (type(usage) is not dict or usage.keys() != counters | {"elapsed_ms", "token_usage_complete", "tokens_per_success"}
+            or not all(_count(usage[key]) for key in counters)
+            or type(usage["token_usage_complete"]) is not bool
+            or not _number(usage["elapsed_ms"], 345_600_000)
+            or usage["tokens_per_success"] is not None and not _number(usage["tokens_per_success"], 20_000_000)):
+        raise ValueError("Invalid provider measurements")
 
 
 def _run(run):
     fields = {"id", "profile", "evidence", "state", "seed", "revision", "model", "mode", "timestamp",
               "overall", "groups", "seconds", "calls", "tokens", "cost_usd", "issues", "paired"}
     if (type(run) is not dict or not fields <= run.keys()
-            or run.keys() - (fields | {"proposal", "limits", "revision_dirty"})
+            or run.keys() - (fields | {"proposal", "limits", "revision_dirty", "accounting"})
             or "proposal" in run and (run["mode"] != "dynamic" or not _match(run["proposal"], _ID))
             or not _match(run["id"], _ID) or not _match(run["seed"], _CODE)
             or not _match(run["revision"], r"[a-f0-9]{40}")
@@ -55,6 +74,8 @@ def _run(run):
         raise ValueError("Invalid dynamic run summary")
     instant(run["timestamp"])
     _score(run["overall"])
+    if "accounting" in run:
+        _accounting(run["accounting"], run["overall"])
     if "revision_dirty" in run and run["revision_dirty"] is not None and type(run["revision_dirty"]) is not bool:
         raise ValueError("Invalid revision status")
     if "limits" in run:
@@ -90,18 +111,27 @@ def _run(run):
 
 def _pair(pair, overall):
     fields = {"before", "count", "regressions", "gains"}
-    if (type(pair) is not dict or not fields <= pair.keys() or pair.keys() - (fields | {"matched"})
+    if (type(pair) is not dict or not fields <= pair.keys() or pair.keys() - (fields | {"matched", "assignments"})
             or not _match(pair["before"], _ID)
             or not all(_count(pair[key]) for key in ("count", "regressions", "gains"))
             or not pair["regressions"] + pair["gains"] <= pair["count"] <= overall["scored"]):
         raise ValueError("Invalid dynamic comparison")
+    assigned = overall.get("assigned", overall["sample"])
+    if "assignments" in pair:
+        assignments = pair["assignments"]
+        if (type(assignments) is not dict or assignments.keys() != {
+                "assigned", "regressions", "gains", "shared_blockers", "baseline_missing", "candidate_missing"}
+                or not all(_count(value) and value <= assigned for value in assignments.values())
+                or assignments["assigned"] != assigned
+                or assignments["regressions"] + assignments["gains"] + assignments["shared_blockers"] > assigned):
+            raise ValueError("Invalid assignment comparison")
     if "matched" not in pair:
         return
     matched = pair["matched"]
     counters = {"unpaired", "baseline_paired_passed", "candidate_paired_passed"}
     if (type(matched) is not dict or matched.keys() != counters | {"exact_mcnemar_p", "host_metadata_match"}
             or not all(_count(matched[key]) for key in counters)
-            or not pair["count"] + matched["unpaired"] == overall["sample"]
+            or not pair["count"] + matched["unpaired"] == assigned
             or not pair["regressions"] <= matched["baseline_paired_passed"] <= pair["count"]
             or not pair["gains"] <= matched["candidate_paired_passed"] <= min(pair["count"], overall["passed"])
             or matched["baseline_paired_passed"] + pair["gains"] > pair["count"]

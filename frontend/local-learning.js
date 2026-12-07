@@ -57,11 +57,15 @@ function experimentDetails(run) {
       [t("Runtime eligibility", "כשירות לשימוש שוטף"), label(run.eligibility?.reason)],
     ]),
     metrics.map(([stage, row]) => el("section", {class:"note"}, el("h4", {}, label(stage)), facts([
-      [t("Paired cases", "מבחנים מזווגים"), row.paired],
-      [t("Baseline passes", "עברו בגרסת הבסיס"), row.baseline_passed],
-      [t("Candidate passes", "עברו בגרסה המועמדת"), row.candidate_passed],
+      [t("Paired cases", "מבחנים מזווגים"), row.planned_pairs ? row.paired + "/" + row.planned_pairs : row.paired],
+      [t("Baseline passes", "עברו בגרסת הבסיס"), row.planned_pairs ? row.baseline_passed + "/" + row.planned_pairs : row.baseline_passed],
+      [t("Candidate passes", "עברו בגרסה המועמדת"), row.planned_pairs ? row.candidate_passed + "/" + row.planned_pairs : row.candidate_passed],
       [t("Regressions", "נסיגות"), row.regressions],
-      [t("Baseline / candidate tokens", "טוקנים בבסיס / במועמד"), row.baseline_tokens + " / " + row.candidate_tokens],
+      [t("Baseline / candidate charged tokens", "טוקנים שחויבו בבסיס / במועמד"), row.baseline_tokens + " / " + row.candidate_tokens],
+      ...(row.baseline_measured_calls == null ? [] : [[t("Baseline / candidate provider tokens", "טוקנים שנמדדו בבסיס / במועמד"),
+        ["baseline", "candidate"].map(arm => row[arm + "_measured_calls"] ?
+          row[arm + "_measured_tokens"] + " (" + row[arm + "_measured_calls"] + "/" + row[arm + "_calls"] + ")"
+          : "—").join(" · ")]]),
       [t("Baseline / candidate time (ms)", "משך בבסיס / במועמד (מ״ש)"), row.baseline_ms + " / " + row.candidate_ms],
     ]))));
 }

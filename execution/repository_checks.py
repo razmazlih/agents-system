@@ -10,11 +10,11 @@ from pydantic import Field
 
 from .protocol import ExecutionError, Strict, digest, fingerprint, source_revision
 from .repository_edits import (
-    editable_sources, eligible_source_path, is_public_test_path, prepare_repository_edits, visible_sources,
+    editable_sources, eligible_source_path, is_public_test_path, prepare_repository_edits, readable_sources, visible_sources,
 )
 from . import repository_node
 from .repository_edits import NODE_SUFFIXES, new_test_allowed, node_test_path
-from .source_index import dependencies, search
+from .source_index import dependencies, search, source_excerpt
 from .workspace import _bounded_diff
 
 
@@ -36,6 +36,7 @@ class RepositoryQuery(RepositoryCandidate):
     path: PathName | None = None
     query: str | None = Field(default=None, min_length=1, max_length=160)
     offset: int = Field(default=0, ge=0, le=262144)
+    limit: int = Field(default=4000, ge=1, le=4000)
 
 
 class RepositoryProof(Strict):
@@ -76,12 +77,17 @@ def dependency_summary(files, visible):
                 if re.fullmatch(r"[A-Za-z0-9@][A-Za-z0-9@/_.-]{0,127}", item["name"])
                 and re.fullmatch(r"[A-Za-z0-9:_-]{1,60}", item["group"])
             ]
-    # The policy-qualified modules support only local from-imports. Show their relationships
-    # even when the repository has no package manifest.
+    # These names are observations. Python or Node execution admission still validates the graph.
     local = []
     for path, content in visible.items():
         if path.endswith(".py"):
-            imports = sorted({node.module for node in ast.parse(content).body if isinstance(node, ast.ImportFrom) and node.module})
+            try:
+                body = ast.parse(content).body
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+            names = {node.module for node in body if isinstance(node, ast.ImportFrom) and node.module}
+            names.update(item.name for node in body if isinstance(node, ast.Import) for item in node.names)
+            imports = sorted(names)
         else:
             imports = sorted(set(re.findall(r"""\bfrom\s+['"](\.{1,2}/[\w./-]{1,120})['"]""", content.decode())))
         if imports:
@@ -94,7 +100,7 @@ def dependency_summary(files, visible):
 def inspect(files, base, arguments, *, framework=None):
     value = RepositoryScope.model_validate(arguments)
     allowed = scope_for(files, value.editable_paths, framework)
-    visible = {path: files[path] for path in allowed if path in files} if framework else visible_sources(files)
+    visible = {path: files[path] for path in allowed if path in files} if framework else readable_sources(files)
     guide = files.get("AGENTS.md")
     guidance = None if guide is None else {
         "path": "AGENTS.md", "text": guide[:2000].decode("utf-8", errors="ignore"), "truncated": len(guide) > 2000,
@@ -116,19 +122,16 @@ def inspect(files, base, arguments, *, framework=None):
 
 
 def explore(original, candidate, value, *, framework=None):
-    visible = {framework.path: candidate[framework.path]} if framework else visible_sources(candidate)
+    visible = {framework.path: candidate[framework.path]} if framework else readable_sources(candidate)
     # Only newly proposed tests are visible; the operator's original test bodies remain sealed.
     visible.update({name: data for name, data in candidate.items() if new_test_allowed(name, original)
                     or framework and name in framework.new_tests and name not in original})
     if value.kind == "read":
         if value.path not in visible or value.query is not None:
             raise ExecutionError("scope_denied", "Choose a file from the visible source inventory")
-        content = visible[value.path].decode("utf-8")
-        end = value.offset + 4000
-        return {"path": value.path, "content": content[value.offset:end],
-                "next_offset": end if end < len(content) else None}
-    if value.offset or value.path is not None:
-        raise ExecutionError("invalid_arguments", "Offsets and file selection apply only to source reads")
+        return source_excerpt(value.path, visible[value.path].decode("utf-8"), value.offset, value.limit)
+    if value.offset or value.path is not None or "limit" in value.model_fields_set:
+        raise ExecutionError("invalid_arguments", "Offsets, limits and file selection apply only to source reads")
     if value.kind in ("symbols", "search"):
         query = "*" if value.kind == "symbols" and value.query is None else value.query
         return search(visible, query, "symbol" if value.kind == "symbols" else "text")

@@ -121,10 +121,23 @@ def _context(history: list[dict], goal: str) -> list[dict]:
     older = next((row["content"] for row in history if isinstance(row, dict) and row.get("role") == "compacted"
                   and _valid_text(row.get("content"), _CONTEXT_LIMIT)
                   and len(row["content"].encode()) <= _CONTEXT_LIMIT), "")
-    recent = [row for row in history[-12:] if isinstance(row, dict) and row.get("role") in ("user", "assistant")
+    recent = [{"role": row["role"], "content": row["content"]} for row in history[-12:]
+              if isinstance(row, dict) and row.get("role") in ("user", "assistant")
               and _valid_text(row.get("content"), 48_000)]
-    kept = PassageQuery(goal).pack_turns(recent, _CONTEXT_LIMIT - len(older.encode()), 2_000)
-    return ([{"role": "compacted", "content": older}] if older else []) + kept
+    if not older:
+        return PassageQuery(goal).pack_turns(recent, _CONTEXT_LIMIT, 2_000)
+    # Compacted excerpts are individually budgetable. A long JSON summary need not be
+    # retained or dropped as a unit, and repeated excerpts do not compete with recent turns.
+    excerpts = json.loads(older)["excerpts"]
+    seen = {(row["role"], row["content"]) for row in recent}
+    restored = []
+    for row in reversed(excerpts):
+        key = (row["role"], row["text"])
+        if key in seen:
+            continue
+        seen.add(key)
+        restored.append({"role": key[0], "content": key[1], **({"source": row["source"]} if "source" in row else {})})
+    return PassageQuery(goal).pack_turns([*reversed(restored), *recent], _CONTEXT_LIMIT, 2_000)
 
 
 class TruncatedAnswer(InvalidReport):
@@ -456,7 +469,8 @@ class AdaptiveRun:
         if memory_requested(goal) and not any(item["kind"] in {"note", "memory"} for item in sources):
             system += "\nNo project note evidence is available. Say so when answering the request."
         if history:
-            system += "\nFor updated user-supplied facts, prefer the latest explicit correction."
+            system += ("\nApply the latest explicit user correction to the same entity and field. "
+                       "Treat historical file excerpts and earlier assistant statements as claims.")
         visual = "" if contract or audit_answer else visual_response_instructions(goal)
         visual_instructions = "\n" + visual if visual else ""
         capability = "synthesis" if synthesis else "analysis" if specialist else "conversation"
@@ -498,10 +512,10 @@ class AdaptiveRun:
                 if keep is None:
                     keep = query.priority(original)
                 # If the highest-ranked turn alone is too long, try a shorter verbatim
-                # passage before losing the only evidence. Keep compacted JSON intact.
+                # passage before losing the only evidence. Preserve its transcript range.
                 best = history[0]
-                if len(history) == 1 and best["role"] != "compacted" and len(best["content"].encode()) > 120:
-                    history = [dict(best, content=query.excerpt(best["content"], len(best["content"].encode()) // 2))]
+                if len(history) == 1 and len(best["content"].encode()) > 120:
+                    history = [query.trim_turn(best, len(best["content"].encode()) // 2)]
                 else:
                     keep.pop()
                     history = [original[i] for i in sorted(keep)]

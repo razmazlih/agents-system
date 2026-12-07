@@ -11,7 +11,7 @@ from time import monotonic
 
 from execution.sandbox import SandboxError
 from lab.state import stamp
-from models import BudgetExceeded, ModelError, RunBudget
+from models import BudgetExceeded, ModelError, ProviderUnavailable, RunBudget
 from monitoring.report import measure_host, resources
 
 from .cohort import GENERATOR_VERSION, coverage, digest
@@ -57,6 +57,7 @@ def _row(case, outcome, reason=None, seconds=0, budget=None, dimensions=None, ex
         **({"execution": execution} if execution is not None else {}),
         "calls": usage.get("calls", 0), "tokens": usage.get("total_tokens", 0),
         "uncertain_calls": usage.get("uncertain_calls", 0), "cost_usd": usage.get("cost_usd", 0),
+        **({"provider_usage": usage["provider_usage"]} if "provider_usage" in usage else {}),
     }
 
 
@@ -107,6 +108,12 @@ async def _evaluate(case, solve, artifact, budget, timeout, unavailable, artifac
         return _row(case, "timeout", "deadline", monotonic() - started, budget)
     except BudgetExceeded:
         return _row(case, "budget", "budget_exhausted", monotonic() - started, budget)
+    except ProviderUnavailable as exc:
+        if exc.reason == "timeout":
+            return _row(case, "timeout", "provider_timeout", monotonic() - started, budget)
+        reason = exc.reason if exc.reason in {"local_context", "local_resources", "output_limit",
+                                               "invalid_output", "out_of_memory", "thinking_exhausted"} else "model_error"
+        return _row(case, "error", reason, monotonic() - started, budget)
     except ModelError:
         return _row(case, "error", "model_error", monotonic() - started, budget)
     except SandboxError:
@@ -140,6 +147,7 @@ async def evaluate(ledger, cases, *, profile, seed, limits, config, solve=None, 
     inputs = {
         "profile": profile, "seed": seed, "generator": GENERATOR_VERSION, "evaluator": EVALUATOR_VERSION,
         "cohort": digest([asdict(case.public) for case in cases]), "family_order": [case.family.number for case in cases],
+        "case_ids": [case.public.id for case in cases],
         "revision": git_revision, "config": config, "evidence": evidence,
         "case_hashes": [digest(case.public.inputs) for case in cases],
         "oracle_commitment": digest([[case.expected, case.rubric] for case in cases]),
@@ -153,7 +161,7 @@ async def evaluate(ledger, cases, *, profile, seed, limits, config, solve=None, 
         former = ledger.inspect(resume)
         old_inputs = former["inputs"]
         if (former["kind"] != KIND or former["status"] not in {"completed", "interrupted"}
-                or old_inputs != inputs):
+                or {"case_ids": inputs["case_ids"], **old_inputs} != inputs):
             raise ValueError("Resume requires the original revision, queue, adapter and budget")
         if any(c["step"] == "resumed" for c in former["checkpoints"]):
             raise ValueError("This run was already resumed")
@@ -208,12 +216,13 @@ async def evaluate(ledger, cases, *, profile, seed, limits, config, solve=None, 
         for row in rows:
             if row["outcome"] != "blocked":
                 row.update(outcome="undecidable", reason="model_identity_changed", dimensions={})
+    assignments = coverage(cases)
     report = {
         "run_id": run_id, "inputs": inputs, "resumed_from": resume, "ended_at": stamp(),
         "state": ("identity_changed" if identity_verified is False else
                   "finished" if len(rows) == len(cases) else "paused"),
         "wall_seconds": round(prior_seconds + monotonic() - started, 4), "resources": resources(samples),
-        "coverage": coverage(cases), "rows": rows, "metrics": summarize(rows),
+        "coverage": assignments, "rows": rows, "metrics": summarize(rows, assignments=assignments),
         "diagnostics": diagnostics(rows, evidence=evidence), "model_identity_rechecked": identity_verified,
     }
     ledger.finish(run_id, report, failed=report["state"] == "identity_changed")

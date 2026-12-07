@@ -31,7 +31,7 @@ class _RunFailure(ModelError):
         super().__init__(self.outcome)
 
 
-async def _answer(gateway, case, variant, budget, model, measurements):
+async def _answer(gateway, case, variant, budget, model):
     prompt = public_prompt(case)
     mode = variant["mode"]
     if mode == "model":
@@ -45,9 +45,6 @@ async def _answer(gateway, case, variant, budget, model, measurements):
         )
         if reply.simulated or reply.provider != "local" or reply.model != model:
             raise ProviderIdentityError("Unconfirmed learning model identity")
-        if not reply.estimated:
-            measurements["measured_calls"] += 1
-            measurements["measured_tokens"] += reply.input_tokens + reply.output_tokens
         if reply.truncated:
             raise ModelError("Incomplete learning reply")
         return reply.text, "model"
@@ -69,10 +66,6 @@ async def _answer(gateway, case, variant, budget, model, measurements):
     )
     if any(event["simulated"] or event["provider"] != "local" or event["model"] != model for event in events):
         raise ProviderIdentityError("Unconfirmed learning model identity")
-    for event in events:
-        if event.get("estimated") is False:
-            measurements["measured_calls"] += 1
-            measurements["measured_tokens"] += event["input_tokens"] + event["output_tokens"]
     code = (record["error"] or {}).get("code")
     if code == "model_identity_unconfirmed":
         raise ProviderIdentityError("Unconfirmed learning model identity")
@@ -92,11 +85,10 @@ async def _answer(gateway, case, variant, budget, model, measurements):
 
 async def solve(case, gateway, variant, model, tokens, seconds):
     budget = RunBudget(max_tokens=tokens, max_cost_usd=0, timeout_seconds=seconds)
-    measurements = {"measured_calls": 0, "measured_tokens": 0}
     answer, mode = None, None
     try:
         async with asyncio.timeout(seconds):
-            candidate, actual_mode = await _answer(gateway, case, variant, budget, model, measurements)
+            candidate, actual_mode = await _answer(gateway, case, variant, budget, model)
         if (
             not isinstance(candidate, str)
             or not candidate.strip()
@@ -137,5 +129,10 @@ async def solve(case, gateway, variant, model, tokens, seconds):
         "status": status,
         "mode": mode,
     }
-    result["usage"] = {**measurements, "uncertain_calls": budget.uncertain_calls}
+    provider = usage["provider_usage"]
+    result["usage"] = {
+        "measured_calls": provider["measured_calls"],
+        "measured_tokens": provider["input_tokens"] + provider["output_tokens"],
+        "uncertain_calls": budget.uncertain_calls,
+    }
     return result

@@ -1,31 +1,117 @@
-"""Recognize explicit delivery requests at chat ingress, before any tool or model output."""
+"""Recognize software deliverables in the user's instruction, without granting capabilities."""
+
+from dataclasses import dataclass
 import re
 
 
-# Only a leading imperative with a concrete deliverable selects an engineering workflow.
-# The existing project broker still decides which strategies and operations are available.
-_PREFIX = r"^(?:(?:please|אנא|בבקשה)\s+)?"
-_CREATE = r"(?:build|create|make|implement)\s+(?:(?:me|us)\s+)?(?:(?:a|an|the)\s+)?"
-_DESCRIPTORS = r"new|complete|simple|responsive|offline|private|hebrew|rtl|full[- ]stack|database[- ]backed"
-_ADJECTIVES = rf"(?:(?:{_DESCRIPTORS})\s+){{0,5}}"
-_WEBSITE_MODIFIERS = rf"(?:(?:{_DESCRIPTORS}|standalone|static|[a-z]{{2,24}}-[a-z]{{2,24}})\s+){{0,5}}"
-_RULES = (
-    ("application", (_CREATE + _ADJECTIVES + r"(?:application|app|crm)\b",
-                     r"(?:add|implement)\b[^\n.!?]{1,120}\b(?:to|in|for) (?:the|my|our) (?:existing |managed )?(?:app|application|crm)\b",
-                     r"(?:צור|צרי|בנה|בני|פתח|פתחי)\s+(?:לי\s+)?(?:אפליקציית|אפליקציה|יישום|מערכת crm)\b",
-                     r"(?:הוסף|הוסיפי)\s+[^\n.!?]{1,120}\s+ל(?:אפליקציה|יישום|מערכת crm)\b")),
-    ("engineering", (_CREATE + _WEBSITE_MODIFIERS + r"(?:web\s?site|landing page|web\s?page)\b",
-                     r"(?:צור|צרי|בנה|בני)\s+(?:לי\s+)?(?:אתר|דף נחיתה|עמוד אינטרנט)\b")),
-    ("repository", (r"(?:fix|repair)\s+(?:(?:a|the)\s+)?(?:bug|defect|regression)\s+in\s+(?:(?:our|this|my|the|a)\s+)?(?:multi-file\s+)?(?:repository|repo|codebase)\b",
-                    r"(?:תקן|תקני)\s+(?:את\s+)?(?:ה?באג|ה?תקלה)\s+ב(?:מאגר|ריפו|קוד)\b")),
+_REQUEST = re.compile(
+    r"^(?:(?:please|can you|could you|i need you to|i want you to|בבקשה|אנא)\s+){1,2}",
+    re.I,
 )
-_PATTERNS = [(mode, re.compile(_PREFIX + "(?:" + "|".join(rules) + ")", re.IGNORECASE))
-             for mode, rules in _RULES]
+_BUILD = r"^(?:build|create|implement|make|בנה|בני|תבנה|תבני|צור|צרי|תיצור|פתח|פתחי|תפתח)\s+"
+_ARTICLE = r"(?:(?:me|us|a|an|the|new|simple|small|private|לי|את)\s+){0,6}"
+_DESCRIPTORS = r"complete|responsive|offline|hebrew|rtl|full[- ]stack|database[- ]backed"
+_WEB_MODIFIERS = rf"(?:(?:{_DESCRIPTORS}|standalone|static|[a-z]{{2,24}}-[a-z]{{2,24}})\s+){{0,5}}"
+_MANAGED = re.compile(_BUILD + _ARTICLE + rf"(?:(?:{_DESCRIPTORS})\s+){{0,5}}"
+                      r"(?:crm|inventory (?:app|tracker)|managed app(?:lication)?|app(?:lication)?|"
+                      r"מערכת (?:crm|ל?ניהול (?:לקוחות|מלאי))|אפליקצי(?:ה|ית)|יישום)\b", re.I)
+_MANAGED_EDIT = re.compile(
+    r"^(?:(?:add|implement)\b[^\n.!?]{1,120}\b(?:to|in|for) (?:the|my|our) (?:existing |managed )?"
+    r"(?:app|application|crm)|(?:הוסף|הוסיפי)\b[^\n.!?]{1,120}\s+ל(?:אפליקציה|יישום|מערכת crm))\b", re.I,
+)
+_SOURCE = re.compile(_BUILD + _ARTICLE +
+                     r"(?:(?:web|python|node|static|full[- ]stack|flask|javascript)\s+){1,2}"
+                     r"app(?:lication)?\b", re.I)
+_WEBSITE = re.compile(_BUILD + _ARTICLE + _WEB_MODIFIERS +
+                      r"(?:web\s?site|landing page|web\s?page|אתר|דף נחיתה|עמוד אינטרנט)\b", re.I)
+# A local demo can name its deliverable in the next sentence. A filename alone
+# can also appear in a quote or an explanation and does not select execution.
+_ENTRY = (r"(?:create|make|צור|צרי|תיצור)\s+(?:(?:a|an|the|file|קובץ)\s+){0,3}"
+          r"(?:`index\.html`|index\.html)(?=$|[\s,;:!?]|\.(?![\w./]))")
+_ENTRY_REQUEST = re.compile("^" + _ENTRY, re.I)
+_DEMO_REQUEST = re.compile(
+    _BUILD + _ARTICLE + r"(?:(?:local |small )?demo|דמו)\b[^.!?:;\n`\"]{0,140}(?:[.!?:;]\s+|\n\s*)"
+    r"(?:(?:אל תכתוב לי תוכנית בלבד|do not (?:just )?give me (?:a )?plan):\s+)?"
+    + _ENTRY, re.I,
+)
+
+_REPO = re.compile(
+    r"\b(?:(?:(?:in|inside) )?(?:this|the|my|our|a) (?:(?:multi-file|current) )?(?:repository|repo|codebase)|"
+    r"ב(?:תוך )?(?:ה?מאגר(?: הקוד)?|ה?ריפו|ה?קוד)(?: (?:הזה|שלי|שלנו|הפרויקט))?)\b", re.I,
+)
+_REPO_DECLARATION = re.compile(
+    r"^(?:יש ב[^.!?\n:]{2,75} (?:באג|תקלה|כשל)|there is (?:a bug|a defect|a regression) in [^.!?\n:]{2,75})\.\s+",
+    re.I,
+)
+_LEADING_CONTEXT = re.compile(r"^(?:(?:for|in|inside)\s+|[בל](?=\w))[^,\n.!?;:\"" r"“”>`]{1,80},\s*", re.I)
+_REPOSITORY_EDIT = re.compile(
+    r"^(?:(?:find and |מצא ו)?(?:fix|repair|תקן|תקני|תתקן|תתקני)|refactor|update|implement|modify|עדכן|שנה|ממש)\s+",
+    re.I,
+)
+_EDIT = re.compile(r"^(?:add|remove|rename|change|update|replace|fix|extend|"
+                   r"הוסף|הוסיפי|תוסיף|תוסיפי|שנה|שני|תשנה|הסר|עדכן|תקן|החלף)\s+", re.I)
+_PROJECT_TARGET = re.compile(
+    r"\b(?:fields?|columns?|forms?|buttons?|filters?|functions?|methods?|tests?|modules?|endpoints?|"
+    r"components?|pages?|schemas?|interfaces?|files?|classes?|validation|the (?:application|app|website|repo)|"
+    r"(?:ה|ל|ב)?(?:שדה|שדות|עמודה|כפתור|טופס|טבלה|מסנן|סינון|פונקציה|בדיקה|בדיקות|רכיב|עמוד|קובץ|יישום|אפליקציה|אתר))\b",
+    re.I,
+)
+_UNSCOPED_REPAIR = re.compile(
+    r"^(?:fix|repair) (?:a |the )?(?:bug|regression|defect|failing test)\b|"
+    r"^(?:תקן|תקני|תתקן|תתקני) (?:את )?(?:ה?באג|ה?תקלה|הבדיקה שנכשלה)\b", re.I,
+)
+_ADVICE = re.compile(
+    r"\b(?:(?:do not|don't|never) (?:build|implement|modify|edit)|"
+    r"(?:plan|explanation|advice|example) only|without (?:building|changing|editing|writing|creating)|"
+    r"(?:website|app(?:lication)?|crm) (?:design brief|plan|tutorial|outline)|"
+    r"(?:רק|בלבד) (?:הסבר|תכנון|דוגמה)|(?:הסבר|תכנון|דוגמה) בלבד|"
+    r"(?:בלי|ללא) (?:מימוש|שינוי|שינויים|כתיבת קוד|עריכה)|"
+    r"(?:do not|don't|never) (?:create|write|edit|modify) (?:any |the |a )?(?:files?|index\.html)|"
+    r"(?:אל|לא) (?:תיצור|תצרי|תכתוב|תכתבי|תשנה|תשני|תערוך|תערכי|תבנה|תבני|תתקן|תתקני)"
+    r"(?:\s+(?:שום |את )?(?:ה?קובץ|ה?קבצים|index\.html|ה?אתר|ה?קוד)|\s*$))\b", re.I,
+)
+_DISCUSSION = re.compile(
+    r"^(?:how (?:can|do|should|would|to)|explain|summari[sz]e|give me advice|review this quote|"
+    r"איך|הסבר|הסבירי|תסביר|סכם|סכמי|תן לי עצה)(?:\s|:|$)", re.I,
+)
+_QUOTES = re.compile(r'```[\s\S]*?(?:```|$)|`[^`\n]+`|["“][^"”\n]*["”]|^>[^\n]*', re.M)
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryIntent:
+    mode: str = "auto"
+    discussion: bool = False
+    repository_scope_needed: bool = False
+    follows_project_work: bool = False
+
+
+def _directive(prompt):
+    """Separate one bounded contextual phrase from the user's leading directive."""
+    text = _REQUEST.sub("", prompt)
+    preface = _LEADING_CONTEXT.match(text) or _REPO_DECLARATION.match(text)
+    if preface:
+        return _REQUEST.sub("", text[preface.end():]), bool(_REPO.search(preface[0]))
+    return text, False
+
+
+def delivery_intent(prompt):
+    text = prompt.lstrip().replace("’", "'")
+    directive, repository = _directive(text)
+    if (text.startswith(('>', '"', "'", '“', '‘', '```', '~~~')) or _DISCUSSION.match(directive)
+            or _ADVICE.search(_QUOTES.sub(lambda match: " " * len(match[0]), text))):
+        return DeliveryIntent(discussion=True)
+    if _MANAGED.match(directive) or _MANAGED_EDIT.match(directive):
+        return DeliveryIntent(mode="application")
+    if (_WEBSITE.match(directive) or _SOURCE.match(directive) or _ENTRY_REQUEST.match(directive)
+            or _DEMO_REQUEST.match(directive)):
+        return DeliveryIntent(mode="engineering")
+    line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
+    if _REPOSITORY_EDIT.match(line) and (repository or _REPO.search(_QUOTES.sub("", line))):
+        return DeliveryIntent(mode="repository")
+    needs_scope = bool(_UNSCOPED_REPAIR.match(line))
+    return DeliveryIntent(repository_scope_needed=needs_scope,
+                          follows_project_work=bool(_EDIT.match(line) and (_PROJECT_TARGET.search(line) or needs_scope)))
 
 
 def delivery_mode(mode, prompt):
-    if mode == "auto":
-        for strategy, pattern in _PATTERNS:
-            if pattern.match(prompt.lstrip()):
-                return strategy
-    return mode
+    return delivery_intent(prompt).mode if mode == "auto" else mode

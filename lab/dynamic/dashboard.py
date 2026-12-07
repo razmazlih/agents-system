@@ -13,7 +13,8 @@ from .runner import KIND
 
 
 def _score(metrics):
-    return {key: metrics.get(key, 0) for key in ("passed", "scored", "sample")}
+    return {**{key: metrics.get(key, 0) for key in ("passed", "scored", "sample")},
+            **({"assigned": metrics["assigned"]} if "assigned" in metrics else {})}
 
 
 def snapshot(ledger):
@@ -42,21 +43,29 @@ def snapshot(ledger):
                         "host_metadata_match": (previous["inputs"]["host"] == inputs["host"]
                                                 if previous["inputs"].get("host") and inputs.get("host") else None),
                     },
+                    "assignments": {key: len(value) if isinstance(value, list) else value
+                                    for key, value in report["assignment_comparison"].items()},
                 }
                 break
             completed.append(result)
         issues = [row for row in result.get("rows", []) if row["outcome"] != "pass"]
         issues.sort(key=lambda row: row["outcome"] in {"blocked", "undecidable"})
+        score = _score(overall)
+        if "case_ids" in inputs:
+            score["assigned"] = len(inputs["case_ids"])
         exported.append({
             "id": entry["id"], "timestamp": entry["created_at"], "profile": inputs["profile"], "seed": inputs["seed"],
             "evidence": inputs["evidence"], "state": result.get("state", entry["status"]),
             "revision": inputs["revision"]["sha"], "mode": inputs["config"]["mode"], "model": inputs["config"].get("model"),
             **({"proposal": inputs["config"]["proposal_id"]} if "proposal_id" in inputs["config"] else {}),
-            "overall": _score(overall), "groups": {key: {group: _score(scores) for group, scores in values.items()}
+            "overall": score, "groups": {key: {group: _score(scores) for group, scores in values.items()}
                                                    for key, values in metrics.get("groups", {}).items()},
             "seconds": result.get("wall_seconds", 0), "calls": overall.get("calls", 0), "tokens": overall.get("tokens", 0),
             "cost_usd": overall.get("cost_usd", 0), "paired": comparable,
             "limits": inputs["budget"], "revision_dirty": inputs["revision"].get("dirty"),
+            **({"accounting": {key: overall[key] for key in ("attempt_seconds_observed", "timed_rows",
+                 "attempt_seconds_per_success", "charged_tokens_per_success", "provider_usage")}}
+               if "provider_usage" in overall else {}),
             "issues": [{key: row[key] for key in ("id", "family", "slug", "outcome", "reason")} for row in issues[:20]],
         })
     return validate({"version": 1, "runs": exported[::-1], "strategies": _strategies(ledger)})

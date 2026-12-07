@@ -14,7 +14,7 @@ import httpx
 from execution.broker import Broker
 from models import Gateway
 from models.settings import Settings
-from scripts.accept_repository_model import repository_api, wait_finished
+from scripts.accept_repository_model import action, repository_api, wait_finished
 from tests.browser.application_fixture import SPEC
 
 
@@ -25,7 +25,7 @@ CHAT = ROOT + "/conversations"
 
 class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
     @asynccontextmanager
-    async def system(self, responses, *, managed_only=False):
+    async def system(self, responses, *, managed_only=False, repository_catalog=None):
         config = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
         config.update(MODEL_PROVIDER="local", MODEL_LOCAL_NAME="fixture-model",
                       MODEL_LOCAL_URL="http://127.0.0.1:11434/v1", MODEL_FALLBACK="",
@@ -38,7 +38,7 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
                                              "usage": {"prompt_tokens": 50, "completion_tokens": 300}})
         gateway = Gateway(Settings.from_env(config), transport=httpx.MockTransport(reply))
         with TemporaryDirectory() as temp, patch("backend.app.Gateway.from_env", return_value=gateway):
-            factory = partial(Broker, managed_apps_only=managed_only)
+            factory = partial(Broker, managed_apps_only=managed_only, repository_catalog=repository_catalog)
             async with repository_api(Path(temp), None, config, broker_factory=factory) as client:
                 yield client, observed, {k: {"Authorization": "Bearer " + config[k + "_TOKEN"]}
                                          for k in ("ADMIN", "OPERATOR", "VIEWER")}
@@ -85,7 +85,7 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("credentials", detail)
 
     def test_broker_intent_recognizes_action_without_executing_advice_or_quoted_examples(self):
-        from backend.strategy_routing import broker_strategy, continues_project_work
+        from orchestration.delivery_intent import delivery_intent
         for prompt, expected in (("Create a private inventory tracker", "application"),
                                  ("Build a static website for the workshop", "engineering"),
                                  ("Build a responsive standalone recipe-scaling website", "engineering"),
@@ -108,9 +108,9 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
                                  ("Build a local demo. Create ../../index.html.", None),
                                  ("Please summarize: Build a static website", None),
                                  ("Fix the bug in this repo, but do not edit any files", None)):
-            self.assertEqual(broker_strategy(prompt), expected, prompt)
-        self.assertTrue(continues_project_work("Add an equipment field"))
-        self.assertFalse(continues_project_work("Add 12 and 24"))
+            self.assertEqual(delivery_intent(prompt).mode, expected or "auto", prompt)
+        self.assertTrue(delivery_intent("Add an equipment field").follows_project_work)
+        self.assertFalse(delivery_intent("Add 12 and 24").follows_project_work)
 
     async def test_automatic_managed_request_uses_discovered_strategy_and_keeps_adoption_pending(self):
         async with self.system([SPEC, SPEC], managed_only=True) as (client, observed, _):
@@ -155,10 +155,11 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_goal_chooses_managed_workflow_under_same_project_permissions(self):
         async with self.system([SPEC], managed_only=True) as (client, observed, roles):
             chat = CHAT + "/" + (await client.post(CHAT, json={"title": "Goals"})).raise_for_status().json()["id"]
-            for goal in ("Please build a responsive website for a cafe", "תקן באג במאגר"):
+            for goal in ("Please build a responsive website for a cafe", "For the cafe, build a responsive website.",
+                         "תקן באג במאגר", "במאגר הזה, תקן את הבאג."):
                 denied = await client.post(chat + "/messages", json={"prompt": goal})
                 self.assertEqual(denied.status_code, 403)
-            goal = {"prompt": "בנה אפליקציה לניהול ציוד"}
+            goal = {"prompt": "לצוות השטח, בנה אפליקציה לניהול ציוד."}
             self.assertEqual((await client.post(chat + "/messages", headers=roles["VIEWER"], json=goal)).status_code, 403)
             self.assertEqual(observed, [])
             job = (await client.post(chat + "/messages", json=goal)).raise_for_status().json()
@@ -167,6 +168,43 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(run["result"]["simulated"])
             self.assertIn("candidate_revision", run["result"]["application"])
             self.assertEqual(len(observed), 1)
+
+    async def test_repair_asks_for_repository_scope_without_inference(self):
+        async with self.system([]) as (client, observed, _):
+            chat = CHAT + "/" + (await client.post(CHAT, json={"title": "Choose repository"})).raise_for_status().json()["id"]
+            reply = await client.post(chat + "/messages", json={"prompt": "Fix the failing test."})
+            self.assertEqual(reply.status_code, 422)
+            self.assertEqual(reply.json()["code"], "workspace_required")
+            self.assertEqual(reply.json()["execution_route"], "repository")
+            self.assertEqual(observed, [])
+            self.assertEqual((await client.get(chat)).raise_for_status().json()["runs"], [])
+
+    async def test_auto_repair_uses_a_pin_in_the_selected_project_only(self):
+        from tests.browser.repository_fixture import seed_checkout
+
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            commit = seed_checkout(root)
+            async with self.system([], repository_catalog=root / "catalog") as (client, _, _):
+                async def open_chat(project):
+                    await client.post("/api/projects", json={"id": project, "title": project})
+                    scope = f"/api/projects/{project}"
+                    chat = (await client.post(scope + "/conversations", json={"title": "Repair"})).raise_for_status().json()
+                    return f"{scope}/conversations/{chat['id']}"
+
+                own = await open_chat("catalog-demo")
+                other = await open_chat("catalog-other")
+                prompt = {"prompt": "Fix the failing test."}
+                before = await client.post(own + "/messages", json=prompt)
+                self.assertEqual(before.json()["code"], "workspace_required")
+                await action(client, "checkout.attach", {"commit": commit, "source": "sample"},
+                             approved=True, scope="/api/projects/catalog-demo")
+                submitted = await client.post(own + "/messages", json=prompt)
+                self.assertEqual(submitted.status_code, 202, submitted.text)
+                self.assertEqual(submitted.json()["strategy"], "repository")
+                sibling = await client.post(other + "/messages", json=prompt)
+                self.assertEqual(sibling.status_code, 422, sibling.text)
+                self.assertEqual(sibling.json()["code"], "workspace_required")
 
     def test_explicit_delivery_intent_keeps_discussion_and_overrides_in_chat(self):
         from orchestration.delivery_intent import delivery_mode

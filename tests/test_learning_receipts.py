@@ -1,10 +1,16 @@
 import json
 import unittest
 
+import httpx
+
+from backend.local_conversation import run_detached_conversation
+from lab.dynamic.adapters import public_prompt
 from lab.dynamic.cohort import generate
 from lab.dynamic.grading import structured_grade
 from lab.learning.contracts import LearningError
 from lab.learning.receipts import score_case
+from lab.learning.solver import solve
+from models import Gateway, RunBudget
 
 
 class LearningReceiptTests(unittest.TestCase):
@@ -92,3 +98,32 @@ class LearningReceiptTests(unittest.TestCase):
         self.strategy["mode"] = "direct"
         with self.assertRaises(LearningError):
             self.score({**self.wire, "mode": "dynamic"})
+
+
+class DetachedLearningUsageTests(unittest.IsolatedAsyncioTestCase):
+    async def test_detached_runtime_preserves_measurements_and_fixture_stays_ineligible(self):
+        case = generate("quick", "detached-learning-usage", family_ids=(2,))[0]
+        model = "fixture:local"
+        requested = []
+
+        def respond(request):
+            requested.append(request.url.path)
+            return httpx.Response(200, json={
+                "model": model, "choices": [{"message": {"content": json.dumps(case.expected)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 13, "completion_tokens": 8},
+            })
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": model},
+                                   transport=httpx.MockTransport(respond))
+        strategy = {"mode": "direct", "version": 1, "settings": None}
+        budget = RunBudget(max_tokens=12_000, timeout_seconds=10)
+        record, _ = await run_detached_conversation(gateway, public_prompt(case.public), "direct",
+                                                    budget, title="Fixture usage")
+        self.assertEqual(requested, ["/v1/chat/completions"])
+        self.assertTrue(record["result"]["simulated"])
+        self.assertEqual(budget.snapshot()["provider_usage"], {
+            "measured_calls": 1, "unmeasured_calls": 0, "input_tokens": 13, "output_tokens": 8,
+            "elapsed_ms": 0, "duration_calls": 0,
+        })
+        with self.assertRaisesRegex(LearningError, "model_identity_changed"):
+            await solve(case.public, gateway, strategy, model, 12_000, 10)

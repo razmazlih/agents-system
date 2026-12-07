@@ -8,6 +8,8 @@ import re
 import tomllib
 from pathlib import PurePosixPath
 
+from .protocol import digest
+
 
 _MAX_HITS = 40
 _CODE_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".java", ".go", ".rs", ".swift"}
@@ -18,6 +20,13 @@ _DECLARATION = re.compile(
 _PYTHON_DECLARATION = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_]\w*)")
 _PACKAGE_FIELDS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies")
 _PYTHON_REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*)$")
+
+
+def source_excerpt(path, text, offset, limit):
+    end = min(len(text), offset + limit)
+    return {"path": path, "content": text[offset:end], "sha256": digest(text.encode("utf-8")),
+            "offset": offset, "end_offset": max(offset, end),
+            "next_offset": end if end < len(text) else None}
 
 
 def _symbols(path, text):

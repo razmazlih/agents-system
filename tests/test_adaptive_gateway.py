@@ -12,7 +12,7 @@ import httpx
 from agents import AgentRegistry
 from backend.app import create_app
 from memory.store import Store
-from models import Gateway, ProviderUnavailable, RunBudget
+from models import BudgetExceeded, Gateway, ProviderUnavailable, RunBudget
 from models.hardware import GPU, Hardware, OllamaInventory
 from models.resources import ResourceManager
 from models.routing import RouteRequest
@@ -410,14 +410,34 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tracked, ["תשובה"])
         self.assertEqual(self.stages, ["model_queued", "model_loading", "model_thinking", "model_generating"])
 
-    async def test_thinking_budget_retries_with_same_model_and_no_empty_answer(self):
+    async def test_thinking_budget_retries_with_same_model_and_counts_both_receipts(self):
         gateway = self.gateway(STRONG)
         self.exhaust_thinking = True
-        answer = await self.ask(gateway, requirements=RouteRequest("analysis"), max_output_tokens=900)
+        budget = RunBudget()
+        answer = await gateway.generate(agent="manager", system="Respond naturally.", prompt="שלום",
+                                        budget=budget, requirements=RouteRequest("analysis"), max_output_tokens=900)
         self.assertEqual(answer.text, "תשובה")
         self.assertEqual(answer.routing, ("selected_local_model", "thinking_exhausted"))
         self.assertEqual([(call["model"], call["think"]) for call in self.calls],
                          [(STRONG, True), (STRONG, False)])
+        usage = budget.snapshot()
+        self.assertEqual(usage["calls"], 2)
+        self.assertEqual(usage["uncertain_calls"], 0)
+        self.assertEqual((usage["input_tokens"], usage["output_tokens"]), (10, 903))
+        self.assertEqual(usage["provider_usage"], {"measured_calls": 2, "unmeasured_calls": 0,
+                                                  "input_tokens": 10, "output_tokens": 903,
+                                                  "duration_calls": 0, "elapsed_ms": 0})
+
+    async def test_failed_provider_attempt_that_exceeds_reservation_prevents_retry(self):
+        gateway = self.gateway(STRONG)
+        self.exhaust_thinking = True
+        budget = RunBudget()
+        with self.assertRaisesRegex(BudgetExceeded, "reserved allowance"):
+            await gateway.generate(agent="manager", system="Respond naturally.", prompt="שלום",
+                                   budget=budget, requirements=RouteRequest("analysis"), max_output_tokens=800)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(budget.snapshot()["provider_usage"]["output_tokens"], 900)
+        self.assertEqual(budget.snapshot()["output_tokens"], 900)
 
     async def test_picker_api_requires_workbench_writer_and_persists(self):
         gateway = self.gateway()

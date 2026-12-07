@@ -534,7 +534,7 @@ async (page) => {
   ensure(conversationPosts() === beforeCreation + 1, "A lost receipt duplicated the new conversation");
 
   await button("פתיחת שיחה חדשה").click();
-  const siteRequest = "תבנה אתר לניהול משמרות";
+  const siteRequest = "לניהול משמרות, תבנה אתר.";
   await message.fill(siteRequest);
   const blocked = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith("/messages"));
@@ -543,6 +543,8 @@ async (page) => {
   ensure(blockedResponse.status() === 503 && (await blockedResponse.json()).code === "execution_not_configured",
     "Missing execution configuration did not reject the build explicitly");
   await page.getByText("כדי לבנות או לערוך פרויקט צריך להפעיל את Relay עם שירות ביצוע מבודד ומודל מקומי אמיתי. הטיוטה שלך עדיין כאן.", {exact:true}).waitFor();
+  const blockedRoute = page.locator(".chat-send-error [data-execution-route=engineering]");
+  await blockedRoute.filter({hasText:"סביבת עבודה"}).waitFor();
   ensure(await message.inputValue() === siteRequest, "Blocked build lost the draft");
   ensure(!await dialog.isVisible(), "Missing execution configuration opened a generic error report");
   await message.fill("6 * 7");

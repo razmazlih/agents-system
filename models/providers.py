@@ -13,9 +13,11 @@ from .budget import ModelError
 class ProviderUnavailable(ModelError):
     """The local inference provider failed."""
 
-    def __init__(self, message, *, reason="provider"):
+    def __init__(self, message, *, reason="provider", usage=None, provider_ms=None):
         super().__init__(message)
         self.reason = reason
+        self.usage = usage
+        self.provider_ms = provider_ms
 
 
 class ProviderIdentityError(ModelError):
@@ -170,20 +172,24 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
         if frame.get("done") is True:
             text = "".join(parts)
             finish = frame.get("done_reason")
-            if finish == "length" and not text.strip() and saw_thinking and not parts:
-                raise ProviderUnavailable("The model used its allowance on thinking before answering",
-                                          reason="thinking_exhausted")
-            if finish not in {"stop", "length"} or not text.strip():
-                break
             durations = {}
             for key in ("load_duration", "prompt_eval_duration", "eval_duration", "total_duration"):
                 value = frame.get(key)
                 if type(value) is int and 0 <= value <= 86_400_000_000_000:
                     durations[key.removesuffix("_duration")] = round(value / 1_000_000)
-            if "prompt_eval_count" not in frame or "eval_count" not in frame:
-                return Reply(text, input_estimate, max_output, True, finish == "length", durations or None)
-            return Reply(text, _token_value(frame["prompt_eval_count"]), _token_value(frame["eval_count"]),
-                         truncated=finish == "length", provider_ms=durations or None)
+            times = durations or None
+            counts = None
+            if "prompt_eval_count" in frame and "eval_count" in frame:
+                counts = (_token_value(frame["prompt_eval_count"]), _token_value(frame["eval_count"]))
+            if finish == "length" and not text.strip() and saw_thinking:
+                raise ProviderUnavailable("The model used its allowance on thinking before answering",
+                                          reason="thinking_exhausted", usage=counts, provider_ms=times)
+            if finish not in {"stop", "length"} or not text.strip():
+                raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output",
+                                          usage=counts, provider_ms=times)
+            if counts is None:
+                return Reply(text, input_estimate, max_output, True, finish == "length", times)
+            return Reply(text, *counts, truncated=finish == "length", provider_ms=times)
     raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output")
 
 

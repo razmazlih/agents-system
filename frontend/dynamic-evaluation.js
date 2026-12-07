@@ -3,6 +3,7 @@ import { button, el, facts, field, panel } from "./dom.js";
 import { visualBars, visualTable } from "./visualization.js";
 
 const score = metric => metric.scored ? metric.passed + "/" + metric.scored : "—";
+const assignmentScore = metric => metric.assigned ? metric.passed + "/" + metric.assigned : "—";
 const timestamp = value => new Date(value).toLocaleString(document.documentElement.lang);
 const profiles = {
   quick:["Quick","מהירה"], standard:["Standard","רגילה"], deep:["Deep","מעמיקה"], release:["Release","גרסת שחרור"], pr:["Pull request","בקשת מיזוג"],
@@ -24,6 +25,10 @@ const blockers = {
   endpoint_unavailable:["Model endpoint unavailable","חיבור למודל אינו זמין"], model_missing:["Model missing","המודל אינו מותקן"],
   identity_unverified:["Model identity unavailable","לא ניתן לאמת את זהות המודל"], deadline:["Deadline exceeded","חריגה ממגבלת הזמן"],
   budget_exhausted:["Budget exhausted","חריגה מהתקציב"], checks_failed:["Criteria failed","קריטריונים נכשלו"],
+  local_context:["Required input and output do not fit","הקלט והפלט הנדרשים אינם נכנסים בחלון"],
+  local_resources:["Host resource limit","מגבלת משאבי המחשב"],
+  output_limit:["Output allowance exhausted","מכסת הפלט אזלה"],
+  provider_timeout:["Provider timed out","הספק חרג ממגבלת הזמן"],
   invalid_output:["Invalid response format","פורמט תשובה שגוי"], invalid_artifact_submission:["Invalid file submission","הגשת קבצים לא תקינה"],
 };
 const modes = {
@@ -102,7 +107,7 @@ function budgetFacts(limits) {
 
 function comparisonView(rows) {
   const byId = new Map(rows.map(row=>[row.id,row]));
-  const comparisons = rows.filter(row=>row.paired?.count && byId.has(row.paired.before));
+  const comparisons = rows.filter(row=>(row.paired?.count || row.paired?.assignments?.assigned) && byId.has(row.paired.before));
   if (!comparisons.length) {
     return muted("No scored matched pairs in this export. Run both alternatives on the same cases, with the same evaluator and limits.",
       "אין זוגות שנבדקו בייצוא זה. הריצו את שתי החלופות על אותם מקרי מבחן, עם אותו בודק ובאותן מגבלות.");
@@ -114,14 +119,23 @@ function comparisonView(rows) {
     runName(byId.get(row.paired.before))+" → "+runName(row))));
   function draw() {
     const row = byId.get(select.value), pair = row.paired, before = byId.get(pair.before), matched = pair.matched;
-    const results = matched ? visualBars({label:t("Passed among scored pairs","עברו מתוך הזוגות שנבדקו"),max:1,items:[
+    const results = matched && pair.count ? visualBars({label:t("Passed among scored pairs","עברו מתוך הזוגות שנבדקו"),max:1,items:[
       {label:baseline,value:matched.baseline_paired_passed/pair.count,display:matched.baseline_paired_passed+"/"+pair.count},
       {label:candidate,value:matched.candidate_paired_passed/pair.count,display:matched.candidate_paired_passed+"/"+pair.count},
-    ]}) : muted("Paired pass counts are missing in this export.","מספר העוברים בזוגות חסר בייצוא זה.");
+    ]}) : muted("Scored pairs are unavailable.","אין זוגות עם ניקוד.");
     comparison.replaceChildren(results, facts([
       [t("Evidence source","מקור הראיות"),title(sources,row.evidence)],
       [t("Paired / gains / regressions","זוגות / שיפורים / נסיגות"),[pair.count,pair.gains,pair.regressions].join(" / ")],
       [t("Cases outside paired score","מקרים מחוץ לציון הזוגות"),matched?.unpaired],
+      ...(pair.assignments ? [
+        [t("Baseline / candidate passed per assignment","עברו מתוך כל המשימות בבסיס ובמועמדת"),
+          [assignmentScore(before.overall),assignmentScore(row.overall)].join(" · ")],
+        [t("Assignment gains / regressions","שיפורים / נסיגות בכלל המשימות"),
+          [pair.assignments.gains,pair.assignments.regressions].join(" / ")],
+        [t("Shared blockers","חסמים משותפים"),pair.assignments.shared_blockers],
+        [t("Baseline / candidate missing results","תוצאות חסרות בבסיס ובמועמדת"),
+          [pair.assignments.baseline_missing,pair.assignments.candidate_missing].join(" / ")],
+      ] : []),
       [t("Baseline / candidate wall time (s)","זמן הרצה של הבסיס והמועמדת (שניות)"),[before.seconds,row.seconds].join(" / ")],
       [t("Baseline / candidate recorded tokens","טוקנים שתועדו בבסיס ובמועמדת"),[before.tokens,row.tokens].join(" / ")],
       [t("Baseline / candidate external spend (USD)","הוצאה חיצונית בבסיס ובמועמדת (דולר)"),[before.cost_usd,row.cost_usd].join(" / ")],
@@ -146,8 +160,10 @@ function runExplorer(rows, runDetails) {
     {key:"evidence",label:t("Evidence","ראיות"),display:value=>title(sources,value)},
     {key:"rate",label:t("Passed / scored","עברו / נבדקו"),numeric:true,
       display:(_value,row)=>score(row.overall)+" ("+percent(row.overall.passed,row.overall.scored)+")"},
-    {key:"sample",label:t("Cases","מקרים"),numeric:true}, {key:"seconds",label:t("Wall time (s)","זמן הרצה (שניות)"),numeric:true},
-    {key:"tokens",label:t("Recorded tokens","טוקנים שתועדו"),numeric:true},
+    {key:"assignedRate",label:t("Passed / assigned","עברו / הוקצו"),numeric:true,
+      display:(_value,row)=>assignmentScore(row.overall)},
+    {key:"sample",label:t("Observed cases","מקרים שתועדו"),numeric:true}, {key:"seconds",label:t("Wall time (s)","זמן הרצה (שניות)"),numeric:true},
+    {key:"tokens",label:t("Charged tokens","טוקנים שחויבו בתקציב"),numeric:true},
     {key:"cost_usd",label:t("External spend (USD)","הוצאה חיצונית (דולר)"),numeric:true},
   ];
   const filters = [
@@ -166,6 +182,7 @@ function runExplorer(rows, runDetails) {
   function draw() {
     const shown = rows.filter(row=>filters.every(({key,select})=>!select.value || row[key]===select.value));
     const tableRows = shown.map(row=>({...row,sample:row.overall.sample,
+      assignedRate:row.overall.assigned ? row.overall.passed/row.overall.assigned : null,
       rate:row.overall.scored ? row.overall.passed/row.overall.scored : null}));
     summary.replaceChildren(
       el("p",{class:"muted",role:"status"},t("Runs shown","הרצות בתצוגה")+" · "+shown.length+"/"+rows.length),
@@ -216,8 +233,30 @@ export async function loadDynamicEvaluation(target, signal) {
         [t("Evidence","ראיות"),title(sources,row.evidence)],
         [t("Model and mode","מודל ואופן ביצוע"),[row.model,title(modes,row.mode)].filter(Boolean).join(" · ")],
         [t("Passed / scored","עברו / נבדקו"),score(row.overall)],
+        ...(row.overall.assigned == null ? [] : [
+          [t("Passed / assigned","עברו / הוקצו"),assignmentScore(row.overall)],
+          [t("Scoring coverage","כיסוי הניקוד"),percent(row.overall.scored,row.overall.assigned)],
+          [t("Missing results","תוצאות חסרות"),row.overall.assigned-row.overall.sample],
+        ]),
         [t("Outside scored denominator","מחוץ למכנה הבדיקה"),row.overall.sample-row.overall.scored],
-        [t("Seconds / calls / tokens","שניות / קריאות / טוקנים"),[row.seconds,row.calls,row.tokens].join(" / ")],
+        [t("Wall seconds / calls / charged tokens","שניות להרצה / קריאות / טוקנים שחויבו"),
+          [row.seconds,row.calls,row.tokens].join(" / ")],
+        ...(row.accounting ? [
+          [t("Observed attempt time (s)","זמן ניסיונות שנמדד (שניות)"),
+            row.accounting.timed_rows ? row.accounting.attempt_seconds_observed : t("No measurements","אין מדידה")],
+          [t("Timed cases / assigned","מקרים עם זמן מדוד / משימות שהוקצו"),
+            [row.accounting.timed_rows,row.overall.assigned ?? "—"].join(" / ")],
+          [t("Observed provider time (ms)","זמן ספק שנמדד (אלפיות השנייה)"),
+            row.accounting.provider_usage.duration_calls ? row.accounting.provider_usage.elapsed_ms : t("No measurements","אין מדידה")],
+          [t("Provider measured input / output tokens","טוקני קלט / פלט שנמדדו אצל הספק"),
+            row.accounting.provider_usage.measured_calls
+              ? [row.accounting.provider_usage.input_tokens,row.accounting.provider_usage.output_tokens].join(" / ")
+              : t("No measurements","אין מדידה")],
+          [t("Calls without token measurements","קריאות ללא מדידת טוקנים"),row.accounting.provider_usage.unmeasured_calls],
+          [t("Charged tokens per pass","טוקנים שחויבו לכל הצלחה"),row.accounting.charged_tokens_per_success ?? "—"],
+          [t("Measured tokens per pass","טוקנים שנמדדו לכל הצלחה"),
+            row.accounting.provider_usage.tokens_per_success ?? "—"],
+        ] : []),
         [t("Recorded external spend (USD)","הוצאה חיצונית שתועדה (דולר)"),row.cost_usd],
         [t("Seed","זרע שחזור"),row.seed],
         [t("Git revision","גרסת Git"),row.revision],

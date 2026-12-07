@@ -52,6 +52,12 @@ class RunBudget:
         self.cost = self.reserved_cost = Decimal(0)
         self.reserved_tokens = 0
         self.max_calls = None
+        self.provider_usage = dict(measured_calls=0, input_tokens=0, output_tokens=0,
+                                   duration_calls=0, elapsed_ms=0)
+
+    @property
+    def remaining_tokens(self):
+        return self.max_tokens - self.input_tokens - self.output_tokens - self.reserved_tokens
 
     def limit_calls(self, limit: int):
         self.max_calls = limit if self.max_calls is None else min(self.max_calls, limit)
@@ -72,7 +78,14 @@ class RunBudget:
         self.reserved_tokens += estimate.tokens
         self.reserved_cost += estimate.cost
 
-    def settle(self, estimate: Usage, actual: Usage | None):
+    def settle(self, estimate: Usage, actual: Usage | None, *, measured=False, provider_ms=None):
+        if measured and actual is not None:
+            self.provider_usage["measured_calls"] += 1
+            self.provider_usage["input_tokens"] += actual.input_tokens
+            self.provider_usage["output_tokens"] += actual.output_tokens
+        if provider_ms is not None and "total" in provider_ms:
+            self.provider_usage["duration_calls"] += 1
+            self.provider_usage["elapsed_ms"] += provider_ms["total"]
         self.reserved_tokens -= estimate.tokens
         self.reserved_cost -= estimate.cost
         if actual is None:
@@ -89,5 +102,7 @@ class RunBudget:
             "input_tokens": self.input_tokens, "output_tokens": self.output_tokens,
             "total_tokens": self.input_tokens + self.output_tokens, "cost_usd": float(self.cost),
             "reserved_tokens": self.reserved_tokens, "reserved_cost_usd": float(self.reserved_cost),
+            "provider_usage": {**self.provider_usage,
+                               "unmeasured_calls": self.calls - self.provider_usage["measured_calls"]},
             "elapsed_ms": round((time.monotonic() - self.started) * 1_000),
         }

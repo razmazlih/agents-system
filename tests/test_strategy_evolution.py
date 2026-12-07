@@ -86,6 +86,32 @@ class StrategyContractTests(unittest.TestCase):
         pairs[1][1]["rows"][0]["uncertain_calls"] = 1
         self.assertEqual(assess(*pairs)["state"], "blocked")
 
+    def test_missing_and_blocked_cases_keep_review_incomplete(self):
+        for outcome in ("missing", "blocked"):
+            with self.subTest(outcome=outcome):
+                pairs = _arms(savings=True)
+                baseline, candidate = pairs[1]
+                assigned = [row["id"] for row in baseline["rows"]]
+                baseline["inputs"]["case_ids"] = candidate["inputs"]["case_ids"] = assigned
+                if outcome == "missing":
+                    candidate["rows"].pop()
+                    with self.assertRaisesRegex(ValueError, "missing registered attempts"):
+                        assess(*pairs)
+                    continue
+                candidate["rows"][-1].update(outcome="blocked", reason="local_resources")
+                result = assess(*pairs)
+                self.assertEqual((result["state"], result["reason"]), ("blocked", "incomplete_or_unconfirmed_evidence"))
+                self.assertEqual(result["comparisons"]["fresh"]["assignment_comparison"]["regressions"], assigned[-1:])
+
+    def test_provider_counters_take_precedence_over_charged_totals(self):
+        pairs = _arms(savings=True)
+        for arms in pairs:
+            for receipt in arms:
+                for row in receipt["rows"]:
+                    row["provider_usage"] = {"input_tokens": 20, "output_tokens": 10,
+                                             "measured_calls": 1, "unmeasured_calls": 0}
+        self.assertEqual(assess(*pairs)["reason"], "benefit_not_established")
+
     def test_comparison_rejects_cross_model_hardware_and_reused_tasks(self):
         pairs = _arms()
         pairs[0][1]["inputs"]["config"]["digest"] = "sha256:" + "b" * 64

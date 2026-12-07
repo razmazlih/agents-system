@@ -549,6 +549,7 @@ class PinnedCheckout:
     def model_lookup(self, args):
         """Model context only includes eligible source; operator inventory has a wider scope."""
         from .repository_edits import eligible_source_path
+        from .source_index import source_excerpt
         value = Read.model_validate(args) if "path" in args else Lookup.model_validate(args)
         context = self.context()
         if not context or context["commit"] != value.commit:
@@ -556,9 +557,7 @@ class PinnedCheckout:
         with self._connect() as db:
             if isinstance(value, Read):
                 text = self._model_source(db, self._directory(context["source"]), value.path)
-                end = value.offset + min(4000, value.limit)
-                return {"path": value.path, "content": text[value.offset:end], "commit": value.commit,
-                        "next_offset": end if end < len(text) else None}
+                return dict(source_excerpt(value.path, text, value.offset, min(4000, value.limit)), commit=value.commit)
             rows = db.execute("SELECT path FROM files WHERE instr(lower(path), lower(?))>0 "
                               "ORDER BY path LIMIT 41 OFFSET ?", (value.query, value.cursor)).fetchall()
             return {"paths": [row["path"] for row in rows[:40] if eligible_source_path(row["path"])],

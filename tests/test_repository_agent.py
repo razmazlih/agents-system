@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from agents import AgentRegistry
 from execution.protocol import ExecutionError
 from orchestration.engineering import EngineeringRun
-from models import BudgetExceeded, RunBudget
+from models import BudgetExceeded, ProviderUnavailable, RunBudget
 from orchestration.repository_agent import RepositoryAgent, broker_summary, check_receipt, key, parse_action, scope_limits, select_strategy
 from orchestration.reports import InvalidReport
 
@@ -75,6 +75,52 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.copies[-1]['stalls'], 2)
         self.assertEqual(self.copies[-1]['model_calls'], 4)
         self.assertEqual(self.copies[-1]['provenance'][0]['simulated'], True)
+
+    async def test_one_schema_correction_survives_resume_and_does_not_echo_the_reply(self):
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_agent(['{"plan":["Read source"]}', '{"action":"read","offset":0}', asyncio.CancelledError()])
+        saved = self.copies[-1]
+        self.assertEqual(saved['action_format']['code'], 'path_required')
+        self.assertEqual(saved['model_calls'], 3)
+        self.assertEqual(self.broker.ops, ['repository.inspect'])
+        with self.assertRaises(InvalidReport):
+            await self.run_agent(['REJECTED_REPLY_SENTINEL'], state=saved)
+        self.assertEqual(self.copies[-1]['model_calls'], 4)
+        self.assertEqual(len(self.model.calls), 1)
+        self.assertNotIn('REJECTED_REPLY_SENTINEL', str(self.copies))
+        self.assertEqual(self.broker.ops, ['repository.inspect', 'repository.inspect'])
+
+    async def test_native_invalid_output_can_recover_but_model_and_tool_denials_never_retry(self):
+        failed = ProviderUnavailable('REJECTED_REPLY_SENTINEL', reason='invalid_output')
+        read = '{"action":"read","path":"a.py"}'
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_agent(['{"plan":["Inspect source"]}', failed, read, asyncio.CancelledError()])
+        self.assertEqual(self.broker.ops, ['repository.inspect', 'repository.explore'])
+        self.assertEqual(json.loads(self.model.calls[2]['prompt'])['action_format']['code'], 'invalid_json')
+        self.assertNotIn('REJECTED_REPLY_SENTINEL', str(self.copies))
+        for invalid in ('{"action":"publish"}', '{"action":"read","path":"../outside.py"}',
+                        '{"action":"patch","edits":[{"path":"foreign.py","search":"x","replacement":"y"}]}'):
+            with self.subTest(invalid=invalid), self.assertRaises(ExecutionError):
+                await self.run_agent(['{"plan":["Inspect source"]}', invalid, read])
+            self.assertEqual(len(self.model.calls), 2)
+            self.assertNotIn('action_format', self.copies[-1])
+
+    async def test_lost_broker_reply_does_not_retry_an_action_automatically(self):
+        original = self.broker.call
+
+        async def lost(project, operation, arguments):
+            result = await original(project, operation, arguments)
+            if operation == 'repository.explore':
+                raise ExecutionError('broker_unavailable', 'The broker response was lost')
+            return result
+
+        read = '{"action":"read","path":"a.py"}'
+        with patch.object(self.broker, 'call', lost), self.assertRaises(ExecutionError) as failed:
+            await self.run_agent(['{"plan":["Read source"]}', read, read])
+        self.assertEqual(failed.exception.code, 'broker_unavailable')
+        self.assertEqual(len(self.model.calls), 2)
+        self.assertEqual(self.broker.ops.count('repository.explore'), 1)
+        self.assertNotIn('action_format', self.copies[-1])
 
     async def test_checkpoint_debits_lost_call_before_model_and_resume_rechecks_base(self):
         with self.assertRaises(asyncio.CancelledError):

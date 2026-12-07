@@ -8,7 +8,8 @@ import re
 import time
 
 from execution.protocol import ExecutionError, source_path
-from models import BudgetExceeded, ModelError
+from execution.repository_edits import AMBIGUOUS_EDIT
+from models import BudgetExceeded, ModelError, ProviderUnavailable
 from models.routing import RouteRequest
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
 from orchestration.reports import InvalidReport
@@ -30,11 +31,12 @@ POLICY = (
 )
 PLAN = POLICY + 'Understand the request and inventory. Return {"plan":["concrete outstanding task", ...]} (1 to 6 items).'
 ACT = POLICY + (
-    'Choose one useful action using {"action":"read","path":"...","offset":0}, '
+    'Choose one useful action using {"action":"read","path":"...","offset":0,"limit":1000}, '
     '{"action":"search","query":"literal"}, {"action":"symbols","query":"name or *"}, '
     '{"action":"dependencies"}, {"action":"diff"}, {"action":"verify"}, {"action":"stop"}, or '
     '{"action":"patch","edits":[{"path":"...","search":"unique exact old text","replacement":"new text"}]}. '
-    'An optional "plan" lists remaining tasks. Inspect relevant files before patching. Patches apply in order '
+    'An optional "plan" lists remaining tasks. Use next_offset for more source. The source inventory can include read-only files. '
+    'Inspect relevant files before patching. Patches apply in order '
     'to the current candidate. For an authorized new file use an empty search. Check and repair actual failures. '
     'A patch automatically runs the fixed checks. Original tests, policies, dependencies and operator scope are immutable. New, explicitly scoped regression files may add assertions. '
     'If development.authorization_request is present, {"action":"request_dependencies"} records a request '
@@ -88,47 +90,74 @@ def development_summary(value):
             "packages": rows, **revisions, "authorization_request": request}
 
 
+class _ActionFormat(InvalidReport):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def valid_plan(value):
     if (type(value) is not list or not 1 <= len(value) <= 6 or
             not all(isinstance(item, str) and item.strip() and len(item) <= 240 for item in value)):
-        raise InvalidReport("Expected one to six short remaining tasks")
+        raise _ActionFormat("invalid_plan", 'Omit "plan" or supply 1 to 6 short strings.')
+    try:
+        packed(value).encode("utf-8")
+    except UnicodeError:
+        raise _ActionFormat("invalid_plan", 'Use valid UTF-8 text in "plan".') from None
     return value
 
 
 def parse_action(value, editable):
     action = value.get("action")
-    allowed = {"read": {"path", "offset"}, "search": {"query"}, "symbols": {"query"},
+    allowed = {"read": {"path", "offset", "limit"}, "search": {"query"}, "symbols": {"query"},
                "dependencies": set(), "request_dependencies": set(), "diff": set(), "verify": set(),
-               "find_paths": {"query", "cursor"}, "read_pinned": {"path", "offset"},
+               "find_paths": {"query", "cursor"}, "read_pinned": {"path", "offset", "limit"},
                "patch": {"edits"}, "stop": set()}
-    if not isinstance(action, str) or action not in allowed or set(value) - ({"action", "plan"} | allowed[action]):
+    if not isinstance(action, str):
+        raise _ActionFormat("action_required", 'Use a JSON object with an "action" string.')
+    if action not in allowed or set(value) - ({"action", "plan"} | allowed[action]):
         raise ExecutionError("denied", "The proposed operation is outside the repository tool policy")
     args = {k: v for k, v in value.items() if k not in {"action", "plan"}}
     if action in {"read", "read_pinned"}:
+        if not isinstance(args.get("path"), str) or not args["path"]:
+            raise _ActionFormat("path_required", 'Provide a nonempty "path" from the source inventory.')
         args["path"] = source_path(args.get("path"))
         args.setdefault("offset", 0)
         if type(args["offset"]) is not int or not 0 <= args["offset"] <= 256 * 1024:
-            raise InvalidReport("Invalid source offset")
+            raise _ActionFormat("invalid_offset", 'Use an integer "offset" from 0 to 262144.')
+        args.setdefault("limit", 1000)
+        if type(args["limit"]) is not int or not 1 <= args["limit"] <= 2000:
+            raise _ActionFormat("invalid_read_limit", 'Use an integer "limit" from 1 to 2000.')
     if action == "find_paths":
         args.setdefault("cursor", 0)
         if type(args["cursor"]) is not int or not 0 <= args["cursor"] <= 20000:
-            raise InvalidReport("Invalid checkout page")
+            raise _ActionFormat("invalid_cursor", 'Use an integer "cursor" from 0 to 20000.')
     if action in {"search", "symbols", "find_paths"}:
         query = args.get("query", "*" if action == "symbols" else "")
-        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 160:
-            raise InvalidReport("Invalid source query")
+        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 160 or "\x00" in query:
+            raise _ActionFormat("invalid_query", 'Provide a literal "query" of 1 to 160 characters.')
+        try:
+            query.encode("utf-8")
+        except UnicodeError:
+            raise _ActionFormat("invalid_query", 'Use a valid UTF-8 "query".') from None
         args["query"] = query.strip()
     if action == "patch":
         edits = args.get("edits")
-        if type(edits) is not list or not 1 <= len(edits) <= 12 or len(packed(edits).encode()) > 12000:
-            raise InvalidReport("Invalid patch size")
+        if type(edits) is not list or not 1 <= len(edits) <= 12:
+            raise _ActionFormat("invalid_patch_size", 'Provide an "edits" array of 1 to 12 exact edits.')
         for edit in edits:
             if type(edit) is not dict or set(edit) != {"path", "search", "replacement"}:
-                raise InvalidReport("Invalid exact edit")
+                raise _ActionFormat("invalid_edit_fields", 'Each edit needs "path", "search", and "replacement".')
+            if not all(isinstance(edit[k], str) for k in ("search", "replacement")):
+                raise _ActionFormat("invalid_edit_text", 'Use strings for "search" and "replacement".')
             if source_path(edit["path"]) not in editable:
                 raise ExecutionError("denied", "The proposed edit is outside the operator's path scope")
-            if not all(isinstance(edit[k], str) for k in ("search", "replacement")):
-                raise InvalidReport("Expected exact source text")
+        try:
+            size = len(packed(edits).encode())
+        except UnicodeError:
+            raise _ActionFormat("invalid_edit_text", "Use valid UTF-8 source text.") from None
+        if size > 12000:
+            raise _ActionFormat("invalid_patch_size", "Use smaller exact edits within the 12000-byte limit.")
     return {"action": action, **args}
 
 
@@ -169,6 +198,20 @@ def path_window(paths, byte_limit, goal):
 def bounded_text(text, maximum):
     raw = text.encode("utf-8")
     return text if len(raw) <= maximum else raw[:max(0, maximum - 3)].decode("utf-8", "ignore") + "..."
+
+
+def source_observation(observed, action, revision, *, pinned=False):
+    field = "commit" if pinned else "candidate_revision"
+    if (observed.get(field, revision) != revision or observed.get("path") != action["path"]
+            or observed.get("offset", action["offset"]) != action["offset"]):
+        raise ExecutionError("conflict", "The broker read a different source range or revision")
+    # Keep stable coordinates when a source page is shortened for the model.
+    record = {k: observed[k] for k in ("path", "sha256", "candidate_revision", "commit", "next_offset") if k in observed}
+    record[field] = revision
+    record["offset"] = action["offset"]
+    record["end_offset"] = observed.get("end_offset", action["offset"] + len(observed["content"]))
+    record["content"] = observed["content"]
+    return record
 
 
 class _CallBudget:
@@ -463,7 +506,7 @@ class _Iteration:
         self.s["inflight_at"] = time.time()
         self.save()
 
-    def model_input(self, system):
+    def model_input(self, system, agent, route, minimum):
         s, budget = self.s, self.budget
         remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens - budget.reserved_tokens
         remaining_seconds = budget.deadline - time.monotonic()
@@ -483,9 +526,11 @@ class _Iteration:
         if self.replies is not None:
             data["replies"] = self.replies
         if s.get("checkout"):
-            data["checkout"] = dict(s["checkout"], tools=["find_paths(query,cursor)", "read_pinned(path,offset)"])
+            data["checkout"] = dict(s["checkout"], tools=["find_paths(query,cursor)", "read_pinned(path,offset,limit)"])
         if s.get("development"):
             data["development"] = s["development"]
+        if s.get("action_format"):
+            data["action_format"] = s["action_format"]
         if s["stage"] == "review":
             data["diff"] = s["diff"]
             if s["diff"]["truncated"] or len(packed(data).encode()) > capacity:
@@ -493,31 +538,64 @@ class _Iteration:
                 raise ExecutionError("review_incomplete", "The full candidate diff exceeds the bounded reviewer context")
         if len(packed(data).encode()) + 256 > capacity:
             raise BudgetExceeded("Insufficient context for this request and its required evidence")
-        # Prioritize the last observation and recent work over static inventory.
-        # If data must be shortened, use a marked excerpt of the JSON as untrusted text.
-        for name, value, maximum in (("observation", s["observation"], 4600), ("recent_reads", s["read_context"], 3000),
-                                     ("untrusted_repository_guidance", s["guidance"], 2000),
-                                     ("inventory", s["inventory"], 2400)):
-            available = min(maximum, capacity - len(packed(data).encode()) - 128)
-            if available < 64:
+        preview = getattr(self.runner.gateway, "request_output_limit", None)
+
+        def fits():
+            input_bytes = len(packed(data).encode())
+            return input_bytes <= capacity and (preview is None or preview(
+                agent.model, route, len(system.encode()) + input_bytes, agent.max_output_tokens, budget, minimum=minimum,
+            ))
+
+        # Discovery can be unavailable before the first real dispatch. Keep its
+        # optional fields governed by the same byte bound until the gateway has an inventory.
+        if preview is not None and s["model_calls"] == 0 and not fits():
+            preview = None
+        observation = s["observation"]
+        current_read = observation.get("data") if observation.get("action") in {"read", "read_pinned"} else None
+        recent = [r for r in s["read_context"] if r != current_read]
+        for name, value, maximum in (("observation", observation, 4600), ("inventory", s["inventory"], 2400),
+                                     ("recent_reads", recent, 3000), ("untrusted_repository_guidance", s["guidance"], 2000)):
+            if not value:
                 continue
             data[name] = value
-            if len(packed(value).encode()) > available:
-                data[name] = bounded_text(packed(value), available // 2)
+            if len(packed(value).encode()) <= maximum and fits():
+                continue
+            data.pop(name)
+            if name == "observation" and isinstance(current_read, dict):
+                offset = current_read["offset"]
+                for size in (600, 250, 80, 0):
+                    part = current_read["content"][:size]
+                    end = offset + len(part)
+                    more = end if end < current_read["end_offset"] else current_read.get("next_offset")
+                    data[name] = dict(observation, data=dict(current_read, content=part, end_offset=end, next_offset=more))
+                    if fits():
+                        break
+                else:
+                    data.pop(name)
+            elif name in {"observation", "untrusted_repository_guidance"}:
+                available = min(maximum, capacity - len(packed(data).encode()))
+                for size in (min(1200, available // 2), 280):
+                    data[name] = bounded_text(packed(value), size)
+                    if fits():
+                        break
+                else:
+                    data.pop(name)
         return packed(data)
 
     async def model(self, role, system):
         s = self.s
         if self.replies:
             system += "\n" + EXCERPT_INSTRUCTIONS
-        prompt = self.model_input(system)
+        agent = self.runner.registry[role]
+        route = RouteRequest("structured")
+        minimum = min(agent.max_output_tokens, 768 if s["stage"] == "act" else 256)
+        prompt = self.model_input(system, agent, route, minimum)
         self.charge_model()
         self.event("repository.stage", "model", role=role)
-        agent = self.runner.registry[role]
         reply = await self.runner.gateway.generate(
             agent=agent.model, system=system, prompt=prompt, budget=_CallBudget(self),
-            allow_external=False, json_object=True, requirements=RouteRequest("structured"),
-            max_output_tokens=agent.max_output_tokens,
+            allow_external=False, json_object=True, requirements=route,
+            max_output_tokens=agent.max_output_tokens, min_output_tokens=minimum,
         )
         s["inflight_at"] = None
         if reply.provider not in {"local", "mock"} or reply.cost_usd != 0:
@@ -533,9 +611,9 @@ class _Iteration:
                                     cost_usd=reply.cost_usd, latency_ms=reply.latency_ms))
         return read_object(reply.text, 16000)
 
-    def setback(self, reason):
+    def setback(self, reason, **diagnostic):
         self.s["repairs"] += 1
-        self.s.update(stage="act", observation={"repair": reason}, adoption=None, pending=None,
+        self.s.update(stage="act", observation={"repair": reason, **diagnostic}, adoption=None, pending=None,
                       remaining_tasks=["Correct the candidate using the latest observation", "Verify the revised candidate"])
         self.save()
         if self.s["repairs"] > self.s["limits"]["repairs"]:
@@ -564,10 +642,26 @@ class _Iteration:
                 s["rejected_candidate"] = s["candidate"]
                 self.setback(review["reason"])
         elif stage == "act":
-            proposal = await self.model("software_engineer", ACT)
-            action = parse_action(proposal, s["editable_paths"])
-            if "plan" in proposal:
-                s["remaining_tasks"] = s["plan"] = valid_plan(proposal["plan"])
+            try:
+                proposal = await self.model("software_engineer", ACT)
+                action = parse_action(proposal, s["editable_paths"])
+                plan = valid_plan(proposal["plan"]) if "plan" in proposal else None
+            except (InvalidReport, ProviderUnavailable) as error:
+                if isinstance(error, ProviderUnavailable) and error.reason != "invalid_output":
+                    raise
+                if s.get("action_format") is not None:
+                    raise
+                if isinstance(error, _ActionFormat):
+                    code, message = error.code, str(error)
+                else:
+                    code, message = "invalid_json", 'Return exactly one JSON object using an action defined above.'
+                s["action_format"] = {"code": code, "message": message}
+                self.save()
+                self.event("repository.observation", "action_format", diagnostic=code)
+                return
+            s.pop("action_format", None)
+            if plan is not None:
+                s["remaining_tasks"] = s["plan"] = plan
             fingerprint = key([s["candidate"], action])
             if action["action"] == "stop":
                 raise ExecutionError("stalled", "Model stopped before a verified candidate was available")
@@ -596,7 +690,8 @@ class _Iteration:
                 raise ExecutionError("denied", "The project has no attached Git checkout")
             args = {k: v for k, v in action.items() if k != "action"}
             observed = await self.broker("pinned_lookup", dict(args, commit=s["checkout"]["commit"]))
-            s.update(observation={"action": kind, "data": packed(observed)[:4200]}, pending=None, stage="act")
+            data = source_observation(observed, action, s["checkout"]["commit"], pinned=True) if kind == "read_pinned" else observed
+            s.update(observation={"action": kind, "data": data}, pending=None, stage="act")
             self.event("repository.observation", kind)
             return
         if kind == "request_dependencies":
@@ -622,7 +717,13 @@ class _Iteration:
             observed = await self.broker("explore", args)
         except ExecutionError as error:
             if kind == "patch" and error.code in {"invalid_patch", "invalid_edit", "invalid_source"}:
-                self.setback("The broker rejected the proposed source edits. Inspect the current source and revise them.")
+                ambiguous = AMBIGUOUS_EDIT.fullmatch(str(error)) if error.code == "invalid_edit" else None
+                if ambiguous and ambiguous[1] in {edit["path"] for edit in action["edits"]}:
+                    self.setback("Multiple exact matches. Read the offsets for this digest or split the patch and read again.",
+                                 path=ambiguous[1], sha256=ambiguous[2], matches=ambiguous[3],
+                                 offsets=[int(offset) for offset in ambiguous[4].split(", ")])
+                else:
+                    self.setback("The broker rejected the proposed source edits. Inspect the current source and revise them.")
                 return
             raise
         if kind == "patch":
@@ -645,12 +746,15 @@ class _Iteration:
             s.update(edits=args["edits"], candidate=candidate, candidate_revision=revision, diff=diff, stage="verify",
                      pending=None, verification=None, adoption=None)
         else:
+            data = observed
             if kind == "read":
                 if action["path"] not in s["read_paths"]:
                     s["read_paths"].append(action["path"])
-                s["read_context"] = [*s["read_context"][-2:], {"path": action["path"], "offset": action["offset"],
-                                                               "content": observed["content"][:1000]}]
-            s.update(observation={"action": kind, "data": packed(observed)[:4200]}, pending=None, stage="act")
+                data = source_observation(observed, action, s["candidate_revision"])
+                s["read_context"] = [*s["read_context"][-2:], data]
+            elif len(packed(observed).encode()) > 4200:
+                data = bounded_text(packed(observed), 4200)
+            s.update(observation={"action": kind, "data": data}, pending=None, stage="act")
         self.event("repository.observation", kind)
 
     async def verify(self):
@@ -658,7 +762,7 @@ class _Iteration:
         if (s.get("development") or {}).get("authorization_request"):
             self.request_dependencies("verification")
         verified, adoption = await self.broker("verify", self.args())
-        s.update(verification=verified, adoption=adoption, observation=verified, pending=None)
+        s.update(verification=verified, adoption=adoption, observation={"action": "verify"}, pending=None)
         self.event("repository.observation", "verify", ok=verified["ok"], tests=verified["tests"])
         if not s["edits"]:
             s["stage"] = "act"

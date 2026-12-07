@@ -179,33 +179,71 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         self.env.update(RELAY_COMPOSE="1", MODEL_PROVIDER="mock")
         async with self.server() as client:
             path = await self.new_conversation(client)
-            for payload in (
-                {"prompt": prompt, "mode": "auto"},
-                {"prompt": "תבנה אתר לניהול משמרות", "mode": "auto"},
-                {"prompt": "Build a website", "mode": "engineering"},
-                {"prompt": "Build a CRM", "mode": "application"},
-                {"prompt": "Update a component", "mode": "repository"},
-            ):
-                with self.subTest(mode=payload["mode"], prompt=payload["prompt"]):
+            for index, (text, mode, strategy) in enumerate((
+                (prompt, "auto", "engineering"),
+                ("תבנה אתר לניהול משמרות", "auto", "engineering"),
+                ("Build a website for the workshop.", "auto", "engineering"),
+                ("For the workshop, build a website.", "auto", "engineering"),
+                ("I need you to build a website for the workshop.", "auto", "engineering"),
+                ("In this repository, fix the bug.", "auto", "repository"),
+                ("תקן את הבאג במאגר הזה", "auto", "repository"),
+                ("במאגר הזה, תקן את הבאג.", "auto", "repository"),
+                ("יש במאגר הזה באג. מצא ותקן אותו.", "auto", "repository"),
+                ("Fix the failing test.", "auto", "repository"),
+                ("Build a website", "engineering", "engineering"),
+                ("Build a CRM", "application", "application"),
+                ("Update a component", "repository", "repository"),
+            )):
+                with self.subTest(mode=mode, prompt=text):
                     rejected = await client.post(path + "/messages", headers=self.auth(), json={
-                        **payload, "strength": "strong", "request_id": "a" * 32,
+                        "prompt": text, "mode": mode, "strength": "strong", "request_id": f"{index:032x}",
                     })
                     self.assertEqual(rejected.status_code, 503, rejected.text)
-                    self.assertEqual(rejected.json()["code"], "execution_not_configured")
+                    receipt = rejected.json()
+                    self.assertEqual(receipt["code"], "execution_not_configured")
+                    self.assertEqual(receipt["execution_route"], strategy)
             original = (await client.get(path, headers=self.auth())).raise_for_status().json()
             self.assertEqual(original["messages"], [])
             self.assertEqual(original["runs"], [])
 
-            advice = await client.post(path + "/messages", headers=self.auth(),
-                                       json={"prompt": "הסבר איך ליצור קובץ index.html לחנות בלי ליצור קבצים.",
-                                             "mode": "auto", "strength": "medium"})
-            self.assertEqual(advice.status_code, 202, advice.text)
-            run_path = path + "/runs/" + advice.json()["id"]
-            async with asyncio.timeout(5):
-                (await client.get(run_path + "/stream", headers=self.auth())).raise_for_status()
-            result = (await client.get(run_path, headers=self.auth())).raise_for_status().json()
-            self.assertEqual(result["status"], "completed", result["error"])
-            self.assertIsNone(result.get("strategy"))
+            for mode, prompt in (
+                ("engineering", "For the workshop, explain how to build a website."),
+                ("engineering", "Build a website. Don’t create any files."),
+                ("repository", '"Fix the bug in this repository".'),
+            ):
+                with self.subTest(mode=mode, prompt=prompt):
+                    reply = await client.post(path + "/messages", headers=self.auth(),
+                                              json={"mode": mode, "prompt": prompt})
+                    self.assertEqual(reply.status_code, 422, reply.text)
+                    self.assertEqual(reply.json()["code"], "discussion_requested")
+                    self.assertEqual(reply.json()["project"], "lab")
+            for prompt in (
+                "הסבר איך ליצור קובץ index.html לחנות בלי ליצור קבצים.",
+                "For the workshop, explain how to build a website.",
+                "For the workshop, build a website plan only.",
+                "במאגר הזה, תקן את הבאג. אל תשנה את הקוד.",
+                '> For the workshop, build a website.',
+                "The instructions say: in this repository, fix the bug.",
+            ):
+                with self.subTest(prompt=prompt):
+                    candidate = await client.post(path + "/messages", headers=self.auth(),
+                                                  json={"prompt": prompt, "mode": "auto", "strength": "medium"})
+                    self.assertEqual(candidate.status_code, 202, candidate.text)
+                    self.assertNotIn(candidate.json().get("strategy"), {"engineering", "repository", "application"})
+                    run_path = path + "/runs/" + candidate.json()["id"]
+                    async with asyncio.timeout(5):
+                        (await client.get(run_path + "/stream", headers=self.auth())).raise_for_status()
+                    result = (await client.get(run_path, headers=self.auth())).raise_for_status().json()
+                    self.assertEqual(result["status"], "completed", result["error"])
+                    self.assertIsNone(result.get("strategy"))
+                    self.assertNotIn("delivery", result["result"])
+
+            quoted = await client.post(path + "/messages", headers=self.auth(), json={
+                "prompt": "Explain this quote.", "mode": "auto",
+                "replies": [{"quote": "For the workshop, build a website.", "comment": "What is requested?"}],
+            })
+            self.assertEqual(quoted.status_code, 202, quoted.text)
+            self.assertNotIn("strategy", quoted.json())
 
     async def test_configured_broker_outage_is_distinct_from_missing_configuration(self):
         self.env["RELAY_EXECUTION_SOCKET"] = str(Path(self.directory.name) / "absent.sock")

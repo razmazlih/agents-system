@@ -50,6 +50,20 @@ node tests/browser/accept-local-chat.cjs --model YOUR_INSTALLED_MODEL
 [Runtime configuration and alternate Chromium executable](docs/SINGLE_MACHINE.md#verify-a-release) ·
 [Measured results](docs/validation/single-machine-2026-12-06.md)
 
+### Short installed-model check with optional software delivery
+
+From a clean Relay checkout with the Python environment already configured, run one short authenticated chat against an explicitly installed Ollama model. A bare preflight omits `--run-local-model`. Add `--development --image sha256:<full-installed-image-id>` to the same command to include one small repository repair and one three-file website.
+
+```sh
+.venv/bin/python -m scripts.accept_local_execution --model qwen2.5:7b \
+  --context 8192 --run-local-model --output output/local-execution-smoke.json
+```
+
+Use an idle Ollama instance on the same machine. The check reads model identity and capabilities, rejects other resident models and checks host memory, power and thermal headroom. For another checkout, a relocated workbench or Compose, pass `--operator-state` with that workbench's actual state directory while its scheduler is stopped. The check uses the existing lock when present. Ollama does not expose a reliable queue for another client using the same model. Reserve the selected endpoint for the duration of this check. `--expected-digest` can bind a second run to the digest in the first receipt.
+
+The optional development lane runs only with the immutable preinstalled image and an enforcing local OCI engine. The native Docker socket is used by default. Set `--socket` for another local Unix socket or use `--engine podman` on supported Linux installations. The session uses a fresh SQLite file, temporary projects, one active job, a per-turn model call limit and fixed token and time budgets. The repository's independent evaluator checks the adopted synthetic revision. The website evaluator checks the exact delivered ZIP at both widths and verifies the delivered document's preview policy in the sandbox.
+
+The private JSON receipt records Git and model identity, effective context, limits, attempts, usage, exit reasons and artifact digests when available. It links the artifact and the first observed failure to the run. Only requested lanes affect the exit code. `READY` is preflight, `VERIFIED` means the requested checks passed, `FAILED` exits 1, and missing prerequisites report `BLOCKED` and exit 2. The tool removes its temporary state at exit. Results are a development smoke for this installed model and host.
 
 ## Visual Intelligence
 

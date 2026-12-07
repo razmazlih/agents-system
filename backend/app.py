@@ -116,6 +116,9 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     )
 
     chat_limits = replace(limits, max_depth=4)
+    chat_call_limit = int(env["RELAY_CHAT_MODEL_CALL_LIMIT"]) if env.get("RELAY_CHAT_MODEL_CALL_LIMIT") else None
+    if chat_call_limit is not None and not 1 <= chat_call_limit <= 64:
+        raise ValueError("RELAY_CHAT_MODEL_CALL_LIMIT must be between 1 and 64")
     dynamic_strategy = DynamicStrategy.from_env(env)
     research_limits = ResearchLimits.from_env(env)
 
@@ -156,7 +159,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
                     chat_limits, capacity=capacity,
                     engineering=engineering, repository=repository, application=application, memory=app.state.memory,
                     skills=app.state.skills, integrations=app.state.integrations,
-                    runtime_policies=learning.policies)
+                    runtime_policies=learning.policies, model_call_limit=chat_call_limit)
                 app.state.automation_disabled = automation_disabled
                 app.state.automation_store = AutomationStore(store)
                 if restored:

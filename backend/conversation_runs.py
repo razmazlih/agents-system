@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 _LOCAL_UNAVAILABLE = {
     "ollama_offline": "Ollama is unavailable. Start the local Ollama service and retry.",
     "model_not_installed": "The selected model is missing. Select an installed model and retry.",
+    "local_context": "",
     "local_resources": "The selected model cannot run with the current context or available memory.",
 }
 
@@ -46,6 +47,8 @@ class DurableBudget(RunBudget):
                          max_cost_usd=0, timeout_seconds=timeout_seconds or limits.timeout_seconds)
         usage = record["usage"]
         self.calls = usage.get("calls", 0)
+        observed = usage.get("provider_usage", {})
+        self.provider_usage.update({key: observed[key] for key in self.provider_usage if key in observed})
         self.uncertain_calls = usage.get("uncertain_calls", 0)
         self.input_tokens = usage.get("input_tokens", 0)
         self.output_tokens = usage.get("output_tokens", 0)
@@ -61,8 +64,8 @@ class DurableBudget(RunBudget):
         self.reserved_output_tokens += estimate.output_tokens
         self.persist(self.snapshot())
 
-    def settle(self, estimate, actual):
-        super().settle(estimate, actual)
+    def settle(self, estimate, actual, **observation):
+        super().settle(estimate, actual, **observation)
         self.pending_calls -= 1
         self.reserved_input_tokens -= estimate.input_tokens
         self.reserved_output_tokens -= estimate.output_tokens
@@ -102,7 +105,7 @@ def _failure(error):
                 "retryable": error.code in {"broker_unavailable", "sandbox_unavailable", "sandbox_timeout", "review_expired",
                                               "dependency_approval_required"}}
     if isinstance(error, ProviderUnavailable) and error.reason in _LOCAL_UNAVAILABLE:
-        return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason], "retryable": True}
+        return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason] or str(error), "retryable": True}
     failures = (
         (ProviderUnavailable, "model_unavailable", "Requested model route is unavailable", True),
         (ProviderIdentityError, "model_identity_unconfirmed", "The local provider did not confirm the requested model", False),
@@ -123,7 +126,7 @@ def _failure(error):
 
 class ConversationRuns:
     def __init__(self, store, orchestrator, limits, capacity=None, *, engineering=None, repository=None, application=None,
-                 memory=None, skills=None, integrations=None, runtime_policies=None):
+                 memory=None, skills=None, integrations=None, runtime_policies=None, model_call_limit=None):
         self.database = store
         self.store = store.conversations
         self.orchestrator = orchestrator
@@ -137,6 +140,7 @@ class ConversationRuns:
         self.memory = memory
         self.runtime_policies = runtime_policies
         self.limits = limits
+        self.model_call_limit = model_call_limit
         self.capacity = capacity or JobCapacity(limits)
         self._jobs = {}
         self._started = False
@@ -342,6 +346,8 @@ class ConversationRuns:
                 async with asyncio.timeout(timeout):
                     budget = DurableBudget(record, self.limits, lambda usage: self.store.set_usage(run_id, usage),
                                            token_ceiling=job.token_ceiling, timeout_seconds=timeout)
+                    if self.model_call_limit is not None:
+                        budget.limit_calls(self.model_call_limit)
                     if record["mode"] == "dynamic":
                         budget.limit_calls(DYNAMIC_MODEL_CALLS)
                     result = await self._execute(record, budget, retrieve_memory=job.token_ceiling is None)

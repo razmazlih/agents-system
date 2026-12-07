@@ -10,7 +10,7 @@ from unittest.mock import patch
 from pydantic import ValidationError
 
 from execution.broker import Broker
-from execution.protocol import ExecutionError
+from execution.protocol import ExecutionError, digest
 
 
 SOURCE = "def midpoint(left, right):\n    return left + right\n"
@@ -74,6 +74,72 @@ class RepositoryChecks(unittest.TestCase):
                 self.call("explore", **self.args, kind="read", path=forbidden)
         with self.assertRaises(ValidationError):
             self.call("verify", **self.args, argv=["pwd"])
+
+    def test_readable_project_dependencies_stay_outside_the_write_and_test_scope(self):
+        markup = '<main id="order-total">חשבון</main>\n'
+        helpers = "import math\n\ndef root(value):\n    return math.sqrt(value)\n"
+        self.broker.dispatch("evidence", "files.import", {"files": {
+            "arithmetic.py": SOURCE, "test_arithmetic.py": TEST,
+            "ui/page.html": markup, "ui/price.tsx": "export const label = 'order-total';\n",
+            "helpers.py": helpers, "private/answer.py": "PROTECTED_SENTINEL = 3\n",
+            "ui/apiToken.ts": "PROTECTED_SENTINEL = 1\n", "eval/expected.tsx": "PROTECTED_SENTINEL = 4\n",
+        }})
+
+        def call(op, **args):
+            return self.broker.dispatch("evidence", "repository." + op, args)
+
+        inventory = call("inspect")
+        self.assertEqual([row["path"] for row in inventory["files"]],
+                         ["arithmetic.py", "helpers.py", "ui/page.html", "ui/price.tsx"])
+        self.assertEqual(inventory["editable_paths"], ["arithmetic.py"])
+        args = {"base": inventory["base"], "edits": []}
+        hits = call("explore", **args, kind="search", query="order-total")["matches"]
+        self.assertEqual([hit["path"] for hit in hits], ["ui/page.html", "ui/price.tsx"])
+        read = call("explore", **args, kind="read", path="ui/page.html", offset=6)
+        self.assertEqual(read["content"], markup[6:])
+        self.assertEqual(read["sha256"], digest(markup.encode()))
+        self.assertEqual((read["offset"], read["end_offset"], read["candidate_revision"]),
+                         (6, len(markup), inventory["base"]))
+        for path in ("private/answer.py", "eval/expected.tsx", "test_arithmetic.py", "ui/apiToken.ts"):
+            with self.subTest(path=path), self.assertRaises(ExecutionError) as denied:
+                call("explore", **args, kind="read", path=path)
+            self.assertEqual(denied.exception.code, "scope_denied")
+        for path in ("ui/page.html", "ui/price.tsx", "helpers.py"):
+            with self.subTest(path=path), self.assertRaises(ExecutionError) as denied:
+                call("inspect", editable_paths=[path])
+            self.assertEqual(denied.exception.code, "scope_denied")
+
+    def test_ambiguous_edit_reports_character_offsets_without_changing_candidate(self):
+        original = "# חיוב\ndef cents():\n    return 9 + 9\n"
+        self.broker.dispatch("offsets", "files.import", {"files": {"amount.py": original}})
+        inventory = self.broker.dispatch("offsets", "repository.inspect", {})
+        with self.assertRaises(ExecutionError) as failed:
+            self.broker.dispatch("offsets", "repository.explore", {
+                "kind": "diff", "base": inventory["base"],
+                "edits": [{"path": "amount.py", "search": "9", "replacement": "12"}],
+            })
+        self.assertEqual(failed.exception.code, "invalid_edit")
+        message = str(failed.exception)
+        self.assertIn(digest(original.encode()), message)
+        self.assertIn(f"character offsets {original.index('9')}, {original.rindex('9')}", message)
+        self.assertNotIn("חיוב", message)
+        unchanged = self.broker.dispatch("offsets", "repository.inspect", {})
+        self.assertEqual(unchanged["base"], inventory["base"])
+
+    def test_public_failure_hint_retains_frame_from_middle_without_releasing_log_text(self):
+        noise = "IGNORED_LOG_TEXT\n" * 800
+        self.result.exit_code = 1
+        self.result.stderr = (noise + "FAIL: test_midpoint (test_arithmetic.ArithmeticTest.test_midpoint)\n"
+                              "Traceback (most recent call last):\n"
+                              '  File "/workspace/arithmetic.py", line 2, in midpoint\n'
+                              "AssertionError: DO_NOT_RETAIN_MESSAGE\n" + noise + "-" * 70
+                              + "\nRan 1 test in 0.001s\n\nFAILED (failures=1)\n")
+        receipt = self.call("verify", base=self.args["base"], edits=[])
+        self.assertFalse(receipt["ok"])
+        self.assertEqual(receipt["failure_details"], [{"test": "test_midpoint", "exception": "AssertionError",
+                                                        "frames": [{"path": "arithmetic.py", "line": 2}]}])
+        self.assertNotIn("IGNORED_LOG_TEXT", str(receipt))
+        self.assertNotIn("DO_NOT_RETAIN_MESSAGE", str(receipt))
 
     def test_original_tests_and_fixed_command_with_passing_receipt_bound_to_snapshot(self):
         result = self.call("verify", **self.args)

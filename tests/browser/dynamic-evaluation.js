@@ -23,6 +23,7 @@ async page => {
   const matched = dynamic.getByRole("list",{name:"Passed among scored pairs",exact:true});
   ensure((await matched.innerText()).includes("20/20"),"Separate paired numerator and denominator are missing");
   ensure((await comparison.locator("..").innerText()).includes("Paired / gains / regressions"),"Comparison omitted paired evidence");
+  ensure((await comparison.locator("..").innerText()).includes("20/30"),"Assigned denominator hid blocked cases");
   await comparison.click();
   await runs.first().locator(":scope > summary").click();
   await runs.first().getByText("Failures and blockers",{exact:false}).click();

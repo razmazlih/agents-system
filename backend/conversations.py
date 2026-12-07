@@ -7,11 +7,11 @@ from hashlib import sha256
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import Field
 
 from backend.schemas import Confirm, ConversationCreate, ConversationMessage, Project, ProjectCreate
-from backend.strategy_routing import broker_strategy, continues_project_work
+from backend.strategy_routing import EXECUTION_MODES, select_strategy
 from execution.protocol import ExecutionError
 from security.ingress import writer
 
@@ -102,24 +102,37 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         saved = store.submitted_run(project, conversation, submission)
         if saved is not None:
             return saved
-    broker = request.app.state.execution_broker
-    mode = message.mode
-    automatic = mode == "auto" and not message.replies
-    candidate = broker_strategy(message.prompt) if automatic else mode
-    if broker and automatic and candidate is None and continues_project_work(message.prompt):
-        latest = request.app.state.store.conversations.conversation(project, conversation, limit=1)["runs"]
-        if latest and latest[-1]["status"] == "completed":
-            candidate = latest[-1].get("strategy")
-    if candidate in {"application", "repository", "engineering"}:
+    def latest_strategy():
+        latest = store.conversation(project, conversation, limit=1)["runs"]
+        return latest[-1].get("strategy") if latest and latest[-1]["status"] == "completed" else None
+
+    def routing_error(status, code, detail):
+        return JSONResponse({"code": code, "detail": detail, "execution_route": mode, "project": project}, status)
+
+    mode, blocker = select_strategy(message, latest_strategy)
+    if blocker == "discussion_requested":
+        return routing_error(422, blocker, "The request asks for discussion or excludes edits. Choose a conversation mode to continue.")
+    if mode in EXECUTION_MODES:
+        broker = request.app.state.execution_broker
         if broker is None:
-            raise ExecutionError("execution_not_configured",
+            return routing_error(503, "execution_not_configured",
                                  "Project execution requires a configured broker and a real local model")
         strategies = await broker.strategies(project)
         if not strategies:
-            raise ExecutionError("broker_unavailable", "The execution broker is unavailable")
-        if candidate not in strategies:
-            raise ExecutionError("capability_denied", "The configured broker does not support this conversation mode")
-        mode = candidate
+            return routing_error(503, "broker_unavailable", "The execution broker is unavailable")
+        if mode not in strategies:
+            return routing_error(403, "capability_denied", "The configured broker does not support this conversation mode")
+        if blocker == "workspace_required":
+            try:
+                async with asyncio.timeout(2):
+                    checkout = await broker.call(project, "checkout.status")
+            except (TimeoutError, ExecutionError):
+                return routing_error(503, "broker_unavailable", "Could not verify the project workspace.")
+            if checkout.get("available") is not True or not checkout.get("checkout"):
+                return routing_error(
+                    422, blocker,
+                    "Which repository should Relay change? Attach it or choose repository mode for existing project files.",
+                )
     return await request.app.state.conversation_runs.submit(
         project, conversation, message.prompt, mode=mode, strength=message.strength, actor=request.state.role,
         editable_paths=message.editable_paths, replies=[reply.model_dump() for reply in message.replies],

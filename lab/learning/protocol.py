@@ -234,6 +234,8 @@ def compare(batches, experiment, *, partial=False):
                 {
                     f"{arm}_passed": sum(s["passed"] for s in scores),
                     f"{arm}_tokens": sum(s["tokens"] for s in scores),
+                    f"{arm}_measured_tokens": sum(s.get("measured_tokens", 0) for s in scores),
+                    f"{arm}_measured_calls": sum(s.get("measured_calls", 0) for s in scores),
                     f"{arm}_ms": sum(s["elapsed_ms"] for s in scores),
                     f"{arm}_calls": sum(s["calls"] for s in scores),
                     f"{arm}_dynamic": sum(s["mode"] == "dynamic" for s in scores),

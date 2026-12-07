@@ -11,6 +11,8 @@ class PassageQuery:
         self.translations = frozenset(translated_keywords(words)) - self.direct
 
     def score(self, text):
+        if not self.direct:
+            return 0
         found = set(search_words(text))
         return 2 * len(self.direct & found) + len(self.translations & found)
 
@@ -49,10 +51,18 @@ class PassageQuery:
                     best, best_score = candidate, ranked
         return best
 
+    def trim_turn(self, row, limit, *, utf8=True):
+        full = row["content"]
+        excerpt = self.excerpt(full, limit, utf8=utf8)
+        result = {"role": row["role"], "content": excerpt}
+        if "source" in row:
+            start = row["source"]["start"] + full.index(excerpt)
+            result["source"] = dict(row["source"], start=start, end=start + len(excerpt))
+        return result
+
     def pack_turns(self, rows, limit, per_turn, *, utf8=True):
         """Fit the most relevant turns, then return them in their original order."""
-        candidates = [{"role": row["role"], "content": self.excerpt(row["content"], per_turn, utf8=utf8)}
-                      for row in rows]
+        candidates = [self.trim_turn(row, per_turn, utf8=utf8) for row in rows]
 
         def size(row):
             text = row["content"]
@@ -64,8 +74,7 @@ class PassageQuery:
         for index in self.priority(candidates):
             if limit <= 0:
                 break
-            row = candidates[index]
-            row["content"] = self.excerpt(row["content"], limit, utf8=utf8)
+            row = candidates[index] = self.trim_turn(candidates[index], limit, utf8=utf8)
             if row["content"]:
                 selected.add(index)
                 limit -= size(row)

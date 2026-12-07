@@ -41,6 +41,7 @@ class Route:
     provider: str
     model: str
     profile: LocalModelProfile | None = None
+    output_limit: int = 0
     reason: str = "configured"
 
 
@@ -224,7 +225,7 @@ class Gateway:
                 continue
             await self._discover_capabilities(name)
             if "completion" in (self._model_capabilities(name) or ()):
-                context = min(policy.context_limit, profile.context_tokens, self._ollama_context or policy.context_limit)
+                context = self._context_window(profile)
                 return name, context
         return None
 
@@ -266,7 +267,7 @@ class Gateway:
         }
 
     async def generate(self, *, agent: str, system: str, prompt: str, budget: RunBudget,
-                       allow_external: bool = False, max_output_tokens: int = 256,
+                       allow_external: bool = False, max_output_tokens: int = 256, min_output_tokens: int | None = None,
                        requirements: RouteRequest | None = None, json_object: bool = False, on_delta=None,
                        strengthen_after: str | None = None, on_status=None) -> Generation:
         if json_object and on_delta is not None:
@@ -277,6 +278,9 @@ class Gateway:
             raise ModelError("Structured JSON output requires a local capability route")
         if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 8192:
             raise ModelError("Invalid model output limit")
+        if min_output_tokens is not None and (type(min_output_tokens) is not int
+                or not 1 <= min_output_tokens <= max_output_tokens):
+            raise ModelError("Invalid minimum model output limit")
         if not isinstance(agent, str) or not 1 <= len(agent) <= 100:
             raise ModelError("Invalid agent identifier")
         if not isinstance(system, str) or not isinstance(prompt, str) or len(system) + len(prompt) > 256_000:
@@ -295,7 +299,7 @@ class Gateway:
                 raise ProviderUnavailable("Selected chat model is not installed in local Ollama", reason="model_not_installed")
         return await self._generate_adaptive(
             agent, system, prompt, input_bytes, max_output_tokens, budget, requirements,
-            json_object, on_delta, strengthen_after, on_status,
+            json_object, on_delta, strengthen_after, on_status, min_output_tokens,
         )
 
     def _available(self, profile):
@@ -306,46 +310,80 @@ class Gateway:
             return installed is True and (profile.available or profile.name not in self._configured_models)
         return profile.available
 
-    def _adaptive_routes(self, agent, requirements, input_bytes, max_output, budget, strengthen_after=None):
+    def _context_window(self, profile):
+        return min(limit for limit in (
+            profile.context_tokens,
+            self.settings.hardware_policy.context_limit if self.settings.hardware_policy else None,
+            self.resources.context_limit if self.resources is not None else None,
+            self._ollama_context,
+        ) if limit is not None)
+
+    def _output_limit(self, provider, input_bytes, maximum, budget, profile=None, *, minimum=None):
+        # The fallback tokenizer is deliberately conservative. Byte ceilings are
+        # checked separately before dispatch. These figures are not provider usage.
+        estimated_input = self._input_estimate(provider, input_bytes)
+        remaining = budget.remaining_tokens - estimated_input
+        window = self._context_window(profile) if profile is not None else (
+            self._ollama_context if provider == "local" else None)
+        if window is not None:
+            context_space = window - estimated_input
+            if minimum is None and maximum > context_space:
+                return 0  # Existing callers can still ask whether the full envelope fits.
+            remaining = min(remaining, context_space)
+        return max(0, min(maximum, remaining))
+
+    def _adaptive_routes(self, agent, requirements, input_bytes, max_output, budget, strengthen_after=None,
+                         min_output=None):
         cfg = self.settings
+        floor = min(64, max_output) if min_output is None else min_output
         if cfg.provider == "mock":
-            return [Route("mock", "deterministic-v1")]
+            output = self._output_limit("mock", input_bytes, max_output, budget)
+            return [Route("mock", "deterministic-v1", output_limit=output)]
         now = time.monotonic()
         remaining_ms = (budget.deadline - now) * 1_000
-        context = 64 + input_bytes + max_output
         policy = cfg.hardware_policy
         pin = _runtime_pin.get()
         pinned_model = pin[1] if pin and pin[0] is self else None
+        estimated_input = self._input_estimate("local", input_bytes)
+
+        def allocation(profile):
+            output = self._output_limit("local", input_bytes, max_output, budget, profile, minimum=min_output)
+            if output < floor:
+                return 0
+            if self.resources is not None and not self.resources.fits(
+                    profile.name, profile.memory_mib, estimated_input + output,
+                    profile.kv_mib_per_ktoken, execution=profile.execution):
+                return 0
+            return output
+
         if self.native_selection:
             name = pinned_model or self._selected_model
             profile = self._installed_profile(name)
             features_fit = profile and (requirements is None or requirements.capability in profile.capabilities)
             if (features_fit and (profile.available or name not in self._configured_models)
-                    and context <= profile.context_tokens and profile.memory_mib <= cfg.local_memory_mib
-                    and self.resources.fits(name, profile.memory_mib, context, profile.kv_mib_per_ktoken,
-                                            execution=profile.execution)):
-                return [Route("local", name, profile, reason="selected_local_model")]
+                    and profile.memory_mib <= cfg.local_memory_mib and (output := allocation(profile))):
+                return [Route("local", name, profile, output_limit=output, reason="selected_local_model")]
             return []
         preferred = self._local_choice(agent)
         if not self._catalog and self.resources is None:
-            return [Route("local", preferred)] if preferred else []
+            output = self._output_limit("local", input_bytes, max_output, budget)
+            return [Route("local", preferred, output_limit=output)] if preferred else []
         # Explicit per-agent local model choices bind that role to its installed profile.
         bound_model = pinned_model or cfg.local_models.get(agent)
         profiles = self._catalog
         if policy and policy.engine == "ollama":
-            # Ollama supplies weight and context metadata for locally installed custom tags.
-            # Never admit a remote alias, embedding-only model, or absent configured tag.
             profiles = [profile for name in self._installed_chat_models()
                         if (profile := self._installed_profile(name)) is not None]
-        eligible = [profile for profile in profiles
-                    if (bound_model is None or profile.name == bound_model) and self._available(profile)
+        eligible = {}
+        for profile in profiles:
+            if ((bound_model is None or profile.name == bound_model) and self._available(profile)
                     and (requirements is None or requirements.capability in profile.capabilities)
-                    and profile.context_tokens >= context and profile.memory_mib <= cfg.local_memory_mib
+                    and profile.memory_mib <= cfg.local_memory_mib
                     and (profile.latency_ms is None or profile.latency_ms <= remaining_ms)
-                    and (policy is None or profile.engine in {"any", policy.engine}
-                         and self.resources.fits(profile.name, profile.memory_mib, context,
-                                                 profile.kv_mib_per_ktoken, execution=profile.execution))
-                    and self._unavailable_until.get(profile.name, 0) <= now]
+                    and (policy is None or profile.engine in {"any", policy.engine})
+                    and self._unavailable_until.get(profile.name, 0) <= now
+                    and (output := allocation(profile))):
+                eligible[profile] = output
         prefer_quality = requirements is None or requirements.prefer_quality
         if policy is not None:
             prefer_quality = (strengthen_after is not None or policy.mode == "maximum-intelligence"
@@ -354,7 +392,7 @@ class Gateway:
         for profile in self._rank(eligible, preferred, prefer_quality, strengthen_after)[:2]:
             reason = "verification_retry" if strengthen_after and profile.name != strengthen_after else (
                 "quality_fit" if prefer_quality else "lightweight_fit")
-            candidates.append(Route("local", profile.name, profile, reason=reason))
+            candidates.append(Route("local", profile.name, profile, output_limit=eligible[profile], reason=reason))
         return candidates
 
     def _rank(self, eligible, preferred, prefer_quality, strengthen_after):
@@ -374,10 +412,18 @@ class Gateway:
         return sorted(eligible, key=lambda p: (latency(p), p.memory_mib, not loaded(p), p.name != preferred, -quality(p)))
 
     def local_route_available(self, agent, requirements, input_bytes, max_output, budget):
-        return bool(self._adaptive_routes(agent, requirements, input_bytes, max_output, budget))
+        return self.request_output_limit(agent, requirements, input_bytes, max_output, budget) > 0
+
+    def request_output_limit(self, agent, requirements, input_bytes, max_output, budget, *, minimum=None):
+        """Preview the same output allocation used at dispatch, using observed inventory."""
+        if input_bytes > 256_000:
+            return 0
+        routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, min_output=minimum)
+        floor = min(64, max_output) if minimum is None else minimum
+        return routes[0].output_limit if routes and routes[0].output_limit >= floor else 0
 
     async def _dispatch_route(self, route, agent, system, prompt, input_bytes, output, budget, requirements,
-                              json_object, on_delta, reasons, on_status):
+                              json_object, on_delta, reasons, on_status, minimum):
         effort = None
         profile = route.profile
         policy = self.settings.hardware_policy
@@ -402,7 +448,7 @@ class Gateway:
             async with self.resources.reserve(route.model, profile.memory_mib, context, profile.kv_mib_per_ktoken,
                                               deadline=budget.deadline, execution=profile.execution):
                 if native:
-                    kwargs["ollama_context"] = min(policy.context_limit, profile.context_tokens)
+                    kwargs["ollama_context"] = self._context_window(profile)
                     if not self.resources.loaded(route.model):
                         if on_status is not None:
                             on_status("model_loading")
@@ -417,9 +463,8 @@ class Gateway:
                             and error.reason == "thinking_exhausted"):
                         raise
                     # Retain the user's chosen model and finish with the unspent run budget.
-                    remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens - budget.reserved_tokens
-                    retry_output = min(output, remaining - self._input_estimate(route.provider, input_bytes))
-                    if retry_output < min(64, output):
+                    retry_output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
+                    if retry_output < minimum:
                         raise
                     kwargs.update(reasoning_effort="none", reasons=(*reasons, "thinking_exhausted"))
                     return await self._attempt(route.provider, agent, system, prompt, input_bytes, retry_output,
@@ -429,8 +474,11 @@ class Gateway:
 
     async def _generate_adaptive(self, agent, system, prompt, input_bytes, max_output, budget,
                                  requirements, json_object, on_delta,
-                                 strengthen_after, on_status):
-        routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after)
+                                 strengthen_after, on_status, min_output):
+        floor = min(64, max_output) if min_output is None else min_output
+        if budget.remaining_tokens < self._input_estimate(self.settings.provider, input_bytes) + floor:
+            raise BudgetExceeded("Task model token limit cannot fit the input and minimum output")
+        routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after, min_output)
         if not routes:
             if self.native_selection:
                 inventory = self.resources.inventory
@@ -446,6 +494,15 @@ class Gateway:
                     raise ProviderUnavailable(
                         f"Local chat model {name!r} is unavailable. Choose an installed model in Settings.",
                         reason="model_not_installed")
+                profile = self._installed_profile(name)
+                if min_output is not None and profile is not None:
+                    size = self._input_estimate("local", input_bytes)
+                    window = self._context_window(profile)
+                    if size + floor > window:
+                        raise ProviderUnavailable(
+                            f"Estimated input {size} tokens plus minimum output {floor} exceeds the "
+                            f"{window}-token context. Shorten the required input or select a measured larger context.",
+                            reason="local_context")
                 raise ProviderUnavailable(
                     "The selected Ollama model does not fit current resources or context. "
                     "Try a shorter prompt or select a smaller installed model.", reason="local_resources")
@@ -454,16 +511,14 @@ class Gateway:
             raise ProviderUnavailable("No local model fits the requested capability and limits")
         reasons = []
         for index, route in enumerate(routes):
-            remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens - budget.reserved_tokens
-            input_estimate = self._input_estimate(route.provider, input_bytes)
-            output = min(max_output, remaining - input_estimate)
-            if output < min(64, max_output):
+            output = min(route.output_limit, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
+            if output < floor:
                 if index < len(routes) - 1:
                     continue
                 raise BudgetExceeded("Task model token limit reached")
             try:
                 return await self._dispatch_route(route, agent, system, prompt, input_bytes, output, budget,
-                                                  requirements, json_object, on_delta, (*reasons, route.reason), on_status)
+                                                  requirements, json_object, on_delta, (*reasons, route.reason), on_status, floor)
             except ResourceUnavailable as error:
                 reasons.append("local_resources")
                 if index == len(routes) - 1:
@@ -485,8 +540,7 @@ class Gateway:
 
     @classmethod
     def local_request_fits(cls, budget, system, prompt, output):
-        remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens - budget.reserved_tokens
-        return cls._input_estimate("local", len(system.encode()) + len(prompt.encode())) + output <= remaining
+        return cls._input_estimate("local", len(system.encode()) + len(prompt.encode())) + output <= budget.remaining_tokens
 
     async def _attempt(self, provider, agent, system, prompt, input_bytes, max_output, budget, model_name=None,
                        *, json_object=False, on_delta=None, reasoning_effort=None, reasons=(),
@@ -497,8 +551,8 @@ class Gateway:
         input_estimate = self._input_estimate(provider, input_bytes)
         estimate = Usage(input_estimate, max_output, Decimal(0))
         budget.reserve(estimate)
-        actual = None
-        published = False
+        actual = provider_ms = None
+        measured = published = False
 
         async def publish(text):
             nonlocal published
@@ -527,6 +581,8 @@ class Gateway:
                         ollama_context=ollama_context, ollama_keep_alive=ollama_keep_alive, on_status=on_status,
                     )
             actual = Usage(reply.input_tokens, reply.output_tokens, Decimal(0))
+            measured = provider == "local" and not reply.estimated
+            provider_ms = reply.provider_ms
             if reply.input_tokens > input_estimate or reply.output_tokens > max_output:
                 raise BudgetExceeded("Model usage exceeded the reserved allowance")
             if json_object and self.resources is not None:
@@ -544,7 +600,14 @@ class Gateway:
             return Generation(reply.text, provider, model, reply.input_tokens, reply.output_tokens,
                               float(actual.cost), round((time.monotonic() - started) * 1_000),
                               provider == "mock", reply.estimated, reply.truncated, reasons, reply.provider_ms)
-        except ProviderUnavailable:
+        except ProviderUnavailable as error:
+            if error.usage is not None:
+                actual = Usage(*error.usage, Decimal(0))
+                measured = provider == "local"
+            if error.provider_ms is not None:
+                provider_ms = error.provider_ms
+            if actual is not None and (actual.input_tokens > input_estimate or actual.output_tokens > max_output):
+                raise BudgetExceeded("Model usage exceeded the reserved allowance") from None
             if published:
                 raise ModelError("Model answer was interrupted") from None
             raise
@@ -555,4 +618,4 @@ class Gateway:
                 raise BudgetExceeded("Task model deadline reached") from None
             raise ProviderUnavailable("Model provider timed out", reason="timeout") from None
         finally:
-            budget.settle(estimate, actual)
+            budget.settle(estimate, actual, measured=measured, provider_ms=provider_ms)

@@ -34,6 +34,7 @@ SELECTORS = {
         "test_repository_edits", "test_repository_agent",
         "test_repository_workflow.IndependentInvoiceGradeTests",
         "test_validation_evidence", "test_acceptance_profile", "test_ci_real_model_smoke",
+        "test_local_execution",
     },
     "integration": {
         "test_research_workflow",

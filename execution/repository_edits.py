@@ -10,13 +10,18 @@ import re
 import sys
 
 from .protocol import (
-    ExecutionError, MAX_CHANGE_BYTES, MAX_FILES, MAX_PROJECT_BYTES, source_path, validate_tree_paths,
+    ExecutionError, MAX_CHANGE_BYTES, MAX_FILES, MAX_PROJECT_BYTES, digest, source_path, validate_tree_paths,
 )
 
 
 MAX_EDITS = 24
 MAX_MODULE_BYTES = 32_000
 MAX_NODES = 1_600
+READABLE_SUFFIXES = (".py", ".js", ".mjs", ".ts", ".jsx", ".tsx", ".html", ".css")
+AMBIGUOUS_EDIT = re.compile(
+    r"Ambiguous exact edit in (\S{1,180}) \(([a-f0-9]{64})\)\. "
+    r"Found ([2-4]|5\+) matches at character offsets ([0-9]{1,6}(?:, [0-9]{1,6}){1,3})\."
+)
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 PROTECTED = {
     "acceptance", "agent", "agents", "alembic", "answer", "answers", "approval", "approvals", "auth",
@@ -85,6 +90,22 @@ def eligible_source_path(path):
     except ExecutionError:
         return False
     return _public_components(parts) and not parts[-1].casefold().startswith("test")
+
+
+def readable_sources(files):
+    """Read-only evidence in the operator's imported or selected project snapshot."""
+    visible = {}
+    for path, content in sorted(files.items()):
+        try:
+            parts = _path_parts(path, READABLE_SUFFIXES)
+            if (not _public_components(parts) or parts[-1].casefold().startswith("test")
+                    or len(content) > MAX_MODULE_BYTES or b"\0" in content):
+                continue
+            content.decode("utf-8")
+        except (ExecutionError, UnicodeError):
+            continue
+        visible[path] = content
+    return visible
 
 
 def is_public_test_path(path):
@@ -399,7 +420,7 @@ def _inspect(path, data):
 
 
 def visible_sources(files: dict[str, bytes]) -> dict[str, bytes]:
-    """Return bounded ordinary Python source whose local function imports also pass policy."""
+    """Return sources eligible for the edit and test profiles, including their validated import graph."""
     if len(files) > MAX_FILES or sum(map(len, files.values())) > MAX_PROJECT_BYTES:
         raise ExecutionError("limit", "Repository exceeds the project limits")
     # Package initialization precedes importing any nested module. Only byte-empty
@@ -414,7 +435,7 @@ def visible_sources(files: dict[str, bytes]) -> dict[str, bytes]:
         except (ValueError, SyntaxError, RecursionError, OverflowError, ExecutionError):
             continue
     # Resolve the import DAG starting with leaves. Missing, cyclic, or disallowed
-    # dependencies stay outside the editable and model-visible set.
+    # dependencies stay outside the eligible edit and test set.
     approved = set()
     while True:
         ready = {path for path, module in modules.items() if path not in approved and all(
@@ -427,6 +448,24 @@ def visible_sources(files: dict[str, bytes]) -> dict[str, bytes]:
 
 def editable_sources(files: dict[str, bytes]) -> set[str]:
     return set(visible_sources(files))
+
+
+def _exact_start(path, current, before):
+    start = current.find(before) if before else -1
+    if start < 0:
+        raise ExecutionError("invalid_edit", "The edit requires a unique exact changed source range")
+    positions = [start]
+    while len(positions) < 5:
+        match = current.find(before, positions[-1] + 1)
+        if match < 0:
+            break
+        positions.append(match)
+    if len(positions) > 1:
+        count = "5+" if len(positions) == 5 else len(positions)
+        offsets = ", ".join(str(len(current[:position].decode("utf-8"))) for position in positions[:4])
+        raise ExecutionError("invalid_edit", f"Ambiguous exact edit in {path} ({digest(current)}). "
+                             f"Found {count} matches at character offsets {offsets}.")
+    return start
 
 
 def prepare_repository_edits(snapshot: dict[str, bytes], edits: list[dict],
@@ -463,9 +502,9 @@ def prepare_repository_edits(snapshot: dict[str, bytes], edits: list[dict],
             raise ExecutionError("limit", "Repository edit input exceeds source limits")
         if path in candidate:
             current = candidate[path]
-            start = current.find(before)
-            if not before or start < 0 or current.find(before, start + 1) >= 0 or before == after:
+            if before == after:
                 raise ExecutionError("invalid_edit", "The edit requires a unique exact changed source range")
+            start = _exact_start(path, current, before)
             updated = current[:start] + after + current[start + len(before):]
         elif before or not after:
             raise ExecutionError("invalid_edit", "New files require empty search and nonempty replacement")

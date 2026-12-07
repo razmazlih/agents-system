@@ -117,6 +117,39 @@ async def wait_finished(client, run, *, timeout):
             await asyncio.sleep(0.05 if timeout < 60 else 0.5)
 
 
+async def observe_run(client, url, *, timeout, receipt=None):
+    run = await wait_finished(client, url, timeout=timeout)
+    if receipt is not None:
+        receipt.update(run_id=run["id"], terminal_state=run["status"],
+                       terminal_code=(run.get("error") or {}).get("code"), accounting=run["usage"])
+    events = []
+    for _ in range(5):
+        after = events[-1]["id"] if events else 0
+        response = await client.get(url + "/events", params={"after": after, "limit": 100})
+        batch = response.raise_for_status().json()
+        events.extend(batch)
+        if len(batch) < 100:
+            break
+    else:
+        raise CriterionFailed("observation_event_limit")
+    if receipt is not None:
+        for event in events:
+            kind, detail = event["kind"], event["detail"]
+            if (kind in {"node.failed", "node.retry"}
+                    or kind == "engineering.checked" and detail.get("ok") is False
+                    or kind == "repository.receipt" and (detail.get("check_status") == "failed"
+                        or detail.get("outcome") in {"error", "denied", "interrupted"})):
+                # Event payloads can contain candidate output. Keep trusted identity fields only.
+                failure = {"event_id": event["id"], "kind": kind}
+                for key in ("node_id", "stage", "tool"):
+                    value = detail.get(key)
+                    if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", value):
+                        failure[key] = value
+                receipt["first_failure"] = failure
+                break
+    return run, events
+
+
 async def snapshot(client):
     paths = await action(client, "files.list", {})
     require({f["path"] for f in paths["files"]} == set(FILES), "unexpected_repository_inventory")

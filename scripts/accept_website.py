@@ -20,6 +20,7 @@ from execution.protocol import MAX_FILE_BYTES, digest, fingerprint
 from execution.sandbox import ContainerSandbox, SandboxError
 from scripts.acceptance_profile import AcceptanceProfile
 from scripts.accept_development import services
+from scripts.accept_repository_model import observe_run
 from scripts.validation_evidence import MODEL, revision, write_receipt
 
 GOAL = """Build a responsive offline website called Field Journal. Deliver exactly three source files:
@@ -174,7 +175,8 @@ def grade_export(sandbox, files, exam, headers):
     grade_views(preview)
 
 
-async def attempt(root, sandbox, *, model=MODEL, endpoint=URL, broker_factory=None, grade=None, observation=None):
+async def attempt(root, sandbox, *, model=MODEL, endpoint=URL, broker_factory=None, grade=None,
+                  observation=None, model_settings=None, provenance=model_proof, run_seconds=300):
     settings = {
         "MODEL_PROVIDER": "local",
         "MODEL_LOCAL_URL": endpoint,
@@ -185,9 +187,11 @@ async def attempt(root, sandbox, *, model=MODEL, endpoint=URL, broker_factory=No
         "MODEL_TIMEOUT_SECONDS": "90",
         "TASK_TIMEOUT_SECONDS": "280",
         "TASK_TOKENS": "56000",
+        **(model_settings or {}),
     }
     kwargs = {"broker_factory": broker_factory} if broker_factory else {}
     async with services(root, sandbox, model_settings=settings, client_role="OPERATOR", **kwargs) as (relay, delivery):
+        (await relay.get("/api/readiness")).raise_for_status()
         (await relay.post("/api/projects", json={"id": "field-journal", "title": "Field Journal"})).raise_for_status()
         base = "/api/projects/field-journal/conversations"
         response = await relay.post(base, json={"title": "Standalone website"})
@@ -197,26 +201,13 @@ async def attempt(root, sandbox, *, model=MODEL, endpoint=URL, broker_factory=No
             observation["submitted"] = True
         need(started["strategy"] == "engineering", "goal_not_routed_to_engineering")
         route = chat + "/runs/" + started["id"]
-        async with asyncio.timeout(300):
-            while True:
-                run = (await relay.get(route)).raise_for_status().json()
-                if run["status"] not in ("running", "queued"):
-                    break
-                await asyncio.sleep(.25)
-        events = []
-        while len(events) < 500:
-            after = events[-1]["id"] if events else 0
-            more = (await relay.get(route + "/events", params={"after": after, "limit": 100})).raise_for_status().json()
-            events.extend(more)
-            if len(more) < 100:
-                break
-        if observation is not None:
-            counters = ("calls", "uncertain_calls", "input_tokens", "output_tokens", "cost_usd")
-            observation["accounting"] = {key: run["usage"].get(key) for key in counters}
+        run, events = await observe_run(relay, route, timeout=run_seconds, receipt=observation)
         need(run["status"] == "completed", "run_not_completed")
-        proof = model_proof(run, events, model)
+        proof = provenance(run, events, model)
         artifact = run["result"]["delivery"]
         files, headers = await fetch_delivery(artifact, delivery.last_url)
+        if observation is not None:
+            observation["artifact"] = {key: artifact[key] for key in ("sha256", "source_sha256", "bytes")}
         exam = challenge()
         for action in exam.actions:
             if action.type == "fill":
