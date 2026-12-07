@@ -538,12 +538,14 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan["browser"]["actions"][0], {"type": "fill", "selector": "#new", "text": "proof"})
 
     def test_single_file_response_accepts_an_exact_path_envelope(self):
-        raw = json.dumps({"edits": [{"path": "./app.js", "content": "const saved = true;\n"}]})
-        self.assertEqual(_one_source_proposal(raw, "app.js"),
-                         {"edits": [{"path": "app.js", "content": "const saved = true;\n"}]})
-        with self.assertRaisesRegex(ValueError, "requested file only"):
-            _one_source_proposal(raw, "index.html")
-        self.assertEqual(_one_source_proposal(raw, "data.json")["edits"][0]["content"], raw + "\n")
+        edit = {"path": "./app.js", "content": "const saved = true;\n"}
+        for raw in (json.dumps({"edits": [edit]}), json.dumps(edit)):
+            with self.subTest(raw=raw):
+                self.assertEqual(_one_source_proposal(raw, "app.js"),
+                                 {"edits": [{"path": "app.js", "content": edit["content"]}]})
+                with self.assertRaisesRegex(ValueError, "requested file only"):
+                    _one_source_proposal(raw, "index.html")
+                self.assertEqual(_one_source_proposal(raw, "data.json")["edits"][0]["content"], raw + "\n")
 
     async def test_one_file_generation_retries_a_filename_placeholder(self):
         responses = iter(("`app.js`", "document.addEventListener('click', render);"))

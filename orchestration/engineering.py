@@ -177,6 +177,8 @@ def _one_source_proposal(text, path):
             response = read_object(content, 100_000)
         except InvalidReport:
             response = {}
+        if response.keys() == {"path", "content"}:
+            response = {"edits": [response]}
         if "edits" in response:
             edits = Implementation.model_validate(response).edits
             if len(edits) != 1 or edits[0].path.removeprefix("./") != path:
