@@ -275,6 +275,18 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TruncatedAnswer):
             await self.run_plan(self.runtime(handler), "השווה מק למחשב וינדוס", "direct")
 
+    async def test_hebrew_answer_accepts_attached_prefixes_on_latin_names(self):
+        answer = "אפשר להשוות את PostgreSQL וElasticsearch, ולבדוק את החיבור בPython."
+        requests = []
+
+        def handler(req):
+            requests.append(req)
+            return response(answer)
+
+        _, done = await self.run_plan(self.runtime(handler), "הסבר איך משווים בין הכלים", "auto")
+        self.assertEqual(done["answer"]["answer"], answer)
+        self.assertEqual(len(requests), 1)
+
     async def test_hebrew_answer_repairs_mixed_word_and_preserves_literals(self):
         fixed = "השערת קולץ (Collatz), 3n+1, ב־Python, `שםVar`"
         answers = iter(["משוערת קולץatz", fixed])
@@ -287,6 +299,7 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
 
         _, done = await self.run_plan(self.runtime(handler), "הסבר את ההשערה", "direct")
         self.assertEqual(done["answer"]["answer"], fixed)
+        self.assertEqual(sum(kind == "node.retry" for kind, _ in self.events), 1)
 
     async def test_direct_carries_history_and_repairs_checkable_arithmetic(self):
         requests = []
