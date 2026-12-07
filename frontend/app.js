@@ -8,6 +8,7 @@ import { brand, createShell } from "./shell.js";
 import { executionTree } from "./activity.js";
 import { recipesPage } from "./recipes.js";
 import { knowledgePage, operationsPage } from "./resources.js";
+import { forgetHistoryEntry } from "./chat-history.js";
 import { conversationsPage } from "./conversations.js";
 import { integrationsPage } from "./integrations.js";
 import { researchPage } from "./research.js";
@@ -420,6 +421,14 @@ function render() {
     localAccess: signInConfig.localAccess && !token,
     reuse:activeChrome?.session === session ? activeChrome.shell : null,
     recents:conversationState.get(project)?.recents ?? [],
+    eraseRecent: page !== "conversations" && session.role !== "viewer" ? async id => {
+      const saved = conversationState.get(project);
+      await api(`projects/${encodeURIComponent(project)}/conversations/${encodeURIComponent(id)}/delete`,
+        "POST", {confirm_id:id});
+      forgetHistoryEntry(saved, id);
+      notify(t("Chat deleted.", "השיחה נמחקה."));
+    } : null,
+    safe,
     returnToChat,
     loadProjectChoices: titles.conversations || (isHosted() && page === "cluster")
       ? (signal) => api("projects", "GET", undefined, signal) : null,

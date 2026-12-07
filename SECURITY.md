@@ -191,6 +191,8 @@ Proposal text and provider metadata have no execution authority. A known softwar
 
 The database contains prompts, replies, document text, timestamps, plans, checkpoints, usage, approvals and audit events. Model keys live in the environment. Conversation routes require an operator or admin key and bind conversation and run IDs to the requested project. Progress streams use an Authorization header, a bounded connection count and event cursors. The audit table is local and can be modified by a database administrator. Data, model output, backup bundles and exported JSON are plaintext. Use FileVault or LUKS and encrypt removable or off-site backups. Keep the configuration and secrets in a separately protected backup. Limit storage at the volume/OS level for long-running use. Retention and tamper-evident logging are future work.
 
+Operators and administrators can delete a chat in its project after confirming its ID. The write transaction rejects active runs and removes the transcript and dependent run records. Independently saved project memory, ID-only audit records, SQLite pages, backups and prior exports follow their own retention.
+
 Confirmed task deletion is logical removal from the live database. Derived reports in other tasks, ID-only audit/lineage records, SQLite pages, backups and prior exports can survive it.
 
 The workspace distinguishes project IDs by exact spelling, including on case-insensitive volumes. If an older installation used two spellings for the same directory, make a verified backup and review the historical files with the owner. The application cannot infer their original project. [Independent audit, findings M3 and M9](AUDIT_REPORT.md)

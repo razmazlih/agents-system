@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import Field
 
-from backend.schemas import ConversationCreate, ConversationMessage, Project, ProjectCreate
+from backend.schemas import Confirm, ConversationCreate, ConversationMessage, Project, ProjectCreate
 from backend.strategy_routing import broker_strategy, continues_project_work
 from execution.protocol import ExecutionError
 from security.ingress import writer
@@ -55,6 +55,14 @@ def conversation(request: Request, project: Project, conversation: RunID,
                  before: Annotated[int | None, Query(ge=1, le=2**63 - 1)] = None,
                  limit: int = Query(100, ge=1, le=100)):
     return request.app.state.store.conversations.conversation(project, conversation, before=before, limit=limit)
+
+
+@router.post("/{project}/conversations/{conversation}/delete")
+def delete_conversation(request: Request, project: Project, conversation: RunID, confirmation: Confirm):
+    if confirmation.confirm_id != conversation:
+        raise HTTPException(409, "Confirmation must match the displayed conversation")
+    request.app.state.store.conversations.delete_conversation(project, conversation, actor=request.state.role)
+    return {"deleted": conversation}
 
 
 @router.post("/{project}/conversations/{conversation}/messages", status_code=202)

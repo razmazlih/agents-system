@@ -141,6 +141,17 @@ class ConversationStore:
             self._store._audit(actor, "conversation.create", {"project": project, "conversation": data["id"]})
         return data
 
+    def delete_conversation(self, project, conversation, *, actor):
+        expire_review(self, project, conversation)
+        with self._store._write():
+            self._conversation(project, conversation)
+            if self._db.execute("""
+                SELECT 1 FROM conversation_runs WHERE conversation=? AND status IN ('queued','running')
+            """, (conversation,)).fetchone():
+                raise ConversationConflict("Finish or cancel the active conversation run before deleting it")
+            self._db.execute("DELETE FROM conversations WHERE project=? AND id=?", (project, conversation))
+            self._store._audit(actor, "conversation.delete", {"project": project, "conversation": conversation})
+
     def _conversation(self, project, conversation):
         return decoded(self._db.execute(
             "SELECT * FROM conversations WHERE project=? AND id=?",

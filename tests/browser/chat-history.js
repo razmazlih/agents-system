@@ -181,6 +181,25 @@ async (page) => {
     "Mobile new-chat button reopened a saved thread");
   await page.setViewportSize({width:1440, height:900});
   await filter.waitFor();
+  const deleteChat = title => button("מחיקת שיחה · " + title);
+  await filter.fill(longTitle);
+  await deleteChat(longTitle).click();
+  const confirmation = page.getByRole("dialog", {name:"למחוק את השיחה לצמיתות?"});
+  await confirmation.getByRole("button", {name:"ביטול", exact:true}).click();
+  ensure(await rows.filter({hasText:longTitle}).count() === 1,
+    "Cancelling the confirmation removed a chat");
+  await filter.press("Enter");
+  await page.getByRole("heading", {name:longTitle, exact:true}).waitFor();
+  await deleteChat(longTitle).click();
+  await confirmation.getByRole("button", {name:"מחיקת שיחה", exact:true}).click();
+  await page.getByRole("heading", {name:"במה אפשר לעזור?", exact:true}).waitFor();
+  ensure(!await rows.filter({hasText:longTitle}).count(), "Deleted chat remained in history");
+  await page.reload();
+  await page.getByLabel("מפתח גישה", {exact:true}).fill(FIXTURE_ROLE_KEY);
+  await button("כניסה לסביבת העבודה").click();
+  await shell.savedProject(first);
+  await filter.waitFor();
+  ensure(!await rows.filter({hasText:longTitle}).count(), "Deleted chat reappeared after reload");
   const savedTitle = await rows.filter({hasText:"פגישת צוות"}).first().getAttribute("data-title");
   await shell.conversation(savedTitle);
   await page.getByRole("heading", {name:savedTitle, exact:true}).waitFor();
@@ -198,6 +217,15 @@ async (page) => {
   await shell.conversation(savedTitle);
   await page.getByRole("heading", {name:savedTitle, exact:true}).waitFor();
   ensure(await composer.inputValue() === "", "New operator inherited an unsent draft in the saved chat");
+  await shell.navigate("סביבת עבודה");
+  await shell.openRail();
+  const recent = rows.first();
+  const recentId = await recent.getAttribute("data-conversation");
+  await recent.locator("..").locator(".chat-history-delete").click();
+  await confirmation.getByRole("button", {name:"מחיקת שיחה", exact:true}).click();
+  await rail.locator(`[data-conversation="${recentId}"]`).waitFor({state:"detached"});
+  ensure(await page.getByRole("main", {name:"סביבת עבודה", exact:true}).count() === 1,
+    "Deleting a recent chat navigated away from the workspace");
   await shell.account("יציאה");
   return "RELAY_CHAT_HISTORY_PASS";
 }

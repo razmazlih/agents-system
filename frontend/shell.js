@@ -2,7 +2,7 @@
 // remain in the application controller and are discarded on sign-out.
 import { button, el, field } from "./dom.js";
 import { areaOf, areas } from "./routes.js";
-import { historyEntries } from "./chat-history.js";
+import { historyEntries, historyRow } from "./chat-history.js";
 import { localModelsControl } from "./local-models.js";
 
 const narrow = matchMedia("(max-width: 960px)");
@@ -219,6 +219,8 @@ export function createShell({
   logout,
   view,
   recents,
+  eraseRecent,
+  safe,
 }) {
   const lifetime = new AbortController();
   const rail = el("div", { class: "chat-rail" });
@@ -298,28 +300,20 @@ export function createShell({
     rail.append(fresh);
     if (recents.length) {
       const recentList = el("div", { class: "conversation-list" });
-      for (const item of historyEntries(
-        recents,
-        document.documentElement.lang,
-      ).slice(0, 8))
-        recentList.append(
-          el(
-            "button",
-            {
-              type: "button",
-              class: "item",
-              onclick: () => choose("conversations", item.id),
-            },
-            el("span", { dir: "auto" }, item.title),
-            item.duplicateLabel
-              ? el(
-                  "time",
-                  { class: "history-date", datetime: item.created_at },
-                  item.duplicateLabel,
-                )
-              : null,
-          ),
-        );
+      for (const item of historyEntries(recents, document.documentElement.lang).slice(0, 8)) {
+        const row = historyRow(item, {
+          t,
+          open:() => choose("conversations", item.id),
+          erase:eraseRecent ? safe(async () => {
+            await eraseRecent(item.id);
+            if (!row.isConnected) return;
+            row.remove();
+            if (!recentList.childElementCount) recentList.parentElement.hidden = true;
+            (recentList.querySelector(".item") ?? fresh).focus({preventScroll:true});
+          }) : null,
+        });
+        recentList.append(row);
+      }
       historyRail.append(
         el(
           "section",

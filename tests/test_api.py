@@ -87,6 +87,29 @@ class APITests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return prefix + "/" + response.json()["id"]
 
+    async def test_delete_conversation_requires_confirmation_and_project_scope(self):
+        async with self.server() as client:
+            path = await self.new_conversation(client)
+            await self.new_conversation(client, "other")
+            prefix, chat_id = path.rsplit("/", 1)
+            sibling = (await client.post(prefix, json={"title": "סיכום שבועי"},
+                                         headers=self.auth())).raise_for_status().json()
+            for target, confirmation, role, status in (
+                (path, sibling["id"], "operator", 409),
+                (path, chat_id, "viewer", 403),
+                (path.replace("/lab/", "/other/"), chat_id, "operator", 404),
+            ):
+                response = await client.post(target + "/delete", json={"confirm_id": confirmation},
+                                             headers=self.auth(role))
+                self.assertEqual(response.status_code, status, response.text)
+            (await client.get(path, headers=self.auth())).raise_for_status()
+            deleted = await client.post(path + "/delete", json={"confirm_id": chat_id}, headers=self.auth())
+            self.assertEqual(deleted.raise_for_status().json(), {"deleted": chat_id})
+        async with self.server() as client:
+            self.assertEqual((await client.get(path, headers=self.auth())).status_code, 404)
+            remaining = (await client.get(prefix, headers=self.auth())).raise_for_status().json()
+            self.assertEqual([item["id"] for item in remaining], [sibling["id"]])
+
     async def test_message_retry_reuses_the_saved_run_across_restart(self):
         credentials = self.auth()
         request = {"prompt": "A durable turn", "mode": "direct", "request_id": "a" * 32}

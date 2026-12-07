@@ -11,7 +11,7 @@ import { developmentEnvironment } from "./development.js";
 import { managedApplication } from "./application.js";
 import { copyText, renderAnswer } from "./message-format.js";
 import { renderChatAnswer } from "./chat-sources.js";
-import { historyEntries } from "./chat-history.js";
+import { forgetHistoryEntry, historyEntries, historyRow } from "./chat-history.js";
 import { quotedPassage, replyCards, selectionReply } from "./chat-quotes.js";
 import { chatError, researchPlan, updateWebReview, webActivity } from "./chat-research.js";
 
@@ -202,7 +202,7 @@ export function conversationsPage(
   filter.addEventListener("input", filterChats);
   filter.addEventListener("keydown", event => {
     if (event.isComposing || !["ArrowDown", "Enter"].includes(event.key)) return;
-    const matches = list.querySelectorAll("button:not([hidden])");
+    const matches = list.querySelectorAll(".chat-history-row:not([hidden]) > .item");
     if (!matches.length) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
@@ -222,16 +222,18 @@ export function conversationsPage(
   view.classList.add("chat-view");
   view.append(thread, projectMenu);
   let items = [];
-  let beforeConversation = null;
+  let hasMoreConversations = false;
+  const deletedConversations = new Set();
   const moreConversations = button(
     t("More conversations", "שיחות נוספות"),
     safe(async () => {
       moreConversations.disabled = true;
       try {
-        const next = await read(`${base}?before=${route(beforeConversation)}`);
+        const cursor = items.at(-1)?.id;
+        const next = await read(cursor ? `${base}?before=${route(cursor)}` : base);
         if (page.signal.aborted) return;
-        items = [...items, ...next];
-        beforeConversation = next.length === 100 ? next.at(-1).id : null;
+        items = [...items, ...next.filter(item => !deletedConversations.has(item.id))];
+        hasMoreConversations = next.length === 100;
         renderConversationList(saved.conversation);
       } finally {
         moreConversations.disabled = false;
@@ -388,7 +390,7 @@ export function conversationsPage(
     const pageItems = await read(base);
     if (page.signal.aborted) return;
     items = pageItems;
-    beforeConversation = items.length === 100 ? items.at(-1).id : null;
+    hasMoreConversations = items.length === 100;
     newChat.disabled = false;
     await showConversation(saved.conversation ?? null);
   }
@@ -403,26 +405,38 @@ export function conversationsPage(
       choices.set(id, saved.conversationRecord);
     saved.recents = historyEntries([...choices.values()], document.documentElement.lang);
     list.replaceChildren(
-      ...saved.recents.map((item) =>
-        el(
-          "button",
-          {
-            type: "button",
-            class: "item",
-            "aria-pressed": item.id === id,
-            "data-conversation": item.id,
-            "data-title": item.title,
-            title:item.title,
-            onclick: safe(() => { closeDrawer(); return showConversation(item.id, true); }),
-          },
-          el("span", { dir: "auto" }, item.title),
-          item.duplicateLabel ? el("time", {datetime:item.created_at}, item.duplicateLabel) : null,
-        ),
-      ),
+      ...saved.recents.map(item => historyRow(item, {
+        t,
+        selected:item.id === id,
+        open:safe(() => { closeDrawer(); return showConversation(item.id, true); }),
+        erase:safe(() => eraseConversation(item.id)),
+      })),
     );
-    moreConversations.hidden = beforeConversation == null;
-    history.hidden = choices.size === 0;
+    moreConversations.hidden = !hasMoreConversations;
+    history.hidden = choices.size === 0 && !hasMoreConversations;
     filterChats();
+  }
+
+  async function eraseConversation(id) {
+    if (sending.has(id)) {
+      notify(t("Finish or cancel the active run before deleting this chat.",
+        "כדי למחוק את השיחה, יש להמתין לסיום הריצה הפעילה או לבטל אותה."));
+      return;
+    }
+    await api(`${base}/${route(id)}/delete`, "POST", {confirm_id:id});
+    const selected = saved.conversation === id;
+    forgetHistoryEntry(saved, id);
+    if (page.signal.aborted) return;
+    deletedConversations.add(id);
+    items = items.filter(item => item.id !== id);
+    notify(t("Chat deleted.", "השיחה נמחקה."));
+    if (selected) {
+      routeConversation(true);
+      await showConversation(null);
+    } else {
+      renderConversationList(saved.conversation);
+    }
+    (history.hidden ? newChat : filter).focus({preventScroll:true});
   }
 
   async function showConversation(id, focus = false) {

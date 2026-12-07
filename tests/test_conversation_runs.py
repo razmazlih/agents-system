@@ -20,6 +20,24 @@ from scripts.archive import DATABASE, MANIFEST, backup, restore, verify
 
 
 class ConversationStorageTests(unittest.TestCase):
+    def test_delete_conversation_protects_active_runs_and_cascades_transcript(self):
+        with closing(Store(":memory:")) as store:
+            repo = store.conversations
+            chat = repo.create_conversation("default", "Chat", actor="operator")["id"]
+            run = repo.create_run("default", chat, "Question", "direct", 100, actor="operator")["id"]
+            for state in ("queued", "running"):
+                if state == "running":
+                    repo.start(run)
+                with self.assertRaises(ConversationConflict):
+                    repo.delete_conversation("default", chat, actor="operator")
+                self.assertEqual(repo.status("default", chat, run), state)
+            repo.finish(run, "completed", result={"answer": "Answer"})
+            repo.delete_conversation("default", chat, actor="operator")
+            with self.assertRaises(KeyError):
+                repo.conversation("default", chat)
+            for table in ("conversation_runs", "conversation_messages", "conversation_run_events"):
+                self.assertEqual(store._db.execute(f"SELECT count(*) FROM {table}").fetchone()[0], 0)
+
     def test_only_an_accepted_send_clears_failed_messages_in_its_own_chat(self):
         with closing(Store(":memory:")) as store:
             repo = store.conversations
