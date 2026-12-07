@@ -362,10 +362,28 @@ textarea {
   font-size: .86rem;
 }
 .execution-trace > summary { color: var(--sea); cursor: pointer; font-weight: 600; }
-.execution-trace > .visual-flow { margin-block-start: .45rem; }
-.execution-trace > .visual-flow li { padding-block: .32rem; }
-.execution-trace > .visual-flow p { text-align: match-parent; }
 .execution-trace > p { margin: .35rem 0; }
+.trace-events {
+  list-style: none;
+  margin: .35rem 0 0;
+  padding: 0;
+}
+.trace-event {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .1rem .65rem;
+  padding: .3rem .4rem;
+  border-block-start: 1px solid var(--line);
+}
+.trace-event-heading {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .15rem .4rem;
+}
+.trace-event-status { color: var(--sea); }
+.trace-event-detail { color: var(--muted); }
 .plan-capability-set { margin-block-start: .3rem; }
 .trace-pairs { margin-block: .2rem .5rem; padding-inline-start: 1.35rem; }
 .dot {

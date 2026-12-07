@@ -1058,11 +1058,8 @@ export function conversationsPage(
           t("Thinking process", "תהליך החשיבה")),
         reviewHint,
       );
-      const planBody = el("div", { class: "chat-plan-body" },
-        el("p", { class: "chat-plan-description" },
-          t("The response plan and actions recorded during the run.", "תכנון המענה והפעולות שתועדו בהרצה.")),
-        plan, candidatePanel,
-      );
+      const planBody = el("section", { class: "chat-plan-body", tabindex: "0",
+        "aria-label": t("Run details", "פרטי ההרצה") }, plan, candidatePanel);
       const runDetails = el("details", { class: "chat-run-details" }, planSummary, planBody);
       const streamIssue = el("div", { role: "status" });
       const runError = el("p", { class: "run-error", role: "status", hidden: true });
@@ -1233,7 +1230,9 @@ export function conversationsPage(
           const focusedSection = plan.contains(focused) && focused.matches("summary")
             ? focused.parentElement.dataset.planSection : null;
           const focusedLink = plan.contains(focused) && focused.matches("a[href]") ? focused.href : null;
-          plan.replaceChildren(researchPlan(runRecord, strengthPolicy?.caps) ?? executionPlan(runRecord, events, agents, strengthPolicy?.caps));
+          const scrollTop = planBody.scrollTop;
+          plan.replaceChildren(researchPlan(runRecord, strengthPolicy?.caps) ??
+            executionPlan(runRecord, events, agents, strengthPolicy?.caps, {compact: true}));
           if (runRecord.mode === "repository" || runRecord.strategy === "repository") {
             const details = repositoryProgress(runRecord, events);
             if (details) plan.append(details);
@@ -1274,6 +1273,7 @@ export function conversationsPage(
           }
           if (focusedLink) Array.from(plan.querySelectorAll("a[href]"))
             .find(link => link.href === focusedLink)?.focus({ preventScroll: true });
+          planBody.scrollTop = scrollTop;
         }
 
         async function watch() {

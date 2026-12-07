@@ -388,6 +388,7 @@ async (page) => {
   await details.waitFor();
   ensure(!await details.evaluate(node => node.parentElement.open), "Run details were open by default");
   await details.click();
+  await shell.details(/^מידע על ההרצה$/, page.locator(".chat-run").last());
   await page.getByText("גודל הצוות · 0 מתוך 4 תתי־סוכנים · חזק", {exact:true}).waitFor();
   await details.click();
   // A long user turn overflows the transcript. A reader at the end should follow the reply.

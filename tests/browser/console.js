@@ -200,6 +200,7 @@ async (page) => {
   await shell.plan();
   await page.getByRole("progressbar", { name: "התקדמות התוכנית" }).waitFor();
   await page.getByRole("list", { name: "שלבי התוכנית" }).waitFor();
+  await shell.details(/^מידע על ההרצה$/, page.locator(".chat-run").last());
   await page.getByText("גודל הצוות · 2 מתוך 2 תתי־סוכנים · בינוני", {exact:true}).waitFor();
   await page
     .getByText(
@@ -214,10 +215,9 @@ async (page) => {
     .locator(".plan-steps")
     .getByText("סקור את משימות הפיתוח", { exact: true })
     .waitFor();
-  await page
-    .getByText(/תלוי בשלבים/)
-    .first()
-    .waitFor();
+  const requirements = page.locator(".chat-run").last().locator(".plan-step-metadata").first();
+  await shell.details(/^דרישות$/, requirements);
+  await requirements.getByText(/תלוי בשלבים/).waitFor();
   const originalRun = new URL(progressStream.url()).pathname.split("/").at(-2);
   await button("עצירת הרצה").click();
   const resumed = page.waitForResponse(response => response.url().endsWith("/runs/" + originalRun + "/resume") &&

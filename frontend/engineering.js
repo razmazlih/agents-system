@@ -21,15 +21,12 @@ export function engineeringDeliveryLinks(result) {
       "הקישורים נפתחים במחשב שמריץ את שירות הביצוע.")));
 }
 
-export function engineeringDelivery(result) {
+export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
   const delivery = result?.delivery;
   const evidence = result?.engineering;
   if (!delivery || !evidence) return null;
-  const links = [
-    brokerLink(delivery.preview_url, "p", t("Open local preview", "פתיחת תצוגה מקומית")),
-    brokerLink(delivery.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
-    brokerLink(delivery.screenshot?.screenshot_url, "s", t("Open test screenshot", "פתיחת צילום מסך מהבדיקה")),
-  ];
+  const screenshot = brokerLink(delivery.screenshot?.screenshot_url, "s",
+    t("Open test screenshot", "פתיחת צילום מסך מהבדיקה"));
   const viewports = evidence.browser?.viewports?.map((row) =>
     el("li", { dir: "auto" }, `${row.width} × ${row.height} · `,
       t("passed browser checks", "בדיקות דפדפן שעברו"), ` ${row.checks.filter((check) => check.passed).length}`),
@@ -43,18 +40,24 @@ export function engineeringDelivery(result) {
         : null,
     ),
   );
+  const sandbox = el("details", { class: "plan-evidence", "data-plan-section": "sandbox-evidence" },
+    el("summary", {}, t("Sandbox execution evidence", "תיעוד הביצוע בסביבה המבודדת")),
+    withDeliveryLinks ? null : screenshot,
+    el("ul", {}, commands, viewports),
+    el("p", { dir: "ltr" }, delivery.source_sha256),
+  );
+  if (!withDeliveryLinks) return sandbox;
   return el("section", { class: "plan-criteria" },
     el("h3", {}, t("Engineering delivery", "מסירת הפרויקט")),
-    el("div", { class: "row" }, links),
+    el("div", { class: "row" },
+      brokerLink(delivery.preview_url, "p", t("Open local preview", "פתיחת תצוגה מקומית")),
+      brokerLink(delivery.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
+      screenshot),
     el("small", { class: "muted" }, t(
       "Links are available on the broker’s machine until they expire.",
       "הקישורים זמינים במחשב שמריץ את מתווך הביצוע עד שפג תוקפם.",
     )),
-    el("details", { class: "plan-evidence", "data-plan-section": "sandbox-evidence" },
-      el("summary", {}, t("Sandbox execution evidence", "תיעוד הביצוע בסביבה המבודדת")),
-      el("ul", {}, commands, viewports),
-      el("p", { dir: "ltr" }, delivery.source_sha256),
-    ),
+    sandbox,
   );
 }
 
