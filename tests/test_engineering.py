@@ -239,6 +239,40 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(code, [{"path": "app.py", "content": "print('source')\n", "expected_sha256": "a" * 64}])
 
+    async def test_large_repair_fits_remaining_budget_and_preserves_unedited_files(self):
+        from models import Gateway
+        from models.budget import BudgetExceeded
+
+        requests = []
+        prior = [
+            {"path": "app.js", "content": "broken JS " * 700, "expected_sha256": None},
+            {"path": "index.html", "content": "<div></div>" * 350, "expected_sha256": None},
+            {"path": "styles.css", "content": "/* old */" * 1300, "expected_sha256": None},
+        ]
+
+        async def generate(**kwargs):
+            if not Gateway.local_request_fits(kwargs["budget"], kwargs["system"], kwargs["prompt"], 1024):
+                raise BudgetExceeded("Task model token limit reached")
+            requests.append(json.loads(kwargs["prompt"]))
+            self.assertFalse(kwargs["json_object"])
+            return SimpleNamespace(text="const fixed = true;", provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        plan = await adapter.prepare("Build a website", [], "engineering", RunBudget(), lambda *_: None)
+        budget = RunBudget(max_tokens=36000)
+        budget.input_tokens, budget.output_tokens = 9059, 10285
+        design = {"browser": BROWSER, "single_file": False, "source_files": [row["path"] for row in prior]}
+        edits = await adapter._implementation(
+            plan.nodes[2], "Build a shift planner", design, {"files": [], "wheels": []}, budget,
+            lambda *_: None, previous=prior, failure='{"browser":{"error":"browser_assertion_failed"}}',
+        )
+        self.assertEqual(requests[0]["target_file"], "app.js")
+        self.assertEqual(requests[0]["candidate_files"], [{"path": "app.js", "content": prior[0]["content"]}])
+        self.assertEqual(requests[0]["design"]["browser"], BROWSER)
+        self.assertEqual(edits[0]["content"].strip(), "const fixed = true;")
+        self.assertEqual(edits[1:], prior[1:])
+
     async def test_debug_uses_observed_failure_and_keeps_frozen_browser_checks(self):
         messages = []
         calls = []
