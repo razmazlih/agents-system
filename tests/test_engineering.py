@@ -117,6 +117,36 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_design_retry_identifies_invalid_fields_without_echoing_proposal(self):
+        valid = {"summary": "Planner", "design": "Static application", "steps": ["Build", "Verify"],
+                 "browser": BROWSER, "source_files": ["index.html"]}
+        invalid = {**valid, "steps": [{"title": "Untrusted model text"}], "private-extra-marker": True}
+        calls, events = [], []
+
+        async def generate(**kwargs):
+            calls.append(kwargs["system"])
+            proposal = invalid if len(calls) == 1 else valid
+            return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        async def inspect(*_args):
+            return {"base": "f" * 64, "files": [], "wheels": []}
+
+        adapter = EngineeringRun(SimpleNamespace(call=inspect), SimpleNamespace(generate=generate), AgentRegistry.load())
+        plan = await adapter.prepare("Build a shift planner", [], "workflow", RunBudget(), lambda *_: None)
+        result = await adapter.execute_step(
+            plan.nodes[0], plan=plan, goal="Build a shift planner", context=[], budget=RunBudget(),
+            project="fixture", prior={}, run_id="fixture", emit=lambda kind, detail: events.append((kind, detail)),
+        )
+        self.assertEqual(result["design"]["steps"], ["Build", "Verify"])
+        self.assertIn("steps[0]: expected a string", calls[1])
+        self.assertIn("proposal: remove fields outside the requested schema", calls[1])
+        self.assertNotIn("private-extra-marker", calls[1])
+        self.assertNotIn("Untrusted model text", calls[1])
+        feedback = [detail["reason"] for kind, detail in events if kind == "run.stage"]
+        self.assertEqual(len(feedback), 1)
+        self.assertIn("steps[0]: expected a string", feedback[0])
+
     async def test_incomplete_manifest_is_corrected_before_any_build(self):
         calls = []
         paths = ("index.html", "styles.css", "app.js", "build.js", "package.json")
