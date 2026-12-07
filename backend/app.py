@@ -337,6 +337,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
             "limits": asdict(limits),
             "execution_strength": {"default": "medium", "caps": STRENGTH_CAPS},
             "features": {"conversations": True, "conversation_memory": request.state.role != "viewer",
+                         "conversation_receipts": request.state.role != "viewer",
                          "project_insights": request.state.role != "viewer", "skills": True,
                          "engineering": "engineering" in strategies,
                          "repository": "repository" in strategies, "application": "application" in strategies,

@@ -148,7 +148,7 @@ flowchart LR
 
 The broker copies candidate source as bytes over a bounded channel. The sandbox uses temporary storage and prohibits network egress. Engine inspection and in-container checks confirm resource and privilege boundaries before staging. A failed check produces evidence for correction; only a successful verification ticket can deliver the exact tested snapshot. Transient broker outages can be retried by resuming the run. A lost verification ticket requires fresh verification. [Runtime setup](docs/ENGINEERING.md)
 
-The engineering strategy validates declared source files before starting builds. Bounded per-file generation can recover when an aggregate proposal from an empty project omits or misformats files. The broker retains capacity during cleanup after active disconnect and skips disconnected requests still waiting for admission.
+The engineering strategy validates declared source files before starting builds. A new static site with a longer browser workflow can start with bounded per-file generation. The same path can recover an aggregate proposal from an empty project that was truncated or omitted files. Browser correction uses the observed failed action and keeps the frozen checks. The broker retains capacity during cleanup after active disconnect and skips disconnected requests still waiting for admission.
 
 ## Managed applications
 

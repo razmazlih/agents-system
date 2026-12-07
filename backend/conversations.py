@@ -20,6 +20,7 @@ RunID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 Cursor = Annotated[int, Query(ge=0, le=2**63 - 1)]
 router = APIRouter(prefix="/api/projects", dependencies=[Depends(writer)])
 _RUN = "/{project}/conversations/{conversation}/runs/{run_id}"
+_MESSAGE_RECEIPT = "/{project}/conversations/{conversation}/messages/receipts/{request_id}"
 _ACTIVE = {"queued", "running"}
 _STREAM_LIMIT = 8
 _STREAM_SECONDS = 25
@@ -45,9 +46,22 @@ def conversations(request: Request, project: Project, limit: int = Query(100, ge
     return request.app.state.store.conversations.conversations(project, limit=limit, before=before)
 
 
+def _conversation_id(project, role, request_id):
+    return sha256(f"{project}:{role}:conversation:{request_id}".encode()).hexdigest()[:32]
+
+
+@router.get("/{project}/conversations/receipts/{request_id}")
+def conversation_receipt(request: Request, project: Project, request_id: RunID):
+    conversation = _conversation_id(project, request.state.role, request_id)
+    return {"conversation": request.app.state.store.conversations.created_conversation(project, conversation)}
+
+
 @router.post("/{project}/conversations", status_code=201)
 def create_conversation(request: Request, project: Project, value: ConversationCreate):
-    return request.app.state.store.conversations.create_conversation(project, value.title, actor=request.state.role)
+    role = request.state.role
+    conversation = _conversation_id(project, role, value.request_id) if value.request_id else None
+    return request.app.state.store.conversations.create_conversation(
+        project, value.title, actor=role, conversation=conversation)
 
 
 @router.get("/{project}/conversations/{conversation}")
@@ -65,13 +79,24 @@ def delete_conversation(request: Request, project: Project, conversation: RunID,
     return {"deleted": conversation}
 
 
+def _message_run_id(conversation, role, request_id):
+    return sha256(f"{conversation}:{role}:{request_id}".encode()).hexdigest()[:32]
+
+
+@router.get(_MESSAGE_RECEIPT)
+def message_receipt(request: Request, project: Project, conversation: RunID, request_id: RunID):
+    run_id = _message_run_id(conversation, request.state.role, request_id)
+    saved = request.app.state.store.conversations.submitted_run(project, conversation, (run_id, None))
+    return {"run_id": saved["id"] if saved else None}
+
+
 @router.post("/{project}/conversations/{conversation}/messages", status_code=202)
 async def send_message(request: Request, project: Project, conversation: RunID, message: ConversationMessage):
     store = request.app.state.store.conversations
     submission = None
     if message.request_id:
         # The scoped key is stable across a browser retry and process restart.
-        run_id = sha256(f"{conversation}:{request.state.role}:{message.request_id}".encode()).hexdigest()[:32]
+        run_id = _message_run_id(conversation, request.state.role, message.request_id)
         digest = sha256(message.model_dump_json().encode()).hexdigest()
         submission = (run_id, digest)
         saved = store.submitted_run(project, conversation, submission)

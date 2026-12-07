@@ -39,6 +39,7 @@ Five live chat research questions passed on the same local Qwen 3.6 27B revision
 
 ## Current coding qualification
 
+- [ ] Qualify three ordinary chat website deliveries with an installed model. Open the unchanged shift-site ZIP from its successful run in Safari on macOS and complete the focused browser checks. [Safari checklist](TESTING.md#safari-check-for-the-delivered-shift-site)
 - [x] Add project-scoped Git indexing, bounded Python and Node/TypeScript editing, GitHub publication preparation, and an evaluator-owned paired scoring protocol.
 - [ ] Complete real-model website, repository repair plus follow-up, and two-turn CRM gates on the same clean revision and model digest. Exercise the approved temporary GitHub branch and verify the resulting draft.
 - [ ] Complete the 24-task pilot and the 720 scheduled real executions for the final comparison. Preserve unavailable metrics and failed cases. Publish only a qualifying revision, verify CI on main and clean up the task's own branches.

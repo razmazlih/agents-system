@@ -58,6 +58,7 @@ class ProjectCreate(Input):
 
 class ConversationCreate(Input):
     title: ConversationTitle
+    request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
 
 
 class ExcerptReply(Input):

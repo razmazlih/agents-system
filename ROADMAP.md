@@ -7,6 +7,8 @@ recovery and persisted state. Verify shared PostgreSQL access under the deployed
 measure contention between authorized learning and interactive work on the target machine.
 [Commands and verification scope](docs/SINGLE_MACHINE.md)
 
+Qualify static website delivery from ordinary chat with three different requests on an installed local model. Use the broker's enforced sandbox and independently check the unedited export. The shift site also has a focused macOS Safari check. [Acceptance steps](TESTING.md#safari-check-for-the-delivered-shift-site)
+
 The [Intelligence center](docs/VISUAL_INTELLIGENCE.md) connects operational run records, controlled evaluation, and shared policy evidence. The next measurement milestone is comparable, independently graded ordinary-task outcomes with evidence lane, model version and active policy provenance.
 
 Use the [native chat comparison](docs/INTELLIGENCE_EVALUATION.md) to identify workloads where preparation, tools or delegation pay for their cost. Repeat on the protected holdout and measure admission under representative foreground and learning load before expanding automatic strategy or model selection.

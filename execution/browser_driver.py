@@ -193,10 +193,16 @@ class Chrome:
                 element.click();
                 return true;
             }
-            if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
-                || element.disabled || element.readOnly) return false;
-            const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+            if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
+                element instanceof HTMLSelectElement) || element.disabled || element.readOnly) return false;
+            if (element instanceof HTMLSelectElement &&
+                !Array.from(element.options).some(option => option.value === ACTION.text &&
+                    !option.disabled && !(option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled)))
+                return false;
+            const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype :
+                element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLTextAreaElement.prototype;
             Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, ACTION.text);
+            if (element.value !== ACTION.text) return false;
             element.dispatchEvent(new Event('input', {bubbles: true}));
             element.dispatchEvent(new Event('change', {bubbles: true}));
             return true;
@@ -208,6 +214,10 @@ class Chrome:
                 return True
             time.sleep(.05)
         return False
+
+    def observed_text(self, selector):
+        return self.evaluate("document.querySelector(" + json.dumps(selector, ensure_ascii=True)
+                             + ")?.textContent?.trim().slice(0, 160) ?? null")
 
     def screenshot(self):
         result = self.call("Page.captureScreenshot", {"format": "png", "fromSurface": True})
@@ -247,10 +257,45 @@ def wait_for_server(process, deadline):
     raise BrowserError("server_unavailable")
 
 
+def run_actions(chrome, actions, *, ready=True):
+    checks = []
+    for step in actions:
+        if ready:
+            ready = chrome.action(step)
+            check = {"type": step["type"], "passed": ready}
+            if not ready and step["type"] in {"expect_text", "expect_text_exact"} and "selector" in step:
+                observed = chrome.observed_text(step["selector"])
+                if isinstance(observed, str):
+                    check["observed_text"] = observed
+            checks.append(check)
+        else:
+            checks.append({"type": step["type"], "passed": False, "skipped": True})
+    return checks
+
+
+def run_viewport(executable, width, spec, deadline, *, screenshot):
+    with TemporaryDirectory(dir="/tmp", prefix="relay-chrome-") as profile:
+        chrome = Chrome(executable, profile, deadline)
+        try:
+            chrome.attach()
+            chrome.viewport(width)
+            status = chrome.navigate(spec["path"])
+            checks = [{"type": "http_status", "passed": 200 <= status < 400}]
+            checks.extend(run_actions(chrome, spec["actions"], ready=checks[0]["passed"]))
+            width_css = chrome.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)")
+            if spec["require_responsive"]:
+                checks.append({"type": "responsive", "passed": isinstance(width_css, int) and width_css <= width + 1})
+            if screenshot:
+                chrome.screenshot()
+            return {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}
+        finally:
+            chrome.close()
+
+
 def run(spec, isolated_backend):
     result = {"passed": False, "viewports": [], "error": None, "screenshot": False,
               "isolated_backend": isolated_backend}
-    chrome = server = None
+    server = None
     try:
         # Project children must not open the runner's private pipes through /proc.
         libc = ctypes.CDLL(None, use_errno=True)
@@ -266,32 +311,13 @@ def run(spec, isolated_backend):
         if not isolated_backend:
             server = static_server(spec)
         wait_for_server(server, deadline)
-        with TemporaryDirectory(dir="/tmp", prefix="relay-chrome-") as profile:
-            chrome = Chrome(executable, profile, deadline)
-            try:
-                chrome.attach()
-                for width in spec["viewports"]:
-                    chrome.viewport(width)
-                    status = chrome.navigate(spec["path"])
-                    checks = [{"type": "http_status", "passed": isinstance(status, int) and 200 <= status < 400}]
-                    for step in spec["actions"]:
-                        checks.append({"type": step["type"], "passed": chrome.action(step)})
-                    width_css = chrome.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)")
-                    valid_width = isinstance(width_css, int) and width_css <= width + 1
-                    if spec["require_responsive"]:
-                        checks.append({"type": "responsive", "passed": valid_width})
-                    result["viewports"].append({"width": width, "height": HEIGHT, "document_width": width_css,
-                                                "status": status, "checks": checks})
-                if server is not None:
-                    stop(server)
-                    server = None
-                chrome.screenshot()
-                result["screenshot"] = True
-                result["passed"] = all(check["passed"] for row in result["viewports"] for check in row["checks"])
-                if not result["passed"]:
-                    result["error"] = "browser_assertion_failed"
-            finally:
-                chrome.close()
+        for index, width in enumerate(spec["viewports"]):
+            last = index == len(spec["viewports"]) - 1
+            result["viewports"].append(run_viewport(executable, width, spec, deadline, screenshot=last))
+        result["screenshot"] = True
+        result["passed"] = all(check["passed"] for row in result["viewports"] for check in row["checks"])
+        if not result["passed"]:
+            result["error"] = "browser_assertion_failed"
     except BrowserError as error:
         result["error"] = str(error)
     except (OSError, ValueError, KeyError):
@@ -302,5 +328,6 @@ def run(spec, isolated_backend):
     return result
 
 
-print(json.dumps(run(json.loads(sys.argv[1]), sys.argv[2:] == ["attach-isolated-server"]), allow_nan=False))
+if __name__ == "__main__":
+    print(json.dumps(run(json.loads(sys.argv[1]), sys.argv[2:] == ["attach-isolated-server"]), allow_nan=False))
 '''

@@ -1,5 +1,9 @@
 # Status
 
+## Website delivery repair · 2026-12-07
+
+Three synthetic website requests passed through the ordinary chat UI in Chromium with scripted model responses. The shift workflow repaired a failed total check, and independent browser checks passed on the preview and unchanged ZIP contents. The clean implementation passed 394 unit and 841 integration tests with disposable PostgreSQL. Installed-model delivery, genuine OCI execution and macOS Safari remain open. [Run IDs, checks and handoff](docs/validation/website-delivery-repair-2026-12-07.md)
+
 ## Intelligence release gate · 2026-12-07
 
 The local release candidate deterministically resolves a narrowly scoped correction or a supported field in authorized note results, and abstains when those records assign conflicting values. The calibration-label diagnostic returned the content value with one tool receipt and zero model calls. Native Ollama timing is recorded separately from dispatch latency.

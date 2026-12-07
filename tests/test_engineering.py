@@ -1,6 +1,7 @@
 """Phase 2 offline infrastructure checks. Real inference is exercised by scripts.accept_engineering."""
 
 from contextlib import asynccontextmanager, closing
+from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -15,12 +16,13 @@ import httpx
 from agents import AgentRegistry
 from backend.app import create_app
 from execution.broker import Broker
+from execution.browser import MAX_BROWSER_ACTIONS
 from execution.client import BrokerClient
 from execution.dependencies import ApprovedDependencies
 from execution.protocol import ExecutionError, digest, fingerprint
 from memory.store import CONVERSATION_SCHEMA, SCHEMA, SCHEMA_VERSION, Store
 from models import RunBudget
-from orchestration.engineering import EngineeringRun
+from orchestration.engineering import EngineeringRun, _repair_evidence
 
 
 BROWSER = {"server": "static", "entry": ".", "actions": [
@@ -124,6 +126,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         calls, events = [], []
 
         async def generate(**kwargs):
+            self.assertEqual(json.loads(kwargs["prompt"])["browser_test_date"], "2026-12-07")
             calls.append(kwargs["system"])
             proposal = invalid if len(calls) == 1 else valid
             return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture",
@@ -134,10 +137,12 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         adapter = EngineeringRun(SimpleNamespace(call=inspect), SimpleNamespace(generate=generate), AgentRegistry.load())
         plan = await adapter.prepare("Build a shift planner", [], "workflow", RunBudget(), lambda *_: None)
-        result = await adapter.execute_step(
-            plan.nodes[0], plan=plan, goal="Build a shift planner", context=[], budget=RunBudget(),
-            project="fixture", prior={}, run_id="fixture", emit=lambda kind, detail: events.append((kind, detail)),
-        )
+        with patch("orchestration.engineering.date") as calendar:
+            calendar.today.return_value = date(2026, 12, 7)
+            result = await adapter.execute_step(
+                plan.nodes[0], plan=plan, goal="Build a shift planner", context=[], budget=RunBudget(),
+                project="fixture", prior={}, run_id="fixture", emit=lambda kind, detail: events.append((kind, detail)),
+            )
         self.assertEqual(result["design"]["steps"], ["Build", "Verify"])
         self.assertIn("steps[0]: expected a string", calls[1])
         self.assertIn("proposal: remove fields outside the requested schema", calls[1])
@@ -146,6 +151,34 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         feedback = [detail["reason"] for kind, detail in events if kind == "run.stage"]
         self.assertEqual(len(feedback), 1)
         self.assertIn("steps[0]: expected a string", feedback[0])
+
+    async def test_design_corrects_browser_action_and_accepts_an_exact_assertion(self):
+        exact = {"type": "expect_text_exact", "selector": "#total", "text": "8"}
+        plan = {"summary": "Planner", "design": "Static application", "steps": ["Build"],
+                "browser": dict(BROWSER, actions=[exact])}
+        invalid_action = {"type": "expect_text_exact", "selector": "#total", "private-marker": True}
+        invalid = dict(plan, browser=dict(BROWSER, actions=[invalid_action]))
+        calls = []
+
+        async def generate(**kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(text=json.dumps(invalid if len(calls) == 1 else plan), provider="local",
+                                   model="fixture", simulated=False, input_tokens=1, output_tokens=1,
+                                   cost_usd=0, latency_ms=1)
+
+        workspace = {"base": "f" * 64, "files": [], "wheels": []}
+        broker = SimpleNamespace(call=AsyncMock(return_value=workspace))
+        adapter = EngineeringRun(broker, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget()
+        emit = lambda *_: None
+        run_plan = await adapter.prepare("Build a website", [], "engineering", budget, emit)
+        result = await adapter.execute_step(run_plan.nodes[0], plan=run_plan, goal="Build a website",
+                                            context=[], prior={}, budget=budget, project="fixture",
+                                            run_id="fixture", emit=emit)
+        self.assertEqual(result["design"]["browser"]["actions"], [exact])
+        self.assertIn(f"Use at most {MAX_BROWSER_ACTIONS} browser actions", calls[0]["system"])
+        self.assertIn("actions[0].text: required field missing", calls[1]["system"])
+        self.assertNotIn("private-marker", calls[1]["system"])
 
     async def test_incomplete_manifest_is_corrected_before_any_build(self):
         calls = []
@@ -177,7 +210,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             requests.append((target, kwargs["max_output_tokens"]))
             if target is None:
                 text, truncated = '{"edits":[{"path":"app.js","content":"partial', True
-            elif target == "app.js" and len(requests) == 2:
+            elif target == "index.html" and len(requests) == 2:
                 text, truncated = "const incomplete = true;", True
             else:
                 text, truncated = {"app.js": "const complete = true;", "index.html": "<h1>Verified</h1>"}[target], False
@@ -189,10 +222,10 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js", "index.html"]}
         edits = await adapter._implementation(plan.nodes[1], "Build a website", design,
                                               {"files": [], "wheels": []}, RunBudget(), lambda *_: None)
-        self.assertEqual([target for target, _ in requests], [None, "app.js", "app.js", "index.html"])
+        self.assertEqual([target for target, _ in requests], [None, "index.html", "index.html", "app.js"])
         self.assertGreater(requests[2][1], requests[1][1])
         self.assertEqual([row["content"].strip() for row in edits],
-                         ["const complete = true;", "<h1>Verified</h1>"])
+                         ["<h1>Verified</h1>", "const complete = true;"])
 
     async def test_small_new_project_can_generate_declared_files_separately(self):
         requests = []
@@ -215,6 +248,33 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([request.get("target_file") for request in requests],
                          [None, None, None, "index.html", "styles.css"])
         self.assertEqual(requests[-1]["siblings"], [{"path": "index.html", "content": "<h1>Verified</h1>\n"}])
+
+    async def test_long_workflow_starts_with_individual_files_and_keeps_the_frozen_design(self):
+        requests = []
+        sources = {"index.html": "<h1>Verified</h1>", "app.js": "const saved = [];", "styles.css": "h1 {}"}
+        actions = [{"type": "fill", "selector": f"#field-{i}", "text": str(i)} for i in range(7)]
+        actions.extend([{"type": "click", "selector": "#save"}, *BROWSER["actions"]])
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "source_files": list(sources)}
+        budget = RunBudget(max_tokens=36000)
+
+        async def generate(**kwargs):
+            request = json.loads(kwargs["prompt"])
+            requests.append(request)
+            self.assertIs(kwargs["budget"], budget)
+            self.assertFalse(kwargs["json_object"])
+            self.assertEqual(request["design"], design)
+            self.assertEqual(request["required_source_files"], sorted(sources))
+            return SimpleNamespace(text=sources[request["target_file"]], provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        emit = lambda *_: None
+        plan = await adapter.prepare("Build a website", [], "engineering", budget, emit)
+        edits = await adapter._implementation(plan.nodes[1], "Build a website", design,
+                                              {"files": [], "wheels": []}, budget, emit)
+        self.assertEqual([request["target_file"] for request in requests], list(sources))
+        self.assertEqual(requests[1]["siblings"], [{"path": "index.html", "content": "<h1>Verified</h1>\n"}])
+        self.assertEqual({edit["path"]: edit["content"].strip() for edit in edits}, sources)
 
     def test_explicit_browser_flow_is_preserved_when_proposal_omits_interactions(self):
         design = {"browser": BROWSER, "single_file": False, "build_outputs": []}
@@ -245,7 +305,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         requests = []
         prior = [
-            {"path": "app.js", "content": "broken JS " * 700, "expected_sha256": None},
+            {"path": "app.js", "content": "const fixed = false;\n" + "// unchanged details\n" * 350, "expected_sha256": None},
             {"path": "index.html", "content": "<div></div>" * 350, "expected_sha256": None},
             {"path": "styles.css", "content": "/* old */" * 1300, "expected_sha256": None},
         ]
@@ -254,8 +314,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             if not Gateway.local_request_fits(kwargs["budget"], kwargs["system"], kwargs["prompt"], 1024):
                 raise BudgetExceeded("Task model token limit reached")
             requests.append(json.loads(kwargs["prompt"]))
-            self.assertFalse(kwargs["json_object"])
-            return SimpleNamespace(text="const fixed = true;", provider="local", model="fixture",
+            self.assertTrue(kwargs["json_object"])
+            self.assertLessEqual(kwargs["max_output_tokens"], 1400)
+            old = "const fixed = false;" if len(requests) > 1 else "unchanged details"
+            patch = {"replacements": [{"old": old, "new": "const fixed = true;"}]}
+            return SimpleNamespace(text=json.dumps(patch), provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
 
         adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
@@ -270,8 +333,18 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0]["target_file"], "app.js")
         self.assertEqual(requests[0]["candidate_files"], [{"path": "app.js", "content": prior[0]["content"]}])
         self.assertEqual(requests[0]["design"]["browser"], BROWSER)
-        self.assertEqual(edits[0]["content"].strip(), "const fixed = true;")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(edits[0]["content"], prior[0]["content"].replace("const fixed = false;", "const fixed = true;"))
         self.assertEqual(edits[1:], prior[1:])
+
+    def test_backend_startup_failure_keeps_its_log_tail_and_command_status(self):
+        log = "Earlier backend output\n" * 100 + "Could not start the server"
+        failure = {"commands": [{"argv": ["python", "-m", "compileall"], "exit_code": 0}],
+                   "browser": {"error": "server_unavailable", "viewports": [], "backend_log_excerpt": log}}
+        evidence = json.loads(_repair_evidence(failure, []))
+        self.assertEqual(evidence["commands"], failure["commands"])
+        self.assertEqual(evidence["browser"]["backend_log_excerpt"], log[-1500:])
+        self.assertIn("127.0.0.1:4173", evidence["repair_hint"])
 
     async def test_debug_uses_observed_failure_and_keeps_frozen_browser_checks(self):
         messages = []
@@ -296,7 +369,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             if operation == "engineering.verify":
                 calls.append(args)
                 if len(calls) == 1:
-                    return {"ok": False, "commands": [], "browser": {"error": "browser_assertion_failed"}}
+                    checks = [{"type": "http_status", "passed": True},
+                              {"type": "expect_text", "passed": False, "observed_text": "Wrong"},
+                              {"type": "responsive", "passed": True}]
+                    return {"ok": False, "commands": [], "browser": {"error": "browser_assertion_failed",
+                            "viewports": [{"width": 390, "status": 200, "document_width": 390, "checks": checks}]}}
                 return {"ok": True, "commands": [], "browser": {"passed": True}, "ticket": "fixture",
                         "source_sha256": "a" * 64}
             return {"source_sha256": "a" * 64}
@@ -311,7 +388,10 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 step, plan=plan, goal="Build a local app", context=[], budget=budget, project="one",
                 prior={key: completed[key] for key in step.dependencies}, run_id="fixture", emit=emit,
             )
-        self.assertIn("browser_assertion_failed", messages[-1]["failure_evidence"])
+        failure = json.loads(messages[-1]["failure_evidence"])
+        self.assertEqual(failure["browser"]["error"], "browser_assertion_failed")
+        self.assertEqual(failure["failed_actions"], [{"width": 390, "action_number": 1,
+                          "action": BROWSER["actions"][0], "observed_text": "Wrong"}])
         self.assertEqual(calls[0]["browser"], calls[1]["browser"])
         self.assertEqual(calls[0]["edits"][0]["path"], "index.html")
         self.assertEqual(completed["delivery"]["verification"]["status"], "passed")

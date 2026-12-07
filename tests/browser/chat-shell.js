@@ -466,13 +466,17 @@ async (page) => {
   const recoveryPrompt = "סיכום לאחר ניתוק";
   const sendCount = () => posts.filter(path => path.endsWith("/messages")).length;
   const beforeRecovery = sendCount();
+  let requestId;
   await page.route("**/conversations/*/messages", async route => {
+    requestId = route.request().postDataJSON().request_id;
     const accepted = await route.fetch();
     ensure(accepted.status() === 202, "The lost-response fixture did not accept the turn");
     await page.route(route.request().url().replace(/\/messages$/, ""),
       check => check.abort("failed"), {times:1});
     await route.abort("failed");
   }, {times:1});
+  const receiptResponse = page.waitForResponse(response => response.request().method() === "GET"
+    && requestId && response.url().endsWith("/messages/receipts/" + requestId));
   await message.fill(recoveryPrompt);
   await message.press("Enter");
   await dialog.waitFor();
@@ -495,10 +499,40 @@ async (page) => {
     await dismiss();
   });
   await page.locator(".user-message").getByText(recoveryPrompt, {exact:true}).waitFor();
-  ensure(await message.inputValue() === recoveryPrompt, "A matching message must not silently clear another writer's draft");
-  await button("שימוש בהודעה הקיימת").click();
+  const receipt = await receiptResponse;
+  ensure(receipt.ok() && (await receipt.json()).run_id, "Lost POST was not resolved by its exact receipt");
   await page.waitForFunction(() => !document.querySelector(".conversation-composer textarea").value);
   ensure(sendCount() === beforeRecovery + 1, "Retry sent an already accepted message twice");
+
+  // Lose the committed conversation response while opening a new chat. The message
+  // may only go to the conversation confirmed by its creation request ID.
+  await button("פתיחת שיחה חדשה").click();
+  const conversationPosts = () => posts.filter(path => path.endsWith("/conversations")).length;
+  const beforeCreation = conversationPosts();
+  const creationPath = "**/conversations";
+  let creationId;
+  const loseCreation = async route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await page.unroute(creationPath, loseCreation);
+    creationId = route.request().postDataJSON().request_id;
+    const created = await route.fetch();
+    ensure(created.status() === 201, "The lost creation fixture did not create the conversation");
+    await route.abort("failed");
+  };
+  await page.route(creationPath, loseCreation);
+  const creationReceipt = page.waitForResponse(response => response.request().method() === "GET"
+    && creationId && response.url().endsWith("/conversations/receipts/" + creationId));
+  const createdMessage = page.waitForResponse(response => response.request().method() === "POST"
+    && response.url().endsWith("/messages"));
+  await message.fill("8 * 9");
+  await message.press("Enter");
+  const recovered = await (await creationReceipt).json();
+  const sent = await createdMessage;
+  ensure(sent.status() === 202 && sent.url().includes("/conversations/" + recovered.conversation.id + "/messages"),
+    "First message did not use the conversation confirmed by its receipt");
+  await page.locator(".user-message").getByText("8 * 9", {exact:true}).waitFor();
+  ensure(conversationPosts() === beforeCreation + 1, "A lost receipt duplicated the new conversation");
+
   await button("פתיחת שיחה חדשה").click();
   const siteRequest = "תבנה אתר לניהול משמרות";
   await message.fill(siteRequest);
