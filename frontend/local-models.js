@@ -1,27 +1,39 @@
 import { el, field } from "./dom.js";
 
-export function localModelsControl(t, initial, request, signal) {
-  let current = initial;
-  let busy = false;
+const updates = new WeakMap();
+
+export function localModelsControl(t, current, request, signal, {compact = false, onChange} = {}) {
+  if (!updates.has(current)) updates.set(current, new EventTarget());
+  const state = updates.get(current);
+  let locked = false;
+  let error;
   const feedback = el("small", { class: "muted", role: "status" });
   const label = t("Local Ollama model", "מודל Ollama מקומי");
   const picker = el("select", {
     dir: "ltr", "aria-label": label,
     onchange: () => update("PUT", { model: picker.value }),
   });
-  const element = el("div", { class: "local-models-control" }, field(label, picker), feedback);
+  const element = compact
+    ? el("div", { class: "chat-model-picker" }, picker)
+    : el("div", { class: "local-models-control" }, field(label, picker), feedback);
 
-  function display(error) {
+  function syncDisabled() {
+    picker.disabled = !current.installed.length || Boolean(state.method) || locked;
+  }
+
+  function display() {
     const options = current.installed.map(model => el("option", { value: model }, model));
     if (!current.selected_available) {
       const unavailable = current.selected_model
         ? t("Unavailable", "לא זמין") + " · " + current.selected_model
-        : t("No local model selected", "לא נבחר מודל מקומי");
+        : compact ? t("Model", "מודל") : t("No local model selected", "לא נבחר מודל מקומי");
       options.unshift(el("option", { value: "", disabled: true }, unavailable));
     }
     picker.replaceChildren(...options);
-    picker.value = current.selected_available ? current.selected_model : "";
-    picker.disabled = !current.installed.length || busy;
+    picker.value = state.choice ?? (current.selected_available ? current.selected_model : "");
+    picker.title = state.choice || current.selected_model || label;
+    syncDisabled();
+    if (compact) return;
     feedback.textContent = error || (!current.service_ready
       ? t("Start the local Ollama service and reopen Settings.", "הפעילו את Ollama המקומי ופתחו שוב את ההגדרות.")
       : current.inference_verified
@@ -36,23 +48,38 @@ export function localModelsControl(t, initial, request, signal) {
   }
 
   async function update(method, payload) {
-    if (busy || signal.aborted) return;
-    busy = true;
-    picker.disabled = true;
-    let error;
+    if (state.method || signal.aborted) return;
+    state.method = method;
+    state.choice = payload?.model;
+    error = undefined;
+    state.dispatchEvent(new Event("change"));
     try {
-      current = await request(method, payload, signal);
-      Object.assign(initial, current);
+      // A committed selection still belongs to the workbench after changing chats.
+      Object.assign(current, await request(method, payload, method === "GET" ? signal : undefined));
     } catch {
       error = method === "PUT"
         ? t("Could not save the model. Check Ollama and try again.", "שמירת המודל נכשלה. בדקו את Ollama ונסו שוב.")
         : t("Could not refresh local models.", "רענון המודלים המקומיים נכשל.");
     } finally {
-      busy = false;
-      if (!signal.aborted) display(error);
+      state.method = null;
+      state.choice = undefined;
+      state.dispatchEvent(new Event("change"));
+      if (compact && error && !signal.aborted) onChange?.(error);
     }
   }
 
+  state.addEventListener("change", () => {
+    display();
+    onChange?.();
+  }, {signal});
   display();
-  return { element, refresh: () => update("GET") };
+  return {
+    element,
+    refresh: () => update("GET"),
+    saving: () => state.method === "PUT",
+    setLocked(value) {
+      locked = value;
+      syncDisabled();
+    },
+  };
 }

@@ -5,8 +5,8 @@ import json
 import httpx
 
 
-async def model_status(settings, transport=None):
-    provider, model = settings.provider, settings.local_model
+async def model_status(settings, transport=None, *, selected_model=None):
+    provider, model = settings.provider, selected_model or settings.local_model
     if provider != "local":
         return {"status": "simulated" if provider == "mock" else "not_local"}
     if settings.fallback or any(value != "local" for value in settings.routes.values()):

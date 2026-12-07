@@ -1,4 +1,4 @@
-"""Native local model selection, restricted to the loopback workbench."""
+"""Installed Ollama model selection for the local workbench."""
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
@@ -17,15 +17,15 @@ class ModelChoice(Input):
 
 def _gateway(request):
     gateway = request.app.state.model_gateway
-    if not gateway.settings.single_machine:
-        raise HTTPException(404, "Single Machine mode is inactive")
+    if not gateway.model_selection_enabled:
+        raise HTTPException(404, "Local Ollama model selection is inactive")
     return gateway
 
 
 @router.get("")
 async def local_models(request: Request):
     gateway = _gateway(request)
-    await gateway.refresh_hardware()
+    await gateway.refresh_local_models()
     return gateway.ollama_status()
 
 

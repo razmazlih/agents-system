@@ -91,6 +91,7 @@ class Settings:
 
     hardware_policy: HardwarePolicy | None = None
     single_machine: bool = False
+    compose_ollama_selection: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None):
@@ -156,9 +157,17 @@ class Settings:
         strict_identity = env.get("MODEL_LOCAL_REQUIRE_RESPONSE_MODEL", "0")
         if strict_identity not in {"0", "1"}:
             raise ValueError("MODEL_LOCAL_REQUIRE_RESPONSE_MODEL expects 0 or 1")
+        hardware_policy = HardwarePolicy.from_env(env, local_url)
+        compose_ollama_selection = (
+            env.get("RELAY_COMPOSE") == "1" and env.get("RELAY_COMPOSE_LOCAL_ONLY") == "1"
+            and local_url in {"http://ollama:11434/v1", "http://host.docker.internal:11434/v1"}
+            and provider == "local" and fallback is None and all(route == "local" for route in routes.values())
+            and hardware_policy is None and not catalog
+        )
         return cls(provider, routes, fallback, local_url, local_model,
                    external_url, external_model, external_key, input_price, output_price, timeout, delay,
                    local_models=local_models, local_catalog=catalog, local_memory_mib=memory,
                    require_local_response_model=strict_identity == "1",
                    cloud_mode=cloud_mode, cloud_endpoints=cloud_endpoints + ((legacy,) if legacy else ()),
-                   hardware_policy=HardwarePolicy.from_env(env, local_url), single_machine=single_machine)
+                   hardware_policy=hardware_policy, single_machine=single_machine,
+                   compose_ollama_selection=compose_ollama_selection)

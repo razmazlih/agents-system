@@ -14,6 +14,7 @@ import { renderChatAnswer } from "./chat-sources.js";
 import { forgetHistoryEntry, historyEntries, historyRow } from "./chat-history.js";
 import { quotedPassage, replyCards, selectionReply } from "./chat-quotes.js";
 import { chatError, researchPlan, updateWebReview, webActivity } from "./chat-research.js";
+import { localModelsControl } from "./local-models.js";
 
 const active = (run) => ["queued", "running"].includes(run?.status);
 const route = (part) => encodeURIComponent(part);
@@ -817,12 +818,20 @@ export function conversationsPage(
       if (follow && arrived && !nearEnd) jump.hidden = false;
     }
 
+    const models = session.models?.ollama
+      ? localModelsControl(t, session.models.ollama,
+        (method, body, signal) => api("local-models", method, body, signal, {localErrors:true}),
+        request.signal, {compact:true, onChange: error => error ? notify(error) : updateControls()})
+      : null;
+
     function updateControls() {
       const latest = conversation.runs.at(-1);
       const panel = runPanels.get(latest?.id);
       const busy = active(panel?.record ?? latest);
       const completeReplies = replies.length > 0 && replies.every(reply => reply.comment.trim());
-      send.disabled = pending || busy || !deliveryChoices.hidden || (!draft.value.trim() && !completeReplies);
+      send.disabled = pending || busy || models?.saving() || !deliveryChoices.hidden ||
+        (!draft.value.trim() && !completeReplies);
+      models?.setLocked(pending || busy);
       retrySend.disabled = pending || (!reloadNeeded && !draftState.receipt && (failedSubmission ? busy : send.disabled));
       send.hidden = busy;
       for (const choice of modeChoices.querySelectorAll("input")) choice.disabled = pending || busy;
@@ -919,7 +928,8 @@ export function conversationsPage(
     }
 
     async function submitMessage(resend = null) {
-      if (pending || !deliveryChoices.hidden || active(runPanels.get(conversation.runs.at(-1)?.id)?.record)) return;
+      if (pending || models?.saving() || !deliveryChoices.hidden ||
+          active(runPanels.get(conversation.runs.at(-1)?.id)?.record)) return;
       if (!resend && send.disabled) return;
       const typedText = resend ? resend.message.content : draft.value;
       const prompt = typedText.trim() ? typedText : "";
@@ -1043,7 +1053,8 @@ export function conversationsPage(
       replyEditor.list, draft,
       el("div", { class: "chat-compose-controls" },
         el("div", {class:"chat-compose-settings", role:"group",
-          "aria-label":t("Composer settings", "הגדרות כתיבה")}, currentProject, optionsGroup), sendingStatus, send, stop),
+          "aria-label":t("Composer settings", "הגדרות כתיבה")},
+          currentProject, optionsGroup, models?.element), sendingStatus, send, stop),
       options,
       session.features?.repository ? repositoryOptions : null,
     );

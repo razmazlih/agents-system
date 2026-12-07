@@ -475,9 +475,12 @@ class ConversationRuns:
         if previous and (not assignment or previous["id"] != assignment["id"]):
             raise InvalidTask("The saved runtime policy is no longer active or compatible")
         model = assignment["scope"]["model"] if assignment else None
-        if self.single_machine and not assignment and exact is None:
-            await runner.gateway.refresh_hardware()
-            model = runner.gateway.selected_model
+        if not assignment and exact is None:
+            if self.single_machine:
+                await runner.gateway.refresh_hardware()
+                model = runner.gateway.selected_model
+            elif getattr(getattr(runner, "gateway", None), "model_selection_enabled", False):
+                model = runner.gateway.selected_model
         with runner.gateway.pin_runtime_model(model) if model else nullcontext():
             if record["plan"] is None:
                 emit("run.stage", {"stage": "plan"})

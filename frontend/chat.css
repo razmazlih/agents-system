@@ -1072,6 +1072,36 @@ details.plan-criteria > summary { padding-block: .4rem; }
   border-radius:.75rem;
 }
 .chat-options-group { display:flex; border-inline-start:1px solid var(--line); }
+.chat-model-picker {
+  display:flex;
+  min-inline-size:0;
+  border-inline-start:1px solid var(--line);
+}
+.chat-model-picker select {
+  inline-size:clamp(6.5rem, 31cqi, 11rem);
+  block-size:2.75rem;
+  border:0;
+  border-radius:0;
+  background:transparent;
+  color:var(--ink);
+  padding:.35rem .45rem;
+  font-size:.82rem;
+  font-weight:550;
+  text-overflow:ellipsis;
+  cursor:pointer;
+}
+.chat-model-picker select:enabled:hover { background:var(--tint); }
+.chat-model-picker select:focus-visible { outline-offset:-3px; }
+.chat-model-picker select:disabled { cursor:default; }
+.chat-compose-settings:has(.chat-model-picker) .chat-options-toggle { border-radius:0; }
+[dir="ltr"] .chat-model-picker select {
+  border-start-end-radius:.7rem;
+  border-end-end-radius:.7rem;
+}
+[dir="rtl"] .chat-model-picker select {
+  border-start-start-radius:.7rem;
+  border-end-start-radius:.7rem;
+}
 .chat-compose-settings :is(.chat-compose-project, .chat-options-toggle) {
   border:0;
   background:transparent;

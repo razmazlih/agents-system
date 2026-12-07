@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from .budget import BudgetExceeded, ModelError, RunBudget, Usage
 from .cloud import CloudEndpoint, CloudPolicy
-from .hardware import OllamaInventory
+from .hardware import Inventory, OllamaInventory
 from .providers import ProviderUnavailable, chat_reply, mock_reply
 from .resources import ResourceManager, ResourceUnavailable
 from .routing import CAPABILITIES, MODEL_CATALOG_VERSION, LocalModelProfile, RouteRequest, load_builtin_profiles
@@ -53,18 +53,23 @@ class Gateway:
         self._transport = transport
         self._ollama_context = ollama_context
         self._selection_path = selection_path
-        self._selected_model = ((read_model_selection(selection_path) or settings.local_model)
-                                if settings.single_machine else None)
-        self._selection_saved = bool(self._selected_model)
+        self.model_selection_enabled = settings.single_machine or settings.compose_ollama_selection
+        self._selected_model = read_model_selection(selection_path) if self.model_selection_enabled else None
+        if settings.single_machine and not self._selected_model:
+            self._selected_model = settings.local_model
+        self._selection_saved = bool(self._selected_model or settings.compose_ollama_selection)
         self._inferred_models: set[str] = set()
         self._older_ollama_capabilities: dict[str, tuple[str, ...] | None] = {}
         self._inventory_client = None
+        self._compose_inventory = Inventory()
         self._unavailable_until: dict[str, float] = {}
         self.cloud = CloudPolicy(settings.cloud_mode, settings.cloud_endpoints)
         policy = settings.hardware_policy
         self.resources = resources
         self._catalog = settings.local_catalog
         self._configured_models = frozenset(profile.name for profile in self._catalog)
+        if settings.compose_ollama_selection:
+            self._inventory_client = OllamaInventory(settings.local_url, transport)
         if policy is not None:
             if policy.engine == "ollama":
                 self._inventory_client = OllamaInventory(settings.local_url, transport)
@@ -108,39 +113,60 @@ class Gateway:
                 else:
                     await self._discover_capabilities(self._selected_model)
 
+    async def refresh_local_models(self):
+        if self.settings.compose_ollama_selection:
+            self._compose_inventory = await self._inventory_client()
+        else:
+            await self.refresh_hardware()
+
+    def _model_inventory(self):
+        return self._compose_inventory if self.settings.compose_ollama_selection else self.resources.inventory
+
     def _installed_chat_models(self):
-        return tuple(name for name in self.resources.inventory.chat_models()
+        return tuple(name for name in self._model_inventory().chat_models()
                      if self._older_ollama_capabilities.get(name) is None
                      or "completion" in self._older_ollama_capabilities[name])
 
     async def _discover_capabilities(self, name):
-        if (self.resources.installed(name) is True and self._inventory_client is not None
+        inventory = self._model_inventory()
+        if (name in (inventory.installed or ()) and self._inventory_client is not None
                 and name not in self._older_ollama_capabilities
-                and name not in dict(self.resources.inventory.capabilities)):
-            self._older_ollama_capabilities[name] = await self._inventory_client.model_capabilities(name)
+                and name not in dict(inventory.capabilities)):
+            capabilities = await self._inventory_client.model_capabilities(name)
+            if capabilities is not None or not self.settings.compose_ollama_selection:
+                self._older_ollama_capabilities[name] = capabilities
 
     @property
     def selected_model(self):
         return self._selected_model
 
+    def _local_choice(self, agent):
+        if self.settings.compose_ollama_selection:
+            pin = _runtime_pin.get()
+            selected = pin[1] if pin and pin[0] is self else self._selected_model
+            if selected:
+                return selected
+        return self.settings.local_models.get(agent, self.settings.local_model)
+
     async def select_model(self, name):
-        if not self.settings.single_machine:
-            raise ValueError("Single Machine mode is inactive")
+        if not self.model_selection_enabled:
+            raise ValueError("Local Ollama model selection is inactive")
         name = _local_model(name)
-        await self.refresh_hardware()
-        if self.resources.inventory.installed is None:
+        await self.refresh_local_models()
+        if self._model_inventory().installed is None:
             raise ProviderUnavailable("Ollama is unavailable. Start the local Ollama service, then retry.",
                                       reason="ollama_offline")
         await self._discover_capabilities(name)
-        if name not in self._installed_chat_models():
+        if (name not in self._installed_chat_models()
+                or self.settings.compose_ollama_selection and "completion" not in (self._model_capabilities(name) or ())):
             raise ValueError("Select a chat model installed in local Ollama")
         write_model_selection(self._selection_path, name)
         self._selected_model = name
         self._selection_saved = True
 
     def ollama_status(self):
-        inventory = self.resources.inventory
-        name = self._selected_model
+        inventory = self._model_inventory()
+        name = self._selected_model or self.settings.local_model
         models = self._installed_chat_models()
         installed = name in models
         return {"service_ready": inventory.installed is not None, "selected_available": installed,
@@ -148,7 +174,7 @@ class Gateway:
                 "selection_saved": self._selection_saved, "installed": models}
 
     def _model_capabilities(self, name):
-        inventory = self.resources.inventory
+        inventory = self._model_inventory()
         return dict(inventory.capabilities).get(name, self._older_ollama_capabilities.get(name))
 
     def _single_machine_profile(self, name):
@@ -214,9 +240,9 @@ class Gateway:
         tier = int(hardware["profile"][1:]) if hardware and hardware["profile"] else None
         return {
             "provider": cfg.provider, "routes": dict(cfg.routes), "fallback": cfg.fallback,
-            "models": {"mock": "deterministic-v1", "local": self._selected_model if cfg.single_machine
-                       else cfg.local_model, "external": cfg.external_model},
-            **({"ollama": self.ollama_status()} if cfg.single_machine else {}),
+            "models": {"mock": "deterministic-v1", "local": self._selected_model or cfg.local_model,
+                       "external": cfg.external_model},
+            **({"ollama": self.ollama_status()} if self.model_selection_enabled else {}),
             "local_models": dict(cfg.local_models),
             "local_catalog_version": MODEL_CATALOG_VERSION if self._catalog else None,
             "local_catalog": [
@@ -334,7 +360,7 @@ class Gateway:
             elif provider == "mock" and cfg.cloud_mode in {"legacy", "offline", "local-only"}:
                 candidates.append(Route(provider, "deterministic-v1"))
             elif provider == "local" and self.cloud.local_allowed:
-                preferred = cfg.local_models.get(agent, cfg.local_model)
+                preferred = self._local_choice(agent)
                 if not self._catalog and self.resources is None:
                     candidates.append(Route(provider, preferred))
                     continue
@@ -538,7 +564,7 @@ class Gateway:
                         await publish(reply.text)
                 else:
                     external = provider == "external"
-                    model = cloud.model if cloud else model_name or cfg.local_models.get(agent, cfg.local_model)
+                    model = cloud.model if cloud else model_name or self._local_choice(agent)
                     reply = await chat_reply(
                         url=cloud.url if cloud else cfg.local_url, model=model,
                         key=cloud.key if cloud else None, system=system, prompt=prompt,
@@ -563,7 +589,7 @@ class Gateway:
                         raise ValueError("Expected a complete JSON object")
                 except (ValueError, RecursionError):
                     raise ProviderUnavailable("Model returned invalid structured output", reason="invalid_output") from None
-            if cfg.single_machine and provider == "local" and not reply.truncated:
+            if self.model_selection_enabled and provider == "local" and not reply.truncated:
                 self._inferred_models.add(model)
             return Generation(reply.text, provider, model, reply.input_tokens, reply.output_tokens,
                               float(actual.cost), round((time.monotonic() - started) * 1_000),

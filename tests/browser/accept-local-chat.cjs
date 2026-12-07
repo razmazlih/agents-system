@@ -288,16 +288,18 @@ async function main() {
     await page.getByText("המודל שנבחר חסר.", { exact: false }).waitFor({ timeout: 10000 });
     const report = page.getByRole("dialog", {name: "דוח שגיאה לקודקס"});
     if (await report.isVisible()) await report.getByRole("button", {name: "סגירה"}).click();
-    await shell.openRail();
-    await page.getByRole("button", { name: "הגדרות", exact: true }).click();
+    const modelPicker = page.locator(".conversation-composer").getByRole("combobox", {
+      name: "מודל Ollama מקומי", exact: true,
+    });
     const [selected] = await Promise.all([
       page.waitForResponse(response => response.url().endsWith("/api/local-models") &&
         response.request().method() === "PUT", { timeout: 10000 }),
-      page.getByRole("combobox", { name: "מודל Ollama מקומי", exact: true })
-        .selectOption(args.model, { timeout: 9000 }),
+      modelPicker.selectOption(args.model, { timeout: 9000 }),
     ]);
     assert.equal(selected.status(), 200);
-    await page.getByRole("button", { name: "הגדרות", exact: true }).click();
+    await page.waitForFunction(model =>
+      document.querySelector(".conversation-composer select").value === model &&
+      document.querySelector("#settings-menu .local-models-control select").value === model, args.model);
     await checked("missing_model_recovery", "What shape has three sides? Answer in one word.", text => /triangle/i.test(text));
     await stop(server);
     server = boot("relay-test-missing-model:latest");

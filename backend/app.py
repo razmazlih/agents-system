@@ -88,7 +88,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     shared_config = None if single_machine else peer_config(env)
     cluster_database = None if single_machine else Database.from_env(env)
     data = Path(env.get("DATA_DIR", ".data")).resolve()
-    gateway = Gateway.from_env(env, selection_path=data) if single_machine else Gateway.from_env(env)
+    gateway = Gateway.from_env(env, selection_path=data)
     shared_knowledge = None
     if single_machine:
         from backend.shared_knowledge import SharedKnowledge
@@ -236,7 +236,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         from backend.cluster_members import install as install_members
         install(app, cluster_database)
         install_members(app, cluster_database)
-    if single_machine:
+    if gateway.model_selection_enabled:
         from backend.local_models import router as local_models
 
         app.state.model_gateway = gateway
@@ -328,7 +328,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     @app.get("/api/session")
     async def session(request: Request):
         strategies = await broker.strategies() if broker else set()
-        await gateway.refresh_hardware()
+        await gateway.refresh_local_models()
         return {
             "role": request.state.role,
             "report_build": {"version": app.version, **await run_in_threadpool(source_checkout, ROOT)},
@@ -453,7 +453,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
             from backend.compose_readiness import model_status
 
             result["compose"] = {
-                "model": await model_status(gateway.settings),
+                "model": await model_status(gateway.settings, selected_model=gateway.selected_model),
                 "isolated_execution": "not_started",
                 "learning": "not_started",
             }

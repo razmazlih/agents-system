@@ -1,13 +1,16 @@
+import json
 from pathlib import Path
 import secrets
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
 
 from backend.app import create_app
 from backend.compose_readiness import model_status
+from models import Gateway
 from models.settings import Settings
 from scripts.compose_setup import configure
 from scripts.config import ROOT, ROLES, read_env
@@ -115,3 +118,59 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await model_status(settings, httpx.MockTransport(respond)))["status"], "unreachable")
         config = Settings.from_env({"MODEL_PROVIDER": "local", "MODEL_FALLBACK": "mock"})
         self.assertEqual((await model_status(config, httpx.MockTransport(respond)))["status"], "invalid_routing")
+
+    async def test_local_ollama_pick_is_persisted_and_used_by_chat(self):
+        with TemporaryDirectory() as data:
+            env = {role: secrets.token_urlsafe(32) for role in ROLES}
+            env.update(
+                DATA_DIR=data, RELAY_COMPOSE="1", RELAY_COMPOSE_LOCAL_ONLY="1",
+                MODEL_PROVIDER="local", MODEL_LOCAL_SERVICE="docker-desktop",
+                MODEL_LOCAL_URL="http://host.docker.internal:11434/v1", MODEL_LOCAL_NAME="fixture-a:latest",
+            )
+            calls = []
+
+            def respond(request):
+                self.assertEqual(request.url.host, "host.docker.internal")
+                if request.url.path == "/api/tags":
+                    return httpx.Response(200, json={"models": [
+                        {"name": "fixture-a:latest", "size": 1024, "capabilities": ["completion"]},
+                        {"name": "fixture-b:latest", "size": 1024, "capabilities": ["completion"]},
+                        {"name": "embed:latest", "size": 1024, "capabilities": ["embedding"]},
+                        {"name": "remote:latest", "size": 1024, "remote_host": "fixture.invalid"},
+                    ]})
+                if request.url.path == "/api/ps":
+                    return httpx.Response(200, json={"models": []})
+                self.assertEqual(request.url.path, "/v1/chat/completions")
+                calls.append(json.loads(request.content)["model"])
+                return httpx.Response(200, json={
+                    "choices": [{"message": {"content": "Africa"}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 1},
+                })
+
+            gateway = Gateway.from_env(env, transport=httpx.MockTransport(respond), selection_path=data)
+            with patch("backend.app.Gateway.from_env", return_value=gateway):
+                app = create_app(env)
+            async with app.router.lifespan_context(app):
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                             headers={"Authorization": "Bearer " + env["OPERATOR_TOKEN"]}) as client:
+                    first = (await client.get("/api/session")).json()["models"]["ollama"]
+                    self.assertEqual(first["installed"], ["fixture-a:latest", "fixture-b:latest"])
+                    self.assertEqual(first["selected_model"], "fixture-a:latest")
+                    for name in ("remote:latest", "embed:latest", "missing:latest"):
+                        response = await client.put("/api/local-models", json={"model": name})
+                        self.assertEqual(response.status_code, 422)
+                    choice = await client.put("/api/local-models", json={"model": "fixture-b:latest"})
+                    self.assertEqual(choice.status_code, 200, choice.text)
+                    self.assertEqual(Gateway.from_env(env, selection_path=data).selected_model, "fixture-b:latest")
+                    base = "/api/projects/default/conversations"
+                    conversation = await client.post(base, json={"title": "Model selection"})
+                    self.assertEqual(conversation.status_code, 201, conversation.text)
+                    path = f"{base}/{conversation.json()['id']}"
+                    accepted = await client.post(path + "/messages", json={
+                        "mode": "direct", "prompt": "Which continent is Kenya in?"
+                    })
+                    self.assertEqual(accepted.status_code, 202, accepted.text)
+                    run = path + "/runs/" + accepted.json()["id"]
+                    await client.get(run + "/stream")
+                    self.assertEqual((await client.get(run)).json()["status"], "completed")
+                    self.assertEqual(calls, ["fixture-b:latest"])

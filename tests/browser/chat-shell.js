@@ -547,5 +547,60 @@ async (page) => {
   await page.evaluate(() => { void Promise.reject(new DOMException("Cancelled", "AbortError")); });
   await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
   ensure(!await dialog.isVisible(), "Expected cancellation opened an error report");
+
+  const models = {
+    service_ready:true, selected_available:true, selection_saved:true,
+    selected_model:"fixture-model-a:latest",
+    installed:["fixture-model-a:latest", "fixture-model-b-with-a-long-name:latest"],
+  };
+  await page.route("**/api/session", async route => {
+    const response = await route.fetch();
+    const session = await response.json();
+    session.models.ollama = models;
+    await route.fulfill({response, json:session});
+  }, {times:1});
+  let acceptSelection;
+  const savedSelection = new Promise(resolve => { acceptSelection = resolve; });
+  let captureSelection;
+  const requestedSelection = new Promise(resolve => { captureSelection = resolve; });
+  await page.route("**/api/local-models", async route => {
+    if (route.request().method() === "PUT") {
+      const requestedModel = route.request().postDataJSON().model;
+      if (requestedModel === models.installed[0]) {
+        await route.fulfill({status:503, json:{detail:"Fixture could not save the selection"}});
+        return;
+      }
+      captureSelection(requestedModel);
+      await savedSelection;
+      models.selected_model = requestedModel;
+    }
+    await route.fulfill({json:models});
+  });
+  await accessKey.fill(FIXTURE_ROLE_KEY);
+  await button("כניסה לסביבת העבודה").click();
+  await page.setViewportSize({width:320, height:568});
+  const picker = page.locator(".conversation-composer").getByRole("combobox", {name:"מודל Ollama מקומי"});
+  await message.fill("Keep this draft");
+  const sendButton = button("שליחת הודעה");
+  await picker.selectOption(models.installed[1]);
+  ensure(await requestedSelection === models.installed[1], "Composer requested the wrong model");
+  ensure(await sendButton.isDisabled(), "Chat could send before saving its model choice");
+  acceptSelection();
+  await page.waitForFunction(() => !document.querySelector(".chat-send").disabled);
+  const setting = page.locator("#settings-menu .local-models-control select");
+  ensure(await setting.inputValue() === models.installed[1], "Settings did not mirror composer selection");
+  const layout = await picker.evaluate(select => {
+    const send = document.querySelector(".chat-send").getBoundingClientRect();
+    const model = select.getBoundingClientRect();
+    return send.left >= 0 && model.left >= send.right && model.right <= window.innerWidth;
+  });
+  ensure(layout, "The model picker and Send overlap or overflow on a 320px screen");
+  await picker.selectOption(models.installed[0]);
+  await page.getByText("שמירת המודל נכשלה. בדקו את Ollama ונסו שוב.", {exact:true}).waitFor();
+  ensure(await picker.inputValue() === models.installed[1], "A failed choice replaced the saved model");
+  ensure(await message.inputValue() === "Keep this draft", "Model selection changed the chat draft");
+  await shell.account("יציאה");
+  await accessKey.waitFor();
+  await page.unroute("**/api/local-models");
   return "RELAY_CHAT_SHELL_PASS";
 }
