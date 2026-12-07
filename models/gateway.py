@@ -475,7 +475,7 @@ class Gateway:
                     raise ProviderUnavailable(str(error), reason="local_resources") from None
             except ProviderUnavailable as error:
                 reasons.append(error.reason)
-                if route.profile and not self.settings.single_machine:
+                if route.profile and not self.settings.single_machine and error.reason != "output_limit":
                     self._unavailable_until[route.model] = time.monotonic() + (60 if error.reason == "out_of_memory" else 20)
                 if index == len(routes) - 1:
                     raise
@@ -555,8 +555,11 @@ class Gateway:
             if reply.input_tokens > input_estimate or reply.output_tokens > max_output:
                 raise BudgetExceeded("Model usage exceeded the reserved allowance")
             if json_object and self.resources is not None:
+                if reply.truncated:
+                    raise ProviderUnavailable("The model reached its output limit before finishing structured output",
+                                              reason="output_limit")
                 try:
-                    if reply.truncated or not isinstance(json.loads(reply.text), dict):
+                    if not isinstance(json.loads(reply.text), dict):
                         raise ValueError("Expected a complete JSON object")
                 except (ValueError, RecursionError):
                     raise ProviderUnavailable("Model returned invalid structured output", reason="invalid_output") from None

@@ -108,6 +108,26 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.routing, ("invalid_output", "quality_fit"))
         self.assertEqual(json.loads(result.text), {"ok": True})
 
+    async def test_structured_output_limit_keeps_the_route_available_for_a_larger_retry(self):
+        models = []
+
+        def handler(payload):
+            model = payload["model"]
+            models.append(model)
+            frame = native(model, '{"ok": true}')
+            if payload["options"]["num_predict"] == 256:
+                frame["done_reason"] = "length"
+            return httpx.Response(200, json=frame)
+
+        gateway = make_gateway(handler)
+        options = {"requirements": RouteRequest("structured"), "json_object": True}
+        with self.assertRaises(ProviderUnavailable) as error:
+            await self.generate(gateway, **options)
+        self.assertEqual(error.exception.reason, "output_limit")
+        completed = await self.generate(gateway, max_output_tokens=512, **options)
+        self.assertEqual(completed.model, STRONG)
+        self.assertEqual(models, [STRONG, LIGHT, STRONG])
+
     async def test_native_ndjson_stream_ignores_reasoning_trace(self):
         fragments = []
 

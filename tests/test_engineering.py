@@ -168,6 +168,32 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(calls[0]["prompt"])["required_source_files"], sorted(paths))
         self.assertIn("app.js, build.js, package.json, styles.css", calls[1]["system"])
 
+    async def test_truncated_batch_switches_to_files_and_retries_even_plausible_partial_source(self):
+        requests = []
+
+        async def generate(**kwargs):
+            request = json.loads(kwargs["prompt"])
+            target = request.get("target_file")
+            requests.append((target, kwargs["max_output_tokens"]))
+            if target is None:
+                text, truncated = '{"edits":[{"path":"app.js","content":"partial', True
+            elif target == "app.js" and len(requests) == 2:
+                text, truncated = "const incomplete = true;", True
+            else:
+                text, truncated = {"app.js": "const complete = true;", "index.html": "<h1>Verified</h1>"}[target], False
+            return SimpleNamespace(text=text, truncated=truncated, provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        plan = await adapter.prepare("Build a website", [], "engineering", RunBudget(), lambda *_: None)
+        design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js", "index.html"]}
+        edits = await adapter._implementation(plan.nodes[1], "Build a website", design,
+                                              {"files": [], "wheels": []}, RunBudget(), lambda *_: None)
+        self.assertEqual([target for target, _ in requests], [None, "app.js", "app.js", "index.html"])
+        self.assertGreater(requests[2][1], requests[1][1])
+        self.assertEqual([row["content"].strip() for row in edits],
+                         ["const complete = true;", "<h1>Verified</h1>"])
+
     async def test_small_new_project_can_generate_declared_files_separately(self):
         requests = []
 
