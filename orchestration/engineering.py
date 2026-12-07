@@ -53,7 +53,8 @@ Each action is a JSON object with exactly the fields shown here:
 {{"type":"navigate","path":"/"}}
 {{"type":"expect_text","selector":"#result","text":"sample"}}
 {{"type":"expect_text_exact","selector":"#total","text":"1.25"}}
-Use stable IDs. Text assertions read visible element text, never the value of an input or
+Use the selectors supplied by the user. Avoid guessing descendant tags or CSS classes when the
+requested container can be asserted directly. Text assertions read visible element text, never the value of an input or
 textarea. After clicking Edit, fill the field, save, and assert the changed rendered record or
 total. Fill prerequisites, test changes and invalid input, check whole numeric values exactly,
 and reload to verify requested persistence.
@@ -577,6 +578,13 @@ class EngineeringRun:
                                "design": {"browser": browser} if browser else {"cli": cli}, "failure_evidence": failure,
                                "sibling_paths": [row["path"] for row in candidates if row["path"] != target],
                                **({"replies": replies} if replies is not None else {})}
+                    if browser and not self._fits(
+                            step, _FOCUSED_REPAIR, focused, _PATCH_OUTPUT_TOKENS, _PATCH_MIN_OUTPUT, budget):
+                        # Failure evidence retains the exact failed actions. The
+                        # broker still replays the entire original browser plan.
+                        focused["design"]["browser"] = {
+                            key: value for key, value in browser.items() if key != "actions"
+                        }
                     if self._fits(step, _FOCUSED_REPAIR, focused, _PATCH_OUTPUT_TOKENS, _PATCH_MIN_OUTPUT, budget):
                         emit("run.stage", {"stage": "correct", "node_id": step.id,
                                            "reason": "Repair one candidate file with exact replacements"})

@@ -90,6 +90,31 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data['completed_source_reads'], [{'path': 'a.py', 'offset': 0, 'next_offset': None}])
         self.assertEqual(self.broker.ops.count('repository.explore'), 1)
 
+    async def test_covered_suffix_keeps_full_read_evidence_and_offers_unread_existing_source(self):
+        inspect = self.broker.call
+        self.broker.paths = ['a.py', 'b.py', 'new.py']
+
+        async def with_second_source(project, op, args):
+            result = await inspect(project, op, args)
+            if op == 'repository.inspect':
+                result['files'].append({'path': 'b.py'})
+            return result
+
+        initial = '{"action":"read","path":"a.py","offset":0}'
+        suffix = '{"action":"read","path":"a.py","offset":20}'
+        with patch.object(self.broker, 'call', with_second_source), self.assertRaisesRegex(ExecutionError, 'Repeated actions'):
+            await self.run_agent(['{"plan":["Inspect and change the source"]}', initial, suffix, initial, initial],
+                                 scope={'editable_paths': self.broker.paths})
+        for call, warning in zip(self.model.calls[-2:], ['no new source', 'already ran'], strict=True):
+            data = json.loads(call['prompt'])
+            self.assertIn(warning, data['observation']['warning'].lower())
+            self.assertEqual(data['observation']['data']['offset'], 0)
+            self.assertIn('def value()', data['observation']['data']['content'])
+            self.assertEqual(data['unread_editable_paths'], ['b.py'])
+            self.assertEqual(data['completed_source_reads'], [{'path': 'a.py', 'offset': 0, 'next_offset': None}])
+        self.assertEqual(self.broker.ops.count('repository.explore'), 2)
+        self.assertEqual(self.copies[-1]['stalls'], 2)
+
     async def test_new_source_read_breaks_the_repeat_streak(self):
         first = '{"action":"read","path":"a.py","limit":4}'
         second = '{"action":"read","path":"a.py","offset":4}'

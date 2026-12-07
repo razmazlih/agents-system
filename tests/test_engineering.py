@@ -590,6 +590,32 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edits[0]["content"], prior[0]["content"].replace("const fixed = false;", "const fixed = true;"))
         self.assertEqual(edits[1:], prior[1:])
 
+    async def test_focused_repair_fits_without_repeating_the_frozen_browser_actions(self):
+        prior = {"path": "app.js", "content": "const saved = false;", "expected_sha256": None}
+        entry = {"path": "index.html", "content": "<h1>Verified</h1>", "expected_sha256": None}
+        failure = '{"failed_actions":[{"action":{"selector":"#result","text":"Verified"}}]}'
+        design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js"]}
+
+        async def generate(**kwargs):
+            prompt = json.loads(kwargs["prompt"])
+            self.assertEqual(prompt["failure_evidence"], failure)
+            self.assertEqual(prompt["target_file"], "app.js")
+            self.assertNotIn("actions", prompt["design"]["browser"])
+            return SimpleNamespace(text='{"replacements":[{"old":"false","new":"true"}]}',
+                                   provider="local", model="fixture", simulated=False, input_tokens=1,
+                                   output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        adapter._fits = lambda _step, _system, data, *_args, **_kwargs: "actions" not in data["design"]["browser"]
+        plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+        edits = await adapter._implementation(
+            plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+            lambda *_: None, previous=[prior, entry], failure=failure,
+        )
+        self.assertEqual(edits[0]["content"], "const saved = true;")
+        self.assertEqual(edits[1], entry)
+        self.assertEqual(design["browser"], BROWSER)
+
     def test_backend_startup_failure_keeps_its_log_tail_and_command_status(self):
         log = "Earlier backend output\n" * 100 + "Could not start the server"
         failure = {"commands": [{"argv": ["python", "-m", "compileall"], "exit_code": 0}],
