@@ -108,6 +108,24 @@ class DeliveryTests(TestCase):
 
 
 class BrowserProtocolTests(TestCase):
+    def test_dependent_checks_stop_after_first_failure_without_losing_evidence(self):
+        namespace = {"__name__": "browser_driver_fixture"}
+        exec(BROWSER_DRIVER, namespace)
+        run_actions = namespace["run_actions"]
+        actions = [{"type": "click"}, {"type": "expect_text"}, {"type": "click"}]
+        chrome = Mock()
+        chrome.action.side_effect = [True, False, AssertionError("must not run after failed assertion")]
+        self.assertEqual(run_actions(chrome, actions), [
+            {"type": "click", "passed": True},
+            {"type": "expect_text", "passed": False},
+            {"type": "click", "passed": False, "skipped": True},
+        ])
+        self.assertEqual(chrome.action.call_count, 2)
+        chrome.reset_mock()
+        chrome.action.side_effect = [True, True, True]
+        self.assertTrue(all(item["passed"] for item in run_actions(chrome, actions)))
+        self.assertEqual(chrome.action.call_count, 3)
+
     def test_browser_denies_external_navigation_and_untyped_actions(self):
         for record in (
             {"path": "https://example.invalid/"}, {"path": "//example.invalid"},

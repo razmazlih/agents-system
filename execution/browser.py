@@ -111,6 +111,13 @@ class BrowserCheck(Strict):
 class _BrowserAssertion(Strict):
     type: Literal["http_status", "click", "fill", "expect_text", "expect_text_exact", "navigate", "responsive"]
     passed: bool
+    skipped: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def skipped_cannot_pass(self):
+        if self.skipped and self.passed:
+            raise ValueError("A skipped action cannot pass")
+        return self
 
 
 class _Viewport(Strict):

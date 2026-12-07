@@ -247,6 +247,17 @@ def wait_for_server(process, deadline):
     raise BrowserError("server_unavailable")
 
 
+def run_actions(chrome, actions, *, ready=True):
+    checks = []
+    for step in actions:
+        if ready:
+            ready = chrome.action(step)
+            checks.append({"type": step["type"], "passed": ready})
+        else:
+            checks.append({"type": step["type"], "passed": False, "skipped": True})
+    return checks
+
+
 def run(spec, isolated_backend):
     result = {"passed": False, "viewports": [], "error": None, "screenshot": False,
               "isolated_backend": isolated_backend}
@@ -274,8 +285,7 @@ def run(spec, isolated_backend):
                     chrome.viewport(width)
                     status = chrome.navigate(spec["path"])
                     checks = [{"type": "http_status", "passed": isinstance(status, int) and 200 <= status < 400}]
-                    for step in spec["actions"]:
-                        checks.append({"type": step["type"], "passed": chrome.action(step)})
+                    checks.extend(run_actions(chrome, spec["actions"], ready=checks[0]["passed"]))
                     width_css = chrome.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)")
                     valid_width = isinstance(width_css, int) and width_css <= width + 1
                     if spec["require_responsive"]:
@@ -302,5 +312,6 @@ def run(spec, isolated_backend):
     return result
 
 
-print(json.dumps(run(json.loads(sys.argv[1]), sys.argv[2:] == ["attach-isolated-server"]), allow_nan=False))
+if __name__ == "__main__":
+    print(json.dumps(run(json.loads(sys.argv[1]), sys.argv[2:] == ["attach-isolated-server"]), allow_nan=False))
 '''

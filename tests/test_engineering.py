@@ -245,7 +245,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         requests = []
         prior = [
-            {"path": "app.js", "content": "broken JS " * 700, "expected_sha256": None},
+            {"path": "app.js", "content": "const fixed = false;\n" + "// unchanged details\n" * 350, "expected_sha256": None},
             {"path": "index.html", "content": "<div></div>" * 350, "expected_sha256": None},
             {"path": "styles.css", "content": "/* old */" * 1300, "expected_sha256": None},
         ]
@@ -254,8 +254,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             if not Gateway.local_request_fits(kwargs["budget"], kwargs["system"], kwargs["prompt"], 1024):
                 raise BudgetExceeded("Task model token limit reached")
             requests.append(json.loads(kwargs["prompt"]))
-            self.assertFalse(kwargs["json_object"])
-            return SimpleNamespace(text="const fixed = true;", provider="local", model="fixture",
+            self.assertTrue(kwargs["json_object"])
+            self.assertLessEqual(kwargs["max_output_tokens"], 1400)
+            old = "const fixed = false;" if len(requests) > 1 else "unchanged details"
+            patch = {"replacements": [{"old": old, "new": "const fixed = true;"}]}
+            return SimpleNamespace(text=json.dumps(patch), provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
 
         adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
@@ -270,7 +273,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0]["target_file"], "app.js")
         self.assertEqual(requests[0]["candidate_files"], [{"path": "app.js", "content": prior[0]["content"]}])
         self.assertEqual(requests[0]["design"]["browser"], BROWSER)
-        self.assertEqual(edits[0]["content"].strip(), "const fixed = true;")
+        self.assertEqual(len(requests), 2)
+        self.assertEqual(edits[0]["content"], prior[0]["content"].replace("const fixed = false;", "const fixed = true;"))
         self.assertEqual(edits[1:], prior[1:])
 
     async def test_debug_uses_observed_failure_and_keeps_frozen_browser_checks(self):
