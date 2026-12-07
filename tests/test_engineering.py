@@ -27,7 +27,7 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
-from orchestration.engineering import EngineeringRun, _repair_evidence
+from orchestration.engineering import EngineeringRun, _one_source_proposal, _repair_evidence
 
 
 BROWSER = {"server": "static", "entry": ".", "actions": [
@@ -536,6 +536,14 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["type"] for item in plan["browser"]["actions"]],
                          ["fill", "click", "expect_text", "navigate", "expect_text"])
         self.assertEqual(plan["browser"]["actions"][0], {"type": "fill", "selector": "#new", "text": "proof"})
+
+    def test_single_file_response_accepts_an_exact_path_envelope(self):
+        raw = json.dumps({"edits": [{"path": "./app.js", "content": "const saved = true;\n"}]})
+        self.assertEqual(_one_source_proposal(raw, "app.js"),
+                         {"edits": [{"path": "app.js", "content": "const saved = true;\n"}]})
+        with self.assertRaisesRegex(ValueError, "requested file only"):
+            _one_source_proposal(raw, "index.html")
+        self.assertEqual(_one_source_proposal(raw, "data.json")["edits"][0]["content"], raw + "\n")
 
     async def test_single_file_sources_are_bound_to_the_declared_entry(self):
         async def generate(**kwargs):

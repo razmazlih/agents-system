@@ -53,8 +53,10 @@ Each action is a JSON object with exactly the fields shown here:
 {{"type":"navigate","path":"/"}}
 {{"type":"expect_text","selector":"#result","text":"sample"}}
 {{"type":"expect_text_exact","selector":"#total","text":"1.25"}}
-Use the selectors supplied by the user. Avoid guessing descendant tags or CSS classes when the
-requested container can be asserted directly. Text assertions read visible element text, never the value of an input or
+Use the selectors supplied by the user. A click uses the first matching element, so use a supplied
+button selector directly. Do not append :first-child to target the first match. For assertions,
+use the requested container instead of assuming a specific child tag. Text assertions read visible
+element text, never the value of an input or
 textarea. After clicking Edit, fill the field, save, and assert the changed rendered record or
 total. Fill prerequisites, test changes and invalid input, check whole numeric values exactly,
 and reload to verify requested persistence.
@@ -158,6 +160,24 @@ class _Replacement(Strict):
 
 class _FocusedPatch(Strict):
     replacements: list[_Replacement] = Field(min_length=1, max_length=8)
+
+
+def _one_source_proposal(text, path):
+    blocks = _SOURCE_BLOCK.findall(text)
+    if len(blocks) > 1 or not blocks and "```" in text:
+        raise InvalidReport("Return one complete source block")
+    content = blocks[0] if blocks else text.strip("\n") + "\n"
+    if not path.casefold().endswith(".json") and content.lstrip().startswith("{"):
+        try:
+            response = read_object(content, 100_000)
+        except InvalidReport:
+            response = {}
+        if "edits" in response:
+            edits = Implementation.model_validate(response).edits
+            if len(edits) != 1 or edits[0].path.removeprefix("./") != path:
+                raise InvalidReport("Return source for the requested file only")
+            content = edits[0].content
+    return {"edits": [{"path": path, "content": content}]}
 
 
 def _failed_javascript_syntax(failure):
@@ -444,11 +464,7 @@ class EngineeringRun:
                     if single_path is None:
                         raw = read_object(text, 100_000)
                     else:
-                        blocks = _SOURCE_BLOCK.findall(text)
-                        if len(blocks) > 1 or not blocks and "```" in text:
-                            raise InvalidReport("Return one complete source block")
-                        content = blocks[0] if blocks else text.strip("\n") + "\n"
-                        raw = {"edits": [{"path": single_path, "content": content}]}
+                        raw = _one_source_proposal(text, single_path)
                     return validate(schema.model_validate(raw).model_dump())
                 except (InvalidReport, ValidationError, ExecutionError) as error:
                     reason = (_proposal_feedback(error, schema) if isinstance(error, ValidationError) else str(error))
