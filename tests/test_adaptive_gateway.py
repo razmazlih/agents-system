@@ -17,6 +17,7 @@ from models.hardware import GPU, Hardware, OllamaInventory
 from models.resources import ResourceManager
 from models.routing import RouteRequest
 from orchestration.adaptive import AdaptiveRun
+from orchestration.hebrew import date_and_time_question
 from orchestration.planning import EngineLimits
 from tools.registry import ToolRegistry
 
@@ -229,6 +230,57 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(history[0]["content"], retry[1]["content"])
         self.assertNotIn(drifted, retry[1]["content"])
         self.assertIn("Rewrite in the requested language", retry[0]["content"])
+
+    async def test_hebrew_clarification_retries_without_publishing_mixed_language(self):
+        goal = ("צריך לתאם פגישה. לא נתתי כתובת. "
+                "שאל אותי בעברית שאלה קצרה כדי להשלים את הפרט החסר.")
+        valid = "מה כתובת הפגישה?"
+        for rejected in ("איפה התางירת מתקיימת?",
+                         "מה ה-time או date של הפגישה?"):
+            with self.subTest(rejected=rejected):
+                drafts = iter((rejected, valid))
+                requests, published = [], []
+
+                def handler(payload):
+                    requests.append(payload)
+                    return httpx.Response(200, json=native(payload["model"], next(drafts)))
+
+                async def publish(fragment):
+                    published.append(fragment)
+
+                gateway = make_gateway(handler)
+                run = AdaptiveRun(AgentRegistry.load(), gateway, None, EngineLimits())
+                budget = RunBudget()
+                emit = lambda *_: None
+                plan = await run.prepare(goal, [], "direct", budget, emit)
+                result = await run.execute_step(
+                    plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+                    project="test", run_id="fixture", emit=emit, on_delta=publish,
+                )
+                self.assertEqual(result["answer"], valid)
+                self.assertEqual(published, [valid])
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(requests[0]["messages"][-1], requests[1]["messages"][-1])
+
+    async def test_hebrew_clarification_uses_explicit_missing_date_and_time_without_inference(self):
+        goal = ("בבדיקה מקומית מדומה צריך לתאם פגישה. לא נתתי זמן או תאריך. "
+                "שאל אותי בעברית שאלה קצרה כדי להשלים את הפרט החסר.")
+
+        def handler(_):
+            self.fail("The user explicitly stated that both scheduling details were missing")
+
+        run = AdaptiveRun(AgentRegistry.load(), make_gateway(handler), None, EngineLimits())
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await run.prepare(goal, [], "auto", budget, emit)
+        result = await run.execute_step(
+            plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+            project="test", run_id="fixture", emit=emit,
+        )
+        self.assertEqual(result["answer"], "מה התאריך והשעה המתאימים?")
+        self.assertIsNone(date_and_time_question(
+            "לא נתתי זמן או תאריך. שאל אותי בעברית שאלה קצרה על מיקום הפגישה."
+        ))
 
 
 class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):

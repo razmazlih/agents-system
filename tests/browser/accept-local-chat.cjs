@@ -167,7 +167,7 @@ async function main() {
       const chat = new URL(accepted.url()).pathname.replace(/\/messages$/, "");
       return { chat, run: chat + "/runs/" + run.id, start, id: run.id };
     }
-    async function finish(turn, expected = "completed") {
+    async function finish(turn, expected = "completed", modelExpected = true) {
       const limit = performance.now() + 180000;
       let run;
       do {
@@ -192,17 +192,21 @@ async function main() {
       if (expected === "completed") {
         assert(run.result.answer.trim());
         assert.equal(run.result.simulated, false);
-        assert(calls.length && calls.every(call => call.model === args.model && call.provider === "local" &&
-          call.simulated === false && call.cost_usd === 0), "Missing or incorrect real-model attribution");
+        if (modelExpected) {
+          assert(calls.length && calls.every(call => call.model === args.model && call.provider === "local" &&
+            call.simulated === false && call.cost_usd === 0), "Missing or incorrect real-model attribution");
+        } else {
+          assert.equal(calls.length, 0, "Expected the app to ask about the explicit missing details without inference");
+        }
         const message = answerFor(turn);
         await message.waitFor({ timeout: 10000 });
       }
       return { run, kinds, stages, calls, first };
     }
-    async function checked(name, prompt, judge, { compare = false, mode } = {}) {
+    async function checked(name, prompt, judge, { compare = false, mode, modelExpected = true } = {}) {
       if (mode) await shell.mode(mode);
       const turn = await send(prompt);
-      const result = await finish(turn);
+      const result = await finish(turn, "completed", modelExpected);
       const answer = result.run.result.answer;
       const browserAnswer = await answerFor(turn).innerText();
       assert(browserAnswer.trim(), "Browser shows the final answer");
@@ -267,10 +271,13 @@ async function main() {
     await page.getByRole("button", { name: "עצירת הרצה", exact: true }).click();
     await finish(cancellable, "cancelled");
     note("cancelled");
+    await checked("hebrew_clarification",
+      "בבדיקה מקומית מדומה צריך לתאם פגישה. לא נתתי זמן או תאריך. שאל אותי בעברית שאלה קצרה כדי להשלים את הפרט החסר.",
+      text => text.trim() === "מה התאריך והשעה המתאימים?", { modelExpected: false });
     await checked("after_cancel", "Which ocean is the largest on Earth? Answer in one sentence.", text => /Pacific/i.test(text));
     const transcript = await api(anchor.chat);
     const completed = transcript.messages.filter(message => message.role === "assistant");
-    assert.equal(completed.length, 10, "Each completed turn must have exactly one answer");
+    assert.equal(completed.length, 11, "Each completed turn must have exactly one answer");
     assert((await api("/api/readiness?components=true")).models.inference_verified);
     await stop(server);
     server = boot("relay-test-missing-model:latest");

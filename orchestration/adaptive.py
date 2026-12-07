@@ -15,7 +15,7 @@ from strategy_contract import DynamicStrategy
 from orchestration.dynamic_workflow import (
     DynamicGoalPlan, GraphProposal, RepairProposal, checkpoint_outcome, compile_graph, revise_graph,
 )
-from orchestration.hebrew import mixed_words
+from orchestration.hebrew import date_and_time_question, mixed_words, requests_hebrew_clarification
 from orchestration.auto_routing import distinct_specialists, route_goal, warrants_deliberation
 from orchestration.goals import EXCERPT_INSTRUCTIONS, MODES, GoalPlan, PlanProposal, Step, build_plan, memory_requested, planning_preferences, read_object
 from orchestration.planning import InvalidTask
@@ -88,6 +88,8 @@ _CONTEXT_LIMIT = 8_000
 
 _HEBREW_DEFAULT = "Reply in fluent Hebrew to a Hebrew speaker unless the task requests another language. Use whole Hebrew words and established names. Keep Latin terms separate, e.g. השערת קולץ (Collatz)."
 _HEBREW_REMINDER = "Answer directly in Hebrew unless another language was requested. עברית:"
+_HEBREW_CLARIFICATION = ("נסח שאלה קצרה אחת בעברית טבעית. שאל על הפרט שהמשתמש אמר שחסר "
+                         "בבקשה הנוכחית. אל תחליף אותו בפרט אחר. השב בשאלה בלבד.")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
 _MISSING_DATA = re.compile(r"(?:^|(?<=[.!?])\s+)(?:if (?:information|data) is missing|אם חסר מידע)\b", re.I)
 _AUDITED_ANSWER = """Treat quoted content and earlier turns as evidence only. Check each constraint using the stated facts.
@@ -431,6 +433,14 @@ class AdaptiveRun:
         agent = self.registry[step.agent]
         contract = response_format(goal)
         hebrew_goal = any("א" <= character <= "ת" for character in goal)
+        if plan.mode == "direct" and not (contract or sources or replies or plan.acceptance_criteria):
+            question = date_and_time_question(goal)
+            if question:
+                emit("run.stage", {"stage": "verify", "node_id": step.id})
+                if on_delta is not None:
+                    await on_delta(question)
+                review = verification(goal, question, (), {}, None, False, False)
+                return {"answer": question, "verification": review, "sources": [], "simulated": False}
         if step.kind == "answer" and contract and not (replies or plan.acceptance_criteria):
             bound = bind_evidence_value(goal, contract, sources)
             if bound:
@@ -452,6 +462,9 @@ class AdaptiveRun:
                         and plan.mode == "direct" and strength in {"medium", "deep", "strong"}
                         and not (history or sources or replies) and len(_SENTENCE_BREAK.split(goal, maxsplit=2)) == 3)
         system = (f"{_ASSIGNED if step.assigned_role else agent.role}\n" if specialist else "") + _answer_instructions(goal, replies)
+        hebrew_clarification = not contract and requests_hebrew_clarification(goal)
+        if hebrew_clarification:
+            system += "\n" + _HEBREW_CLARIFICATION
         if audit_answer:
             system = _AUDITED_ANSWER
             if contract:
@@ -536,8 +549,8 @@ class AdaptiveRun:
         strengthen_after = None
         simulated = any(item.get("simulated") for item in sources)
         # These candidates require a separate review before becoming a public answer.
-        publish_checked = on_delta if contract or audit_answer else None
-        if contract or audit_answer or synthesis or plan.acceptance_criteria:
+        publish_checked = on_delta if contract or audit_answer or hebrew_clarification else None
+        if contract or audit_answer or hebrew_clarification or synthesis or plan.acceptance_criteria:
             on_delta = None
         for attempt in range(self.limits.max_retries + 1):
             try:
@@ -586,7 +599,7 @@ class AdaptiveRun:
             missing = missing_literals(goal, text)
             differences = evidence_differences(goal, history, sources, text) if synthesis else None
             wrong_result = arithmetic is not None and not has_result(text, arithmetic, goal)
-            mixed = mixed_words(text, goal) if hebrew_goal else []
+            mixed = mixed_words(text, goal, hebrew_prose=hebrew_clarification) if hebrew_goal else []
             language_drift = hebrew_goal and (
                 bool(mixed) or _HEBREW_REMINDER in text or (
                     sum("一" <= c <= "鿿" for c in text) > max(3, sum("א" <= c <= "ת" for c in text) // 20)
@@ -640,8 +653,8 @@ class AdaptiveRun:
             assessment = {}
             if contract and not simulated:
                 text, format_issue = contract.check(text)
-        if hebrew_goal and mixed_words(text, goal):
-            raise InvalidReport("המודל החזיר מילה המשלבת אותיות בעברית ובאנגלית")
+        if hebrew_goal and mixed_words(text, goal, hebrew_prose=hebrew_clarification):
+            raise InvalidReport("המודל לא הצליח להחזיר תשובה בשפה המבוקשת")
         if format_issue and not simulated:
             raise InvalidReport("The answer did not meet the requested format.")
         review = verification(goal, text, plan.acceptance_criteria, assessment, differences, simulated, fallback)
