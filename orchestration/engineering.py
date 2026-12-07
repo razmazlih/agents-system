@@ -158,6 +158,20 @@ class _FocusedPatch(Strict):
     replacements: list[_Replacement] = Field(min_length=1, max_length=8)
 
 
+def _failed_javascript_syntax(failure):
+    if not failure:
+        return None
+    try:
+        evidence = json.loads(failure)
+    except json.JSONDecodeError:
+        return None
+    for command in evidence.get("commands", ()):
+        argv = command["argv"]
+        if command["exit_code"] and len(argv) == 3 and argv[:2] == ["node", "--check"]:
+            return argv[2]
+    return None
+
+
 def _apply_replacements(content, replacements):
     for edit in replacements:
         old, new = edit["old"], edit["new"]
@@ -571,6 +585,21 @@ class EngineeringRun:
                             not path.endswith((".js", ".mjs", ".cjs")), not path.endswith(".html"), path)
 
                 candidates = sorted(data["candidate_files"], key=priority)
+                target = _failed_javascript_syntax(failure)
+                if browser and target and target in required and any(row["path"] == target for row in candidates):
+                    # A newly generated file that does not parse has no complete
+                    # source to preserve. Keep the sibling files and their contracts.
+                    focused = {
+                        "requirements": goal, "target_file": target, "failure_evidence": failure,
+                        "design": {"browser": browser},
+                        "siblings": [_file_interface(row) for row in candidates if row["path"] != target],
+                        **({"replies": replies} if replies is not None else {}),
+                    }
+                    if self._fits(step, _ONE_PROJECT_FILE, focused, 3600, _SOURCE_MIN_OUTPUT, budget, structured=False):
+                        emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                           "reason": "Regenerate the new file that failed its syntax check"})
+                        return await self._model(step, _ONE_PROJECT_FILE, focused, Implementation, 3600, budget, emit,
+                                                 validate=validate, single_path=target)
                 offset = repair_round % len(candidates)
                 for candidate in candidates[offset:] + candidates[:offset]:
                     target = candidate["path"]

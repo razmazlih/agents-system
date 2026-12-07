@@ -616,6 +616,31 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edits[1], entry)
         self.assertEqual(design["browser"], BROWSER)
 
+    async def test_broken_new_script_can_be_regenerated_when_the_source_will_not_fit(self):
+        design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js", "index.html"]}
+        prior = [{"path": "app.js", "content": "function render() {", "expected_sha256": None},
+                 {"path": "index.html", "content": '<h1 id="result">Verified</h1>', "expected_sha256": None}]
+        failure = '{"commands":[{"argv":["node","--check","app.js"],"exit_code":1}]}'
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertFalse(kwargs["json_object"])
+            self.assertEqual(data["target_file"], "app.js")
+            self.assertEqual(data["failure_evidence"], failure)
+            self.assertEqual(data["siblings"], [{"path": "index.html", "bindings": [{"tag": "h1", "id": "result"}]}])
+            return SimpleNamespace(text="function render() {}", provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        adapter._fits = lambda *_args, **kwargs: kwargs.get("structured") is False
+        plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+        edits = await adapter._implementation(
+            plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+            lambda *_: None, previous=prior, failure=failure,
+        )
+        self.assertEqual(edits[0]["content"], "function render() {}\n")
+        self.assertEqual(edits[1], prior[1])
+
     def test_backend_startup_failure_keeps_its_log_tail_and_command_status(self):
         log = "Earlier backend output\n" * 100 + "Could not start the server"
         failure = {"commands": [{"argv": ["python", "-m", "compileall"], "exit_code": 0}],
