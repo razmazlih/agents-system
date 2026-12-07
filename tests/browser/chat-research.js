@@ -179,9 +179,10 @@ async (page) => {
   await disclosure.locator(sourceLink(sources[1].url)).waitFor();
   await checkSourceWidth(disclosure.locator(".chat-source-list"));
   ensure(!await fieldPreview.isVisible(), "A restored source list started with an open preview");
-  ensure(await sourceList.evaluate(list =>
-    Math.abs(list.children[0].getBoundingClientRect().top - list.children[1].getBoundingClientRect().top) <= 1),
-    "The two research sources should share one row when the desktop reply has room");
+  ensure(await sourceList.evaluate(list => {
+    const [first, second] = [...list.children].map(row => row.getBoundingClientRect());
+    return second.top >= first.bottom && Math.abs(first.width - second.width) <= 1;
+  }), "Desktop sources must form full-width rows in reading order");
   async function captureSources(path) {
     await summary.evaluate(el => el.scrollIntoView({block: "start"}));
     await summary.evaluate(el => el.blur());
