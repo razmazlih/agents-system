@@ -80,6 +80,10 @@ def main():
             run("up", "-d", "--build", "app")
             ready()
             verify_roles()
+            with urlopen(origin + "/relay.svg", timeout=3) as logo:
+                if (logo.headers.get_content_type() != "image/svg+xml"
+                        or logo.read() != (ROOT / "frontend" / "relay.svg").read_bytes()):
+                    raise RuntimeError("The app image does not serve the bundled Relay SVG")
             before = run("ps", "-q", "app", capture=True)
             created, _ = request("/api/projects", body={"id": "compose-fixture", "title": "Synthetic fixture"})
             if created not in {200, 201}:

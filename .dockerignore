@@ -49,6 +49,7 @@ scripts/validation_evidence.py
 !frontend/*.js
 !frontend/index.html
 !frontend/relay.png
+!frontend/relay.svg
 !frontend/*.css
 !frontend/vendor/message-grammar.js
 !frontend/vendor/message-grammar.LICENSE.txt
