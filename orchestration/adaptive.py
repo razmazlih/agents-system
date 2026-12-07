@@ -20,7 +20,7 @@ from orchestration.auto_routing import distinct_specialists, route_goal, warrant
 from orchestration.goals import EXCERPT_INSTRUCTIONS, MODES, GoalPlan, PlanProposal, Step, build_plan, memory_requested, planning_preferences, read_object
 from orchestration.planning import InvalidTask
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS, Strength
-from orchestration.reports import InvalidReport, _valid_text
+from orchestration.reports import AnswerLanguageError, InvalidReport, _valid_text
 from orchestration.exact_checks import arithmetic_result, has_result, missing_literals, response_format
 from orchestration.evidence_values import bind_evidence_value, evidence_lookup_query
 from orchestration.verification import bound_value_verification, evidence_differences, parse_assessment, verification
@@ -88,6 +88,12 @@ _CONTEXT_LIMIT = 8_000
 
 _HEBREW_DEFAULT = "Reply in fluent Hebrew to a Hebrew speaker unless the task requests another language. Use whole Hebrew words and established names. Keep Latin terms separate, e.g. השערת קולץ (Collatz)."
 _HEBREW_REMINDER = "Answer directly in Hebrew unless another language was requested. עברית:"
+_HEBREW_RETRY = ("ענה ישירות על הבקשה המקורית בשפה שהתבקשה. "
+                 "ענה בעברית טבעית אם לא התבקשה שפה אחרת. אל תכתוב הקדמה על שפת התשובה. "
+                 "השאר שמות, מונחים מקצועיים וקוד בשפת המקור כשצריך.")
+_HEBREW_JSON_RETRY = ("החזר אובייקט JSON עם שדה אחד בשם answer ובו התשובה השלמה כטקסט. "
+                      "השאר מילות מפתח של קוד בשפת התכנות המקורית. אם הבקשה היא ליצור כלי תוכנה, "
+                      "ספק קוד עובד והסבר בעברית כיצד להריץ אותו, אלא אם התבקשה שפה אחרת.")
 _HEBREW_CLARIFICATION = ("נסח שאלה קצרה אחת בעברית טבעית. שאל על הפרט שהמשתמש אמר שחסר "
                          "בבקשה הנוכחית. אל תחליף אותו בפרט אחר. השב בשאלה בלבד.")
 _SENTENCE_BREAK = re.compile(r"(?<=[.!?])\s+")
@@ -112,7 +118,9 @@ def _answer_instructions(goal: str, replies=None) -> str:
 
 
 def _answer_input(system: str, prompt: str) -> str:
-    return prompt + "\n\n" + _HEBREW_REMINDER if _HEBREW_DEFAULT in system else prompt
+    if _HEBREW_DEFAULT in system and _HEBREW_RETRY not in system:
+        return prompt + "\n\n" + _HEBREW_REMINDER
+    return prompt
 
 
 def _data(**values) -> str:
@@ -463,6 +471,8 @@ class AdaptiveRun:
                         and not (history or sources or replies) and len(_SENTENCE_BREAK.split(goal, maxsplit=2)) == 3)
         system = (f"{_ASSIGNED if step.assigned_role else agent.role}\n" if specialist else "") + _answer_instructions(goal, replies)
         hebrew_clarification = not contract and requests_hebrew_clarification(goal)
+        native_hebrew_chat = (hebrew_goal and plan.mode == "direct" and getattr(self.gateway, "native_selection", False)
+                              and not (contract or audit_answer or hebrew_clarification))
         if hebrew_clarification:
             system += "\n" + _HEBREW_CLARIFICATION
         if audit_answer:
@@ -498,6 +508,7 @@ class AdaptiveRun:
         if audit_answer:
             maximum = min(maximum, 256)
         json_output = bool(audit_answer or contract and contract.kind == "json_object" and provider == "local")
+        language_json = False
 
         def fit_prompt(history):
             nonlocal visual_instructions
@@ -555,8 +566,8 @@ class AdaptiveRun:
         for attempt in range(self.limits.max_retries + 1):
             try:
                 text, reply = await self._text(step, system + visual_instructions, prompt, budget, emit, capability, maximum, attempt + 1,
-                                               on_delta, strengthen_after=strengthen_after, requirements=requirements,
-                                               json_object=json_output)
+                                               None if language_json else on_delta, strengthen_after=strengthen_after,
+                                               requirements=requirements, json_object=json_output or language_json)
             except TruncatedAnswer:
                 if attempt >= self.limits.max_retries:
                     raise
@@ -583,17 +594,20 @@ class AdaptiveRun:
                 differences = None
                 break
             format_issue = None
-            if audit_answer:
+            if language_json or audit_answer:
                 try:
                     fields = read_object(text, 10_000)
                     final = fields.get("answer")
-                    if (set(fields) != {"check", "answer"} or not _valid_text(fields["check"], 1_000)
-                            or type(final) not in {str, int} or not _valid_text(str(final), 10_000)):
+                    expected = {"answer"} if language_json else {"check", "answer"}
+                    if (set(fields) != expected or type(final) not in ({str} if language_json else {str, int})
+                            or not _valid_text(str(final), 10_000)
+                            or (audit_answer and not _valid_text(fields["check"], 1_000))):
                         raise InvalidReport("Invalid bounded answer")
                     text = str(final)
                 except InvalidReport:
                     text = ""
-                    format_issue = 'Return only the JSON object with a short "check" and the final "answer".'
+                    format_issue = ('Return only the JSON object with the final "answer" as text.' if language_json else
+                                    'Return only the JSON object with a short "check" and the final "answer".')
             if contract and format_issue is None:
                 text, format_issue = contract.check(text)
             missing = missing_literals(goal, text)
@@ -601,13 +615,11 @@ class AdaptiveRun:
             wrong_result = arithmetic is not None and not has_result(text, arithmetic, goal)
             mixed = mixed_words(text, goal, hebrew_prose=hebrew_clarification) if hebrew_goal else []
             language_drift = hebrew_goal and (
-                bool(mixed) or _HEBREW_REMINDER in text or (
+                bool(mixed) or _HEBREW_REMINDER in text or _HEBREW_RETRY in text or _HEBREW_JSON_RETRY in text or (
                     sum("一" <= c <= "鿿" for c in text) > max(3, sum("א" <= c <= "ת" for c in text) // 20)
                     and "סינית" not in goal and "chinese" not in goal.lower()
                 )
             )
-            if language_drift:
-                system += "\nRewrite in the requested language. Return only the answer, without repeating instructions."
             exact_issue = bool(format_issue or missing or wrong_result or (differences and any(differences.values())))
             repeated = text in candidate_reviews
             if repeated:
@@ -623,7 +635,7 @@ class AdaptiveRun:
                 if format_issue:
                     raise InvalidReport("The answer did not meet the requested format.")
                 if language_drift:
-                    raise InvalidReport("המודל לא הצליח להחזיר תשובה בשפה המבוקשת")
+                    raise AnswerLanguageError("The model could not answer in the requested language")
                 if self.gateway.resources and (wrong_result or missing):
                     raise InvalidReport("התשובה לא עברה את הבדיקות גם לאחר ניסיון התיקון")
                 fallback = synthesis and bool(differences and differences["added"])
@@ -634,8 +646,13 @@ class AdaptiveRun:
                                            "The answer needs a language correction." if language_drift else
                                            "Model review identified a missing requirement.")})
             strengthen_after = reply.model
+            if language_drift and _HEBREW_RETRY not in system:
+                system += "\n" + _HEBREW_RETRY
             # A language-only retry can regenerate from the original inputs within the local context window.
             if language_drift and not evidence_issue:
+                if native_hebrew_chat and not language_json:
+                    language_json = True
+                    system += "\n" + _HEBREW_JSON_RETRY
                 prompt, history = fit_prompt(history)
                 continue
             prompt = _data(task=goal, conversation=history, evidence=sources, previous_candidate=text,
@@ -654,7 +671,7 @@ class AdaptiveRun:
             if contract and not simulated:
                 text, format_issue = contract.check(text)
         if hebrew_goal and mixed_words(text, goal, hebrew_prose=hebrew_clarification):
-            raise InvalidReport("המודל לא הצליח להחזיר תשובה בשפה המבוקשת")
+            raise AnswerLanguageError("The model could not answer in the requested language")
         if format_issue and not simulated:
             raise InvalidReport("The answer did not meet the requested format.")
         review = verification(goal, text, plan.acceptance_criteria, assessment, differences, simulated, fallback)

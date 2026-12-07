@@ -13,6 +13,10 @@ class InvalidReport(ValueError):
     pass
 
 
+class AnswerLanguageError(InvalidReport):
+    pass
+
+
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
     fields = dict(pairs)
     if len(fields) != len(pairs):

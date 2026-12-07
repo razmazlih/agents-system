@@ -50,6 +50,8 @@ node tests/browser/accept-local-chat.cjs --model YOUR_INSTALLED_MODEL
 [Runtime configuration and alternate Chromium executable](docs/SINGLE_MACHINE.md#verify-a-release) ·
 [Measured results](docs/validation/single-machine-2026-12-06.md)
 
+For the native Hebrew verification regression, run `.venv/bin/python -m unittest tests.test_adaptive_gateway.AdaptiveGatewayTests`. The scripted Ollama transport covers a valid first answer, recovery from a mixed-language draft with the selected model, and rejection when the retry still mixes languages. For an installed-model spot check, submit `תבנה מחשבון` in a fresh Hebrew chat and check the saved answer and model receipt. If the answer contains code, check that it performs the requested calculation. A completed run alone does not establish that the calculator works.
+
 ### Short installed-model check with optional software delivery
 
 From a clean Relay checkout with the Python environment already configured, run one short authenticated chat against an explicitly installed Ollama model. A bare preflight omits `--run-local-model`. Add `--development --image sha256:<full-installed-image-id>` to the same command to include one small repository repair and one three-file website.

@@ -24,7 +24,7 @@ from orchestration.exact_checks import arithmetic_result
 from orchestration.goals import GoalPlan, build_plan
 from orchestration.strength import STRENGTH_CAPS
 from orchestration.planning import InvalidTask
-from orchestration.reports import InvalidReport
+from orchestration.reports import AnswerLanguageError, InvalidReport
 from orchestration.verification import verification
 from strategy_contract import DynamicStrategy
 
@@ -106,6 +106,9 @@ def _failure(error):
                                               "dependency_approval_required"}}
     if isinstance(error, ProviderUnavailable) and error.reason in _LOCAL_UNAVAILABLE:
         return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason] or str(error), "retryable": True}
+    if isinstance(error, AnswerLanguageError):
+        return {"code": "verification_failed", "reason": "response_language", "retryable": True,
+                "message": "The model could not answer in the requested language"}
     failures = (
         (ProviderUnavailable, "model_unavailable", "Requested model route is unavailable", True),
         (ProviderIdentityError, "model_identity_unconfirmed", "The local provider did not confirm the requested model", False),

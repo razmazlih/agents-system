@@ -48,6 +48,10 @@ export function researchPlan(run, caps) {
 }
 
 export function chatError(error) {
+  if (error?.code === "verification_failed" && error.reason === "response_language") {
+    return t("The selected model could not answer in the requested language. Choose a different model and try again.",
+      "המודל שנבחר לא הצליח לענות בשפה המבוקשת. בחרו מודל אחר ונסו שוב.");
+  }
   const labels = {
     model_unavailable: t("The selected model could not answer. Check that Ollama is running and the model is installed, then try again.",
       "המודל שנבחר לא הצליח לענות. בדקו ש־Ollama פועל ושהמודל מותקן, ונסו שוב."),

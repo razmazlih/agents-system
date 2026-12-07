@@ -11,6 +11,7 @@ import httpx
 
 from agents import AgentRegistry
 from backend.app import create_app
+from backend.conversation_runs import _failure
 from memory.store import Store
 from models import BudgetExceeded, Gateway, ProviderUnavailable, RunBudget
 from models.hardware import GPU, Hardware, OllamaInventory
@@ -19,6 +20,7 @@ from models.routing import RouteRequest
 from orchestration.adaptive import AdaptiveRun
 from orchestration.hebrew import date_and_time_question
 from orchestration.planning import EngineLimits
+from orchestration.reports import AnswerLanguageError
 from tools.registry import ToolRegistry
 
 
@@ -33,7 +35,7 @@ def native(model, content="answer"):
                 prompt_eval_count=5, eval_count=3)
 
 
-def make_gateway(handler, *, available=45_000, env=None):
+def make_gateway(handler, *, available=45_000, env=None, selection_path=None):
     def transport_handler(request):
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [
@@ -54,7 +56,8 @@ def make_gateway(handler, *, available=45_000, env=None):
                                gpus=(GPU("fixture", "metal"),)),
         inventory=OllamaInventory("http://127.0.0.1:11434/v1", transport),
     )
-    return Gateway.from_env(ENV | (env or {}), transport=transport, resources=manager)
+    return Gateway.from_env(ENV | (env or {}), transport=transport, resources=manager,
+                            selection_path=selection_path)
 
 
 class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
@@ -226,10 +229,56 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["answer"], "כן, אפשר להמשיך לדבר על ציפורים.")
         self.assertEqual([request["model"] for request in requests], [LIGHT, STRONG])
         initial, retry = (request["messages"] for request in requests)
-        self.assertEqual(retry[1]["content"], initial[1]["content"])
+        self.assertIn(goal, initial[1]["content"])
+        self.assertIn(goal, retry[1]["content"])
         self.assertIn(history[0]["content"], retry[1]["content"])
         self.assertNotIn(drifted, retry[1]["content"])
-        self.assertIn("Rewrite in the requested language", retry[0]["content"])
+        self.assertIn("ענה בעברית טבעית", retry[0]["content"])
+        self.assertNotIn("עברית:", retry[1]["content"])
+
+    async def test_direct_hebrew_build_repairs_language_without_changing_selected_model(self):
+        goal = "תבנה מחשבון"
+        valid = "הנה מחשבון פשוט בפייתון.\n\n```python\nprint(2 + 3)\n```"
+        drifted = "הנה מחשבון: 请输入数字并选择运算。"
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        for first, repaired in ((drifted, valid), (valid, None), (drifted, drifted)):
+            with self.subTest(first=first, repaired=repaired):
+                requests = []
+
+                def handler(payload):
+                    requests.append(payload)
+                    system, user = (item["content"] for item in payload["messages"])
+                    if len(requests) == 1:
+                        return httpx.Response(200, json=native(LIGHT, first))
+                    self.assertIn("ענה בעברית טבעית", system)
+                    self.assertIn("הבקשה המקורית", system)
+                    self.assertIn(goal, user)
+                    self.assertNotIn(drifted, user)
+                    self.assertNotIn("עברית:", user)
+                    self.assertEqual(payload.get("format"), "json")
+                    self.assertFalse(payload["stream"])
+                    return httpx.Response(200, json=native(LIGHT, json.dumps({"answer": repaired})))
+
+                gateway = make_gateway(handler, env={"MODEL_LOCAL_NAME": LIGHT}, selection_path=directory)
+                self.assertTrue(gateway.native_selection)
+                run = AdaptiveRun(AgentRegistry.load(), gateway, None, EngineLimits())
+                budget = RunBudget()
+                emit = lambda *_: None
+                plan = await run.prepare(goal, [], "auto", budget, emit, strength="medium")
+                execution = run.execute_step(
+                    plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+                    project="test", run_id="fixture", emit=emit, strength="medium",
+                )
+                if repaired == drifted:
+                    with self.assertRaises(AnswerLanguageError) as failure:
+                        await execution
+                    self.assertEqual(_failure(failure.exception), {
+                        "code": "verification_failed", "reason": "response_language", "retryable": True,
+                        "message": "The model could not answer in the requested language",
+                    })
+                else:
+                    self.assertEqual((await execution)["answer"], valid)
+                self.assertEqual([request["model"] for request in requests], [LIGHT] * (1 if repaired is None else 2))
 
     async def test_hebrew_clarification_retries_without_publishing_mixed_language(self):
         goal = ("צריך לתאם פגישה. לא נתתי כתובת. "
@@ -260,7 +309,8 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["answer"], valid)
                 self.assertEqual(published, [valid])
                 self.assertEqual(len(requests), 2)
-                self.assertEqual(requests[0]["messages"][-1], requests[1]["messages"][-1])
+                self.assertIn(goal, requests[1]["messages"][-1]["content"])
+                self.assertNotIn(rejected, requests[1]["messages"][-1]["content"])
 
     async def test_hebrew_clarification_uses_explicit_missing_date_and_time_without_inference(self):
         goal = ("בבדיקה מקומית מדומה צריך לתאם פגישה. לא נתתי זמן או תאריך. "

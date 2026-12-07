@@ -1,5 +1,9 @@
 # Status
 
+## Hebrew response verification · 2026-12-07
+
+Native direct chat retries a mixed-language Hebrew answer with a structured reply from the selected local model. It validates the extracted answer before saving it. If the retry still mixes languages, the chat gives the user a localized reason. The original calculator request produced runnable code in an isolated Chromium chat with `qwen3.6:27b`. Synthetic input checks passed for the four basic operations and division by zero. `qwen2.5:7b` still produced intermittent failures or incomplete calculator answers. [Regression and local verification commands](TESTING.md#single-machine-real-chat)
+
 ## Software execution on one host
 
 Ordinary chat identifies the software route and workspace. The engineering runner fits requests within the selected context and preserves independent artifact checks. Repository runs can recover from one malformed pre-dispatch decision, and evaluation reports assigned coverage alongside scored results. [Evidence and installed-model gate](docs/validation/relay-execution.md)
