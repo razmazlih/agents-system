@@ -716,9 +716,10 @@ class AdaptiveRun:
             **({"on_delta": on_delta} if on_delta is not None else {}),
         )
         elapsed = round((time.monotonic() - started) * 1000)
+        injected = getattr(self.gateway, "uses_injected_transport", False) is True
         emit("model.call", {"node_id": node_id, "agent": agent_id, "provider": reply.provider,
-                            "model": reply.model,
-                            "simulated": reply.simulated or getattr(self.gateway, "uses_injected_transport", False) is True,
+                            "model": reply.model, "transport": "injected" if injected else reply.provider,
+                            "simulated": reply.simulated or injected,
                             "estimated": reply.estimated,
                             "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
                             "cost_usd": reply.cost_usd, "latency_ms": elapsed,

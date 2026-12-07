@@ -35,8 +35,11 @@ ACT = POLICY + (
     '{"action":"search","query":"literal"}, {"action":"symbols","query":"name or *"}, '
     '{"action":"dependencies"}, {"action":"diff"}, {"action":"verify"}, {"action":"stop"}, or '
     '{"action":"patch","edits":[{"path":"...","search":"unique exact old text","replacement":"new text"}]}. '
-    'An optional "plan" lists remaining tasks. Use next_offset for more source. The source inventory can include read-only files. '
-    'Inspect relevant files before patching. Patches apply in order '
+    'An optional "plan" lists remaining tasks. The inventory can include read-only files. '
+    'Observation and completed_source_reads describe work already done on this candidate. '
+    'Reuse those reads. Read the same file again only at a non-null next_offset or after its source changes. '
+    'If baseline checks are requested and verification is null, choose verify before editing. '
+    'After inspecting the relevant source, choose patch when you have enough evidence. Patches apply in order '
     'to the current candidate. For an authorized new file use an empty search. Check and repair actual failures. '
     'A patch automatically runs the fixed checks. Original tests, policies, dependencies and operator scope are immutable. New, explicitly scoped regression files may add assertions. '
     'If development.authorization_request is present, {"action":"request_dependencies"} records a request '
@@ -589,6 +592,13 @@ class _Iteration:
                         break
                 else:
                     data.pop(name)
+        # Do not displace source excerpts or verification evidence with a summary.
+        completed_reads = [{field: read.get(field) for field in ("path", "offset", "next_offset")}
+                           for read in s["read_context"]]
+        if completed_reads:
+            data["completed_source_reads"] = completed_reads
+            if not fits():
+                data.pop("completed_source_reads")
         return packed(data)
 
     async def model(self, role, system):
@@ -698,7 +708,8 @@ class _Iteration:
                 raise ExecutionError("stalled", "Model stopped before a verified candidate was available")
             if fingerprint in s["seen"]:
                 s["stalls"] += 1
-                s["observation"] = {"warning": "This action already ran on this revision. Choose a different action."}
+                s["observation"] = {**s["observation"],
+                                    "warning": "This action already ran on this revision. Use the evidence and choose a different action."}
                 if s["stalls"] >= 2:
                     raise ExecutionError("stalled", "Repeated actions produced no new repository evidence")
             else:

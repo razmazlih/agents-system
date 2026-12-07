@@ -78,6 +78,18 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.copies[-1]['model_calls'], 4)
         self.assertEqual(self.copies[-1]['provenance'][0]['simulated'], True)
 
+    async def test_repeated_read_warning_preserves_completed_source_for_next_decision(self):
+        read = '{"action":"read","path":"a.py"}'
+        with self.assertRaisesRegex(ExecutionError, 'Model stopped'):
+            await self.run_agent(['{"plan":["Inspect source and verify"]}', read, read, '{"action":"stop"}'])
+        data = json.loads(self.model.calls[-1]['prompt'])
+        observation = data['observation']
+        self.assertIn('already ran', observation['warning'])
+        self.assertEqual(observation['data']['path'], 'a.py')
+        self.assertIn('def value()', observation['data']['content'])
+        self.assertEqual(data['completed_source_reads'], [{'path': 'a.py', 'offset': 0, 'next_offset': None}])
+        self.assertEqual(self.broker.ops.count('repository.explore'), 1)
+
     async def test_new_source_read_breaks_the_repeat_streak(self):
         first = '{"action":"read","path":"a.py","limit":4}'
         second = '{"action":"read","path":"a.py","offset":4}'

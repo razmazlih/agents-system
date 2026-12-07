@@ -49,8 +49,10 @@ Each action is a JSON object with exactly the fields shown here:
 {{"type":"navigate","path":"/"}}
 {{"type":"expect_text","selector":"#result","text":"sample"}}
 {{"type":"expect_text_exact","selector":"#total","text":"1.25"}}
-Use stable IDs. Fill prerequisites, test changes and invalid input, check whole numeric
-values exactly, and reload to verify requested persistence.
+Use stable IDs. Text assertions read visible element text, never the value of an input or
+textarea. After clicking Edit, fill the field, save, and assert the changed rendered record or
+total. Fill prerequisites, test changes and invalid input, check whole numeric values exactly,
+and reload to verify requested persistence.
 Use browser_test_date for current-period records; use explicit date only when requested.
 Select the record's month before asserting filtered totals. Keep sample data separate.
 cli: runtime (python/node), entry (runnable script), fixtures (path-to-text object), outputs

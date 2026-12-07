@@ -140,12 +140,9 @@ async def fetch_delivery(delivery, observed_url):
 
 # This grader-owned backend serves only the three exact downloaded assets and the observed delivery
 # headers, rebased to the isolated origin. It executes separately from the grading Chromium.
-POLICY_SERVER = b'''from http.server import BaseHTTPRequestHandler, HTTPServer
+POLICY_SERVER = b'''from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import json
-
-headers = json.loads(Path("policy.json").read_bytes())
-
 
 class Serve(BaseHTTPRequestHandler):
     def do_GET(self):
@@ -162,7 +159,16 @@ class Serve(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-HTTPServer(("127.0.0.1", 4173), Serve).serve_forever()
+class Server(ThreadingHTTPServer):
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(1.5)
+        return connection, address
+
+
+if __name__ == "__main__":
+    headers = json.loads(Path("policy.json").read_bytes())
+    Server(("127.0.0.1", 4173), Serve).serve_forever()
 '''
 
 
