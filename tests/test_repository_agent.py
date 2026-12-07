@@ -33,7 +33,9 @@ class BrokerFixture:
                     'development': self.development,
                     'checks': {'files': 1}, 'guidance': {'path': 'AGENTS.md', 'text': 'Example only'}}
         if op == 'repository.explore' and args['kind'] == 'read':
-            return {'path': 'a.py', 'content': 'def value():\n    return 1\n', 'next_offset': None}
+            source = 'def value():\n    return 1\n'
+            offset = args.get('offset', 0)
+            return {'path': 'a.py', 'offset': offset, 'content': source[offset:offset + args.get('limit', 1000)], 'next_offset': None}
         raise AssertionError(op)
 
 
@@ -58,12 +60,12 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.copies = []
         self.events = []
 
-    async def run_agent(self, responses, state=None, scope=None):
+    async def run_agent(self, responses, state=None, scope=None, *, timeout_seconds=10):
         self.model = Decisions(responses)
         runner = RepositoryAgent(self.broker, self.model, AgentRegistry.load())
         return await runner.run(project='p', goal='Update the existing value.',
                                 scope={'editable_paths': ['a.py']} if scope is None else scope,
-                                budget=RunBudget(16000, timeout_seconds=10), persist=self.copies.append,
+                                budget=RunBudget(16000, timeout_seconds=timeout_seconds), persist=self.copies.append,
                                 emit=lambda *event: self.events.append(event), state=state)
 
     async def test_repeated_requests_with_changed_plan_stall_before_second_broker_dispatch(self):
@@ -75,6 +77,69 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.copies[-1]['stalls'], 2)
         self.assertEqual(self.copies[-1]['model_calls'], 4)
         self.assertEqual(self.copies[-1]['provenance'][0]['simulated'], True)
+
+    async def test_new_source_read_breaks_the_repeat_streak(self):
+        first = '{"action":"read","path":"a.py","limit":4}'
+        second = '{"action":"read","path":"a.py","offset":4}'
+        with self.assertRaisesRegex(ExecutionError, 'Model stopped'):
+            await self.run_agent([
+                '{"plan":["Inspect source and verify"]}', first, first, second, second, '{"action":"stop"}',
+            ])
+        self.assertEqual(self.broker.ops.count('repository.explore'), 2)
+        self.assertEqual(len(self.model.calls), 6)
+        self.assertEqual(self.copies[-1]['stalls'], 1)
+
+    async def test_pinned_source_read_also_breaks_the_repeat_streak(self):
+        original = self.broker.call
+        commit = "c" * 40
+
+        async def pinned(project, op, args):
+            if op == "repository.pinned_lookup":
+                self.broker.ops.append(op)
+                return {"commit": commit, "path": args["path"], "offset": args["offset"],
+                        "content": "def value():\n"}
+            receipt = await original(project, op, args)
+            if op == "repository.inspect":
+                receipt["checkout"] = {"commit": commit, "materialized": True, "files": 1}
+            return receipt
+
+        ordinary = '{"action":"read","path":"a.py"}'
+        new_source = '{"action":"read_pinned","path":"b.py"}'
+        with patch.object(self.broker, "call", pinned), self.assertRaisesRegex(ExecutionError, 'Model stopped'):
+            await self.run_agent([
+                '{"plan":["Inspect source and verify"]}', ordinary, ordinary, new_source, new_source, '{"action":"stop"}',
+            ])
+        self.assertEqual(self.broker.ops.count("repository.pinned_lookup"), 1)
+        self.assertEqual(self.copies[-1]["stalls"], 1)
+
+    async def test_same_returned_range_with_different_read_limit_is_not_progress(self):
+        first = '{"action":"read","path":"a.py"}'
+        same_range = '{"action":"read","path":"a.py","limit":1900}'
+        with self.assertRaisesRegex(ExecutionError, 'Repeated actions'):
+            await self.run_agent(['{"plan":["Inspect source"]}', first, first, same_range, same_range, '{"action":"stop"}'])
+        self.assertEqual(self.broker.ops.count('repository.explore'), 2)
+        self.assertEqual(len(self.model.calls), 5)
+
+    async def test_overlapping_returned_ranges_track_coverage_across_resume(self):
+        left = '{"action":"read","path":"a.py","limit":8}'
+        extension = '{"action":"read","path":"a.py","offset":6,"limit":20}'
+        union = '{"action":"read","path":"a.py","limit":500}'
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_agent([
+                '{"plan":["Inspect source"]}', left, left, extension, asyncio.CancelledError(),
+            ], timeout_seconds=25)
+        state = self.copies[-1]
+        self.assertEqual(list(state["source_coverage"].values()), [[[0, 26]]])
+        with self.assertRaisesRegex(ExecutionError, 'Repeated actions'):
+            await self.run_agent([extension, union, union], state=json.loads(json.dumps(state)), timeout_seconds=25)
+        self.assertEqual(self.copies[-1]["stalls"], 2)
+
+    async def test_empty_source_read_does_not_break_the_repeat_streak(self):
+        first = '{"action":"read","path":"a.py"}'
+        empty = '{"action":"read","path":"a.py","offset":1000}'
+        with self.assertRaisesRegex(ExecutionError, 'Repeated actions'):
+            await self.run_agent(['{"plan":["Inspect source"]}', first, first, empty, empty])
+        self.assertEqual(self.broker.ops.count('repository.explore'), 2)
 
     async def test_one_schema_correction_survives_resume_and_does_not_echo_the_reply(self):
         with self.assertRaises(asyncio.CancelledError):
