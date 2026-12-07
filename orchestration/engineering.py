@@ -43,9 +43,14 @@ Keep existing working behavior. Verify the main actions requested, including cha
 browser: server (static/python/node), entry (. or dist for static; server script otherwise),
 path (usually /), viewports (include requested widths plus desktop), actions.
 Use at most {MAX_BROWSER_ACTIONS} browser actions.
-Use click(selector), fill(selector,text), navigate(path), expect_text(selector,text) or
-expect_text_exact(selector,text), with stable IDs. Fill prerequisites, test changes and invalid
-input, check whole numeric values exactly, and reload to verify requested persistence.
+Each action is a JSON object with exactly the fields shown here:
+{{"type":"click","selector":"#button"}}
+{{"type":"fill","selector":"#field","text":"sample"}}
+{{"type":"navigate","path":"/"}}
+{{"type":"expect_text","selector":"#result","text":"sample"}}
+{{"type":"expect_text_exact","selector":"#total","text":"1.25"}}
+Use stable IDs. Fill prerequisites, test changes and invalid input, check whole numeric
+values exactly, and reload to verify requested persistence.
 Use browser_test_date for current-period records; use explicit date only when requested.
 Select the record's month before asserting filtered totals. Keep sample data separate.
 cli: runtime (python/node), entry (runnable script), fixtures (path-to-text object), outputs
