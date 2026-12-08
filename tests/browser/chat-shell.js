@@ -569,10 +569,46 @@ async (page) => {
   const accepted = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith("/messages"));
   await button("שליחת הודעה").click();
-  ensure((await accepted).status() === 202, "Ordinary chat could not be sent after a blocked build");
+  const acceptedResponse = await accepted;
+  ensure(acceptedResponse.status() === 202, "Ordinary chat could not be sent after a blocked build");
   await page.waitForFunction(() => !document.querySelector(".conversation-composer textarea").value);
-  await shell.account("יציאה");
   await page.removeLocatorHandler(dialog);
+  const {id: failedRun} = await acceptedResponse.json();
+  await page.locator('.chat-run[data-run-id="' + failedRun + '"] .run-status[data-active="false"]')
+    .waitFor({state:"attached"});
+  const savedURL = new URL(acceptedResponse.url());
+  savedURL.pathname = savedURL.pathname.replace(/\/messages$/, "");
+  const savedRoute = url => url.origin === savedURL.origin && url.pathname === savedURL.pathname;
+  const savedRunRoute = url => url.origin === savedURL.origin &&
+    url.pathname === savedURL.pathname + "/runs/" + failedRun;
+  const injectFailure = run => ({...run, status:"failed", result:null, resumable:true,
+    error:{code:"model_unavailable", reason:"timeout", message:"private diagnostic sentinel"}});
+  // Supply a saved failure via HTTP and verify what the conversation actually renders.
+  // The real API persistence and resume are tested separately by test_api.py.
+  await page.route(savedRoute, async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const value = await response.json();
+    value.runs = value.runs.map(run => run.id === failedRun ? injectFailure(run) : run);
+    value.messages = value.messages.filter(item => item.run_id !== failedRun || item.role !== "assistant");
+    await route.fulfill({response, json:value});
+  });
+  await page.route(savedRunRoute, async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json:injectFailure(await response.json())});
+  });
+  try {
+    await page.reload();
+    await page.locator('.chat-run[data-run-id="' + failedRun + '"] .run-error')
+      .filter({hasText:"המודל לא ענה בזמן. נסו שוב בעוד רגע."}).waitFor();
+    ensure(!(await page.locator(".transcript").innerText()).includes("private diagnostic sentinel"),
+      "The saved run exposed private provider text");
+  } finally {
+    await page.unroute(savedRoute);
+    await page.unroute(savedRunRoute);
+  }
+  if (await dialog.isVisible()) await dismiss();
+  await shell.account("יציאה");
   ensure(!errors.length, "Conversation shell raised errors: " + errors.join(" | "));
   await page.route("**/api/session", route => route.fulfill({contentType:"application/json", body:"{"}), {times:1});
   await accessKey.fill(FIXTURE_ROLE_KEY);

@@ -465,6 +465,7 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 failed = (await client.get(run_path, headers=headers)).raise_for_status().json()
                 self.assertEqual(failed["status"], "failed")
                 self.assertEqual(failed["error"]["code"], "model_unavailable")
+                self.assertEqual(failed["error"].get("reason"), "provider")
                 self.assertTrue(failed["resumable"])
                 self.assertNotIn("down", failed["error"]["message"])
                 self.assertIn("run.status", stream.text)
