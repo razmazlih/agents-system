@@ -92,6 +92,34 @@ class AcceptanceProfileTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expected-digest"):
                 gate.qualify(Path(temp) / "unreviewed", AcceptanceProfile(), image=pin, cli="fixture", run=True)
 
+    def test_ready_siblings_do_not_promote_a_blocked_delivery(self):
+        from scripts import qualify_delivery as gate
+
+        pin = "sha256:" + "2" * 64
+        sha = "d50a5d916c0ce67d60f05255f4a464339cb3f013"
+        with inventory_server() as (endpoint, reply, observed), TemporaryDirectory() as tmp:
+            reply["body"] = json.dumps({"models": [{"name": "synthetic:7b", "digest": pin}]}).encode()
+            profile = gate.AcceptanceProfile("synthetic:7b", endpoint, pin)
+            fixture = {"status": "BLOCKED", "blockers": ["artifact_sandbox_required"]}
+            with (patch.object(gate, "revision", return_value=(sha, False)),
+                  patch.object(gate.accept_repository_model, "measure",
+                               return_value={"status": "BLOCKED","blockers": ["local_model_run_requires_opt_in"]}) as repo,
+                  patch.object(gate.accept_website, "measure", return_value=fixture) as website,
+                  patch.object(gate.accept_managed_crm, "measure", return_value={"status":"READY"}) as crm):
+                out = Path(tmp) / "attempt"
+                report = gate.qualify(out, profile, image=pin, cli="synthetic", run=False)
+                self.assertEqual(report["lanes"], {"repository": "READY", "website": "BLOCKED", "crm": "READY"})
+                self.assertEqual(report["status"], "BLOCKED")
+                self.assertEqual(report["mode"], "preflight")
+                self.assertEqual(json.loads((out / "summary.json").read_bytes()), report)
+                self.assertEqual(json.loads((out / "website.json").read_bytes()), fixture)
+                with self.assertRaises(FileExistsError):
+                    gate.qualify(out, profile, image=pin, cli="synthetic", run=False)
+                repo.assert_called_once_with(pin, False, profile)
+                website.assert_called_once_with(pin, False, 1, profile)
+                self.assertFalse(crm.call_args.kwargs["enabled"])
+                self.assertEqual(observed, [("GET", "/api/tags", None)])
+
     def test_delivery_gates_do_not_dispatch_under_a_different_digest(self):
         from scripts import accept_repository_model, accept_website
 
