@@ -1,5 +1,7 @@
 # Local model quality, capacity and host measurements
 
+For the primary Apple Silicon deployment, measure native Ollama with Metal and unified memory. Keep CPU/container and optional NVIDIA results scoped to their own runtimes. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+
 Run these commands from a prepared checkout on the model host. The benchmark uses built-in synthetic prompts, a temporary workspace and the normal gateway. The task modes use the regular scheduler and profile catalog. Each tool defaults to Mock. Local mode accepts a trusted loopback endpoint or the existing explicitly configured Ollama/vLLM Compose service. Neither runner downloads models, reads the live workspace, calls a paid provider or sends operator documents. The JSON includes generated answers, timings and local hardware information.
 
 ## On the managed Ubuntu server

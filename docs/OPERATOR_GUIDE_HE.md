@@ -1,6 +1,8 @@
 # מדריך ההפעלה של Relay
 
-[חזרה לסקירה החזותית](../README.md)
+[חזרה לסקירה החזותית](../README.md) · [בדיקות קבלה ל־Mac](MAC_ACCEPTANCE.md)
+
+יעד ההפעלה הוא Mac עם Apple Silicon ו־Ollama Native. Ubuntu, ‏NVIDIA ו־vLLM הם מסלולי התקנה אופציונליים.
 
 [התחלה מהירה](#run-locally) · [עבודה בממשק](#what-you-can-do) · [מודלים](#models) · [שרת ו־Compose](#server) · [יישומים ופיתוח](#engineering) · [אוטומציה ומעבדה](#automation) · [API](#api) · [בדיקות ופתרון תקלות](#checks) · [גיבוי ומפת התיעוד](#reference)
 

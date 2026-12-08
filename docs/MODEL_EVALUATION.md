@@ -60,14 +60,14 @@ On the original Phase 13 revision the benchmark selected a local model by name a
 
 The simulated task benchmark exercises admission, planning, two registered workers, synthesis and accounting. Mock returns no numerical quality score. The deterministic improvement lab measures routing decisions and can reject a regressing configuration. Those results describe software behavior. Historical performance on another machine, model or revision cannot establish current quality. [Mock workload](validation/phase14/mock-benchmark.json) · [Lab outcome](validation/phase14/project-readiness.json) · [Prior hardware results](../HARDWARE_REQUIREMENTS.md)
 
-## On the private server
+## On the selected qualification environment
 
-1. Record the reviewed Git SHA, inference runtime and container digest, GPU/driver, CPU/RAM, free disk, model name, exact installed digest, license and resource budget. Keep inference private and external fallback disabled.
+1. Record the reviewed Git SHA, inference runtime, container digest if applicable, OS version, GPU placement, CPU and memory configuration, free disk, model name, exact installed digest, license and resource budget. Keep inference private and external fallback disabled.
 2. Exercise the four-case public exact-answer gate, the two-turn independent CRM grader, the standalone website grader, repository regression grader and cross-conversation recall. Preserve every failure, timeout, refusal and intervention. Separate generated output, independent checks and operator adoption.
-3. Measure cold and warm latency, p50/p95, tokens per second, peak RAM/VRAM, GPU placement and errors at fixed concurrency. Repeat on the same build and inputs before comparing alternative models. Predeclare workload and thresholds before the comparison.
+3. Measure cold and warm latency, p50/p95, tokens per second, peak unified memory and pressure on Mac, or peak RAM and VRAM on discrete-GPU deployments, GPU placement and errors at fixed concurrency. Repeat on the same build and inputs before comparing alternative models. Predeclare workload and thresholds before the comparison.
 4. Rehearse replacement and rollback using existing local model identities. Record prior and new model digests and restored behavior. A download, paid provider run or production configuration change requires separate operator authorization.
 
-[Replay commands](PHASE14_ACCEPTANCE.md#reproduce) · [Model administration](../MODEL_COMPATIBILITY.md) · [Server measurement](SERVER_ACCEPTANCE.md)
+[Replay commands](PHASE14_ACCEPTANCE.md#reproduce) · [Model administration](../MODEL_COMPATIBILITY.md) · [Mac measurement](MAC_ACCEPTANCE.md)
 
 ## Qualify delivery with one identified local model
 

@@ -1,5 +1,7 @@
 # התקנת Relay על שרת Ubuntu חדש
 
+מדריך זה מיועד למסלול Ubuntu אופציונלי. יעד ההתקנה של Relay הוא [Mac עם Apple Silicon ו־Ollama Native](docs/MAC_ACCEPTANCE.md).
+
 המסלול מיועד לשרת ייעודי עם Ubuntu Server 24.04 LTS ו־systemd. אפשר להתחיל עם פרופיל CPU של Ollama ולבדוק בריאות, כניסה ואחסון גם לפני שבוחרים מודל שהותקן. ההתקנה דורשת גישה למאגרי חבילות, לתמונות Docker ולתלויות הבנייה. אתחול רגיל משתמש בתמונות המקומיות. [Ubuntu Server](https://ubuntu.com/server/docs/how-to/installation/) · [Docker Engine ל־Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
 
 ## הכנת המארח והגרסה

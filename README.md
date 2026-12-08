@@ -1,6 +1,6 @@
 # Relay
 
-Relay היא סביבת עבודה עם AI בעברית ובאנגלית. לכל פרויקט יש שיחות, מקורות והרצות שאפשר לחזור אליהם. אפשר לשאול מודל מקומי שאלה, לבקש מחקר עם ציטוטים או למסור משימת פיתוח ולבדוק את התוצר. השרת, המודלים וכל הסוכנים פועלים על מחשב פיזי אחד. מכשירים מורשים יכולים להשתמש באותו ממשק בהתאם להגדרות הגישה של ההתקנה.
+Relay היא סביבת עבודה עם AI בעברית ובאנגלית. לכל פרויקט יש שיחות, מקורות והרצות שאפשר לחזור אליהם. אפשר לשאול מודל מקומי שאלה, לבקש מחקר עם ציטוטים או למסור משימת פיתוח ולבדוק את התוצר. יעד ההתקנה הוא Mac עם Apple Silicon, במצב Single Machine שבו השרת, המודלים והסוכנים פועלים על אותו מחשב. מכשירים מורשים יכולים להשתמש באותו ממשק בהתאם להגדרות הגישה של ההתקנה.
 
 [![בדיקות הענף הראשי](https://github.com/razmazlih/agents-system/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/razmazlih/agents-system/actions/workflows/checks.yml)
 
@@ -12,7 +12,7 @@ Relay היא סביבת עבודה עם AI בעברית ובאנגלית. לכל
 
 ## הפעלה ראשונה על מחשב אחד
 
-נדרשים macOS או Linux, ‏Git, ‏Python 3.12 ומעלה עם `venv`, דפדפן ו־Ollama עם מודל שיחה מותקן. ב־Apple Silicon השתמשו בגרסה המקומית של Ollama. המפעיל של Relay משתמש במשקלי המודל שכבר מותקנים במחשב.
+ב־Mac נדרשים Git, ‏Python 3.12 ומעלה עם `venv`, דפדפן ו־Ollama Native עם מודל שיחה מותקן. Linux זמין גם לפיתוח ולבדיקות. המפעיל של Relay משתמש במשקלי המודל שכבר מותקנים במחשב.
 
 ```sh
 git clone https://github.com/razmazlih/agents-system.git
@@ -28,7 +28,7 @@ cd agents-system
 
 **בהתקנה קיימת**, השתמשו באותו קובץ `.env` פרטי ובאותו `DATA_DIR` כדי לשמור על השיחות והפרויקטים. במעבר לעותק אחר של הריפו אפשר להפנות את `RELAY_ENV_FILE` לקובץ הקיים. לפני העברת הפורט למחשב אחר הגדירו `RELAY_LOCAL_REQUIRE_KEY=1` והפעילו מחדש. [הפעלה ושדרוג](docs/SINGLE_MACHINE.md) · [גיבוי ושחזור](BACKUP_AND_RECOVERY.md)
 
-ל־Docker Compose באותו מחשב יש הגדרה חד־פעמית ואחסון מתמשך משלו. [Compose מקומי](docs/LOCAL_COMPOSE.md) · [שרת פרטי](SERVER_SETUP.md)
+ל־Docker Compose באותו מחשב יש הגדרה חד־פעמית ואחסון מתמשך משלו. [Compose מקומי](docs/LOCAL_COMPOSE.md) · [בדיקות קבלה ל־Mac](docs/MAC_ACCEPTANCE.md) · [מסלול Ubuntu אופציונלי](SERVER_SETUP.md)
 
 <a id="examples"></a><a id="what-you-can-do"></a><a id="engineering"></a><a id="models"></a><a id="api"></a>
 

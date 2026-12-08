@@ -1,6 +1,6 @@
 # Relay Single Machine
 
-The native workbench runs on one Mac or Linux host with a local Ollama service.
+The primary deployment runs on one Apple Silicon Mac with native Ollama. The native launcher also supports Linux for development. [Mac acceptance](MAC_ACCEPTANCE.md)
 Python 3.12 with `venv`, a browser and at least one installed Ollama chat model
 are required. On Apple Silicon, use native Ollama. The launcher reuses the
 running service and, on Mac, attempts to open the installed Ollama application

@@ -1,5 +1,7 @@
 # Verification
 
+Qualify the primary native Apple Silicon deployment with the [Mac checklist](docs/MAC_ACCEPTANCE.md). Run the full offline suite in Linux and qualify enforcing OCI separately. Scripted provider, browser and real native-model results provide different evidence.
+
 The [native intelligence comparison](docs/INTELLIGENCE_EVALUATION.md) evaluates three arms on a pinned installed Ollama model. Unit and transport fixtures cover routing, context and verification behavior separately.
 
 The [answer quality follow-up](docs/INTELLIGENCE_FOLLOWUP_EVALUATION.md) compares the previous and new response paths on identical public and evaluator-controlled workloads. The streaming browser scenario checks that a value-only answer skips the unchecked preview while a regular response remains streamable and cancellable.

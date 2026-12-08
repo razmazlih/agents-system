@@ -1,5 +1,7 @@
 # Local model compatibility and operation
 
+The primary deployment uses installed models through native Ollama on Apple Silicon. Use native Metal placement and unified-memory measurements when choosing model, context and concurrency. Linux CPU, NVIDIA and vLLM settings below apply to optional profiles. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+
 The optional adaptive gateway uses the [versioned model catalog and hardware profiles](docs/ADAPTIVE_HARDWARE.md). Serving profiles below still configure the container engine and its hard resource limits.
 
 The native workbench uses installed local models. Mock is an explicit fixture for testing. One deployment runs one serving profile. The two Ollama profiles share the same Compose weights volume. The vLLM profile reads a separate Transformers snapshot. All three inference services listen only inside the private network and receive no Relay role keys, workspace, database or paid-provider credentials.

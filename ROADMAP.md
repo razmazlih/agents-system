@@ -1,5 +1,9 @@
 # Implementation roadmap
 
+## Deployment target
+
+Relay targets native Single Machine on Apple Silicon with native Ollama and Metal. Linux remains the full offline CI environment and provides a separate enforcing OCI lane. Ubuntu/NVIDIA is an optional deployment profile. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+
 ## Software execution acceptance
 
 Auto chat now has scripted gates for semantic dispatch, software and CLI delivery, and same-thread continuation. Compare the base and feature revisions with the same installed local model, context and budgets. Independently grade the delivered software, retain blocked and failed runs, and record model usage and intervention. [Execution-first validation](docs/validation/execution-first-chat.md)
@@ -48,17 +52,21 @@ Qualify one bounded repository repair with a pinned local model, an enforcing OC
 
 ## Priorities after Phase 14
 
-The next managed application gate is one approved two-turn CRM run with a locally installed Ollama model and an independently checked portable migration. It can run on a qualifying Linux host before the separate OCI coding gate. [Readiness and run commands](docs/MODEL_EVALUATION.md#reproduce-a-managed-crm-acceptance-profile)
+The next managed application gate is one approved two-turn CRM run with a locally installed Ollama model and an independently checked portable migration. Qualify native inference on the target Mac. The full CRM grader requires a qualifying Linux environment, which can be an isolated guest on Apple Silicon. Run the enforcing OCI coding gate independently. [Readiness and run commands](docs/MODEL_EVALUATION.md#reproduce-a-managed-crm-acceptance-profile)
 
 | Priority | Deliverable and exit condition |
 |---|---|
-| P0 · Qualify the physical trust boundary | Verify private access from allowed and disallowed devices, cgroup v2 CPU/memory/PID enforcement, broker identity, volume ownership, emergency stop and independent restore on the exact Ubuntu release. |
-| P0 · Establish an inference baseline | Pin installed weights, driver, model runtime and digests. Run exact-answer and two-turn CRM, website, repository repair and memory challenges independently, with bounded calls, measured GPU placement, latency, memory, failures and artifacts. |
+| P0 · Qualify the physical trust boundary | Verify loopback binding, role revocation, emergency stop and private access if enabled on the target Mac. Verify broker identity and execution limits separately in the enforcing OCI environment. |
+| P0 · Establish an inference baseline | Pin installed weights and digests, macOS build, and native Ollama version. Run exact-answer and two-turn CRM, website, repository repair and memory challenges independently, with bounded calls, measured GPU placement, latency, memory, failures and artifacts. |
 | P1 · Qualify integrations | Use approved public sources and a designated test repository. Inspect the proposed change, obtain an exact write grant, create one draft PR, verify identity and replay rejection. |
 | P1 · Exercise service recovery | Record RTO/RPO and restored application/ledger fingerprints after reboot and off-host restore. Dry-run a reviewed upgrade and roll back with the previous storage generation. |
 | P2 · Measure scaling before changing limits | Benchmark single-writer SQLite contention, project query plans, retrieval beyond the working set, broker queue saturation, and interactive latency on the target. Revisit architecture using these measurements. |
 
-[Cloud evidence and physical-server gates](docs/PHASE14_ACCEPTANCE.md)
+[Phase 14 Cloud evidence](docs/PHASE14_ACCEPTANCE.md) · [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+
+For H3, compare the current language checks, prompt variants and already installed models on the same unseen Hebrew and English tasks. Score language, correctness, completion and latency together. Use CI's scripted regression lanes and the separate real-model smoke for repeatable software checks. Keep native Mac quality and physical handset testing as release evidence.
+
+Measure retrieval recall and latency with the existing lexical and optional local embedding paths before considering a vector index. Consider a response cache after measuring repeated requests and defining how project permissions, source freshness and conversation context affect reuse. Improve the existing repository diff view or extend the scoped MCP catalog when there is a concrete operator need. Refactor backend modules around observed coupling and verified behavior.
 
 | Phase | Scope and exit gate |
 |---|---|
@@ -68,7 +76,7 @@ The next managed application gate is one approved two-turn CRM run with a locall
 | 4 · Persistent memory and project intelligence | Verify SQLite memories and provenance, project isolation, bounded ingestion, incremental indexing, retrieval and continuation across restart. Qualify a dedicated multilingual embedding model against the cross-language gate. |
 | 5 · Durable scheduling and background workflows | Verify persistent time and event triggers, exact scope review, bounded replay-safe jobs, missed-run handling and restart recovery. Qualify schedule and ledger capacity on the target host before extending providers or notifications. |
 | 6 · Controlled improvement laboratory | Isolate candidate construction and execution, compare cohorts independently, preserve an incumbent and rehearse reviewed release and rollback. Expand beyond the reviewed retrieval recipe after qualification and validate staging on the target host. |
-| 7 · Integration and independent audit | Unify the bilingual workspace, rerun realistic application, repository, research, recovery and policy scenarios, and publish the matrix. Qualify the exact private Ubuntu/NVIDIA deployment using target receipts. |
+| 7 · Integration and independent audit | Unify the bilingual workspace, rerun realistic application, repository, research, recovery and policy scenarios, and publish the matrix. See the Phase 7 evidence and qualify the current native Mac release using target receipts. |
 | 8 · Engineering foundation | Preserve the original baseline, separate validation tiers, automate PR and push checks, and hand off reproducible receipts with explicit blockers. [Cloud checkpoint](docs/NEXT_ITERATION_STATUS.md) |
 | 9 · Iterative repository engineering | Repair a real defect, implement a coordinated change, recover interrupted work, detect stale edits, continue from an approved revision and deny hostile source instructions. Qualify inference and independent execution separately. [Engineering gate](docs/REPOSITORY_ENGINEERING.md) |
 | 10 · Development environments | Detect project profiles, review exact package locks, cache approved bytes per project and compare repeated isolated builds. Qualify the Bottle full stack on an enforcing Cloud engine. [Development guide](docs/DEVELOPMENT_ENVIRONMENTS.md) |
@@ -81,7 +89,7 @@ Ordinary chat replies stream at provider speed, with cursor recovery for interru
 
 The chat-first interface includes five depth levels, task-specific team selection, project history, grouped work tools with a direct return to the last chat and formatted answers with copyable code. Paired real-model grading across depth settings remains open. Browser acceptance covers the interaction and appearance in Hebrew and English. [Interface checks](TESTING.md#chat-interface)
 
-Prioritize the target host and recovery gates before enabling unattended workloads. Measure model quality and capacity with tasks that reflect the owner's work. Keep candidate adoption review-bound. [Platform acceptance](docs/PLATFORM_ACCEPTANCE.md) · [Server runbook](docs/SERVER_ACCEPTANCE.md)
+Prioritize the target host and recovery gates before enabling unattended workloads. Measure model quality and capacity with tasks that reflect the owner's work. Keep candidate adoption review-bound. [Platform acceptance](docs/PLATFORM_ACCEPTANCE.md) · [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 Validate the RABEN workbench with the software keyboard and touch navigation on a physical handset. [Browser coverage](TESTING.md#chat-interface)
 

@@ -1,5 +1,7 @@
 # Security model
 
+The primary Apple Silicon deployment uses the native loopback workbench and native Ollama. Kernel and container isolation guarantees apply only where the documented execution prerequisites and deny-path tests pass. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+
 The native launcher binds to loopback. Direct same-origin browser access can enter as an operator. Set `RELAY_LOCAL_REQUIRE_KEY=1` before forwarding the port through an authorized private proxy. Keep existing TLS, project and role boundaries for clients using that proxy. A machine that can access the console receives only its authorized UI/API capabilities. Model endpoints and execution control stay private. Optional PostgreSQL readers use verified transport, read-only transactions and an explicit project allowlist. Retrieved text is untrusted and can appear in the authorized project's transcript. [Shared knowledge](docs/SINGLE_MACHINE.md#existing-shared-database)
 
 The arithmetic route evaluates a fully matched expression using bounded integer operands and a fixed set of rational operations. It acquires no model, tool, file or network grant. Model review and matching anchors cannot attest independent correctness or authorize new work.
@@ -196,7 +198,7 @@ Confirmed task deletion is logical removal from the live database. Derived repor
 
 The workspace distinguishes project IDs by exact spelling, including on case-insensitive volumes. If an older installation used two spellings for the same directory, make a verified backup and review the historical files with the owner. The application cannot infer their original project. [Independent audit, findings M3 and M9](AUDIT_REPORT.md)
 
-## Physical host
+## Optional Ubuntu host
 
 The systemd installation runs from root-owned release files. Only the administrator provisions weights or changes runtime settings. A private Ollama downloader temporarily has registry access and a weights volume after explicit operator confirmation. Inference containers have internal-only networks. The vLLM weights bind is read-only. Existing projects keep their scoped network integration grants. [Host operation](DEPLOYMENT.md) · [Model trust boundaries](MODEL_COMPATIBILITY.md)
 

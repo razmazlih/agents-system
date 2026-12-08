@@ -1,5 +1,7 @@
 # Architecture
 
+The primary deployment runs the native Single Machine workbench and native Ollama on Apple Silicon. Linux CI and OCI execution retain separate runtime and isolation requirements. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+
 ## Single Machine
 
 The native launcher binds one backend process to loopback and uses the existing SQLite directory.

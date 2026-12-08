@@ -1,5 +1,7 @@
 # Relay on a local machine with Docker Compose
 
+Compose is optional for local services and validation. Use [native Single Machine with native Ollama](SINGLE_MACHINE.md) as the primary Apple Silicon deployment and qualify it with the [Mac checklist](MAC_ACCEPTANCE.md).
+
 For the default one-machine setup, [run the native launcher](SINGLE_MACHINE.md).
 The Compose profiles below are available for separately managed installations.
 

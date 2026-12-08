@@ -1,5 +1,7 @@
 # ביקורת טכנית עצמאית · Relay
 
+הדוח מתעד את תצורות הביקורת המקוריות. שערי Ubuntu/NVIDIA בהמשך חלים על מסלול השרת האופציונלי. יעד ההתקנה הפעיל הוא [Mac עם Apple Silicon](docs/MAC_ACCEPTANCE.md).
+
 ## Current Cloud review
 
 Phase 14 inspected current ingress, scheduler defaults, broker isolation, SQLite recovery, returned model identity, integration approval bindings, browser roles and the management surface. The Phase 7 records below describe an earlier revision and machine. [Phase 14 security findings](SECURITY.md) · [Current capability matrix](docs/PHASE14_ACCEPTANCE.md)

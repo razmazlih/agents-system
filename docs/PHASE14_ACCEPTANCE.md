@@ -1,5 +1,7 @@
 # Phase 14 capability acceptance matrix
 
+This matrix records the Phase 14 Cloud checkpoint. The active deployment target is Apple Silicon with native Ollama. Use the [Mac acceptance checklist](MAC_ACCEPTANCE.md) for current release gates and read the Ubuntu/NVIDIA rows as optional-profile evidence.
+
 December 1, 2026. Codex implemented and independently exercised Relay in a disposable Linux x86_64 Codex Cloud workspace. The clean baseline was upstream main at `7888dfa285162c646dc206b08b29f84e405cf12e`. The checkpoint names the tested revision and lists test totals. Each status describes the observable outcome in its row. [Checkpoint](NEXT_ITERATION_STATUS.md) · [Sanitized evidence](validation/phase14)
 
 ## Baseline comparison

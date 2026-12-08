@@ -1,5 +1,7 @@
 # Task ledger
 
+**Current release target.** Apple Silicon running Relay and Ollama natively. Use the [Mac acceptance checklist](docs/MAC_ACCEPTANCE.md) for active release gates. Linux CI and enforcing OCI have independent gates.
+
 ## Software execution
 
 - [x] Route ordinary Auto software requests to the existing broker, retain immutable conversation revisions, and gate delivery on verification. [Execution-first validation](docs/validation/execution-first-chat.md)
@@ -131,9 +133,9 @@ Open research acceptance work includes grading fresh answers against contemporan
 - [x] Unify project navigation, recent work, approvals, health and usage, scheduled activity and lab proposal visibility in Hebrew and English.
 - [x] Inspect and retest static site delivery, a real repository regression, cited public research, restart recovery, recurring work, the lab cycle, policy denials and clean restore.
 - [x] Correct broker admission on disconnect, source completeness, dependency reporting, accessible selection state, archive publication and vulnerable runtime pins.
-- [ ] P0 Release gate. Collect exact target CPU, RAM, NVIDIA and disk inventory, SBOM and advisory dispositions. Validate rootless cgroup isolation, private listener and role revocation before starting supported supervised use.
+- [ ] P0 Release gate. Collect Mac hardware, unified memory, storage and software inventory. Check loopback binding and role revocation on Mac. Qualify execution isolation in the enforcing OCI lane.
 - [ ] P0 Recovery gate. Verify a separate encrypted backup medium, real power-cycle recovery, historical fingerprints, rollback and reviewed automation resume on the target.
-- [ ] P1 Qualify the approved Ubuntu model and CPU fallback at realistic context, concurrency and thermal load. Set owner-scored Hebrew/English and dynamic software acceptance thresholds.
+- [ ] P1 Qualify the installed native Ollama model under representative context, concurrency, and sustained load on Apple Silicon. Set owner-scored Hebrew/English and dynamic software acceptance thresholds.
 - [ ] P1 Rehearse the existing-note reindex and rollback before adopting the Hebrew retrieval candidate. Test reviewed account-backed MCP and integrations only with separately scoped credentials.
 - [ ] P2 Add sustained project-wide analytics and alerts, broader improvement recipes, and a qualified cross-language model once the target evidence supports expansion.
 
@@ -188,7 +190,7 @@ Open research acceptance work includes grading fresh answers against contemporan
 - [x] Add model-driven design, implementation, correction, command and browser checks, and verified ZIP and screenshot delivery.
 - [x] Pass the real-model static acceptance, offline npm build, two-width Chromium checks and native Chrome preview.
 - [ ] Pass the model-generated SQLite acceptance under the existing runtime limits. The authored fixture passes; generated handler errors and repair regressions blocked delivery. [Evidence](STATUS.md)
-- [ ] Validate rootless Linux on the target host, independently review image advisories and rehearse combined broker/Relay backups.
+- [ ] Validate rootless Linux in the selected execution environment, independently review image advisories and rehearse combined broker/Relay backups.
 - [ ] Add approved revision-bound adoption of candidate changes and selective remote dependency or publication integrations.
 
 ## Phase 1 · Personal orchestration
@@ -211,7 +213,7 @@ Open research acceptance work includes grading fresh answers against contemporan
 - **TESTED** · Preserve reviewed Debian patch floors when the signed mirror moves forward. Rebuild and inventory ARM64 and AMD64. Review deployment reachability and optional inference images under M9.
 - **TESTED** · Accept common fenced JSON report variants and reject duplicate fields. Compare two local synthesis variants on both installed models. Retain H3 as open because both variants made 7B completion worse.
 - **BLOCKED** · Qualify manager answers on a representative owner-reviewed Hebrew and English reference set. The existing synthetic anchors measure selected facts and operational completion.
-- **BLOCKED** · Repeat installer, NVIDIA inference, physical power recovery, encrypted media restore and tailnet checks on the target equipment and network.
+- **Historical Ubuntu gate** · Installer, NVIDIA inference, power recovery, encrypted media restore and private access required target-specific evidence for that optional profile.
 
 - [x] Phase 0 · Inventory and architecture decisions.
 - [x] Phase 1 · Runtime and setup.
@@ -226,7 +228,7 @@ Open research acceptance work includes grading fresh answers against contemporan
 - [x] Phase 10 · Server handover.
 - [x] Independent audit · Review the full checkout, fix transactional, credential, file, browser and packaging defects, exercise the real local model and verify the resulting Docker release by restore. [Evidence](AUDIT_REPORT.md)
 
-## Physical-server preparation
+## Optional Ubuntu server preparation
 
 - [x] Implement Noble installer plan/apply, managed Compose lifecycle and private runtime selection. Check installer options, profile rendering and fail-closed conditions on the development machine.
 - [x] Add model staging, consent-bound download, model/role selection, resource controls and runtime probes. Validate local multi-model routing through the API with existing 7B and 14B weights.
@@ -234,18 +236,18 @@ Open research acceptance work includes grading fresh answers against contemporan
 - [x] Measure development-host load and two local models on bilingual work samples. [Measurements](BENCHMARK_GUIDE.md)
 - [x] Exercise the owner-reviewed hybrid handoff with synthetic HTTP transports including decline and budget denial.
 - [x] Install the managed Mock stack on clean Ubuntu Server 24.04.5 ARM64, verify the systemd unit and local-only publication, and recover the same task plus a new task after a VM cold boot.
-- [ ] On purchased x86 hardware install and enumerate the actual NVIDIA GPU, prove physical boot and disk unlock, and measure restore time from an independent encrypted backup.
+- [ ] If this optional profile is deployed, enumerate the NVIDIA GPU, prove physical boot and disk unlock, and measure restore time from an independent encrypted backup.
 - [ ] Stage licensed production weights, qualify Ollama GPU and vLLM against them, compare 1/2 active jobs and simultaneous model residency, and review per-language quality with a bilingual human.
 - [ ] Check private tailnet grants from permitted and denied devices, confirm absence of public listeners, and rehearse an actual version upgrade with retained rollback images and state.
 
 ## Open field and expansion work
 
-- [ ] On the selected server, validate NVIDIA drivers, CUDA/VRAM, both local inference profiles and sustained 1/2-task throughput with the owner's real workload.
+- [ ] On the target Mac, validate native Metal placement, peak unified memory, sustained 1/2-task throughput and foreground/background contention with the owner’s real workload.
 - [ ] H3 · Evaluate Hebrew and English model candidates and manager synthesis on representative tasks with a human-scored reference set. Preserve per-case failures and use the exact-answer gate on structured fixtures. [Measured baseline and rejected variants](BENCHMARK_GUIDE.md)
-- [ ] M9 · Triage remaining Debian package findings for the deployed routes and libraries, check the optional model image separately, and repeat scans on the final Ubuntu/NVIDIA deployment.
+- [ ] M9 · Triage remaining Debian package findings for the deployed routes and libraries, check the optional model image separately, and repeat scans for any selected Linux image.
 - [ ] If an existing case-insensitive workspace used project names differing only in capitalization, review its historical files against a verified backup before assigning ownership.
 - [ ] Verify tailnet access policy from an allowed and a denied device if remote access is enabled.
-- [ ] Add pretrained embeddings or a vector index if the project corpus outgrows scoped term/co-occurrence retrieval.
+- [ ] Measure retrieval quality and latency on a representative corpus using the existing lexical and optional local embedding paths. Consider a vector index if measured scale warrants it.
 - [ ] Evaluate process-isolated execution, MCP integrations, Git and service administration as individually authorized capabilities. Host configuration currently owns agent/model definitions.
 - [ ] Push this development branch and open a PR once the intended Git remote is supplied.
 

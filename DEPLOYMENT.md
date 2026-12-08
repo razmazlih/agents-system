@@ -3,9 +3,13 @@
 Commands below run from the release checkout. Record its Git commit and keep a private copy of the matching configuration. A native installation and a Compose installation can exchange the same archive.
 
 
-## Physical Ubuntu deployment
+## Primary deployment on Apple Silicon
 
-For a new dedicated host, follow the [day-one Ubuntu installer](SERVER_SETUP.md). It installs the systemd service from a reviewed root-owned checkout. The native development launcher below is still useful on a workstation. Use the [migration and rollback sequence](MIGRATION_GUIDE.md), [backup and restore commands](BACKUP_AND_RECOVERY.md), and [disaster recovery checklist](DISASTER_RECOVERY.md) when transferring production state.
+Use the [Single Machine startup and upgrade procedure](docs/SINGLE_MACHINE.md) with native Ollama. Preserve the private configuration and data directory during cutover. Use the [Mac acceptance checklist](docs/MAC_ACCEPTANCE.md) and [backup and restore commands](BACKUP_AND_RECOVERY.md).
+
+## Optional physical Ubuntu deployment
+
+For a new dedicated host, follow the [day-one Ubuntu installer](SERVER_SETUP.md). It installs the systemd service from a reviewed root-owned checkout. Use the [migration and rollback sequence](MIGRATION_GUIDE.md), [backup and restore commands](BACKUP_AND_RECOVERY.md), and [disaster recovery checklist](DISASTER_RECOVERY.md) when transferring production state.
 
 The managed profiles are cpu, gpu and vllm. Keep one active per installation. From the host, authenticated readiness reports the database read check and current running/queued counts. To check actual inference, the operator can submit a synthetic task that requires local model-call events. This prints the resulting summary for separate quality review. Commands run from /opt/relay.
 
@@ -17,14 +21,14 @@ sudo /opt/relay-admin-venv/bin/python -B -m scripts.check_server --inference
 
 Set TASK_ACTIVE and TASK_QUEUED in the private configuration to bound admission. A saturated queue rejects submissions with HTTP 429. If the scheduler cannot persist a terminal state, readiness and new submissions return HTTP 503. Check logs and storage, then restart to mark unfinished tasks as interrupted. Compose health uses authenticated scheduler readiness. `/healthz` remains a process-liveness probe. Also set per-model concurrency, context and residency within measured RAM/VRAM. The execution deadline starts when the scheduler admits a queued job to a running slot. Keep the single scheduler per data volume. [Model staging and switching](MODEL_COMPATIBILITY.md) · [Load, telemetry and quality](BENCHMARK_GUIDE.md)
 
-Clean Ubuntu Server 24.04.5 on ARM64 passed the installer, local-only HTTP checks and a complete VM power cycle with persisted task verification. Physical power restoration, NVIDIA drivers, Tailscale device policy and the selected production model still need acceptance on the purchased machine. [Evidence](STATUS.md)
+Clean Ubuntu Server 24.04.5 on ARM64 passed the installer, local-only HTTP checks and a complete VM power cycle with persisted task verification. Physical power restoration, NVIDIA drivers, Tailscale device policy and the selected production model require separate acceptance if this Ubuntu profile is deployed. [Evidence](STATUS.md)
 
 ## Choose an installation
 
 | Mode | Installation and application lifecycle | Persistent state and model |
 | --- | --- | --- |
-| Native Single Machine, macOS or Linux | Run `./scripts/setup` once, then `./scripts/start`. Use `./scripts/start status`, `./scripts/start stop` or `./scripts/start restart`. | Preserve the private `.env` and `DATA_DIR`. Ollama uses existing local weights. Shared project knowledge can read the existing PostgreSQL database. [Native setup](docs/SINGLE_MACHINE.md) |
-| Managed private Ubuntu 24.04 host | From the reviewed root-owned release at `/opt/relay`, run `./scripts/server-install --dry-run --profile cpu`. An authorized administrator applies the reviewed plan and operates the systemd unit. | `COMPOSE_PROJECT_NAME` selects the state and Ollama weights volumes. The app binds the host loopback port. Select Ollama `cpu` or `gpu`, or `vllm`. |
+| Native Single Machine, primary on Apple Silicon | Run `./scripts/setup` once, then `./scripts/start`. Use `./scripts/start status`, `./scripts/start stop` or `./scripts/start restart`. | Preserve the private `.env` and `DATA_DIR`. Ollama uses existing local weights. Shared project knowledge can read the existing PostgreSQL database. [Native setup](docs/SINGLE_MACHINE.md) |
+| Optional managed private Ubuntu 24.04 host | From the reviewed root-owned release at `/opt/relay`, run `./scripts/server-install --dry-run --profile cpu`. An authorized administrator applies the reviewed plan and operates the systemd unit. | `COMPOSE_PROJECT_NAME` selects the state and Ollama weights volumes. The app binds the host loopback port. Select Ollama `cpu` or `gpu`, or `vllm`. |
 
 For repeatable native setup without an index, stage the exact locked wheels for the operating system, architecture and CPython version in an owner-managed directory. Include the pip wheel from `infrastructure/pip-bootstrap.txt`. Both lock files enable pip hash checking. In a new checkout run the following with the absolute path to the wheel directory.
 
@@ -55,7 +59,7 @@ sudo /opt/relay-admin-venv/bin/python -B -m scripts.check_server --port 8780
 
 For a native app plus broker, stop both processes and use the combined recovery bundle to preserve installed application schemas, records and repository workspaces in the same recovery point. Back up credentials separately. Restore into a fresh generation and point the app at its `data` and the broker at its `broker` directory. [Combined recovery procedure](BACKUP_AND_RECOVERY.md)
 
-Qualify the physical server before accepting sustained operation. Record the target's software versions, loopback and second-device access results, real-model identity, GPU placement and peak resources, non-mock workload score and p95 against owner-selected limits, time to readiness after reboot, and the restored task/file fingerprints from independent media. The Cloud install and Mock checks establish their measured scopes. Physical Ubuntu/NVIDIA commissioning, macOS on the current revision and live external credentials need their own observations. [Qualification steps](docs/SERVER_ACCEPTANCE.md)
+If deploying the optional Ubuntu profile, qualify its physical host before accepting sustained operation. Record the target's software versions, loopback and second-device access results, real-model identity, GPU placement and peak resources, non-mock workload score and p95 against owner-selected limits, time to readiness after reboot, and the restored task/file fingerprints from independent media. The Cloud install and Mock checks establish their measured scopes. The [primary Mac release](docs/MAC_ACCEPTANCE.md) and live external credentials require their own observations. [Qualification steps](docs/SERVER_ACCEPTANCE.md)
 
 ## First boot
 

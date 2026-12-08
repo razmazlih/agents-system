@@ -1,5 +1,7 @@
 # Status
 
+**Current deployment target.** Native Relay Single Machine on Apple Silicon with native Ollama. Earlier Ubuntu/NVIDIA blockers describe the historical or optional server profile. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+
 ## Hebrew response verification · 2026-12-07
 
 Native direct chat retries a mixed-language Hebrew answer with a structured reply from the selected local model. It validates the extracted answer before saving it. If the retry still mixes languages, the chat gives the user a localized reason. The original calculator request produced runnable code in an isolated Chromium chat with `qwen3.6:27b`. Synthetic input checks passed for the four basic operations and division by zero. `qwen2.5:7b` still produced intermittent failures or incomplete calculator answers. [Regression and local verification commands](TESTING.md#single-machine-real-chat)
@@ -182,7 +184,7 @@ The web console opens a project conversation for operators and administrators. T
 
 ## Phase 14 · Platform integration and deployment readiness
 
-The Cloud audit covers twelve independent scenarios, the bilingual operating workspace and a private deployment rehearsal. The new workspace accepts goals directly, exposes project source and execution results, and retrieves operator-promoted conversation memory. Fresh and restored installations hold recurring execution for authorization. Current checkout acceptance for real inference, constrained code execution and the physical server requires additional qualification. [Detailed matrix](docs/PHASE14_ACCEPTANCE.md) · [Checkpoint](docs/NEXT_ITERATION_STATUS.md) · [Operations](DEPLOYMENT.md)
+The Cloud audit covers twelve independent scenarios, the bilingual operating workspace and a private deployment rehearsal. The new workspace accepts goals directly, exposes project source and execution results, and retrieves operator-promoted conversation memory. Fresh and restored installations hold recurring execution for authorization. Current checkout acceptance for real inference, constrained code execution and native Mac recovery requires additional qualification. [Detailed matrix](docs/PHASE14_ACCEPTANCE.md) · [Checkpoint](docs/NEXT_ITERATION_STATUS.md) · [Operations](DEPLOYMENT.md)
 
 ## Phase 13 · Controlled improvement laboratory · 2026-12-01
 
@@ -355,7 +357,7 @@ The verified MVP runs in Mock mode on loopback, without a GPU or external creden
 
 One operator and one server process per data directory are supported. Agent and model registration are host configuration tasks. The knowledge store handles bounded UTF-8 text with lexical and corpus-context search. Neural embeddings, arbitrary document parsers, distributed workers, and sandboxed code execution are future work. GitHub Actions is supplied for manual dispatch and was not run remotely. No remote is configured in this checkout.
 
-Next acceptance step: use a representative bilingual evaluation set on the existing model, then repeat the benchmark and restore drill on the eventual Ubuntu/NVIDIA host. See TESTING.md for the observed failures, DEPLOYMENT.md for exact cutover commands, and HARDWARE_REQUIREMENTS.md for the costed option.
+Current acceptance continues on the target Apple Silicon Mac. Repeat the bilingual evaluation, native benchmark and restore drill with the installed model and release revision. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 ## Dynamic Evaluation
 

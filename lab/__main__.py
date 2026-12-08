@@ -46,7 +46,7 @@ def model_options(parser):
     parser.add_argument("--challenger-agent-profile", choices=("general", "evidence_reviewer"))
     parser.add_argument("--max-tokens", type=int, default=12_000)
     parser.add_argument("--model-timeout", type=int, default=60)
-    parser.add_argument("--gpu", action="store_true", help="Sample supported NVIDIA telemetry when available")
+    parser.add_argument("--gpu", action="store_true", help="Sample supported Apple Silicon or NVIDIA GPU telemetry when available")
 
 
 def source_options(parser):
