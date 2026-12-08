@@ -598,7 +598,14 @@ async (page) => {
     await route.fulfill({response, json:injectFailure(await response.json())});
   });
   try {
-    await page.reload();
+    const restore = new URL(page.url());
+    restore.searchParams.set("relay-view", "conversations");
+    restore.searchParams.set("relay-project", "default");
+    restore.searchParams.set("relay-item", savedURL.pathname.split("/").at(-1));
+    await page.goto(restore.href);
+    // Relay retains navigation across a reload, but not the access key.
+    await accessKey.fill(FIXTURE_ROLE_KEY);
+    await button("כניסה לסביבת העבודה").click();
     await page.locator('.chat-run[data-run-id="' + failedRun + '"] .run-error')
       .filter({hasText:"המודל לא ענה בזמן. נסו שוב בעוד רגע."}).waitFor();
     ensure(!(await page.locator(".transcript").innerText()).includes("private diagnostic sentinel"),
