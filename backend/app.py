@@ -426,10 +426,13 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
             result["hardware"] = gateway.resources.describe() if gateway.resources else None
             result["shared_database"] = await run_in_threadpool(shared_knowledge.status)
         if components and env.get("RELAY_COMPOSE") == "1":
+            execution = "not_started"
+            if broker:
+                execution = "available" if await broker.strategies() else "unavailable"
             result["compose"] = {
                 "model": (await model_status(gateway.settings, selected_model=gateway.selected_model)
                           if gateway.model_selection_enabled else result["models"]),
-                "isolated_execution": "not_started",
+                "isolated_execution": execution,
             }
         return result
 

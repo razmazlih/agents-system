@@ -23,6 +23,7 @@ from scripts.accept_repository_model import observe_run
 
 BUILDS = (
     ("תבנה לי אתר לעסק שלי", None, "engineering"),
+    ("תבנה לי מחשבון", "source", "engineering"),
     ("אני רוצה שתיצור לי מערכת לניהול הוצאות", "source", "engineering"),
     ("אני צריך מערכת שתאפשר לי לנהל מלאי", "managed", "application"),
     ("תיצור משחק קטן שאפשר לשחק בו", "source", "engineering"),
@@ -95,7 +96,7 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 seen.append(prompt)
                 if prompt == MALFORMED:
                     decision = {"intent": "build", "target": "source", "approved": True}
-                elif prompt == BUILDS[1][0]:
+                elif prompt == "אני רוצה שתיצור לי מערכת לניהול הוצאות":
                     decision = {"intent": "build a working product", "target": "source"}
                 elif prompt == DISCUSSIONS[-1]:
                     decision = {"intent": "plan", "target": "none"}

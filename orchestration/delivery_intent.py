@@ -9,6 +9,7 @@ _REQUEST = re.compile(
     re.I,
 )
 _BUILD = r"^(?:build|create|implement|make|בנה|בני|תבנה|תבני|צור|צרי|תיצור|פתח|פתחי|תפתח)\s+"
+_BUILD_REQUEST = re.compile(_BUILD, re.I)
 _ARTICLE = r"(?:(?:me|us|a|an|the|new|simple|small|private|לי|את)\s+){0,6}"
 _DESCRIPTORS = r"complete|responsive|offline|hebrew|rtl|full[- ]stack|database[- ]backed"
 _WEB_MODIFIERS = rf"(?:(?:{_DESCRIPTORS}|standalone|static|[a-z]{{2,24}}-[a-z]{{2,24}})\s+){{0,5}}"
@@ -162,9 +163,9 @@ def delivery_mode(mode, prompt):
 
 
 def semantic_candidate(prompt: str, *, current_artifact: bool) -> tuple[bool, bool]:
-    """Return whether classification helps and whether its failure would hide work."""
+    """Classify unfamiliar build requests while preserving the fallback for ordinary chat."""
     directive, _ = _directive(_QUOTES.sub("", prompt.lstrip().replace("’", "'")))
     software = bool(_SOFTWARE_SURFACE.search(directive))
     action = bool(_WORK_REQUEST.match(directive))
-    candidate = software or (current_artifact and action)
-    return candidate, candidate and action
+    likely_work = action and (software or current_artifact)
+    return software or likely_work or bool(_BUILD_REQUEST.match(directive)), likely_work

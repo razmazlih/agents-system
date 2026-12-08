@@ -3,7 +3,7 @@ from pathlib import Path
 import secrets
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from fastapi.testclient import TestClient
@@ -72,6 +72,21 @@ class ComposeBrowserAccessTests(unittest.TestCase):
         }):
             with self.subTest(settings=settings), self.assertRaisesRegex(ValueError, "local-only Compose"):
                 create_app({**keys, **settings, "RELAY_COMPOSE_BROKER_TLS_DIR": "/client"})
+
+    def test_component_readiness_probes_the_configured_broker(self):
+        keys = {role: secrets.token_urlsafe(32) for role in ROLES}
+        with TemporaryDirectory() as data, patch("backend.app.BrokerClient.for_compose") as factory:
+            strategies = AsyncMock(side_effect=[{"engineering"}, set()])
+            factory.return_value.strategies = strategies
+            app = create_app({**keys, "DATA_DIR": data, "MODEL_PROVIDER": "local",
+                              "RELAY_COMPOSE": "1", "RELAY_COMPOSE_BROKER_TLS_DIR": "/client"})
+            with TestClient(app, headers={"Authorization": "Bearer " + keys["VIEWER_TOKEN"]}) as client:
+                self.assertEqual(client.get("/api/readiness").status_code, 200)
+                strategies.assert_not_awaited()
+                for expected in ("available", "unavailable"):
+                    with patch("backend.app.model_status", return_value={"status": "listed"}):
+                        response = client.get("/api/readiness", params={"components": "true"})
+                    self.assertEqual(response.json()["compose"]["isolated_execution"], expected)
 
     def test_direct_browser_session_and_key_requirement(self):
         origin = "http://127.0.0.1:18780"

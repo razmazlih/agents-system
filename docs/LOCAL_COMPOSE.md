@@ -44,7 +44,7 @@ The app image includes the PostgreSQL driver. A default Compose app has no share
 From the same checkout, including from a new terminal:
 
 ```sh
-docker compose up -d
+docker compose up --build -d
 docker compose down
 ```
 
@@ -56,12 +56,15 @@ Set `RELAY_COMPOSE_REQUIRE_KEY=1` in `.env` before exposing Relay through a
 proxy or tunnel. Keep the host port published only on loopback and the Docker
 networks limited to trusted services. Never add the volume-deletion flag to `down`.
 
-When updating an existing installation, run `docker compose up -d --build app`
-to rebuild and recreate the app with the new code.
+Use the same startup command for updates so the app is rebuilt and the configured
+profile starts with its persistent volumes. On Apple Silicon, start native Ollama
+and the configured private broker on the Mac before starting Compose.
 
 `docker compose ps` reports process health, not model readiness. In **Workspace**,
 the selected model has its own status: listed, missing, unavailable, or simulated.
-Listed means the catalog lists it; it does not prove a successful inference.
+The authenticated `/api/readiness?components=true` endpoint also probes the
+configured broker. A broker marked available answered the capability probe.
+Listed models and advertised broker capabilities still need runtime checks.
 An unavailable selection is not replaced by a demo or cloud model. To check
 real local inference explicitly:
 `docker compose exec -T app python -m scripts.check_server --inference`.
