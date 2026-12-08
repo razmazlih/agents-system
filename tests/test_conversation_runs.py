@@ -302,6 +302,53 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([entry["kind"] for entry in events].count("run.planned"), 1)
         self.assertEqual(self.repo.events(*self.key, run_id, after=events[-2]["id"]), [events[-1]])
 
+    async def test_cancel_active_then_double_resume_in_new_scheduler(self):
+        entered = asyncio.Event()
+        wait_forever = asyncio.Event()
+
+        async def block_review(step):
+            if step.id == "step-2":
+                entered.set()
+                await wait_forever.wait()
+
+        first_fixture = _Fixture(block_review, workflow=True)
+        running = await self.service(first_fixture)
+        submitted = await running.submit(*self.key, "Return the exact number of stock labels",
+                                         mode="workflow", actor="operator")
+        run_id = submitted["id"]
+        await asyncio.wait_for(entered.wait(), 3)
+        await running.cancel(*self.key, run_id, actor="operator")
+        cancelled = self.repo.run(*self.key, run_id)
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(cancelled["steps"]["step-1"]["checkpoint"], {"finding": "1,024"})
+        self.assertEqual(cancelled["usage"]["total_tokens"], 25)
+        await running.close()
+
+        review_reached, allow_finish = asyncio.Event(), asyncio.Event()
+
+        async def review_once(step):
+            if step.id == "step-2":
+                review_reached.set()
+                await allow_finish.wait()
+        recovered_fixture = _Fixture(review_once, workflow=True)
+        resumed = await self.service(recovered_fixture)
+        attempts = await asyncio.gather(
+            resumed.resume(*self.key, run_id, actor="operator"),
+            resumed.resume(*self.key, run_id, actor="operator"),
+            return_exceptions=True,
+        )
+        self.assertEqual(sum(isinstance(x, ConversationConflict) for x in attempts), 1, attempts)
+        self.assertEqual([x["id"] for x in attempts if isinstance(x, dict)], [run_id])
+        await asyncio.wait_for(review_reached.wait(), 3)
+        allow_finish.set()
+        verified = await self.wait(resumed, run_id)
+        self.assertEqual(verified["status"], "completed")
+        self.assertEqual(verified["usage"]["total_tokens"], 45)
+        self.assertEqual(verified["usage"]["calls"], 4)
+        self.assertEqual([x[0] for x in recovered_fixture.executed], ["step-2", "synthesis"])
+        self.assertEqual([item["role"] for item in self.repo.conversation(*self.key)["messages"]],
+                         ["user", "assistant"])
+
     async def test_hard_exit_charges_lost_provider_reservation(self):
         run = self.repo.create_run(*self.key, "Finish", "direct", 25, actor="operator")
         child = """
