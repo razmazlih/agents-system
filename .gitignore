@@ -18,3 +18,5 @@ private-evaluations/
 .playwright-mcp/
 .vercel/
 .DS_Store
+
+tests/browser/node_modules/
