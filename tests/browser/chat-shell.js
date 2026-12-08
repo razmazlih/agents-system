@@ -459,7 +459,25 @@ async (page) => {
   ensure(await englishMessage.evaluate(node => document.documentElement.dir === "ltr" &&
     document.documentElement.scrollWidth <= innerWidth && node.getBoundingClientRect().bottom <= innerHeight),
     "English mobile composer overflowed or was outside the viewport");
+  // Exercise the same localized formatter the conversation uses for stored run failures.
+  const modelErrors = async () => page.evaluate(async () => {
+    const resource = performance.getEntriesByType("resource").find(entry =>
+      new URL(entry.name).pathname.endsWith("/chat-research.js"));
+    if (!resource) throw new Error("Chat error module was not loaded");
+    const {chatError} = await import(resource.name);
+    return ["timeout", "out_of_memory", "invalid_output", "output_limit", "thinking_exhausted", "future_reason",
+      undefined].map(reason => chatError({code: "model_unavailable", reason, message: "private diagnostic sentinel"}));
+  });
+  const englishModelErrors = await modelErrors();
+  ensure(englishModelErrors[0].includes("did not answer in time") && englishModelErrors[1].includes("ran out of memory"),
+    "English chat did not distinguish timeout from memory limits");
   await shell.account("עברית");
+  const hebrewModelErrors = await modelErrors();
+  ensure(hebrewModelErrors[0].includes("לא ענה בזמן") && hebrewModelErrors[1].includes("נגמר הזיכרון") &&
+    hebrewModelErrors[2].includes("תשובה חלקית") && hebrewModelErrors[3].includes("מגבלת אורך") &&
+    hebrewModelErrors[4].includes("זמן החשיבה") && hebrewModelErrors[5] === hebrewModelErrors[6] &&
+    ![...englishModelErrors, ...hebrewModelErrors].some(message => message.includes("private diagnostic sentinel")),
+    "Hebrew chat did not distinguish safe reasons or leaked raw details");
   await page.locator('.chat-run').nth(2).locator('.run-status[data-active="false"]').waitFor({state:"attached"});
   // The server accepts the message but its response and the first transcript check are lost.
   // Retrying must recover the accepted turn without a second POST.
@@ -551,10 +569,53 @@ async (page) => {
   const accepted = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith("/messages"));
   await button("שליחת הודעה").click();
-  ensure((await accepted).status() === 202, "Ordinary chat could not be sent after a blocked build");
+  const acceptedResponse = await accepted;
+  ensure(acceptedResponse.status() === 202, "Ordinary chat could not be sent after a blocked build");
   await page.waitForFunction(() => !document.querySelector(".conversation-composer textarea").value);
-  await shell.account("יציאה");
   await page.removeLocatorHandler(dialog);
+  const {id: failedRun} = await acceptedResponse.json();
+  await page.locator('.chat-run[data-run-id="' + failedRun + '"] .run-status[data-active="false"]')
+    .waitFor({state:"attached"});
+  const savedURL = new URL(acceptedResponse.url());
+  savedURL.pathname = savedURL.pathname.replace(/\/messages$/, "");
+  const savedRoute = url => url.origin === savedURL.origin && url.pathname === savedURL.pathname;
+  const savedRunRoute = url => url.origin === savedURL.origin &&
+    url.pathname === savedURL.pathname + "/runs/" + failedRun;
+  const injectFailure = run => ({...run, status:"failed", result:null, resumable:true,
+    error:{code:"model_unavailable", reason:"timeout", message:"private diagnostic sentinel"}});
+  // Supply a saved failure via HTTP and verify what the conversation actually renders.
+  // The real API persistence and resume are tested separately by test_api.py.
+  await page.route(savedRoute, async route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const value = await response.json();
+    value.runs = value.runs.map(run => run.id === failedRun ? injectFailure(run) : run);
+    value.messages = value.messages.filter(item => item.run_id !== failedRun || item.role !== "assistant");
+    await route.fulfill({response, json:value});
+  });
+  await page.route(savedRunRoute, async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json:injectFailure(await response.json())});
+  });
+  try {
+    const restore = new URL(page.url());
+    restore.searchParams.set("relay-view", "conversations");
+    restore.searchParams.set("relay-project", "default");
+    restore.searchParams.set("relay-item", savedURL.pathname.split("/").at(-1));
+    await page.goto(restore.href);
+    // Relay retains navigation across a reload, but not the access key.
+    await accessKey.fill(FIXTURE_ROLE_KEY);
+    await button("כניסה לסביבת העבודה").click();
+    await page.locator('.chat-run[data-run-id="' + failedRun + '"] .run-error')
+      .filter({hasText:"המודל לא ענה בזמן. נסו שוב בעוד רגע."}).waitFor();
+    ensure(!(await page.locator(".transcript").innerText()).includes("private diagnostic sentinel"),
+      "The saved run exposed private provider text");
+  } finally {
+    await page.unroute(savedRoute);
+    await page.unroute(savedRunRoute);
+  }
+  if (await dialog.isVisible()) await dismiss();
+  await shell.account("יציאה");
   ensure(!errors.length, "Conversation shell raised errors: " + errors.join(" | "));
   await page.route("**/api/session", route => route.fulfill({contentType:"application/json", body:"{"}), {times:1});
   await accessKey.fill(FIXTURE_ROLE_KEY);

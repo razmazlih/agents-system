@@ -61,6 +61,35 @@ def make_gateway(handler, *, available=45_000, env=None, selection_path=None):
 
 
 class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
+    def test_transient_provider_reasons_keep_the_retryable_route_code_without_leaking_details(self):
+        # A private provider message must never reach the persisted run error.
+        transient = ProviderUnavailable("private provider diagnostics", reason="provider")
+        timeout = ProviderUnavailable("private diagnostics", reason="timeout")
+        incomplete = ProviderUnavailable("private diagnostics", reason="invalid_output")
+        memory = ProviderUnavailable("private diagnostics", reason="out_of_memory")
+        for error in (transient, timeout, incomplete, memory):
+            with self.subTest(reason=error.reason):
+                failure = _failure(error)
+                self.assertEqual((failure["code"], failure["retryable"], failure["reason"]),
+                                 ("model_unavailable", True, error.reason))
+                self.assertNotIn("private", failure["message"])
+        self.assertEqual(_failure(timeout)["message"],
+                         "The local model did not answer before the deadline. Retry shortly.")
+        self.assertEqual(_failure(incomplete)["message"],
+                         "The local model returned an incomplete answer. Retry shortly.")
+        self.assertEqual(_failure(memory)["message"],
+                         "The local model ran out of memory. Retry with a shorter request.")
+        self.assertEqual(_failure(transient)["message"], "Requested model route is unavailable")
+        for reason in ("output_limit", "thinking_exhausted"):
+            with self.subTest(reason=reason):
+                self.assertEqual(_failure(ProviderUnavailable("private diagnostics", reason=reason))["reason"], reason)
+        self.assertNotIn("reason", _failure(ProviderUnavailable("private diagnostics", reason="future_reason")))
+        # Operator-action reasons keep their own actionable code.
+        offline = ProviderUnavailable("private diagnostics", reason="ollama_offline")
+        self.assertEqual(_failure(offline), {
+            "code": "ollama_offline", "retryable": True,
+            "message": "Ollama is unavailable. Start the local Ollama service and retry."})
+
     async def generate(self, gateway, **kwargs):
         return await gateway.generate(agent="manager", system="Synthetic.", prompt="Fixture.",
                                       budget=RunBudget(), **kwargs)

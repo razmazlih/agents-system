@@ -52,6 +52,23 @@ export function chatError(error) {
     return t("The selected model could not answer in the requested language. Choose a different model and try again.",
       "המודל שנבחר לא הצליח לענות בשפה המבוקשת. בחרו מודל אחר ונסו שוב.");
   }
+  if (error?.code === "model_unavailable") {
+    switch (error.reason) {
+      case "timeout":
+        return t("The model did not answer in time. Try again shortly.", "המודל לא ענה בזמן. נסו שוב בעוד רגע.");
+      case "invalid_output":
+        return t("The model returned an incomplete answer. Try again.", "המודל החזיר תשובה חלקית. נסו שוב.");
+      case "out_of_memory":
+        return t("The model ran out of memory. Try a shorter request or a smaller model.",
+          "למודל נגמר הזיכרון. נסו בקשה קצרה יותר או מודל קטן יותר.");
+      case "output_limit":
+        return t("The model reached its response limit. Try a shorter request.",
+          "המודל הגיע למגבלת אורך התשובה. נסו בקשה קצרה יותר.");
+      case "thinking_exhausted":
+        return t("The model used its reasoning budget before answering. Try a simpler request.",
+          "המודל מיצה את זמן החשיבה בלי לענות. נסו בקשה פשוטה יותר.");
+    }
+  }
   const labels = {
     model_unavailable: t("The selected model could not answer. Check that Ollama is running and the model is installed, then try again.",
       "המודל שנבחר לא הצליח לענות. בדקו ש־Ollama פועל ושהמודל מותקן, ונסו שוב."),
