@@ -436,6 +436,56 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 messages = (await client.get(path, headers=headers)).raise_for_status().json()["messages"]
                 self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], [corrected])
 
+    async def test_local_route_outage_records_an_actionable_failed_run_and_recovers(self):
+        # Reported failure: an Auto chat run on the local provider failed with the
+        # generic model_unavailable record. The run must keep a retryable, actionable
+        # diagnosis, stay resumable, and a healthy route must still complete.
+        outage = True
+        requests = []
+
+        def answer(request):
+            requests.append(request)
+            if outage:
+                return httpx.Response(500, json={"error": "model route is down"})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "תשובה תקינה"}}],
+                                             "usage": {"prompt_tokens": 8, "completion_tokens": 4}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                    transport=httpx.MockTransport(answer))
+        with patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with self.server() as client:
+                path = await self.new_conversation(client)
+                headers = self.auth()
+                sent = await client.post(path + "/messages", headers=headers,
+                                         json={"prompt": "כתוב ברכה קצרה", "mode": "auto", "strength": "medium"})
+                self.assertEqual(sent.status_code, 202, sent.text)
+                run_path = path + "/runs/" + sent.json()["id"]
+                async with asyncio.timeout(6):
+                    stream = (await client.get(run_path + "/stream", headers=headers)).raise_for_status()
+                failed = (await client.get(run_path, headers=headers)).raise_for_status().json()
+                self.assertEqual(failed["status"], "failed")
+                self.assertEqual(failed["error"]["code"], "model_unavailable")
+                self.assertTrue(failed["resumable"])
+                self.assertNotIn("down", failed["error"]["message"])
+                self.assertIn("run.status", stream.text)
+                # Recovery: with the route healthy the same run completes and the
+                # follow-up turn also completes.
+                outage = False
+                resumed = await client.post(run_path + "/resume", headers=headers)
+                self.assertEqual(resumed.status_code, 202, resumed.text)
+                async with asyncio.timeout(6):
+                    (await client.get(run_path + "/stream", headers=headers)).raise_for_status()
+                run = (await client.get(run_path, headers=headers)).raise_for_status().json()
+                self.assertEqual(run["status"], "completed", run.get("error"))
+                followup = await client.post(path + "/messages", headers=headers,
+                                             json={"prompt": "שאלה נוספת", "mode": "auto"})
+                self.assertEqual(followup.status_code, 202, followup.text)
+                followup_path = path + "/runs/" + followup.json()["id"]
+                async with asyncio.timeout(6):
+                    (await client.get(followup_path + "/stream", headers=headers)).raise_for_status()
+                again = (await client.get(followup_path, headers=headers)).raise_for_status().json()
+                self.assertEqual(again["status"], "completed", again.get("error"))
+
     async def test_chat_run_deadline_remains_resumable_when_local_provider_stalls(self):
         self.env.update(MODEL_PROVIDER="local", MODEL_LOCAL_NAME="fixture:local", TASK_TIMEOUT_SECONDS=".2", MODEL_TIMEOUT_SECONDS="2")
         calls = 0

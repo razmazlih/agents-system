@@ -37,6 +37,17 @@ _LOCAL_UNAVAILABLE = {
     "local_context": "",
     "local_resources": "The selected model cannot run with the current context or available memory.",
 }
+# Transient local conditions that a bounded retry can recover from. They keep
+# the actionable model_unavailable code but receive a specific operator message
+# instead of the generic route notice.
+_TRANSIENT_UNAVAILABLE = {
+    "provider": "",
+    "timeout": "The local model did not answer before the deadline. Retry shortly.",
+    "invalid_output": "The local model returned an incomplete answer. Retry shortly.",
+    "out_of_memory": "The local model ran out of memory. Retry with a shorter request.",
+    "output_limit": "",
+    "thinking_exhausted": "",
+}
 
 
 class DurableBudget(RunBudget):
@@ -105,8 +116,15 @@ def _failure(error):
         return {"code": error.code, "message": str(error),
                 "retryable": error.code in {"broker_unavailable", "sandbox_unavailable", "sandbox_timeout", "review_expired",
                                               "dependency_approval_required"}}
-    if isinstance(error, ProviderUnavailable) and error.reason in _LOCAL_UNAVAILABLE:
-        return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason] or str(error), "retryable": True}
+    if isinstance(error, ProviderUnavailable):
+        if error.reason in _LOCAL_UNAVAILABLE:
+            return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason] or str(error), "retryable": True}
+        if error.reason in _TRANSIENT_UNAVAILABLE:
+            # Never leak provider diagnostics; every reason here is retryable.
+            return {"code": "model_unavailable",
+                    "message": _TRANSIENT_UNAVAILABLE[error.reason]
+                    or "Requested model route is unavailable",
+                    "retryable": True}
     if isinstance(error, AnswerLanguageError):
         return {"code": "verification_failed", "reason": "response_language", "retryable": True,
                 "message": "The model could not answer in the requested language"}
@@ -692,6 +710,7 @@ class ConversationRuns:
                     return
                 except ProviderUnavailable as error:
                     if error.reason in _LOCAL_UNAVAILABLE:
+                        # Operator-action reasons must not consume bounded retries.
                         raise
                     if attempt >= MAX_NODE_ATTEMPTS:
                         raise AttemptLimit("This step reached its lifetime attempt limit") from None
