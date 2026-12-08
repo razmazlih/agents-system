@@ -459,7 +459,25 @@ async (page) => {
   ensure(await englishMessage.evaluate(node => document.documentElement.dir === "ltr" &&
     document.documentElement.scrollWidth <= innerWidth && node.getBoundingClientRect().bottom <= innerHeight),
     "English mobile composer overflowed or was outside the viewport");
+  // Exercise the same localized formatter the conversation uses for stored run failures.
+  const modelErrors = async () => page.evaluate(async () => {
+    const resource = performance.getEntriesByType("resource").find(entry =>
+      new URL(entry.name).pathname.endsWith("/chat-research.js"));
+    if (!resource) throw new Error("Chat error module was not loaded");
+    const {chatError} = await import(resource.name);
+    return ["timeout", "out_of_memory", "invalid_output", "output_limit", "thinking_exhausted", "future_reason",
+      undefined].map(reason => chatError({code: "model_unavailable", reason, message: "private diagnostic sentinel"}));
+  });
+  const englishModelErrors = await modelErrors();
+  ensure(englishModelErrors[0].includes("did not answer in time") && englishModelErrors[1].includes("ran out of memory"),
+    "English chat did not distinguish timeout from memory limits");
   await shell.account("עברית");
+  const hebrewModelErrors = await modelErrors();
+  ensure(hebrewModelErrors[0].includes("לא ענה בזמן") && hebrewModelErrors[1].includes("נגמר הזיכרון") &&
+    hebrewModelErrors[2].includes("תשובה חלקית") && hebrewModelErrors[3].includes("מגבלת אורך") &&
+    hebrewModelErrors[4].includes("זמן החשיבה") && hebrewModelErrors[5] === hebrewModelErrors[6] &&
+    ![...englishModelErrors, ...hebrewModelErrors].some(message => message.includes("private diagnostic sentinel")),
+    "Hebrew chat did not distinguish safe reasons or leaked raw details");
   await page.locator('.chat-run').nth(2).locator('.run-status[data-active="false"]').waitFor({state:"attached"});
   // The server accepts the message but its response and the first transcript check are lost.
   // Retrying must recover the accepted turn without a second POST.

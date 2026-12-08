@@ -45,8 +45,8 @@ _TRANSIENT_UNAVAILABLE = {
     "timeout": "The local model did not answer before the deadline. Retry shortly.",
     "invalid_output": "The local model returned an incomplete answer. Retry shortly.",
     "out_of_memory": "The local model ran out of memory. Retry with a shorter request.",
-    "output_limit": "",
-    "thinking_exhausted": "",
+    "output_limit": "The local model reached its response limit. Retry with a shorter request.",
+    "thinking_exhausted": "The local model used its reasoning budget before answering. Retry with a simpler request.",
 }
 
 
@@ -121,7 +121,7 @@ def _failure(error):
             return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason] or str(error), "retryable": True}
         if error.reason in _TRANSIENT_UNAVAILABLE:
             # Never leak provider diagnostics; every reason here is retryable.
-            return {"code": "model_unavailable",
+            return {"code": "model_unavailable", "reason": error.reason,
                     "message": _TRANSIENT_UNAVAILABLE[error.reason]
                     or "Requested model route is unavailable",
                     "retryable": True}

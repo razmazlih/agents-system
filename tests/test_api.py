@@ -477,6 +477,12 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                     (await client.get(run_path + "/stream", headers=headers)).raise_for_status()
                 run = (await client.get(run_path, headers=headers)).raise_for_status().json()
                 self.assertEqual(run["status"], "completed", run.get("error"))
+                self.assertEqual(run["id"], sent.json()["id"])
+                replay = await client.post(run_path + "/resume", headers=headers)
+                self.assertEqual(replay.status_code, 409, replay.text)
+                messages = (await client.get(path, headers=headers)).raise_for_status().json()["messages"]
+                self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], ["תשובה תקינה"])
+                self.assertEqual(sum(m["role"] == "user" for m in messages), 1)
                 followup = await client.post(path + "/messages", headers=headers,
                                              json={"prompt": "שאלה נוספת", "mode": "auto"})
                 self.assertEqual(followup.status_code, 202, followup.text)

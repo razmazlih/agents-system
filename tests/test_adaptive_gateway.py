@@ -70,7 +70,8 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         for error in (transient, timeout, incomplete, memory):
             with self.subTest(reason=error.reason):
                 failure = _failure(error)
-                self.assertEqual((failure["code"], failure["retryable"]), ("model_unavailable", True))
+                self.assertEqual((failure["code"], failure["retryable"], failure["reason"]),
+                                 ("model_unavailable", True, error.reason))
                 self.assertNotIn("private", failure["message"])
         self.assertEqual(_failure(timeout)["message"],
                          "The local model did not answer before the deadline. Retry shortly.")
@@ -79,6 +80,10 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_failure(memory)["message"],
                          "The local model ran out of memory. Retry with a shorter request.")
         self.assertEqual(_failure(transient)["message"], "Requested model route is unavailable")
+        for reason in ("output_limit", "thinking_exhausted"):
+            with self.subTest(reason=reason):
+                self.assertEqual(_failure(ProviderUnavailable("private diagnostics", reason=reason))["reason"], reason)
+        self.assertNotIn("reason", _failure(ProviderUnavailable("private diagnostics", reason="future_reason")))
         # Operator-action reasons keep their own actionable code.
         offline = ProviderUnavailable("private diagnostics", reason="ollama_offline")
         self.assertEqual(_failure(offline), {
