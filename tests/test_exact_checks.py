@@ -40,6 +40,7 @@ class RequiredLiteralsTest(unittest.TestCase):
 class ArithmeticResultTest(unittest.TestCase):
     def test_requested_expressions_evaluate_to_exact_rationals(self):
         self.assertEqual(arithmetic_result("Calculate 6 * 7"), Fraction(42))
+        self.assertEqual(arithmetic_result("חשב 6 × 7"), Fraction(42))
         self.assertEqual(arithmetic_result("Compute 10/4"), Fraction(5, 2))
         self.assertEqual(arithmetic_result("חשב 8 − 3"), Fraction(5))
         self.assertEqual(arithmetic_result("חשב 6 + 7"), Fraction(13))
@@ -114,10 +115,13 @@ class ResponseFormatJsonTest(unittest.TestCase):
                 self.assertTrue(contract.check(invalid)[1])
 
     def test_json_array_item_types_are_validated(self):
-        contract = response_format("Return a JSON array of the codes, without prose.")
-        self.assertEqual(contract.kind, "json_array")
-        self.assertEqual(contract.check('["Q", "R"]'), ('["Q", "R"]', None))
-        self.assertTrue(contract.check('{"code":"Q"}')[1])
+        schema = '{"type":"array","items":{"type":"integer"}}'
+        contract = response_format("Return only JSON matching this schema: " + schema)
+        self.assertEqual((contract.kind, contract.item_type), ("json_array", "integer"))
+        self.assertEqual(contract.check("[1, 2]"), ("[1, 2]", None))
+        for invalid in ('{"code":1}', '[1, "2"]', "[1, true]"):
+            with self.subTest(invalid=invalid):
+                self.assertIsNotNone(contract.check(invalid)[1])
 
 
 if __name__ == "__main__":
