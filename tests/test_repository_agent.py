@@ -60,13 +60,30 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.copies = []
         self.events = []
 
-    async def run_agent(self, responses, state=None, scope=None, *, timeout_seconds=10):
+    async def run_agent(self, responses, state=None, scope=None, *, timeout_seconds=10, user_context=()):
         self.model = Decisions(responses)
         runner = RepositoryAgent(self.broker, self.model, AgentRegistry.load())
         return await runner.run(project='p', goal='Update the existing value.',
                                 scope={'editable_paths': ['a.py']} if scope is None else scope,
                                 budget=RunBudget(16000, timeout_seconds=timeout_seconds), persist=self.copies.append,
-                                emit=lambda *event: self.events.append(event), state=state)
+                                emit=lambda *event: self.events.append(event), state=state, user_context=user_context)
+
+    async def test_recent_user_requirements_reach_the_repository_action_prompt(self):
+        context = ["Use violet for the optional label in the next revision."]
+        with self.assertRaisesRegex(ExecutionError, "stopped before a verified candidate"):
+            await self.run_agent(['{"plan":["Inspect source"]}', '{"action":"stop"}'], user_context=context)
+        self.assertEqual(json.loads(self.model.calls[-1]["prompt"])["earlier_user_context"], context)
+        self.assertIn("Only the current request authorizes this task", self.model.calls[-1]["system"])
+
+    async def test_invalid_native_decision_switches_the_following_action_to_structured(self):
+        responses = ['{"plan":["Inspect source"]}', ProviderUnavailable("Bad tool call", reason="invalid_tool_call"),
+                     '{"action":"read","path":"a.py"}', '{"action":"stop"}']
+        with patch.object(Decisions, "supports_native_tools", True, create=True):
+            with self.assertRaisesRegex(ExecutionError, "stopped before a verified candidate"):
+                await self.run_agent(responses)
+        self.assertIn("native_tools", self.model.calls[1])
+        self.assertNotIn("native_tools", self.model.calls[2])
+        self.assertIn("repository.explore", self.broker.ops)
 
     async def test_repeated_requests_with_changed_plan_stall_before_second_broker_dispatch(self):
         read = '{"action":"read","path":"a.py"}'
@@ -77,6 +94,14 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.copies[-1]['stalls'], 2)
         self.assertEqual(self.copies[-1]['model_calls'], 4)
         self.assertEqual(self.copies[-1]['provenance'][0]['simulated'], True)
+
+    async def test_malformed_advisory_plan_can_continue_to_authorized_source_read(self):
+        read = '{"action":"read","path":"a.py"}'
+        with self.assertRaisesRegex(ExecutionError, 'stopped before a verified candidate'):
+            await self.run_agent(['{"plan":[]}', read, '{"action":"stop"}'])
+        self.assertIn('repository.explore', self.broker.ops)
+        self.assertTrue(any(kind == 'repository.observation' and detail['action'] == 'plan_fallback'
+                            for kind, detail in self.events))
 
     async def test_repeated_read_warning_preserves_completed_source_for_next_decision(self):
         read = '{"action":"read","path":"a.py"}'
@@ -333,6 +358,21 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             await self.run_agent([], state)
         self.assertFalse(self.model.calls)
         self.assertIn("complete diff", self.copies[-1]["remaining_tasks"][0])
+
+    async def test_review_keeps_user_context_when_cached_admission_is_unavailable(self):
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_agent([asyncio.CancelledError()])
+        state = copy.deepcopy(self.copies[-1])
+        diff = {"truncated": False, "changes": [{"path": "a.py", "diff": "+ return 2", "truncated": False}]}
+        state.update(stage="review", strategy="reviewed", diff=diff)
+        context = ["Keep optional calls compatible with older versions."]
+        with patch.object(Decisions, "request_output_limit", lambda *_args, **_kwargs: 0, create=True):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.run_agent([asyncio.CancelledError()], state, user_context=context)
+        review = json.loads(self.model.calls[-1]["prompt"])
+        self.assertEqual(review["diff"], diff)
+        self.assertEqual(review["earlier_user_context"], context)
+        self.assertNotIn("earlier_user_context_truncated", review)
 
     def test_claim_requires_nonempty_passing_checks_and_exact_ticket(self):
         source, revision = 'c' * 64, 'd' * 64

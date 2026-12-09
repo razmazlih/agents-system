@@ -119,7 +119,7 @@ async def ready_model(profile, context, pin, state):
 def provenance(run, events, model):
     """Attribute the result without prescribing a graph or counting estimates as measurements."""
     usage = run.get("usage") or {}
-    calls = [event["detail"] for event in events if event["kind"] == "model.call"]
+    calls = [event["detail"] for event in events if event["kind"] in {"model.call", "intent.classified"}]
     repository.require((run.get("result") or {}).get("simulated") is False
                        and type(usage.get("cost_usd")) in (int, float) and usage["cost_usd"] == 0
                        and type(usage.get("calls")) is int and usage["calls"] >= len(calls) > 0

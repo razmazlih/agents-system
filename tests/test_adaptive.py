@@ -594,6 +594,11 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
 
     def test_arithmetic_check_matches_only_narrow_literal_shape(self):
         self.assertEqual(str(arithmetic_result("חשב 1 ÷ 3?")), "1/3")
+        self.assertEqual(arithmetic_result("37 * 14"), 518)
+        self.assertEqual(arithmetic_result("2+2"), 4)
+        self.assertTrue(has_result("37 * 14 = 518", arithmetic_result("37 * 14"), "37 * 14"))
+        self.assertIsNone(arithmetic_result("12/10"))
+        self.assertIsNone(arithmetic_result("12-10"))
         self.assertIsNone(arithmetic_result("Calculate 1 / 0"))
         self.assertIsNone(arithmetic_result("Calculate X / 3 with X=1"))
         self.assertFalse(has_result("6 * 7 = 43, or 42", arithmetic_result("Calculate 6 * 7")))

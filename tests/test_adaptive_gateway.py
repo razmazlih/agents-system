@@ -13,7 +13,7 @@ from agents import AgentRegistry
 from backend.app import create_app
 from backend.conversation_runs import _failure
 from memory.store import Store
-from models import BudgetExceeded, Gateway, ProviderUnavailable, RunBudget
+from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget, ToolSpec
 from models.hardware import GPU, Hardware, OllamaInventory
 from models.resources import ResourceManager
 from models.routing import RouteRequest
@@ -35,12 +35,13 @@ def native(model, content="answer"):
                 prompt_eval_count=5, eval_count=3)
 
 
-def make_gateway(handler, *, available=45_000, env=None, selection_path=None):
+def make_gateway(handler, *, available=45_000, env=None, selection_path=None, tools=False):
     def transport_handler(request):
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [
-                {"name": LIGHT, "size": 4_700_000_000, "capabilities": ["completion"]},
-                {"name": STRONG, "size": 18_800_000_000, "capabilities": ["completion", "thinking"]},
+                {"name": LIGHT, "size": 4_700_000_000, "capabilities": ["completion"] + (["tools"] if tools else [])},
+                {"name": STRONG, "size": 18_800_000_000,
+                 "capabilities": ["completion", "thinking"] + (["tools"] if tools else [])},
             ]})
         if request.url.path == "/api/ps":
             return httpx.Response(200, json={"models": []})
@@ -61,6 +62,131 @@ def make_gateway(handler, *, available=45_000, env=None, selection_path=None):
 
 
 class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
+    note_tool = ToolSpec("read_note", "Read a selected project note", {
+        "type": "object", "additionalProperties": False, "required": ["name"],
+        "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 40},
+                       "limit": {"type": "integer", "minimum": 1, "maximum": 5}},
+    })
+
+    @staticmethod
+    def action_reply(model, calls, *, text="", finish="stop"):
+        frame = native(model, text)
+        frame["done_reason"] = finish
+        frame["message"]["tool_calls"] = calls
+        return frame
+
+    async def test_native_tool_proposal_is_validated_and_does_not_dispatch_tools(self):
+        def handler(payload):
+            self.assertFalse(payload["stream"])
+            self.assertNotIn("format", payload)
+            self.assertEqual(payload["tools"], [self.note_tool.payload()])
+            calls = [{"id": "ignored", "function": {"name": "read_note", "arguments": {"name": "launch", "limit": 2}}}]
+            return httpx.Response(200, json=self.action_reply(payload["model"], calls))
+
+        result = await self.generate(make_gateway(handler, tools=True), requirements=RouteRequest("structured"),
+                                     json_object=True, native_tools=(self.note_tool,))
+        self.assertEqual(result.tool_call.name, "read_note")
+        self.assertEqual(result.tool_call.arguments, {"name": "launch", "limit": 2})
+        self.assertFalse(result.text)
+        self.assertEqual(result.routing, ("quality_fit", "native_tools"))
+
+    async def test_invalid_native_tool_proposals_fall_back_to_json_and_charge_both_calls(self):
+        known = {"function": {"name": "read_note", "arguments": {"name": "launch"}}}
+        for calls, text, finish in (
+            ([{"function": {"name": "unsupported", "arguments": {"name": "launch"}}}], "", "stop"),
+            ([known, known], "", "stop"),
+            ([known], '{"safe":true}', "stop"),
+            ([known], "", "length"),
+            ([{"function": {"name": "read_note", "arguments": {"name": "launch", "limit": True}}}], "", "stop"),
+            ([{"function": {"name": "read_note", "arguments": {"name": "launch", "extra": "value"}}}], "", "stop"),
+        ):
+            with self.subTest(calls=calls, text=text, finish=finish):
+                seen = []
+
+                def handler(payload):
+                    seen.append((payload["model"], "tools" in payload, payload.get("format")))
+                    data = (self.action_reply(payload["model"], calls, text=text, finish=finish)
+                            if "tools" in payload else native(payload["model"], '{"fallback":true}'))
+                    return httpx.Response(200, json=data)
+
+                budget = RunBudget()
+                result = await make_gateway(handler, tools=True).generate(
+                    agent="manager", system="Choose an action.", prompt="Inspect the project note.", budget=budget,
+                    requirements=RouteRequest("structured"), json_object=True, native_tools=(self.note_tool,),
+                )
+                self.assertEqual(seen, [(STRONG, True, None), (STRONG, False, "json")])
+                self.assertIsNone(result.tool_call)
+                self.assertEqual(result.routing, ("quality_fit", "native_tool_fallback", "invalid_tool_call"))
+                self.assertEqual(json.loads(result.text), {"fallback": True})
+                self.assertEqual((budget.calls, budget.input_tokens, budget.output_tokens), (2, 10, 6))
+
+    async def test_native_proposal_never_retries_native_after_oom(self):
+        seen = []
+
+        def handler(payload):
+            seen.append((payload["model"], "tools" in payload))
+            if payload["model"] == STRONG:
+                return httpx.Response(500, json={"error": "out of memory"})
+            return httpx.Response(200, json=native(LIGHT, '{}'))
+
+        result = await self.generate(make_gateway(handler, tools=True), requirements=RouteRequest("structured"),
+                                     json_object=True, native_tools=(self.note_tool,))
+        self.assertEqual(seen, [(STRONG, True), (LIGHT, False)])
+        self.assertEqual(result.routing, ("out_of_memory", "quality_fit"))
+
+    async def test_model_without_observed_native_tools_uses_existing_json_request(self):
+        def handler(payload):
+            self.assertNotIn("tools", payload)
+            self.assertEqual(payload["format"], "json")
+            return httpx.Response(200, json=native(payload["model"], "{}"))
+
+        result = await self.generate(make_gateway(handler), requirements=RouteRequest("structured"),
+                                     json_object=True, native_tools=(self.note_tool,))
+        self.assertIsNone(result.tool_call)
+        self.assertEqual(result.routing, ("quality_fit", "structured_action"))
+
+    async def test_schema_that_does_not_fit_context_preserves_large_required_prompt(self):
+        prompt = "a" * 3_500
+        tool = ToolSpec(self.note_tool.name, "x" * 399, self.note_tool.parameters)
+
+        def handler(payload):
+            self.assertNotIn("tools", payload)
+            self.assertEqual(payload["messages"][-1]["content"], prompt)
+            return httpx.Response(200, json=native(payload["model"], "{}"))
+
+        budget = RunBudget()
+        result = await make_gateway(handler, tools=True).generate(
+            agent="manager", system="Inspect.", prompt=prompt, budget=budget, requirements=RouteRequest("structured"),
+            json_object=True, native_tools=(tool,), max_output_tokens=256,
+        )
+        self.assertEqual(budget.calls, 1)
+        self.assertEqual(result.routing, ("quality_fit", "structured_action"))
+
+    async def test_complete_native_text_fallback_does_not_duplicate_inference(self):
+        def handler(payload):
+            self.assertIn("tools", payload)
+            return httpx.Response(200, json=native(payload["model"], '{"query":"launch"}'))
+
+        budget = RunBudget()
+        result = await make_gateway(handler, tools=True).generate(
+            agent="manager", system="Propose a note lookup.", prompt="Find launch notes.", budget=budget,
+            requirements=RouteRequest("structured"), json_object=True, native_tools=(self.note_tool,),
+        )
+        self.assertEqual(budget.calls, 1)
+        self.assertIsNone(result.tool_call)
+        self.assertEqual(result.routing, ("quality_fit", "native_tools", "native_tool_response_text"))
+        self.assertEqual(json.loads(result.text), {"query": "launch"})
+
+    async def test_unbounded_native_schema_is_rejected_before_inference(self):
+        open_tool = ToolSpec("unsafe", "Unbounded fixture", {"type": "object", "properties": {}})
+
+        def handler(_):
+            self.fail("Invalid application schema reached model inference")
+
+        with self.assertRaisesRegex(ModelError, "Invalid or oversized"):
+            await self.generate(make_gateway(handler), requirements=RouteRequest("structured"),
+                                json_object=True, native_tools=(open_tool,))
+
     def test_transient_provider_reasons_keep_the_retryable_route_code_without_leaking_details(self):
         # A private provider message must never reach the persisted run error.
         transient = ProviderUnavailable("private provider diagnostics", reason="provider")
@@ -138,10 +264,22 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
             seen.append(model)
             return httpx.Response(200, json=native(model, "[]" if model == STRONG else '{"ok": true}'))
 
-        result = await self.generate(make_gateway(handler), requirements=RouteRequest("structured"), json_object=True)
+        gateway = make_gateway(handler)
+        result = await self.generate(gateway, requirements=RouteRequest("structured"), json_object=True)
         self.assertEqual(seen, [STRONG, LIGHT])
         self.assertEqual(result.routing, ("invalid_output", "quality_fit"))
         self.assertEqual(json.loads(result.text), {"ok": True})
+        await self.generate(gateway, requirements=RouteRequest("structured"), json_object=True)
+        self.assertEqual(seen, [STRONG, LIGHT, STRONG, LIGHT])
+
+    async def test_provider_context_failure_is_identified_without_publishing_its_payload(self):
+        def too_long(_):
+            return httpx.Response(400, json={"error": "private prompt: input exceeds the context length"})
+
+        with self.assertRaises(ProviderUnavailable) as rejected:
+            await self.generate(make_gateway(too_long), requirements=RouteRequest("analysis"))
+        self.assertEqual(rejected.exception.reason, "local_context")
+        self.assertNotIn("private prompt", str(rejected.exception))
 
     async def test_structured_output_limit_keeps_the_route_available_for_a_larger_retry(self):
         models = []
@@ -367,6 +505,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.online = True
         self.details_available = True
+        self.show_details = {"capabilities": ["completion", "thinking"]}
         self.model = "custom-chat:fixed"
         self.models = [
             {"name": self.model, "size": 3_000_000_000, "details": {"context_length": 4096}},
@@ -379,6 +518,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.stages = []
         self.fail = False
         self.exhaust_thinking = False
+        self.reply_text = "תשובה"
 
     def gateway(self, model=""):
         def provider(request):
@@ -388,14 +528,14 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                 return httpx.Response(200, json={"models": []}) if self.online else httpx.Response(503)
             if request.url.path == "/api/show":
                 self.assertEqual(json.loads(request.content)["model"], self.model)
-                return (httpx.Response(200, json={"capabilities": ["completion", "thinking"]})
+                return (httpx.Response(200, json=self.show_details)
                         if self.details_available else httpx.Response(503))
             self.assertEqual(request.url.path, "/api/chat")
             payload = json.loads(request.content)
             self.calls.append(payload)
             model = payload["model"]
             frames = [dict(model=model, message={"thinking": "private reasoning"}, done=False),
-                      native(model, "תשובה")]
+                      native(model, self.reply_text)]
             if self.fail:
                 frames = frames[:1]
             if self.exhaust_thinking and payload.get("think"):
@@ -442,15 +582,16 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("lighthouse", messages[-1]["content"])
         self.assertEqual(len(self.calls), 2)
 
-    async def test_real_inventory_autoselection_and_persistence(self):
+    async def test_live_inventory_defaults_to_auto_and_preserves_a_manual_choice(self):
         gateway = self.gateway()
         await gateway.refresh_hardware()
         status = gateway.ollama_status()
         self.assertTrue(status["service_ready"])
         self.assertTrue(status["selected_available"])
         self.assertFalse(status["inference_verified"])
+        self.assertEqual(status["selection_mode"], "auto")
         self.assertEqual(status["installed"], (self.model, LIGHT, STRONG))
-        result = await self.ask(gateway)
+        result = await self.ask(gateway, requirements=RouteRequest("conversation", prefer_quality=False))
         self.assertEqual(result.model, self.model)
         self.assertEqual(self.calls[-1]["options"]["num_ctx"], 4096)
         self.assertIs(self.calls[-1]["think"], False)
@@ -464,9 +605,9 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "installed"):
             await restored.select_model("embedding-only:latest")
 
-    async def test_auto_choice_survives_restart_and_never_substitutes_after_removal(self):
+    async def test_manual_choice_survives_restart_and_never_substitutes_after_removal(self):
         gateway = self.gateway()
-        await gateway.refresh_hardware()
+        await gateway.select_model(self.model)
         self.assertTrue(gateway.ollama_status()["selection_saved"])
         self.assertEqual(gateway.selected_model, self.model)
         self.models = [row for row in self.models if row["name"] != self.model]
@@ -479,13 +620,76 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         await restored.select_model(LIGHT)
         self.assertEqual(self.gateway().selected_model, LIGHT)
 
-    async def test_auto_choice_still_runs_when_selection_storage_is_blocked(self):
+    async def test_default_auto_runs_and_failed_manual_write_preserves_current_choice(self):
         gateway = self.gateway()
+        light = RouteRequest("conversation", prefer_quality=False)
         with patch("models.gateway.write_model_selection", side_effect=PermissionError):
-            self.assertEqual((await self.ask(gateway)).model, self.model)
-            self.assertFalse(gateway.ollama_status()["selection_saved"])
+            self.assertEqual((await self.ask(gateway, requirements=light)).model, self.model)
+            with self.assertRaises(PermissionError):
+                await gateway.select_model(STRONG)
+            self.assertTrue(gateway.auto_selection)
         await gateway.select_model(self.model)
         self.assertTrue(gateway.ollama_status()["selection_saved"])
+
+    async def test_explicit_automatic_selection_routes_by_capability_and_respects_a_run_pin(self):
+        gateway = self.gateway(LIGHT)
+        await gateway.select_model("auto")
+        self.assertIsNone(gateway.selected_model)
+        self.assertEqual(gateway.ollama_status()["selection_mode"], "auto")
+        self.assertTrue(gateway.ollama_status()["selected_available"])
+
+        restored = self.gateway(LIGHT)
+        light = RouteRequest("conversation", prefer_quality=False)
+        deep = RouteRequest("analysis", reasoning=True)
+        self.assertEqual((await self.ask(restored, requirements=light)).model, self.model)
+        result = await self.ask(restored, requirements=deep, max_output_tokens=900)
+        self.assertEqual((result.model, result.routing), (STRONG, ("quality_fit",)))
+        self.assertTrue(self.calls[-1]["think"])
+        with restored.pin_runtime_model(LIGHT):
+            self.assertEqual((await self.ask(restored, requirements=deep)).model, LIGHT)
+        await restored.select_model(LIGHT)
+        self.assertEqual((await self.ask(restored, requirements=deep)).model, LIGHT)
+        self.assertEqual(self.gateway().ollama_status()["selection_mode"], "manual")
+
+    async def test_automatic_selection_reports_offline_and_never_dispatches_an_unverified_model(self):
+        gateway = self.gateway("auto")
+        self.online = False
+        with self.assertRaises(ProviderUnavailable) as offline:
+            await self.ask(gateway)
+        self.assertEqual(offline.exception.reason, "ollama_offline")
+        self.online = True
+        self.details_available = False
+        self.models = [row for row in self.models if row["name"] not in {LIGHT, STRONG}]
+        with self.assertRaises(ProviderUnavailable) as missing:
+            await self.ask(gateway)
+        self.assertEqual(missing.exception.reason, "model_not_installed")
+        self.assertFalse(gateway.ollama_status()["selected_available"])
+        self.assertFalse(self.calls)
+
+    async def test_show_context_and_capabilities_expire_when_the_local_tag_changes(self):
+        tag = self.models[0]
+        tag.pop("details")
+        tag["digest"] = "1" * 64
+        self.show_details["model_info"] = {"general.architecture": "new_arch", "new_arch.context_length": 1024,
+                                           "unrelated.context_length": 8192}
+        gateway = self.gateway(self.model)
+        self.assertEqual(await gateway.verify_runtime_model(), (self.model, 1024))
+        with self.assertRaises(ProviderUnavailable) as rejected:
+            await self.ask(gateway, max_output_tokens=1200, min_output_tokens=1100)
+        self.assertEqual(rejected.exception.reason, "local_context")
+        self.assertFalse(self.calls)
+        await self.ask(gateway)
+        self.assertEqual(self.calls[-1]["options"]["num_ctx"], 1024)
+        self.assertIs(self.calls[-1]["truncate"], False)
+        self.assertIs(self.calls[-1]["shift"], False)
+
+        tag["digest"] = "2" * 64
+        self.show_details["capabilities"] = ["embedding"]
+        self.assertIsNone(await gateway.verify_runtime_model())
+        with self.assertRaises(ProviderUnavailable) as embedding:
+            await self.ask(gateway)
+        self.assertEqual(embedding.exception.reason, "model_not_installed")
+        self.assertEqual(len(self.calls), 1)
 
     async def test_runtime_pin_verifies_current_selection_capabilities(self):
         self.details_available = False
@@ -559,6 +763,15 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                                                   "input_tokens": 10, "output_tokens": 903,
                                                   "duration_calls": 0, "elapsed_ms": 0})
 
+    async def test_structured_calls_can_request_reasoning_with_room_for_the_result(self):
+        gateway = self.gateway(STRONG)
+        self.reply_text = '{"answer":"ready"}'
+        for output, reasoning, expected in ((900, True, True), (300, True, False), (900, None, False)):
+            result = await self.ask(gateway, requirements=RouteRequest("structured", reasoning=reasoning),
+                                    max_output_tokens=output, json_object=True)
+            self.assertEqual(json.loads(result.text), {"answer": "ready"})
+            self.assertIs(self.calls[-1]["think"], expected)
+
     async def test_failed_provider_attempt_that_exceeds_reservation_prevents_retry(self):
         gateway = self.gateway(STRONG)
         self.exhaust_thinking = True
@@ -591,12 +804,16 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                 rejected = await client.put(path, headers=forbidden_origin, json={"model": LIGHT})
                 self.assertEqual(rejected.status_code, 403)
                 status = await client.get(path, headers=auth("operator"))
-                self.assertEqual(status.json()["selected_model"], self.model)
+                self.assertEqual(status.json()["selection_mode"], "auto")
                 self.assertFalse(status.json()["inference_verified"])
                 updated = await client.put(path, headers=auth("operator"), json={"model": LIGHT})
                 self.assertEqual(updated.status_code, 200, updated.text)
                 self.assertEqual(updated.json()["selected_model"], LIGHT)
                 self.assertEqual(self.gateway().selected_model, LIGHT)
+                automatic = await client.put(path, headers=auth("operator"), json={"model": "auto"})
+                self.assertEqual(automatic.status_code, 200, automatic.text)
+                self.assertEqual(automatic.json()["selection_mode"], "auto")
+                self.assertTrue(self.gateway().auto_selection)
 
     async def test_single_machine_rejects_other_providers(self):
         for overrides in ({"MODEL_PROVIDER": "external"}, {"MODEL_FALLBACK": "mock"},

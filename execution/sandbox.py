@@ -19,6 +19,9 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from .private_service import (PrivateService, RESTORE_DRIVER, SERVICE_COUNT_LIMIT, STATE_LIMIT, STATE_PATH,
+                              deferred_release, local_target, read_service_state, valid_state)
+
 
 _MAX_FILES = 256
 _MAX_SNAPSHOT = 4 * 1024 * 1024
@@ -164,13 +167,15 @@ _BACKEND_LAUNCH = r"""
 import os, shutil, subprocess, sys
 from pathlib import Path
 
-root, logfile, limit, kind, name, uid = sys.argv[1:]
+root, logfile, limit, kind, name, uid, state = sys.argv[1:]
 if os.getuid() != int(uid) or os.access("/workspace", os.W_OK):
     raise SystemExit("unexpected backend permission")
 scratch = Path(root)
 os.umask(0o077)
 scratch.mkdir(mode=0o700)
-os.environ.update(HOST="127.0.0.1", PORT="4173", HOME=str(scratch), TMPDIR=str(scratch), PYTHONUNBUFFERED="1")
+Path(state).parent.mkdir(mode=0o700, exist_ok=True)
+os.environ.update(HOST="127.0.0.1", PORT="4173", HOME=str(scratch), TMPDIR=str(scratch),
+                  PYTHONUNBUFFERED="1", RELAY_SERVICE_STATE=state)
 project = scratch / "project"
 # Relative runtime writes stay in the backend's private copy of the staged source.
 shutil.copytree("/workspace", project, ignore=shutil.ignore_patterns(".relay-wheels", ".relay-deps"))
@@ -274,6 +279,7 @@ class SandboxResult:
     artifacts: dict[str, bytes]
     duration_ms: int
     failure_stage: str | None = None
+    service_state: str | None = None
 
 
 def _fail(code, message):
@@ -300,6 +306,8 @@ def _code_path(name, endings):
 
 
 class ContainerSandbox:
+    _service_slots = threading.BoundedSemaphore(SERVICE_COUNT_LIMIT)
+
     def __init__(self, *, image: str, engine: str = "docker", profile: str = "web",
                  socket_path: str | None = None):
         if not isinstance(image, str) or not _IMAGE_ID.fullmatch(image):
@@ -564,6 +572,139 @@ class ContainerSandbox:
         deps = (f"PYTHONPATH={_DEPENDENCY_TARGET}",) if dependencies else ()
         return ("exec", *options, name, "/usr/bin/env", "-i", *_SANDBOX_ENV, *deps, *command)
 
+    def _prepare_container(self, env, name, deadline, cancel, data, image_env, *, lifetime, shared_source):
+        create = self._container_args(name, lifetime, shared_source=shared_source)
+        self._checked(self._cli(env, create, deadline, cancel), "Could not allocate the sandbox")
+        self._require_container(env, name, deadline, cancel, image_env)
+        self._checked(self._cli(env, ("start", name), deadline, cancel), "Could not start the sandbox")
+        seed = self._exec_args(name, ("python3", "-I", "-S", "-B", "-c", _SEED,
+                                    str(self.memory_mib * _MIB), str(self.pids), _UID,
+                                    str(_WORKSPACE_MIB * _MIB), str(_TMP_MIB * _MIB),
+                                    str(int(shared_source))), interactive=True)
+        self._checked(self._cli(env, seed, deadline, cancel, data=data), "Sandbox isolation check or staging failed")
+
+    def _launch_backend(self, env, name, deadline, cancel, browser, *, wheels, state=None):
+        if state is not None:
+            restore = self._exec_args(name, ("python3", "-I", "-S", "-B", "-c", RESTORE_DRIVER,
+                                             STATE_PATH, str(STATE_LIMIT)), backend=True, interactive=True)
+            self._checked(self._cli(env, restore, deadline, cancel, data=state),
+                          "Could not restore the private service state")
+        app = self._exec_args(name, ("python3", "-I", "-S", "-B", "-c", _BACKEND_LAUNCH,
+                                    _BACKEND_SCRATCH, _BACKEND_LOG, str(_MAX_BACKEND_LOG),
+                                    browser.server, browser.entry, _BACKEND_UID, STATE_PATH),
+                              dependencies=bool(wheels), backend=True, detached=True)
+        self._checked(self._cli(env, app, deadline, cancel), "Could not launch the isolated backend")
+
+    def _probe_restored_service(self, env, image_env, deadline, cancel, data, browser, wheels, state):
+        from .browser_driver import BROWSER_DRIVER
+
+        name = "relay-exec-" + uuid.uuid4().hex
+        probe = browser.restore_probe
+        if probe is None or time.monotonic() >= deadline:
+            return False
+        try:
+            self._prepare_container(env, name, deadline, cancel, data, image_env,
+                                    lifetime=int(deadline - time.monotonic()) + 10, shared_source=True)
+            if wheels and self._install_wheels(env, name, deadline, cancel, wheels):
+                return False
+            self._launch_backend(env, name, deadline, cancel, browser, wheels=wheels, state=state)
+            command = self._exec_args(name, (
+                "python3", "-I", "-S", "-B", "-c", BROWSER_DRIVER,
+                probe.model_dump_json(), "verify-restored-service",
+            ))
+            code, output, _ = self._cli(env, command, deadline, cancel, limit=4096)
+            return not code and json.loads(output) == {"status": probe.status, "passed": True}
+        except SandboxError as error:
+            if error.code == "sandbox_cancelled":
+                raise
+            return False
+        except (OSError, ValueError):
+            return False
+        finally:
+            self._cleanup(env, name)
+
+    def _install_wheels(self, env, name, deadline, cancel, wheels):
+        install = self._exec_args(
+            name, ("python3", "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps",
+                   "--no-cache-dir", "--only-binary=:all:", "--no-compile", "--target", _DEPENDENCY_TARGET, "--",
+                   *(f"{_WHEEL_INPUT}/{key}" for key in sorted(wheels))))
+        code, _, _ = self._cli(env, install, deadline, cancel)
+        if not code:
+            prepare = self._exec_args(name, ("python3", "-I", "-S", "-B", "-c", _FINISH_INSTALL,
+                                             _WHEEL_INPUT, _DEPENDENCY_TARGET))
+            self._checked(self._cli(env, prepare, deadline, cancel), "Could not seal the offline dependency tree")
+        return code
+
+    def start_private_service(self, files, browser, *, lifetime, cancel=None, wheels=None,
+                              state=None, checkpoint=None, finished=None):
+        """Start a verified source entry with access through the fixed HTTP bridge."""
+        from .browser import BrowserCheck
+
+        if (not isinstance(browser, BrowserCheck) or browser.server not in {"python", "node"}
+                or not 1 <= lifetime <= 900 or browser.entry not in files or wheels and browser.server != "python"
+                or self.profile not in {"web", "browser", browser.server}):
+            raise _fail("invalid_command", "The snapshot has no supported private service entry")
+        path = local_target(browser.path)
+        data = self._snapshot(files, wheels)
+        if ((state is not None and not valid_state(state))
+                or checkpoint is None and (state is not None or browser.require_service_state)):
+            raise _fail("invalid_snapshot", "Invalid private service state")
+        if not self._service_slots.acquire(blocking=False):
+            raise _fail("service_capacity", "The private service process limit has been reached")
+        name = "relay-service-" + uuid.uuid4().hex
+        deadline = time.monotonic() + 18
+        cleanup_deadline = deadline + lifetime + 20
+        service = None
+        cleanup_uncertain = False
+
+        def release():
+            try:
+                if finished is not None:
+                    finished()
+            finally:
+                self._service_slots.release()
+
+        try:
+            with tempfile.TemporaryDirectory(prefix="relay-engine-") as config:
+                env = self._engine_env(config)
+                image_env = self._preflight(env, deadline, cancel)
+                try:
+                    self._prepare_container(env, name, deadline, cancel, data, image_env, lifetime=lifetime + 20,
+                                            shared_source=True)
+                    if wheels and self._install_wheels(env, name, deadline, cancel, wheels):
+                        raise _fail("dependency_install_failed", "Offline wheel installation failed")
+                    self._launch_backend(env, name, deadline, cancel, browser, wheels=wheels, state=state)
+                    handle = PrivateService(self, name, path, time.monotonic() + lifetime,
+                                            release, checkpoint, cleanup_deadline,
+                                            durable_writes=browser.require_service_state)
+                    while time.monotonic() < deadline:
+                        if cancel is not None and cancel.is_set():
+                            raise _fail("sandbox_cancelled", "Private service startup cancelled")
+                        try:
+                            status, _, _ = handle.request("GET", path, deadline=deadline, cancel=cancel)
+                        except RuntimeError:
+                            time.sleep(.1)
+                        else:
+                            if 200 <= status < 300:
+                                handle.activate()
+                                service = handle
+                                return service
+                            break
+                    raise _fail("service_unavailable", "The verified service did not answer its private startup check")
+                finally:
+                    if service is None:
+                        try:
+                            self._cleanup(env, name)
+                        except (OSError, RuntimeError):
+                            cleanup_uncertain = True
+                            raise
+        finally:
+            if service is None:
+                if cleanup_uncertain:
+                    deferred_release(cleanup_deadline, self._service_slots.release)
+                else:
+                    self._service_slots.release()
+
     def _backend_diagnostics(self, env, name, deadline, cancel, remaining):
         heading = _BACKEND_LOG_HEADING
         if remaining <= len(heading):
@@ -731,20 +872,13 @@ class ContainerSandbox:
         started = time.monotonic()
         deadline = started + timeout
         name = "relay-exec-" + uuid.uuid4().hex
+        state, service_state = None, None
         with tempfile.TemporaryDirectory(prefix="relay-engine-") as config:
             env = self._engine_env(config)
             image_env = self._preflight(env, deadline, cancel)
             try:
-                create = self._container_args(name, int(timeout) + 10, shared_source=isolated_backend or http_fixture is not None)
-                self._checked(self._cli(env, create, deadline, cancel),
-                              "Could not allocate the sandbox")
-                self._require_container(env, name, deadline, cancel, image_env)
-                self._checked(self._cli(env, ("start", name), deadline, cancel), "Could not start the sandbox")
-                seed = self._exec_args(name, ("python3", "-I", "-S", "-B", "-c", _SEED,
-                                       str(self.memory_mib * _MIB), str(self.pids), _UID,
-                                       str(_WORKSPACE_MIB * _MIB), str(_TMP_MIB * _MIB),
-                                       str(int(isolated_backend or http_fixture is not None))), interactive=True)
-                self._checked(self._cli(env, seed, deadline, cancel, data=data), "Sandbox isolation check or staging failed")
+                self._prepare_container(env, name, deadline, cancel, data, image_env, lifetime=int(timeout) + 10,
+                                        shared_source=isolated_backend or http_fixture is not None)
                 if checkout_batches is not None:
                     count, size = len(files), sum(map(len, files.values()))
                     stage = self._exec_args(name, ("python3", "-I", "-S", "-B", "-c", _STAGE_CHECKOUT),
@@ -761,23 +895,12 @@ class ContainerSandbox:
                         self._checked(self._cli(env, stage, deadline, cancel, data=payload), "Checkout staging failed")
                 stdout, stderr = b"", b""
                 if wheels:
-                    install = self._exec_args(
-                        name, ("python3", "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps",
-                               "--no-cache-dir", "--only-binary=:all:", "--no-compile", "--target", _DEPENDENCY_TARGET, "--",
-                               *(f"{_WHEEL_INPUT}/{key}" for key in sorted(wheels))))
-                    code, _, _ = self._cli(env, install, deadline, cancel)
+                    code = self._install_wheels(env, name, deadline, cancel, wheels)
                     if code:
                         return SandboxResult(code, "", "Offline wheel installation failed", {},
                                              round((time.monotonic() - started) * 1000), failure_stage="dependency_install")
-                    prepare = self._exec_args(name, ("python3", "-I", "-S", "-B", "-c", _FINISH_INSTALL,
-                                                     _WHEEL_INPUT, _DEPENDENCY_TARGET))
-                    self._checked(self._cli(env, prepare, deadline, cancel), "Could not seal the offline dependency tree")
                 if isolated_backend:
-                    app = self._exec_args(name, ("python3", "-I", "-S", "-B", "-c", _BACKEND_LAUNCH,
-                                                _BACKEND_SCRATCH, _BACKEND_LOG, str(_MAX_BACKEND_LOG),
-                                                browser.server, browser.entry, _BACKEND_UID),
-                                          dependencies=bool(wheels), backend=True, detached=True)
-                    self._checked(self._cli(env, app, deadline, cancel), "Could not launch the isolated backend")
+                    self._launch_backend(env, name, deadline, cancel, browser, wheels=wheels)
                     command = (*command, "attach-isolated-server")
                 if http_fixture is not None:
                     self._launch_http_fixture(env, name, deadline, cancel, http_fixture)
@@ -823,10 +946,23 @@ class ContainerSandbox:
                 if isolated_backend and browser_report.get("passed") is not True:
                     remaining = _MAX_CAPTURE - len(stdout) - len(stderr) - len(work_out) - len(work_err)
                     work_err += self._backend_diagnostics(env, name, deadline, cancel, remaining)
-                return SandboxResult(code, _text(stdout + work_out), _text(stderr + work_err), captured,
-                                     round((time.monotonic() - started) * 1000))
+                if browser and browser.require_service_state and browser_report.get("passed") is True:
+                    try:
+                        state = read_service_state(self, name, env, deadline, cancel)
+                    except (RuntimeError, OSError, ValueError) as error:
+                        if getattr(error, "code", None) == "sandbox_cancelled":
+                            raise
+                    if state is None:
+                        service_state = "checkpoint_failed"
             finally:
                 self._cleanup(env, name)
+            if state is not None:
+                restored = self._probe_restored_service(
+                    env, image_env, deadline, cancel, data, browser, wheels, state,
+                )
+                service_state = "restored" if restored else "restore_failed"
+            return SandboxResult(code, _text(stdout + work_out), _text(stderr + work_err), captured,
+                                 round((time.monotonic() - started) * 1000), service_state=service_state)
 
 
 def _text(data):

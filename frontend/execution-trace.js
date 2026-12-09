@@ -3,8 +3,9 @@ import { el } from "./dom.js";
 const terminalKinds = new Set(["node.completed", "node.failed", "node.cancelled"]);
 const stepKinds = new Set(["node.started", "node.retry", "node.skipped", ...terminalKinds]);
 const visibleKinds = new Set([
-  ...stepKinds, "task.route", "plan.route", "plan.fallback", "run.planned", "run.replanned", "run.stalled",
-  "model.call", "tool.receipt", "report.validation", "context.visual_omitted",
+  ...stepKinds, "task.route", "plan.route", "plan.fallback", "run.planned", "run.replanned", "run.stalled", "intent.classified",
+  "model.call", "tool.receipt", "report.validation", "context.visual_omitted", "engineering.checked",
+  "execution.action",
 ]);
 const limit = 24;
 const text = value => typeof value === "string" ? value : "";
@@ -88,7 +89,14 @@ function describe(event, t) {
         detail:d.mode === "direct" ? t("Manager only", "מנהל בלבד") : t("Delegated task", "משימה מואצלת")};
     case "plan.route":
       return {label:t("Execution route selected", "נבחר מסלול ביצוע"),
-        detail:d.method === "arithmetic" ? t("Exact calculation", "חישוב מדויק") : ""};
+        detail:d.method === "arithmetic" ? t("Exact calculation", "חישוב מדויק")
+          : d.method === "capability_discovery" ? t("Project capabilities checked", "יכולות הפרויקט נבדקו") : ""};
+    case "intent.classified": {
+      const routing = Array.isArray(d.routing) ? d.routing.filter(item => typeof item === "string").join(", ") : "";
+      return {label:t("Software intent classified", "כוונת הפיתוח זוהתה"),
+        status:d.simulated ? t("Simulated transport", "תעבורה מדומה") : received,
+        detail:detail(d.intent, d.target, d.model, timing, routing)};
+    }
     case "run.planned":
       return {label:t("Plan saved", "התוכנית נשמרה")};
     case "run.replanned":
@@ -103,12 +111,22 @@ function describe(event, t) {
     case "model.call": {
       const usage = count(d.input_tokens) != null && count(d.output_tokens) != null
         ? d.input_tokens + d.output_tokens : null;
-      const tokens = usage == null ? "" : d.estimated
+      const tokens = usage == null ? "" : (d.usage_estimated ?? d.estimated)
         ? t(`≈ ${usage} tokens`, `כ־${usage} טוקנים`) : t(`${usage} tokens`, `${usage} טוקנים`);
       const source = d.simulated === true || d.provider === "mock" ? t("Simulated (Mock)", "מדומה (Mock)") : received;
+      const routing = Array.isArray(d.routing) ? d.routing.filter(item => typeof item === "string").join(", ") : "";
       return {label:d.stage === "plan" ? t("Planning model call", "קריאת מודל לתכנון") : t("Model call", "קריאה למודל"),
-        status:source, detail:detail(d.model, d.provider, timing, tokens, attemptText)};
+        status:source, detail:detail(d.model, d.provider, timing, tokens, attemptText, routing)};
     }
+    case "execution.action":
+      return {label:d.status === "observed" ? t("Action result received", "התקבלה תוצאת פעולה") :
+        d.status === "invalid_action" ? t("Action format rejected", "פורמט הפעולה נדחה") :
+          d.status === "repeated_action" ? t("Repeated action skipped", "פעולה חוזרת דולגה") :
+          t("Action dispatched", "הפעולה נשלחה"), detail:text(d.action)};
+    case "engineering.checked":
+      return {label:t("Sandbox verification", "אימות בסביבת הבידוד"),
+        status:d.ok === true ? t("Passed", "עבר") : failed,
+        detail:detail(d.error || d.browser?.error)};
     case "tool.receipt":
       return {label:t("Tool receipt", "תיעוד שימוש בכלי"), status:d.status === "ok" ? received : failed,
         detail:detail(d.tool, timing)};

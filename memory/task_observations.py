@@ -51,7 +51,8 @@ _EVENT_SQL = """SELECT kind,
     json_extract(detail,'$.base') AS base, json_extract(detail,'$.argv') AS argv,
     json_type(detail,'$.declared_cases') AS count_type, json_extract(detail,'$.declared_cases') AS declared
     FROM (SELECT kind,detail FROM {table} WHERE {key}=? ORDER BY id DESC LIMIT ?)
-    WHERE kind IN ('model.call','memory.retrieved','tool.receipt','repository.receipt','skill.completed')
+    WHERE kind IN ('model.call','intent.classified','memory.retrieved','tool.receipt','repository.receipt',
+                   'skill.completed','execution.action')
     AND json_valid(detail)"""
 
 
@@ -97,7 +98,7 @@ def _observation(db, project, source, row):
         table, key = ("events", "task_id") if source == "task" else ("conversation_run_events", "run_id")
         for event in _records(db, _EVENT_SQL.format(table=table, key=key), (row["id"], _MAX_EVENTS)):
             kind = event["kind"]
-            if kind == "model.call":
+            if kind in ("model.call", "intent.classified"):
                 if event["provider"] == "mock" or event["simulated"] == "true":
                     origins.add("simulated")
                 elif event["provider"] in ("local", "external") and event["simulated"] == "false":
@@ -111,6 +112,8 @@ def _observation(db, project, source, row):
                     signals.add("tool_call_rejected")
                 elif event["code"] == "tool_unavailable":
                     signals.add("tool_unavailable")
+            elif kind == "execution.action" and event["status"] == "invalid_action":
+                signals.add("tool_call_rejected")
             elif kind == "skill.completed" and row["strategy"] == 1:
                 origins.add("deterministic")
             elif (kind == "repository.receipt" and event["tool"] == "repository.verify"

@@ -34,7 +34,7 @@ SELECTORS = {
         "test_repository_edits", "test_repository_agent",
         "test_repository_workflow.IndependentInvoiceGradeTests",
         "test_validation_evidence", "test_acceptance_profile", "test_ci_real_model_smoke",
-        "test_local_execution",
+        "test_local_execution", "test_candidate_loop", "test_action_engine",
     },
     "integration": {
         "test_research_workflow",
@@ -67,6 +67,7 @@ SELECTORS = {
         "test_setup", "test_tools", "test_validation_inputs",
         "test_local_runtime.RuntimeLifecycleTests",
         "test_system_archive", "test_website_acceptance", "test_auto_delivery_acceptance",
+        "test_relay_next_acceptance", "test_private_service.PrivateServicePolicyTests",
     },
     "container": {
         "test_lab_workspace.WorkspaceTests.test_actual_isolated_retrieval",
@@ -75,6 +76,7 @@ SELECTORS = {
         "test_dynamic_artifacts.DynamicArtifactTests.test_real_loopback_observer_and_candidate_uid",
         "test_dynamic_artifacts.DynamicArtifactTests.test_real_app_browser_and_persistence",
         "test_dynamic_artifacts.DynamicArtifactTests.test_real_isolated_repair_rejects_unfixed_starter",
+        "test_private_service.PrivateServiceOCITests",
     },
 }
 

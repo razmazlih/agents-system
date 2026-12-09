@@ -16,6 +16,7 @@ _EXPRESSION = r"([0-9]{1,9})\s*([+\-−*×/÷])\s*([0-9]{1,9})"
 _ARITHMETIC = re.compile(
     rf"^\s*(?:calculate|compute|what is|חשב(?:י)?|כמה (?:זה|הם))\s+{_EXPRESSION}\s*[?.!]?\s*$", re.I,
 )
+_BARE_ARITHMETIC = re.compile(rf"\s*{_EXPRESSION}\s*[?!=]?\s*")
 _OPERATIONS = {"+": add, "-": sub, "−": sub, "*": mul, "×": mul, "/": truediv, "÷": truediv}
 _RESULT = re.compile(r"[-−]?[0-9]{1,18}(?:\.[0-9]{1,18}|/[0-9]{1,18})?")
 _ANSWER_PREFIX = re.compile(r"^(?:the (?:answer|result) is|(?:התוצאה|התשובה) היא)\s+", re.I)
@@ -40,8 +41,21 @@ def _operation(match):
     return Fraction(left), _OPERATIONS[symbol], Fraction(right)
 
 
+def _math_request(goal):
+    if match := _ARITHMETIC.fullmatch(goal):
+        return match
+    match = _BARE_ARITHMETIC.fullmatch(goal)
+    if match is None:
+        return None
+    # A compact 12/10 or 12-10 may be a date or identifier.
+    if match[2] in {"/", "-"} and not goal.rstrip().endswith(("?", "=")):
+        if not re.search(r"\s[-/]\s", goal):
+            return None
+    return match
+
+
 def arithmetic_result(goal: str) -> Fraction | None:
-    match = _ARITHMETIC.fullmatch(goal)
+    match = _math_request(goal)
     if match is None:
         return None
     left, operation, right = _operation(match)
@@ -70,7 +84,7 @@ def has_result(answer: str, expected: Fraction, goal: str | None = None) -> bool
             return False
         operands = _operation(expression)
         if goal is not None:
-            asked = _ARITHMETIC.fullmatch(goal)
+            asked = _math_request(goal)
             if not asked or operands != _operation(asked):
                 return False
         left_value, operation, right_value = operands

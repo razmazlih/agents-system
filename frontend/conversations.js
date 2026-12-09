@@ -1021,8 +1021,9 @@ export function conversationsPage(
       sendingStatus.textContent = t("Sending…", "שולח…");
       updateControls();
       const originalId = id;
-      // Research is selected through automatic routing on the message endpoint.
-      const priorMode = resend?.run.strategy === "research" ? "auto" : resend?.run.strategy ?? resend?.run.mode;
+      // These strategies are selected by Auto and are not accepted as explicit modes.
+      const priorMode = ["research", "capabilities"].includes(resend?.run.strategy)
+        ? "auto" : resend?.run.strategy ?? resend?.run.mode;
       const selectedStrength = resend ? resend.run.strength : strength?.value();
       const selectedRoute = !resend && canChooseStrategy() && strategy.selection();
       const payload = {

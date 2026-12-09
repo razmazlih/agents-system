@@ -7,6 +7,12 @@ export function engineeringRequest(project, endpoint, operation, args, signal, a
     "POST", { operation, arguments: args, ...(approval ? { approval } : {}) }, signal);
 }
 
+function previewLink(record) {
+  return brokerLink(record.preview_url, "p", record.service?.transport === "private_loopback"
+    ? t("Open private API", "פתיחת API פרטי")
+    : t("Open local preview", "פתיחת תצוגה מקומית"));
+}
+
 function workspaceFiles(path, signal) {
   const label = t("Open verified project files", "פתיחת קובצי הפרויקט המאומתים");
   const name = t("Source file", "קובץ מקור");
@@ -62,19 +68,22 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
   if (!delivery || !result?.engineering) return null;
   const links = (record) => [
     brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
-    brokerLink(record.preview_url, "p", t("Open local preview", "פתיחת תצוגה מקומית")),
+    previewLink(record),
   ].filter(Boolean);
   const existing = links(delivery);
   if (!existing.length) return null;
   const retained = delivery.revision && workspacePath;
   const downloads = el("span", { class: "row" }, existing);
   const notice = el("small", { class: "muted", role: "status", hidden: true });
-  const renew = retained ? button(t("Renew links", "חידוש קישורים"), async () => {
+  const renew = retained ? button(delivery.service
+    ? t("Reopen service", "פתיחה מחדש של השירות") : t("Renew links", "חידוש קישורים"), async () => {
     renew.disabled = true;
     try {
       const reopened = await api(workspacePath + "/links", "POST", undefined, signal, {localErrors: true});
       downloads.replaceChildren(...links(reopened));
-      notice.textContent = t("Links are ready.", "הקישורים זמינים.");
+      notice.textContent = reopened.service
+        ? t("The private API is ready.", "ה־API הפרטי זמין.")
+        : t("Links are ready.", "הקישורים זמינים.");
     } catch (error) {
       if (!signal?.aborted) notice.textContent = chatError(error);
     } finally {
@@ -88,6 +97,10 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     el("div", {class:"row"}, downloads, renew),
     retained ? workspaceFiles(workspacePath, signal) : null,
     notice,
+    delivery.service ? el("small", {class:"muted"}, t(
+      "The private API runs for a limited session on the execution host.",
+      "ה־API הפרטי פועל לזמן מוגבל במחשב שמריץ את שירות הביצוע.",
+    )) : null,
     el("small", {class:"muted"}, t("Open on the computer running the execution service.",
       "הקישורים נפתחים במחשב שמריץ את שירות הביצוע.")));
 }
@@ -102,6 +115,13 @@ export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
     el("li", { dir: "auto" }, `${row.width} × ${row.height} · `,
       t("passed browser checks", "בדיקות דפדפן שעברו"), ` ${row.checks.filter((check) => check.passed).length}`),
   );
+  const apiChecks = evidence.browser?.api_results;
+  const backendChecks = [
+    apiChecks?.length ? el("li", {}, t("API checks passed", "בדיקות API שעברו"),
+      ` ${apiChecks.filter((check) => check.passed).length}/${apiChecks.length}`) : null,
+    evidence.browser?.service_state === "restored" ? el("li", {},
+      t("Data restored in a fresh isolated service", "הנתונים שוחזרו בשירות מבודד חדש")) : null,
+  ];
   const commands = evidence.commands?.map((record) =>
     el("li", {},
       el("code", { dir: "ltr" }, record.argv.join(" ")),
@@ -121,14 +141,14 @@ export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
   const sandbox = el("details", { class: "plan-evidence", "data-plan-section": "sandbox-evidence" },
     el("summary", {}, t("Sandbox execution evidence", "תיעוד הביצוע בסביבה המבודדת")),
     withDeliveryLinks ? null : screenshot,
-    el("ul", {}, commands, viewports, cliChecks),
+    el("ul", {}, commands, viewports, backendChecks, cliChecks),
     delivery ? el("p", { dir: "ltr" }, delivery.source_sha256) : null,
   );
   if (!withDeliveryLinks || !delivery) return sandbox;
   return el("section", { class: "plan-criteria" },
     el("h3", {}, t("Engineering delivery", "מסירת הפרויקט")),
     el("div", { class: "row" },
-      brokerLink(delivery.preview_url, "p", t("Open local preview", "פתיחת תצוגה מקומית")),
+      previewLink(delivery),
       brokerLink(delivery.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
       screenshot),
     el("small", { class: "muted" }, t(
@@ -143,13 +163,20 @@ export function engineeringFailure(events) {
   const failed = events.findLast((event) => event.kind === "engineering.checked" && !event.detail.ok)?.detail;
   if (!failed) return null;
   const commands = failed.commands.filter((command) => command.exit_code !== 0);
+  const code = failed.error || failed.browser?.error;
+  const reason = {
+    service_state_checkpoint_failed: t("The broker could not save the required SQLite state.",
+      "מתווך הביצוע לא הצליח לשמור את נתוני ה־SQLite הנדרשים."),
+    service_state_restore_failed: t("The service did not recover the expected data after restart.",
+      "השירות לא שחזר את הנתונים הצפויים לאחר הפעלה מחדש."),
+  }[code] || code;
   return el("details", { class: "plan-evidence", "data-plan-section": "sandbox-failure" },
     el("summary", {}, t("Last failed sandbox check", "בדיקת הסביבה האחרונה שנכשלה")),
     commands.map((command) => el("div", {},
       el("code", { dir: "ltr" }, command.argv.join(" ")),
       el("pre", { dir: "auto" }, command.error_excerpt),
     )),
-    el("p", { dir: "auto" }, failed.error || failed.browser?.error),
+    el("p", { dir: "auto" }, reason),
     failed.browser?.backend_log_excerpt ? el("pre", { dir: "auto" }, failed.browser.backend_log_excerpt) : null,
   );
 }

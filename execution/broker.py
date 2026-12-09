@@ -199,14 +199,14 @@ class Broker:
 
             return parse_isolated(self.sandbox, args, cancel)
         if operation == "engineering.deliver":
-            return self._deliver(project, args)
+            return self._deliver(project, args, cancel)
         if operation == "engineering.reopen":
             value = EngineeringScope.model_validate(args)
             if value.conversation is None or value.revision is None:
                 raise ExecutionError("invalid_arguments", "A conversation and verified revision are required.")
             snapshot = self._engineering_revisions.read(project, value.conversation, value.revision)
             with self._tickets_lock:
-                return self._publish_revision(project, value.conversation, value.revision, snapshot)
+                return self._publish_revision(project, value.conversation, value.revision, snapshot, cancel)
         if operation == "engineering.source" and args.get("revision") and not args.get("base"):
             value = ReadEngineering.model_validate(args)
             value.validate_binding()
@@ -431,8 +431,8 @@ class Broker:
 
         browser = BrowserCheck.model_validate(raw_browser) if raw_browser is not None else None
         if (browser and cli or not test_only and not (browser or cli)
-                or browser and not any(action.type in {"expect_text", "expect_text_exact"}
-                                       for action in browser.actions)):
+                or browser and not browser.api_checks
+                and not any(action.type in {"expect_text", "expect_text_exact"} for action in browser.actions)):
             raise ExecutionError("checks_unavailable", "A behavioral browser or CLI verification plan is required")
         files = dict(sources)
         outputs = tuple(source_path(path) for path in build_outputs)
@@ -515,6 +515,10 @@ class Broker:
         if not test_only:
             checks = {"browser": browser.model_dump() if browser else None,
                       "cli": cli.model_dump() if cli else None, "build_outputs": build_outputs}
+            if (browser and browser.server != "static" and browser_result.get("isolated_backend") is True
+                    and callable(getattr(self.sandbox, "start_private_service", None))):
+                checks["service"] = {"image": self.sandbox.image,
+                                     "wheels_sha256": fingerprint(wheels if browser.server == "python" else {})}
             response["ticket"] = self._remember_verified(project, files, entry, screenshot, source=sources, checks=checks,
                                                          conversation=conversation, revision=revision)
         return response
@@ -568,28 +572,78 @@ class Broker:
             if record.deadline <= now:
                 del self._tickets[key]
 
-    def _publish_snapshot(self, project, snapshot):
+    def _start_verified_service(self, project, snapshot, cancel, revision_scope=None):
+        from .browser import BrowserCheck
+        from .development import selected_wheels
+        from .sandbox import SandboxError
+
+        descriptor = snapshot.checks.get("service")
+        if descriptor is None:
+            return None
+        if getattr(self.sandbox, "image", None) != descriptor.get("image"):
+            raise ExecutionError("digest_mismatch", "The installed service image differs from the verified image.")
+        if not callable(getattr(self.sandbox, "start_private_service", None)):
+            raise ExecutionError("service_unavailable", "This broker cannot start a private service.")
+        browser = BrowserCheck.model_validate(snapshot.checks["browser"])
+        wheels = {}
+        if browser.server == "python":
+            key = digest(project.encode())
+            deps = self.dependencies(self.root / "dependencies" / key)
+            cache = self.development_cache(self.root / "development-dependencies" / key)
+            wheels = selected_wheels(snapshot.sources, cache, self.sandbox, deps)
+        if fingerprint(wheels) != descriptor["wheels_sha256"]:
+            raise ExecutionError("digest_mismatch", "The approved service dependencies differ from the verified bundle.")
+        options = {}
+        lease = None
+        try:
+            if revision_scope:
+                keys = (project, *revision_scope)
+                lease = self._engineering_revisions.claim_service(*keys)
+                options = {"state": self._engineering_revisions.read_service_state(*keys),
+                           "checkpoint": lambda state: self._engineering_revisions.save_service_state(*keys, state),
+                           "finished": lambda fd=lease: os.close(fd)}
+            service = self.sandbox.start_private_service(snapshot.delivered, browser, lifetime=PREVIEW_SECONDS,
+                                                         cancel=cancel, wheels=wheels or None, **options)
+            lease = None  # The live service owns the exact revision fence.
+            return service
+        except SandboxError as error:
+            raise ExecutionError(error.code, str(error)) from None
+        finally:
+            if lease is not None:
+                os.close(lease)
+
+    def _publish_snapshot(self, project, snapshot, cancel=None, revision_scope=None):
         if self.delivery is None:
             raise ExecutionError("delivery_unavailable", "The broker’s project delivery service is disabled.")
+        service = self._start_verified_service(project, snapshot, cancel, revision_scope)
         try:
-            result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry, screenshot=snapshot.screenshot)
-        except RuntimeError:
-            raise ExecutionError("delivery_unavailable", "The local preview and download service is busy or unavailable.") from None
+            result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry,
+                                           screenshot=snapshot.screenshot, **({"service": service} if service else {}))
+        except BaseException as error:
+            if service is not None:
+                service.close(save=False)
+            if isinstance(error, RuntimeError):
+                raise ExecutionError("delivery_unavailable", "The local preview and download service is busy or unavailable.") from None
+            raise
         return dict(result, source_sha256=fingerprint(snapshot.delivered))
 
-    def _publish_revision(self, project, conversation, revision, snapshot):
+    def _publish_revision(self, project, conversation, revision, snapshot, cancel=None):
         now = time.monotonic()
         for key, (deadline, _) in list(self._engineering_publications.items()):
             if deadline <= now:
                 del self._engineering_publications[key]
         key = (project, conversation, revision)
         if key in self._engineering_publications:
-            return self._engineering_publications[key][1]
-        result = dict(self._publish_snapshot(project, snapshot), revision=revision, parent_revision=snapshot.parent)
-        self._engineering_publications[key] = (now + PREVIEW_SECONDS, result)
+            cached = self._engineering_publications[key][1]
+            if "service" not in cached or self.delivery.private_link_available(cached["preview_url"]):
+                return cached
+        result = dict(self._publish_snapshot(project, snapshot, cancel, (conversation, revision)),
+                      revision=revision, parent_revision=snapshot.parent)
+        expires = result.get("service", {}).get("expires_seconds", PREVIEW_SECONDS)
+        self._engineering_publications[key] = (time.monotonic() + expires, result)
         return result
 
-    def _deliver(self, project, args):
+    def _deliver(self, project, args, cancel=None):
         value = DeliverEngineering.model_validate(args)
         with self._tickets_lock:
             self._prune_tickets()
@@ -600,11 +654,11 @@ class Broker:
                 return record.result
             snapshot = record.snapshot
             if value.conversation is None:
-                result = self._publish_snapshot(project, snapshot)
+                result = self._publish_snapshot(project, snapshot, cancel)
             else:
                 revision = self._engineering_revisions.retain(project, value.conversation, snapshot)
                 retained = self._engineering_revisions.read(project, value.conversation, revision)
-                result = self._publish_revision(project, value.conversation, revision, retained)
+                result = self._publish_revision(project, value.conversation, revision, retained, cancel)
             record.result = result
             record.snapshot = None
             return record.result

@@ -187,6 +187,16 @@ class ValidationEvidenceTests(unittest.TestCase):
                 self.assertEqual(evidence.measure("oci", image="sha256:" + "0"*64)["status"], "BLOCKED")
             run.assert_not_called()
 
+    def test_oci_wires_private_service_to_the_verified_image_and_socket(self):
+        image = "sha256:" + "a" * 64
+        with patch.object(Path, "is_socket", side_effect=lambda path: path == Path("/var/run/docker.sock"),
+                          autospec=True), patch("execution.sandbox.ContainerSandbox") as sandbox:
+            env = evidence.oci_environment(image)
+        sandbox.assert_called_once_with(image=image, socket_path="/var/run/docker.sock")
+        sandbox.return_value.check_available.assert_called_once_with()
+        self.assertEqual(env["RELAY_TEST_PRIVATE_SERVICE_IMAGE"], image)
+        self.assertEqual(env["RELAY_TEST_PRIVATE_SERVICE_SOCKET"], "/var/run/docker.sock")
+
     def test_conflicting_inventory_blocks_inference_before_dispatch(self):
         pin = {"name": evidence.MODEL, "digest": "a" * 64}
         for extra in ({"digest": "b" * 64}, {"remote_model": "unit"}, {"digest": ""}):

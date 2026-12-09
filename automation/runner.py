@@ -6,6 +6,8 @@ import asyncio
 import logging
 
 from memory.store import packed
+from orchestration.action_engine import run_actions
+from orchestration.reports import InvalidReport
 
 from .state import AutomationError, MAX_STEP_RESULT, details, utc_now
 from .triggers import instant
@@ -130,20 +132,41 @@ class AutomationRunner:
         deadline = asyncio.get_running_loop().time() + max(0, duration)
         deadline = min(deadline, self._deadlines.get(identifier, deadline))
         self._deadlines[identifier] = deadline
+        pending = [(position, step) for position, step in enumerate(spec["steps"])
+                   if run["steps"][position]["status"] not in {"completed", "skipped"}]
+
+        async def choose(state):
+            return {"action": "scheduled_step", "position": pending[state["next"]][0]}
+
+        def validate(action, state):
+            if action != {"action": "scheduled_step", "position": pending[state["next"]][0]}:
+                raise InvalidReport("The scheduled action differs from the approved workflow step")
+            return action
+
+        async def execute(action, state):
+            position, step = pending[state["next"]]
+            state["next"] += 1
+            if not self._condition(step, checkpoints):
+                self.state.complete_step(identifier, position, self.clock(), skipped=True)
+            elif not self.state.begin_step(identifier, position, self.clock()):
+                self.state.interrupt(identifier, self.clock())
+                state["stopped"] = True
+            elif not await self._perform(schedule, project, identifier, step, position, checkpoints):
+                state["stopped"] = True
+
         try:
             async with asyncio.timeout_at(deadline):
-                for position, step in enumerate(spec["steps"]):
-                    if run["steps"][position]["status"] in {"completed", "skipped"}:
-                        continue
-                    if not self._condition(step, checkpoints):
-                        self.state.complete_step(identifier, position, self.clock(), skipped=True)
-                        continue
-                    if not self.state.begin_step(identifier, position, self.clock()):
-                        self.state.interrupt(identifier, self.clock())
-                        return
-                    if not await self._perform(schedule, project, identifier, step, position, checkpoints):
-                        return
-                self.state.complete(identifier, self.clock())
+                # The automation state store retains effect eligibility and
+                # receipts across restarts. The action cursor remains in memory
+                # so that it cannot replay an uncertain external dispatch.
+                progress = await run_actions(
+                    state={"next": 0, "stopped": False}, propose=choose, validate=validate,
+                    execute=execute, revision=lambda _: identifier, persist=None, emit=lambda *_: None,
+                    finished=lambda state: state["stopped"] or state["next"] >= len(pending),
+                    node_id="automation", max_actions=len(pending),
+                )
+                if not progress["stopped"]:
+                    self.state.complete(identifier, self.clock())
         except TimeoutError:
             self.state.interrupt(identifier, self.clock())
         except asyncio.CancelledError:

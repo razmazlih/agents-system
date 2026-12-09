@@ -124,7 +124,7 @@ The composer sends an optional ordered `replies` array alongside the general `pr
 
 ## Software requests and model envelopes
 
-Auto chat resolves explicit build and discussion requests directly. For ambiguous software requests, the existing local gateway classifies the current instruction with bounded recent user turns and an application-owned artifact kind. One call can select a validated intent and target. Its measured usage counts toward the task budget. The API resolves the actual project, conversation and prior revision, and the broker independently enforces capabilities. Excerpts and earlier turns remain untrusted data.
+Auto chat resolves explicit build and discussion requests directly. Remaining local Auto turns can use one bounded classification call. It considers the current instruction, recent user turns and the saved artifact kind. Receipt usage counts toward the task budget. The API resolves the actual project, conversation and prior revision, and the broker independently enforces capabilities. Capability questions use a deterministic report of the model inventory and project-specific broker operations. The report describes readiness known at the time of the request. Excerpts and earlier turns remain untrusted data.
 
 Engineering and repository prompts can declare a minimum viable output. The gateway fits that minimum and the requested maximum against the effective context, estimated input and remaining run budget before admission. Native Ollama receives the selected context and output allowance. The resource manager still accounts for configured and resident KV allocation. A conservative UTF-8 estimate with chat framing is separate from the byte ceiling and measured usage. The design and verification contract stays fixed while per-file generation sends source interfaces and selectors.
 
@@ -132,29 +132,57 @@ The budget reserves before dispatch and records actual settlement separately fro
 
 ## Software engineering strategy
 
+### Shared action execution
+
+The execution engine in `orchestration/action_engine.py` drives bounded decisions over application-validated actions. It records an action before dispatch, prevents repeats against the same evidence revision, and keeps the pending action and settled observations at each durable boundary. Adapters define authority and terminal evidence. Source construction, managed application staging, project-note lookup, approved research leads, and scheduled workflow traversal use the loop. The repository strategy uses its action journal and maintains repository-specific review and lifetime budgets. Scheduled effects retain their own dispatch and uncertainty ledger.
+
+```mermaid
+flowchart LR
+    Chat[Chat and projects] --> Intent[Intent and current capability]
+    Intent --> Simple[Direct answer when appropriate]
+    Intent --> Engine[Bounded action engine]
+    Engine <--> Gateway[Local model and approved action schemas]
+    Engine --> Adapter[Scoped tool adapter]
+    Adapter --> Broker[Broker or reviewed registry]
+    Broker --> Evidence[Observation or verification receipt]
+    Evidence --> Engine
+    Evidence --> Result[Revision-bound deliverable]
+    Engine <--> Cursor[(Project context and action checkpoints)]
+```
+
+Native Ollama action proposals use a single closed schema. Models without a suitable native route can respond through the structured action protocol. The model gateway returns proposals and records usage. Domain adapters revalidate arguments against the current scope before any broker or registry call. See the [OpenHands SDK architecture](https://docs.openhands.dev/sdk/arch/overview) for the event and workspace separation considered here. Relay retains its existing scheduler, approval ledger and broker interfaces.
+
+The software adapter freezes browser actions and optional backend API checks with the candidate contract. The trusted sandbox controller checks status and exact JSON against the isolated project service. When the contract requires durable SQLite state, the broker checkpoints the fixed database and opens a fresh sandbox on the same revision to repeat the final read. The broker requires the complete receipt before allowing delivery. [Private service verification](docs/validation/private-service.md)
+
 Project environment inspection is a data-only broker operation. Source evidence selects a registered adapter. Package policy maps exact lock entries to reviewed registry artifacts. An administrator authorizes the project, lock and source revision. A separate broker-side HTTPS client verifies and caches bytes. Named actions stage a fresh snapshot and attach the exact approved wheel bundle to applicable Python jobs. The image ID, policy version and source/manifest fingerprints bind the inspected revision. The source distribution uses the existing deterministic ZIP and loopback delivery service. [Architecture and profile details](docs/DEVELOPMENT_ENVIRONMENTS.md)
 
 Repository conversations store an application-owned controller cursor in the existing step checkpoint. The gateway routes bounded decisions to engineer, manager and QA roles according to scope and budget. The broker re-derives the candidate from a versioned project snapshot and exact edits, and runs a fixed test command. Context search, dependency and symbol queries, verification and replanning can interleave. Checkpoints retain observations, outstanding work, provenance and spend before the next dispatch. The authenticated event stream can replay progress after reconnect.
 
 The broker owns a per-project SQLite journal outside the source tree. It records verified candidates and applies approved changes under the workspace lock. A reader completes an interrupted write before opening managed source. Adoption and rollback compare source and dependency revisions and mutate only reviewed paths. Restart keeps project review records, while outstanding HTTP approval challenges expire with the process. [Repository operator and recovery guide](docs/REPOSITORY_ENGINEERING.md)
 
-The conversation scheduler persists the engineering route and prior revision along with the submitted turn. A fixed stage graph covers design, implementation, verification and delivery. It assigns the work to the software engineer and the broker-backed verification step. The model sees a bounded manifest, targeted source excerpts and dependencies. App code validates its output against the selected source. Browser and supported Python or Node CLI plans stay fixed during correction. Check-only turns can run against a retained revision without generating edits or publishing a new version.
+The conversation scheduler persists the engineering route and prior revision along with the submitted turn. A stage graph schedules design, implementation, verification and delivery. Within verification, a bounded loop keeps the exact candidate, failed check observations and prior candidate fingerprints. Resumed execution can repair directly from those observations or verify a repair already staged. Observed check progress controls further correction within the shared time and token budget. The model sees a bounded manifest, targeted source excerpts and dependencies. App code validates its output against the selected source. Browser and supported Python or Node CLI plans stay fixed during correction. Check-only turns can run against a retained revision without generating edits or publishing a new version.
 
 ```mermaid
-flowchart LR
-    Operator[Software engineering conversation] --> Run[Shared scheduler]
-    Run --> Model[Private model gateway]
-    Run --> Client[Unix socket client]
-    Client --> Broker[Trusted native broker]
-    Broker --> Source[Managed source and local Git]
-    Broker --> Revisions[(Private conversation revisions)]
-    Broker --> OCI[Disposable OCI sandboxes]
-    OCI --> Browser[Chromium and separate backend UID]
-    Broker --> Delivery[Separate loopback preview and ZIP]
-    Run --> DB[(Run checkpoints and receipts)]
+flowchart TD
+    Chat[Conversation and project] --> Intent[Intent and project capability checks]
+    Intent --> Direct[Deterministic answer or local chat]
+    Intent --> Run[Shared scheduler and execution strategy]
+    Direct --> Gateway[Private local model gateway when needed]
+    Run --> Gateway
+    Run --> Broker[Registered tools and private broker]
+    Broker --> Sandbox[Isolated execution and behavioral checks]
+    Sandbox --> Proof{Checks pass for this candidate?}
+    Proof -->|Evidence for another attempt| Run
+    Proof -->|Verified digest| Delivery[Private preview, ZIP, or reviewed revision]
+    Proof -->|Budget or blocker| Chat
+    Delivery --> Chat
+    Run <--> State[(Project state, context and checkpoints)]
+    Proof --> Lessons[Observed outcomes and reviewed evaluation]
 ```
 
 The broker stages candidate bytes in network-isolated temporary storage and requires an enforcing runtime. A failed check produces evidence for a bounded correction. Only a successful verification ticket can publish a ZIP, and the supervisor checks the matching digest before completing the turn. Source, selected build outputs and check parameters are retained in a bounded private broker store. Renewing the short-lived links republishes those exact bytes. Follow-ups read the pinned conversation revision and make a new candidate while the owner's managed source stays intact. Managed application and repository candidates require review before adoption. [Runtime and delivery](docs/ENGINEERING.md)
+
+The native model picker defaults to automatic selection in fresh configurations. Observed model identity, supported operations, configured context, memory headroom and task requirements constrain each call. Manual selections and reviewed runtime policy pins apply where configured. When Ollama reports a model tag replacement, the gateway refreshes the observed profile for the new digest. [Local installation](docs/SINGLE_MACHINE.md)
 
 The engineering strategy validates declared source files before starting builds. A new static site with a longer browser workflow can start with bounded per-file generation. The same path can recover an aggregate proposal from an empty project that was truncated or omitted files. Browser correction uses the observed failed action and keeps the frozen checks. The broker retains capacity during cleanup after active disconnect and skips disconnected requests still waiting for admission.
 

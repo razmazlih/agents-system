@@ -146,6 +146,20 @@ class MemoryPatternTests(unittest.TestCase):
         self.assertFalse(solution["model_context"])
         self.assertEqual(solution["trust"], "observed")
 
+    def test_engineering_cli_lesson_requires_matching_verified_source(self):
+        record = {"strategy": "engineering", "project": "default", "id": "synthetic-cli-proof"}
+        result = {"simulated": False, "verification": {"status": "passed"},
+                  "delivery": {"source_sha256": "a" * 64},
+                  "engineering": {"source_sha256": "b" * 64, "commands": [],
+                                  "cli": {"passed": True, "files": {"output.txt": True}, "stdout": True}}}
+        self.memory.record_outcome(record, result=result)
+        self.assertEqual(self.call("GET", self.base)["total"], 0)
+        result["engineering"]["source_sha256"] = result["delivery"]["source_sha256"]
+        self.memory.record_outcome(record, result=result)
+        solution, = self.call("GET", self.base + "?category=solution")["items"]
+        self.assertIn("2 isolated command-line output assertions", solution["content"])
+        self.assertFalse(solution["model_context"])
+
     def test_failure_lesson_requires_durable_check_and_retains_only_structured_evidence(self):
         store = self.memory.knowledge.store.conversations
         chat = store.create_conversation("default", "Fixture run", actor="operator")["id"]

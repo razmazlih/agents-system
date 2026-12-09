@@ -140,7 +140,7 @@ class SandboxPolicyTests(unittest.TestCase):
                 return 0, b"true\n" if "--format" in args else inspected, b""
             if args[:2] == ("exec", "--detach"):
                 self.assertEqual(args[2:4], ("--user", "65533:65533"))
-                self.assertEqual(args[-3:], ("python", "app.py", "65533"))
+                self.assertEqual(args[-4:], ("python", "app.py", "65533", "/tmp/relay-service-state/state.sqlite"))
                 observed.append("backend")
             if args[-1] == "attach-isolated-server":
                 self.assertNotIn("--user", args)

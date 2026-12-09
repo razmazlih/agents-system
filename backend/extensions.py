@@ -1,11 +1,94 @@
 """Describe the contracts implemented by this reviewed host installation."""
 
+import asyncio
+import re
+
 from agents import PROFILE_VERSION
 from automation.actions import ACTIONS
+from backend.compose_readiness import model_status
+from execution.protocol import ExecutionError
 from integrations.recipes import RECIPE_PAYLOAD_VERSION
 from integrations.sdk import SDK_VERSION
 from models.routing import MODEL_CATALOG_VERSION
 from orchestration.goals import MODES, PLAN_VERSION
+
+
+_EXECUTION_STRATEGIES = (
+    ("engineering", "local_broker"),
+    ("repository", "managed_python_project"),
+    ("application", "managed_data_application"),
+)
+_CAPABILITY_NAMES = {
+    "engineering": ("Build and test source projects in isolation", "לבנות ולבדוק פרויקטי קוד בסביבה מבודדת"),
+    "repository": ("Read, edit, and test a scoped codebase", "לקרוא, לערוך ולבדוק מאגר קוד מורשה"),
+    "application": ("Build a managed data application for approval", "לבנות יישום נתונים מנוהל לאישור"),
+}
+_CAPABILITY_STATUS = {
+    "not_configured": ("Configure the local execution broker.", "יש להגדיר את סביבת הביצוע המקומית."),
+    "broker_unavailable": ("The local execution broker did not respond.", "סביבת הביצוע המקומית אינה מגיבה."),
+    "unsupported": ("This broker profile does not offer this route.", "פרופיל סביבת הביצוע אינו תומך במסלול הזה."),
+    "not_local": ("Select local inference for software work.", "יש לבחור מודל מקומי לביצוע משימות פיתוח."),
+    "simulated": ("Select a real local model to run software tasks.", "יש לבחור מודל מקומי אמיתי כדי לבצע משימות פיתוח."),
+    "unreachable": ("Start the local model service.", "יש להפעיל את שירות המודלים המקומי."),
+    "missing": ("Select an installed local chat model.", "יש לבחור מודל שיחה מקומי מותקן."),
+    "workspace_required": ("Attach a repository or import project files.", "יש לצרף מאגר קוד או לייבא קבצים לפרויקט."),
+    "configured": ("Configured for this project.", "המסלול מוגדר לפרויקט הזה."),
+}
+
+
+async def repository_workspace(broker, project):
+    """Recognize either a pinned checkout or imported files within this project."""
+    async with asyncio.timeout(2):
+        checkout = await broker.call(project, "checkout.status")
+        if checkout.get("available") is True and checkout.get("checkout"):
+            return True
+        return bool((await broker.call(project, "files.list")).get("files"))
+
+
+async def execution_capabilities(tools, broker, gateway, project, goal):
+    """Report observed readiness using the registry and project-scoped broker probe."""
+    if gateway.model_selection_enabled:
+        await gateway.refresh_local_models()
+        inventory = gateway.ollama_status()
+        model = {"status": ("unreachable" if not inventory["service_ready"] else "listed"
+                            if inventory["selected_available"]
+                            or not inventory["selected_model"] and inventory["installed"] else "missing")}
+    else:
+        model = await model_status(gateway.settings, selected_model=gateway.selected_model)
+    strategies = await broker.strategies(project) if broker else set()
+    workspace = False
+    workspace_failure = False
+    if "repository" in strategies:
+        try:
+            workspace = await repository_workspace(broker, project)
+        except (TimeoutError, ExecutionError):
+            workspace_failure = True
+    execution = []
+    for route, scope in _EXECUTION_STRATEGIES:
+        if broker is None:
+            status = "not_configured"
+        elif not strategies:
+            status = "broker_unavailable"
+        elif route not in strategies:
+            status = "unsupported"
+        elif model["status"] != "listed":
+            status = model["status"]
+        elif route == "repository" and not workspace:
+            status = "broker_unavailable" if workspace_failure else "workspace_required"
+        else:
+            status = "configured"
+        execution.append({"id": route, "scope": scope, "status": status, "mode": route})
+    language = 1 if re.search(r"[א-ת]", goal) else 0
+    lines = [f"- **{_CAPABILITY_NAMES[row['id']][language]}**. {_CAPABILITY_STATUS[row['status']][language]}"
+             for row in execution]
+    if any(row["status"] == "configured" for row in execution):
+        lines.append((
+            "Runnable checks, private previews, and review depend on the selected task and environment.",
+            "הרצת בדיקות, תצוגה פרטית ואישור שינויים תלויים במשימה ובסביבת הביצוע.",
+        )[language])
+    return {"answer": "\n".join(lines), "sources": [], "simulated": False,
+            "capabilities": {"execution": execution, "model_status": model["status"], "tools": tools.describe()},
+            "execution": {"engine": "capability_discovery", "model_calls": 0}}
 
 
 def extension_catalog(tools, *, engineering=False, strategies=None, providers=()):
@@ -31,8 +114,7 @@ def extension_catalog(tools, *, engineering=False, strategies=None, providers=()
              "modes": list(MODES)},
         ],
     }
-    for strategy, scope in (("engineering", "local_broker"), ("repository", "managed_python_project"),
-                            ("application", "managed_data_application")):
+    for strategy, scope in _EXECUTION_STRATEGIES:
         if strategy in strategies:
             catalog["execution_strategies"].append({"id": strategy, "version": 1, "scope": scope})
     return catalog

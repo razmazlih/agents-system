@@ -16,6 +16,8 @@ TERMINAL = {"completed", "failed", "cancelled", "interrupted"}
 MODES = {"auto", "direct", "specialist", "multi_agent", "workflow", "dynamic"}
 MAX_DISPATCHES = 3
 MAX_NODE_ATTEMPTS = 4
+MAX_ENGINEERING_CURSOR_BYTES = 262_144
+MAX_CONSTRUCTION_CURSOR_BYTES = 409_600
 INTERRUPTED = {"code": "interrupted", "message": "Execution was interrupted", "retryable": True}
 
 
@@ -219,7 +221,8 @@ class ConversationStore:
         data["project"] = project
         if self._db.execute("SELECT 1 FROM engineering_conversation_runs WHERE run_id=?", (run_id,)).fetchone():
             data["strategy"] = "engineering"
-        elif data["plan"] and data["plan"].get("strategy") in ("repository", "application", "skill", "research"):
+        elif data["plan"] and data["plan"].get("strategy") in (
+                "repository", "application", "skill", "research", "capabilities"):
             data["strategy"] = data["plan"]["strategy"]
         if data.get("strategy") in {"engineering", "application", "repository"}:
             route = self._db.execute("""
@@ -300,7 +303,7 @@ class ConversationStore:
                 plan_strategy = info.pop("plan_strategy")
                 if info.pop("engineering"):
                     info["strategy"] = "engineering"
-                elif plan_strategy in {"repository", "application", "skill", "research"}:
+                elif plan_strategy in {"repository", "application", "skill", "research", "capabilities"}:
                     info["strategy"] = plan_strategy
                 info["resumable"] = self._resumable(info, latest["id"])
                 self._partial_answer(info)
@@ -370,7 +373,7 @@ class ConversationStore:
                 """, (project, conversation)).fetchone()
             return row["query"] if row else None
 
-    def context(self, conversation, run_id, *, max_chars=6000, max_messages=12):
+    def context(self, conversation, run_id, *, max_chars=6000, max_messages=12, user_only=False):
         """Return bounded, query-relevant passages preceding the target user turn."""
         with self._store._lock:
             target = self._db.execute("""SELECT id,content FROM conversation_messages
@@ -378,9 +381,10 @@ class ConversationStore:
             if target is None:
                 return []
             rows = [dict(row) for row in self._db.execute("""
-                SELECT role,content,replies FROM conversation_messages WHERE conversation=? AND id < ?
+                SELECT role,content,replies FROM conversation_messages
+                WHERE conversation=? AND id < ? AND (?=0 OR role='user')
                 ORDER BY id DESC LIMIT ?
-            """, (conversation, target["id"], max_messages))]
+            """, (conversation, target["id"], int(user_only), max_messages))]
         for row in rows:
             if row["replies"]:
                 comments = [item["comment"] for item in json.loads(row["replies"]) if item["comment"].strip()]
@@ -488,6 +492,8 @@ class ConversationStore:
                 self._db.execute("DELETE FROM conversation_compactions WHERE conversation=?", (conversation,))
             self._touch(conversation, timestamp)
             self._event(run_id, "run.status", {"status": "queued"})
+            if selection := (routing_usage or {}).get("selection"):
+                self._event(run_id, "intent.classified", selection)
             if delivery_route:
                 self._event(run_id, "delivery.route", delivery_route)
             if submission:
@@ -629,20 +635,35 @@ class ConversationStore:
             VALUES(?,'skill',1,?)""", (run_id, packed(checkpoint, maximum=131_072)))
         self._event(run_id, "skill.completed", {key: result[key] for key in ("scope", "slug", "version", "receipt_id")})
 
-    def save_engineering_progress(self, run_id, strategy, state, usage):
+    def save_engineering_progress(self, run_id, strategy, state, usage, *, slot=None):
         """Commit the resumable cursor and corresponding resource usage together."""
+        # A software cursor retains both source edits and the observed checks.
+        maximum = MAX_ENGINEERING_CURSOR_BYTES if strategy == "engineering" else 131_072
+        if strategy == "engineering" and slot == "engineering_build":
+            maximum = MAX_CONSTRUCTION_CURSOR_BYTES
+        cursor = packed(state, maximum=maximum)
         with self._store._write():
             changed = self._db.execute("""
                 UPDATE conversation_runs SET usage=?, updated_at=?
-                WHERE id=? AND status='running' AND json_extract(plan,'$.strategy')=?
-            """, (packed(usage, maximum=4096), now(), run_id, strategy))
+                WHERE id=? AND status='running' AND (
+                    json_extract(plan,'$.strategy')=? OR
+                    (?='engineering' AND json_extract(plan,'$.mode')='engineering')
+                )
+            """, (packed(usage, maximum=4096), now(), run_id, strategy, strategy))
             if not changed.rowcount:
                 raise ConversationConflict("Engineering run is no longer active")
             self._db.execute("""
                 INSERT INTO conversation_run_steps(run_id,node_id,attempts,checkpoint)
                 VALUES(?,?,1,?)
                 ON CONFLICT(run_id,node_id) DO UPDATE SET checkpoint=excluded.checkpoint
-            """, (run_id, strategy, packed(state, maximum=131_072)))
+            """, (run_id, identifier(slot or strategy), cursor))
+
+    def engineering_progress(self, run_id, strategy):
+        with self._store._lock:
+            row = self._db.execute("""
+                SELECT checkpoint FROM conversation_run_steps WHERE run_id=? AND node_id=?
+            """, (run_id, strategy)).fetchone()
+            return decoded(row, "checkpoint")["checkpoint"] if row else None
 
     def set_usage(self, run_id, usage):
         with self._store._write():

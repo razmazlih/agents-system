@@ -46,6 +46,12 @@ async (page) => {
   await latestReply.locator(".reply-markdown > p").first().waitFor();
   ensure(await approvals() === previousApprovals, "A casual Hebrew greeting created a research approval");
   await newChat.click();
+  await sendMessage("האם אתה יכול לבנות מערכות?");
+  await latestReply.getByText("לבנות ולבדוק פרויקטי קוד בסביבה מבודדת", {exact:true}).waitFor();
+  ensure(await latestReply.locator(".reply-markdown li").filter({hasText:"יש להגדיר את סביבת הביצוע המקומית"}).count() === 3,
+    "The capability report did not expose the unavailable execution broker");
+  ensure(await approvals() === previousApprovals, "A capability question created a research approval");
+  await newChat.click();
   await sendMessage("תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.");
   await latestReply.locator(".reply-markdown > p").first().waitFor();
   ensure(await approvals() === previousApprovals, "A supplied correction created a research approval");

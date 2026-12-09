@@ -1,0 +1,74 @@
+import copy
+import unittest
+from unittest.mock import AsyncMock
+
+from execution.protocol import ExecutionError
+from orchestration.candidate_loop import verify_candidates
+
+
+def candidate(content):
+    return [{"path": "index.html", "content": content}]
+
+
+def failed(passing):
+    return {"ok": False, "browser": {"viewports": [{"checks": [
+        *[{"passed": True} for _ in range(passing)], {"passed": False},
+    ]}]}}
+
+
+class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def run_loop(self, verify, repair, checkpoints, state=None):
+        return await verify_candidates(
+            candidate("original"), base="base", verify=verify, repair=repair, blocker=lambda _: None,
+            failure_text=lambda result: str(result["browser"]), emit=lambda *_: None,
+            node_id="verification", state=state, persist=lambda saved: checkpoints.append(copy.deepcopy(saved)),
+        )
+
+    async def test_improving_candidates_get_another_check(self):
+        passed = {"ok": True, "source_sha256": "a" * 64}
+        verify = AsyncMock(side_effect=[failed(0), failed(1), failed(2), passed])
+        repair = AsyncMock(side_effect=[candidate("one"), candidate("two"), candidate("three")])
+        result = await self.run_loop(verify, repair, [])
+        self.assertEqual(result, {"evidence": passed, "edits": candidate("three")})
+        self.assertEqual(verify.await_count, 4)
+
+    async def test_stagnation_and_unchanged_candidates_are_bounded(self):
+        verify = AsyncMock(return_value=failed(1))
+        repair = AsyncMock(side_effect=[candidate("one"), candidate("two")])
+        with self.assertRaisesRegex(ExecutionError, "sufficient progress"):
+            await self.run_loop(verify, repair, [])
+        self.assertEqual(verify.await_count, 3)
+        self.assertEqual(repair.await_count, 2)
+        verify.reset_mock()
+        with self.assertRaisesRegex(ExecutionError, "repeated"):
+            await self.run_loop(verify, AsyncMock(return_value=candidate("original")), [])
+        self.assertEqual(verify.await_count, 1)
+
+    async def test_resumes_after_staging_a_repair_without_regenerating_or_rechecking(self):
+        failure = failed(0)
+        verify = AsyncMock(side_effect=[failure, ExecutionError("broker_unavailable", "interrupted")])
+        repair = AsyncMock(return_value=candidate("repaired"))
+        checkpoints = []
+        with self.assertRaises(ExecutionError):
+            await self.run_loop(verify, repair, checkpoints)
+        self.assertEqual(checkpoints[0]["failure"], str(failure["browser"]))
+        resumed_verify = AsyncMock(return_value={"ok": True})
+        resumed_repair = AsyncMock()
+        await self.run_loop(resumed_verify, resumed_repair, checkpoints, checkpoints[-1])
+        resumed_verify.assert_awaited_once_with(candidate("repaired"))
+        resumed_repair.assert_not_awaited()
+
+    async def test_resumes_with_observed_failure_if_the_model_stops_before_returning_a_repair(self):
+        failure = failed(1)
+        verify = AsyncMock(return_value=failure)
+        repair = AsyncMock(side_effect=TimeoutError)
+        checkpoints = []
+        with self.assertRaises(TimeoutError):
+            await self.run_loop(verify, repair, checkpoints)
+        verify.reset_mock(side_effect=True)
+        verify.return_value = {"ok": True}
+        repair.reset_mock(side_effect=True)
+        repair.return_value = candidate("repaired")
+        await self.run_loop(verify, repair, checkpoints, checkpoints[-1])
+        repair.assert_awaited_once_with(candidate("original"), str(failure["browser"]), 0)
+        verify.assert_awaited_once_with(candidate("repaired"))

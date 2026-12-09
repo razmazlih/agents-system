@@ -4,6 +4,15 @@
 
 ## Software execution
 
+- [x] Connect a bounded action loop to ordinary software construction, managed staging, project notes, research leads and reviewed automation steps.
+- [x] Add native Ollama action proposals and keep broker-side scope validation on both protocols.
+- [ ] Qualify interactive full-stack frontend delivery, recovery across service interruptions and composition of research with software work in one approved run.
+
+- [x] Wire semantic fallback, project capability reporting and the durable correction loop into ordinary chat.
+- [x] Exercise browser delivery, exact downloaded bytes and failure recovery with scripted fixtures.
+- [ ] Qualify the full real-model Auto cohort and measure a matched OpenHands run where an isolated local runtime is available.
+- [ ] Qualify native tool calling, persistent private services for arbitrary generated backends and cross-domain execution with independent end-to-end cases.
+
 - [x] Route ordinary Auto software requests to the existing broker, retain immutable conversation revisions, and gate delivery on verification. [Execution-first validation](docs/validation/execution-first-chat.md)
 - [ ] Run installed-model software acceptance with an enforcing image, including expense operations and a same-thread search change. [Command and receipt](TESTING.md#short-installed-model-check-with-optional-software-delivery)
 - [ ] Grade an unseen pair on baseline and candidate with identical context and budgets, including artifact quality, coverage and total measured usage. [Current evidence](docs/validation/relay-execution.md)

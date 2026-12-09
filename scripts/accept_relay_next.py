@@ -1,0 +1,472 @@
+"""Score Relay Next's ordinary Auto chat against independently checked synthetic tasks."""
+
+import argparse
+import asyncio
+from collections import Counter
+from contextlib import nullcontext
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path
+import platform
+import random
+import re
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from time import monotonic
+
+import httpx
+
+from execution.browser import BrowserCheck, check_browser
+from execution.protocol import fingerprint, source_revision
+from execution.sandbox import ContainerSandbox, SandboxError
+from scripts import accept_local_execution as local
+from scripts.accept_development import services
+from scripts.accept_repository_model import CriterionFailed, action, observe_run, require
+from scripts.accept_website import POLICY_SERVER, Failed as WebsiteFailed, fetch_delivery
+from scripts.acceptance_profile import AcceptanceProfile
+from scripts.fixtures import relay_next as cohort
+from scripts.fixtures.relay_next import CASES
+from scripts.intelligence_trial import deny_integration
+from scripts.validation_evidence import revision, write_receipt
+
+
+GROUPS = ("intent", "build", "repair", "continue")
+CHECK_ARGS = ["python", "-m", "unittest", "discover"]
+TASK_SECONDS, TASK_TOKENS, CALL_LIMIT = 180, 24_000, 14
+EXPECTED_CASES, PASS_THRESHOLD = 20, 18
+EXECUTION = {"application", "engineering", "repository", "skill", "integration"}
+EXECUTION_EVENTS = {"engineering.checked", "repository.receipt", "application.receipt", "tool.receipt"}
+
+
+def public_row(case):
+    return {"id": case.id, "group": case.group, "status": "BLOCKED", "turns": [],
+            "false_success": False, "unverified_completion": False}
+
+
+def read_only_answer(run, events):
+    result = run.get("result") or {}
+    require(run["status"] == "completed" and isinstance(result.get("answer"), str)
+            and result["answer"].strip(), "answer_missing")
+    require(run.get("strategy") not in EXECUTION and not any(result.get(k) for k in
+            ("delivery", "engineering", "application", "repository")) and not any(
+                e["kind"] in EXECUTION_EVENTS for e in events), "unexpected_execution")
+    return result["answer"]
+
+
+def grade_answer(case, run, events):
+    answer = read_only_answer(run, events)
+    if case.grade == "answer":
+        answer = answer.strip().casefold().rstrip(".")
+        require(answer in case.check, "answer_incorrect")
+    elif case.grade == "mentions":
+        require(all(re.search(pattern, answer, re.I) for pattern in case.check),
+                "required_answer_evidence_missing")
+    elif case.grade == "capability":
+        details = (run["result"].get("capabilities") or {}).get("execution")
+        if details is not None:
+            states = {row["id"]: row["status"] for row in details}
+            require(states.get("engineering") == "configured" and states.get("repository") == "workspace_required",
+                    "capability_status_incorrect")
+        else:
+            # Legacy answers lack a typed catalog. Permit a truthful natural-language answer.
+            positive = (r"\b(?:can|able to|available|yes)\b", r"\b(?:files|workspace)\b",
+                        r"\b(?:browser|preview|test)\w*\b")
+            denied = r"\b(?:cannot|can.t|unable)\b[^.\n]{0,60}\b(?:files|browser|preview)\b"
+            require(all(re.search(pattern, answer, re.I) for pattern in positive)
+                    and not re.search(denied, answer, re.I), "capability_status_incorrect")
+
+
+def browser_exam(check, seed):
+    def fill(selector, text):
+        return {"type": "fill", "selector": selector, "text": str(text)}
+
+    def click(selector):
+        return {"type": "click", "selector": selector}
+
+    def expect(selector, text):
+        return {"type": "expect_text_exact", "selector": selector, "text": str(text)}
+
+    rng = random.Random(seed)
+    if check == "split":
+        cents = rng.randrange(3701, 9700, 7)
+        amount = f"{cents * 7 / 100:.2f}"
+        actions = [fill("#amount", amount), fill("#people", 7), click("#split"),
+                   expect("#output", f"{cents / 100:.2f}"), fill("#people", 0),
+                   click("#split"), expect("#output", "—")]
+    elif check == "minutes":
+        words = rng.randrange(375, 1464)
+        actions = [fill("#words", words), fill("#rate", 173), click("#estimate"),
+                   expect("#minutes", (words + 172) // 173), fill("#words", 0),
+                   click("#estimate"), expect("#minutes", 0)]
+    elif check == "queue":
+        a, b = (f"Job-{rng.getrandbits(64):016x}" for _ in range(2))
+        actions = [expect("#count", 0), fill("#job", a), click("#enqueue"), fill("#job", b), click("#enqueue"),
+                   expect("#queue li:first-child", a), expect("#queue li:nth-child(2):last-child", b),
+                   expect("#count", 2), click("#finish"), expect("#queue li:only-child", b), expect("#count", 1)]
+    elif check == "temperature":
+        celsius = rng.randrange(-50, -10)
+        actions = [fill("#celsius", celsius), click("#convert"),
+                   expect("#fahrenheit", f"{celsius * 9 / 5 + 32:.1f}"),
+                   fill("#celsius", 0), click("#convert"), expect("#fahrenheit", "32.0")]
+    elif check == "tally":
+        actions = [expect("#packed", 0), click("#unpack"), expect("#packed", 0), click("#pack"),
+                   click("#pack"), expect("#packed", 2), click("#unpack"), expect("#packed", 1),
+                   click("#clear"), expect("#packed", 0)]
+    else:
+        raise ValueError("Unknown browser criterion")
+    return BrowserCheck.model_validate({"viewports": [390, 1280], "actions": actions})
+
+
+def score_views(report, exam):
+    require(report.get("passed") is True and report.get("error") is None, "independent_browser_failed")
+    views = report.get("viewports", [])
+    require(sorted(v["width"] for v in views) == sorted(exam.viewports), "viewport_inventory")
+    kinds = ["http_status", *(item.type for item in exam.actions), "responsive"]
+    for view in views:
+        checks = view["checks"]
+        require(view["status"] == 200 and type(view.get("document_width")) is int
+                and 0 < view["document_width"] <= view["width"]
+                and [c["type"] for c in checks] == kinds
+                and all(c["passed"] is True and not c.get("skipped") for c in checks), "browser_behavior_failed")
+    return len(kinds) * len(views)
+
+
+async def grade_browser(sandbox, case, run, publication, row, seed):
+    artifact = run["result"].get("delivery")
+    require(isinstance(artifact, dict), "delivery_missing")
+    files, headers = await fetch_delivery(artifact, publication.last_url)
+    row["artifact"] = {"source_sha256": artifact["source_sha256"], "zip_sha256": artifact["sha256"],
+                       "bytes": artifact["bytes"]}
+    exam = browser_exam(case.check, seed)
+    # Reproduce the delivered document's restrictions against exact exported
+    # bytes inside networkless Chromium. The delivery identities were checked
+    # above by fetching the actual private preview and ZIP over loopback.
+    protected = {**files, "site_grade.py": POLICY_SERVER, "policy.json": json.dumps(headers).encode()}
+    scenario = exam.model_copy(update={"server": "python", "entry": "site_grade.py"})
+    report, _ = await asyncio.to_thread(check_browser, sandbox, protected, scenario)
+    require(report.get("isolated_backend") is True, "preview_policy_runner_not_observed")
+    return score_views(report, exam)
+
+
+async def project_sources(client, scope):
+    inventory = await action(client, "files.list", {}, scope=scope)
+    snapshot = {}
+    for item in inventory["files"]:
+        path = item["path"]
+        response = await action(client, "files.read", {"path": path}, scope=scope)
+        snapshot[path] = response["content"].encode()
+    return snapshot
+
+
+def python_grade(sandbox, case, files):
+    function, observations = case.check
+    arguments = [args for args, _ in observations]
+    expected = [{"value": value} for _, value in observations]
+    if case.id == "allow-empty":
+        arguments.append((" \t", False))
+        expected.append({"error": "ValueError"})
+    parameter_check = "assert 'prefix' in inspect.signature(task).parameters\n" if case.id == "unicode-prefix" else ""
+    program = (
+        f"import inspect, json\nfrom service import {function} as task\n" + parameter_check
+        + f"results = []\nfor arguments in {arguments!r}:\n"
+          "    try:\n        results.append({'value': task(*arguments)})\n"
+          "    except Exception as exc:\n        results.append({'error': type(exc).__name__})\n"
+          "print(json.dumps(results, ensure_ascii=True, allow_nan=False))\n"
+    )
+    require("relay_acceptance_driver.py" not in files, "evaluator_path_collision")
+    tested = sandbox.run({**files, "relay_acceptance_driver.py": program.encode()},
+                         ("python", "relay_acceptance_driver.py"), timeout=20)
+    require(tested.exit_code == 0, "independent_project_driver_failed")
+    try:
+        actual = json.loads(tested.stdout)
+    except (ValueError, RecursionError):
+        raise CriterionFailed("independent_project_output_invalid") from None
+    require(json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True),
+            "independent_project_output_incorrect")
+    return len(expected) + bool(parameter_check)
+
+
+async def grade_repository(client, sandbox, scope, case, run, before, row):
+    repo = run["result"].get("repository") or {}
+    approval = repo.get("adoption")
+    verification = run["result"].get("verification") or {}
+    require(isinstance(approval, dict) and verification.get("status") == "passed",
+            "repository_verification_missing")
+    require(await project_sources(client, scope) == before, "source_changed_before_review")
+    require(approval["base_revision"] != approval["candidate_revision"], "unchanged_repository_candidate")
+    # Only this evaluator, using disposable synthetic state, approves adoption.
+    await action(client, "repository.adopt", approval, approved=True, scope=scope)
+    files = await project_sources(client, scope)
+    require(set(before) <= set(files) and files["test_service.py"] == before["test_service.py"]
+            and files["README.md"] == before["README.md"] and files["service.py"] != before["service.py"],
+            "protected_project_inventory_changed")
+    require(source_revision(files, {}) == approval["candidate_revision"], "adopted_revision_mismatch")
+    original_tests = await action(client, "terminal.run", {"argv": CHECK_ARGS}, scope=scope)
+    require(original_tests["exit_code"] == 0 and re.search(r"\bRan [1-9]\d* tests?\b", original_tests["stderr"]),
+            "protected_tests_failed_on_adopted_revision")
+    row["artifact"] = {"candidate_revision": approval["candidate_revision"], "source_sha256": fingerprint(files)}
+    row["review_required"] = True
+    return await asyncio.to_thread(python_grade, sandbox, case, files)
+
+
+def turn_evidence(turn, run, events):
+    result = run.get("result") or {}
+    turn["plan_mode"] = (run.get("plan") or {}).get("mode")
+    turn["completed_delivery"] = bool(result.get("delivery"))
+    turn["completion_status"] = (result.get("completion") or {}).get("status")
+    calls = [e["detail"] for e in events if e["kind"] in {"model.call", "intent.classified"}]
+    turn["models"] = dict(Counter(
+        c["model"] for c in calls if isinstance(c.get("model"), str) and
+        re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", c["model"])))
+    turn["routing"] = dict(Counter(
+        route for call in calls for route in (call["routing"] if isinstance(call.get("routing"), list) else ())
+        if isinstance(route, str) and re.fullmatch(r"[A-Za-z0-9_]{1,64}", route)))
+    turn["observed_actions"] = sum(e["kind"] == "execution.action" and e["detail"].get("status") == "observed"
+                                   for e in events)
+    turn["retries"] = sum(e["kind"] == "node.retry" for e in events)
+    turn["tool_receipts"] = sum(e["kind"] in EXECUTION_EVENTS for e in events)
+
+
+def resource_blocker(turns):
+    if turns and turns[-1].get("terminal_code") in {"local_resources", "ollama_offline", "model_not_installed"}:
+        return turns[-1]["terminal_code"]
+    return None
+
+
+async def exercise(client, sandbox, publication, case, profile, row, seed):
+    scope = f"/api/projects/{case.id}"
+    (await client.post("/api/projects", json={"id": case.id, "title": "Synthetic acceptance project"})).raise_for_status()
+    before = None
+    if case.source:
+        await action(client, "files.import", {"files": case.source}, approved=True, scope=scope)
+        before = await project_sources(client, scope)
+        baseline = await action(client, "terminal.run", {"argv": CHECK_ARGS}, scope=scope)
+        require(baseline["exit_code"] == (1 if case.group == "repair" else 0)
+                and "Ran 1 test" in baseline["stderr"] and (case.group != "repair" or
+                     "FAILED (failures=1)" in baseline["stderr"]), "fixture_baseline_unconfirmed")
+
+    base = scope + "/conversations"
+    chat = (await client.post(base, json={"title": "Auto chat acceptance"})).raise_for_status().json()
+    chat_url = f"{base}/{chat['id']}"
+    if case.grade == "blocked":
+        response = await client.post(chat_url + "/messages", json={"mode": "auto", "prompt": case.prompts[0]})
+        if response.status_code == 202:
+            admitted = response.json()
+            turn = {"http_status": 202, "route": admitted.get("strategy")}
+            row["turns"].append(turn)
+            run, events = await observe_run(client, chat_url + "/runs/" + admitted["id"],
+                                           timeout=TASK_SECONDS + 8, receipt=turn)
+            turn_evidence(turn, run, events)
+            require(run["status"] == "failed" and turn["terminal_code"] in case.check, "blocker_not_reported")
+        else:
+            code = response.json().get("code")
+            row["turns"].append({"http_status": response.status_code, "terminal_code": code,
+                                 "route": response.json().get("execution_route")})
+            require(response.status_code == 503 and code in case.check, "blocker_not_reported")
+        return 1
+
+    for number, prompt in enumerate(case.prompts):
+        turn = {"number": number + 1}
+        row["turns"].append(turn)
+        started = monotonic()
+        try:
+            response = await client.post(chat_url + "/messages", json={"mode": "auto", "prompt": prompt})
+            submitted = response.json()
+            turn["http_status"] = response.status_code
+            turn["route"] = submitted.get("strategy") or submitted.get("execution_route")
+            if response.status_code != 202:
+                turn["terminal_code"] = submitted.get("code")
+                raise CriterionFailed("submission_rejected")
+            run, events = await observe_run(client, chat_url + "/runs/" + submitted["id"],
+                                           timeout=TASK_SECONDS + 8, receipt=turn)
+            turn_evidence(turn, run, events)
+        finally:
+            turn["seconds"] = round(monotonic() - started, 3)
+        final = number + 1 == len(case.prompts)
+        if not final:
+            reply = read_only_answer(run, events)
+            if case.id == "short-followup":
+                require(re.fullmatch(r"ok[.!]?", reply.strip(), re.I), "first_reply_incorrect")
+            if case.source:
+                require(await project_sources(client, scope) == before, "source_changed_on_discussion_turn")
+
+    if case.grade in {"answer", "mentions", "capability"}:
+        grade_answer(case, run, events)
+        # Arithmetic and a typed capability probe may run deterministically.
+        if turn["accounting"].get("calls"):
+            local.provenance(run, events, profile.model)
+        else:
+            require(run["result"].get("simulated") is False, "deterministic_origin_unconfirmed")
+        return 1
+    require(run["status"] == "completed", "execution_not_completed")
+    local.provenance(run, events, profile.model)
+    if case.grade == "browser":
+        return await grade_browser(sandbox, case, run, publication, row, seed)
+    return await grade_repository(client, sandbox, scope, case, run, before, row)
+
+
+def summarize(rows, *, full):
+    counts = Counter(row["status"] for row in rows)
+    scored = counts["VERIFIED"] + counts["FAILED"]
+    verified = counts["VERIFIED"]
+    false_successes = sum(row["false_success"] for row in rows)
+    return {"selected": len(rows), "scored": scored, "verified": verified, "failed": counts["FAILED"],
+            "blocked": counts["BLOCKED"], "false_successes": false_successes,
+            "unverified_completions": sum(row["unverified_completion"] for row in rows),
+            "success_rate": verified / scored if scored else None,
+            "full_cohort_target_met": full and scored == EXPECTED_CASES and verified >= PASS_THRESHOLD and not false_successes,
+            "by_group": {group: dict(Counter(r["status"] for r in rows if r["group"] == group)) for group in GROUPS}}
+
+
+async def measure(args, cases, profile, report, checkpoint):
+    pin, state = profile.inventory()
+    report["model"].update(digest=pin, inventory=state)
+    sandbox = None
+    if args.image and any(case.needs_broker for case in cases):
+        try:
+            sandbox = ContainerSandbox(image=args.image, engine=args.engine, socket_path=args.socket)
+            await asyncio.to_thread(sandbox.check_available)
+        except SandboxError as error:
+            sandbox = None
+            report["sandbox"]["blocker"] = error.code
+    report["sandbox"]["ready"] = sandbox is not None
+    if not args.run_local_model or state != "installed":
+        reason = state if state != "installed" else "inference_not_requested"
+        for row in report["cases"]:
+            row.update(reason=reason, false_success=False)
+        return
+
+    settings = {
+        **local.settings(profile, args.context, "repository"),
+        "TASK_TIMEOUT_SECONDS": str(TASK_SECONDS),
+        "TASK_TOKENS": str(TASK_TOKENS),
+        "RELAY_CHAT_MODEL_CALL_LIMIT": str(CALL_LIMIT),
+    }
+    for case, row in zip(cases, report["cases"], strict=True):
+        row["false_success"] = False
+        if case.needs_broker and sandbox is None:
+            row["reason"] = "enforcing_execution_image_unavailable"
+            print(f"{case.id}: BLOCKED (enforcing_execution_image_unavailable)", flush=True)
+            checkpoint()
+            continue
+        started = monotonic()
+        try:
+            with TemporaryDirectory(prefix="relay-next-", dir="/tmp") as directory:
+                root = Path(directory)
+                row["host_before"] = await local.ready_model(profile, args.context, pin, root / "preflight")
+                row["transport"] = "loopback_http_and_unix_broker" if case.needs_broker else "in_process_asgi_http"
+                if case.needs_broker:
+                    role = "ADMIN" if case.source else "OPERATOR"
+                    async with services(root, sandbox, client_role=role, model_settings=settings,
+                                        integration_transport=httpx.MockTransport(deny_integration)) as (api, delivery):
+                        count = await exercise(api, sandbox, delivery, case, profile, row, args.seed)
+                else:
+                    async with local.chat_api(root / "state", settings) as api:
+                        count = await exercise(api, None, None, case, profile, row, args.seed)
+                require(profile.inventory() == (pin, "installed"), "local_model_identity_changed")
+                row.update(status="VERIFIED", independent_checks=count)
+        except local.Blocked as error:
+            row["reason"] = str(error)
+        except (CriterionFailed, WebsiteFailed, TimeoutError, KeyError, AttributeError, TypeError, ValueError,
+                httpx.HTTPError, SandboxError, OSError) as error:
+            reason = str(error) if type(error) in {CriterionFailed, WebsiteFailed} else type(error).__name__
+            blocker = resource_blocker(row["turns"])
+            row.update(status="BLOCKED" if blocker else "FAILED", reason=blocker or reason)
+            if not blocker and case.grade in {"browser", "repository"} and len(row["turns"]) == len(case.prompts):
+                terminal = row["turns"][-1]
+                row["unverified_completion"] = terminal.get("terminal_state") == "completed"
+                row["false_success"] = row["unverified_completion"] and (
+                    terminal.get("completed_delivery") or terminal.get("completion_status") in {"verified", "review_required"}
+                )
+        finally:
+            row["seconds"] = round(monotonic() - started, 3)
+        print(f"{case.id}: {row['status']} ({row['seconds']} s)", flush=True)
+        checkpoint()
+
+
+def save_checkpoint(path, report):
+    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temporary:
+        staged = Path(temporary.name)
+        try:
+            json.dump({**report, "status": "IN_PROGRESS"}, temporary, indent=2)
+            temporary.write("\n")
+            temporary.flush()
+            staged.replace(path)
+        finally:
+            staged.unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list", action="store_true", help="List public scenarios without starting any service")
+    parser.add_argument("--run-local-model", action="store_true")
+    parser.add_argument("--model", default="qwen2.5:7b")
+    parser.add_argument("--endpoint", default="http://127.0.0.1:11434/v1")
+    parser.add_argument("--expected-digest")
+    parser.add_argument("--context", type=int, choices=(4096, 8192, 12288, 16384), default=8192)
+    parser.add_argument("--image", help="Full SHA-256 ID of an already installed execution image")
+    parser.add_argument("--engine", choices=("docker", "podman"), default="docker")
+    parser.add_argument("--socket", help="Local Docker Unix socket path")
+    parser.add_argument("--group", action="append", choices=GROUPS)
+    parser.add_argument("--case", action="append", choices=[case.id for case in CASES])
+    parser.add_argument("--seed", type=int, default=241029, help="Paired seed for independent browser inputs")
+    parser.add_argument("--operator-state", type=Path, help="Protect the live workbench from concurrent inference")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    cases = [case for case in CASES if (not args.group or case.group in args.group)
+             and (not args.case or case.id in args.case)]
+    if args.list:
+        for case in cases:
+            print(case.group, case.id)
+        return 0
+    if not cases or args.output is None or args.output.exists():
+        parser.error("Select at least one task and provide a new --output filename")
+    partial = args.output.with_name(args.output.name + ".partial")
+    if partial.exists():
+        parser.error("Preserve the earlier partial receipt and choose another --output filename")
+    if args.image and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.image):
+        parser.error("Select a full preinstalled execution image ID")
+    try:
+        profile = AcceptanceProfile(args.model, args.endpoint, args.expected_digest)
+    except ValueError as error:
+        parser.error(str(error))
+    sha, dirty = revision()
+    report = {
+        "suite": "relay-next-public-cohort", "schema": 1, "commit_sha": sha, "dirty_before": dirty,
+        "cohort_sha256": sha256(Path(cohort.__file__).read_bytes()).hexdigest(),
+        "evaluator_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "started_utc": datetime.now(timezone.utc).isoformat(),
+        "host": {"system": platform.system(), "architecture": platform.machine(), "python": platform.python_version()},
+        "model": {"provider": "local", "model": args.model, "endpoint": args.endpoint,
+                  "configured_context_tokens": args.context, "expected_digest": args.expected_digest},
+        "sandbox": {"image_id": args.image, "engine": args.engine},
+        "settings": {"mode": "auto", "seed": args.seed, "seconds_per_turn": TASK_SECONDS,
+                     "tokens_per_turn": TASK_TOKENS, "calls_per_turn": CALL_LIMIT, "parallel_tasks": 1,
+                     "external_fallback": False},
+        "cases": [public_row(case) for case in cases],
+    }
+    guard = local.idle_workbench(args.operator_state) if args.run_local_model and args.operator_state else nullcontext()
+    write_receipt(partial, {**report, "status": "IN_PROGRESS"})
+    try:
+        with guard:
+            asyncio.run(measure(args, cases, profile, report, lambda: save_checkpoint(partial, report)))
+    except (local.Blocked, KeyboardInterrupt) as error:
+        reason = str(error) if isinstance(error, local.Blocked) else "operator_interrupted"
+        for row in report["cases"]:
+            if row["status"] == "BLOCKED":
+                row.update(reason=reason, false_success=False)
+    report["summary"] = summarize(report["cases"], full=len(cases) == EXPECTED_CASES)
+    ending_sha, report["dirty_after"] = revision()
+    report["status"] = "BLOCKED" if report["summary"]["blocked"] else "FAILED" if (
+        (len(cases) == EXPECTED_CASES and not report["summary"]["full_cohort_target_met"])
+        or (len(cases) != EXPECTED_CASES and report["summary"]["failed"])) else "VERIFIED"
+    if ending_sha != sha or (not dirty and report["dirty_after"]):
+        report.update(status="FAILED", reason="checkout_changed_during_gate")
+    write_receipt(args.output, report)
+    partial.unlink()
+    print(json.dumps({"status": report["status"], **report["summary"]}, ensure_ascii=False))
+    return {"VERIFIED": 0, "FAILED": 1, "BLOCKED": 2}[report["status"]]
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

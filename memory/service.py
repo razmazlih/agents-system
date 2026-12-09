@@ -177,18 +177,29 @@ class MemoryService:
         if result is not None:
             engineering, delivery = result.get("engineering") or {}, result.get("delivery") or {}
             browser, commands = engineering.get("browser") or {}, engineering.get("commands") or []
+            cli = engineering.get("cli") or {}
             fingerprint = delivery.get("source_sha256") or ""
             if (result.get("simulated") is not False or not _SHA.fullmatch(fingerprint)
-                    or browser.get("passed") is not True or any(command.get("exit_code") != 0 for command in commands)):
+                    or fingerprint != engineering.get("source_sha256")
+                    or (result.get("verification") or {}).get("status") != "passed"
+                    or (browser.get("passed") is not True and cli.get("passed") is not True)
+                    or any(command.get("exit_code") != 0 for command in commands)):
                 return
             checks = ", ".join(clip(" ".join(command["argv"]), 140) for command in commands[:12])
-            sizes = ", ".join(str(view["width"]) for view in browser["viewports"][:3])
+            if browser.get("passed") is True:
+                sizes = ", ".join(str(view["width"]) for view in browser["viewports"][:3])
+                behavior = f"its isolated browser plan at widths {sizes}"
+            else:
+                assertions = len(cli.get("files", {})) + (cli.get("stdout") is True)
+                if not assertions or any(passed is not True for passed in cli.get("files", {}).values()):
+                    return
+                behavior = f"{assertions} isolated command-line output assertions"
             self.knowledge.lesson(project, run_id, "solution", "Verified engineering delivery",
-                                  f"Candidate {fingerprint} passed its isolated browser plan at widths {sizes}. "
+                                  f"Candidate {fingerprint} passed {behavior}. "
                                   f"Successful commands: {checks or 'none required'}.", fingerprint)
             self.knowledge.lesson(project, run_id, "workflow", "Reusable engineering workflow",
                                   "Inspect the managed source revision. Propose changes on a candidate. "
-                                  "Run the registered offline checks and the browser plan. "
+                                  "Run the registered offline checks and the selected behavior checks. "
                                   "Deliver the verified candidate with its artifact digest and review the evidence.",
                                   fingerprint)
         elif error and error.get("code") == "checks_failed":

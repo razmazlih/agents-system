@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import PurePosixPath
 import re
 from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
-from pydantic import Field, ValidationError, field_validator, model_validator
+from pydantic import Field, JsonValue, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from .delivery import MAX_SCREENSHOT_BYTES
 from .protocol import ExecutionError, Strict, digest, source_path
@@ -15,10 +17,13 @@ from .protocol import ExecutionError, Strict, digest, source_path
 
 _PNG = b"\x89PNG\r\n\x1a\n"
 MAX_BROWSER_ACTIONS = 20
+MAX_API_CHECKS = 6
+MAX_API_JSON_BYTES = 4096
 _ERRORS = Literal[
     "chromium_unavailable", "server_entry_missing", "server_unavailable", "browser_timeout",
     "browser_exited", "browser_output_limit", "browser_command_failed", "navigation_failed",
-    "screenshot_limit", "browser_assertion_failed", "browser_runtime_error", "browser_isolation_required",
+    "screenshot_limit", "browser_assertion_failed", "api_assertion_failed", "browser_runtime_error",
+    "browser_isolation_required",
 ]
 
 
@@ -81,6 +86,34 @@ class _Navigate(Strict):
 Action = Annotated[_Click | _Text | _Navigate, Field(discriminator="type")]
 
 
+class _ApiCheck(Strict):
+    method: Literal["GET", "POST"]
+    path: Annotated[str, Field(min_length=1, max_length=240)]
+    status: Annotated[int, Field(ge=200, le=599)]
+    expect: JsonValue
+    request: dict[str, JsonValue] | None = None
+
+    @field_validator("path")
+    @classmethod
+    def local_ascii_path(cls, value):
+        if any(not 33 <= ord(char) <= 126 for char in value):
+            raise ValueError("Use an encoded local API path")
+        return _page_path(value)
+
+    @model_validator(mode="after")
+    def bounded_json(self):
+        if (self.method == "POST") != (self.request is not None) or 300 <= self.status < 400:
+            raise ValueError("POST requires a JSON object, GET accepts no body, and redirects are unsupported")
+        try:
+            sizes = [len(json.dumps(value, allow_nan=False, ensure_ascii=False).encode("utf-8"))
+                     for value in (self.expect, self.request)]
+        except (RecursionError, ValueError):
+            raise ValueError("API checks require bounded finite JSON") from None
+        if max(sizes) > MAX_API_JSON_BYTES:
+            raise ValueError("API check JSON exceeds the byte limit")
+        return self
+
+
 class BrowserCheck(Strict):
     server: Literal["static", "python", "node"] = "static"
     entry: Annotated[str, Field(min_length=1, max_length=120)] = "."
@@ -88,14 +121,44 @@ class BrowserCheck(Strict):
     viewports: list[Annotated[int, Field(ge=320, le=1600)]] = Field(
         default_factory=lambda: [390, 1280], min_length=1, max_length=3)
     actions: list[Action] = Field(default_factory=list, max_length=MAX_BROWSER_ACTIONS)
+    api_checks: list[_ApiCheck] = Field(default_factory=list, max_length=MAX_API_CHECKS,
+                                       exclude_if=lambda checks: not checks)
     require_responsive: bool = True
+    require_service_state: bool = Field(default=False, exclude_if=lambda value: not value)
 
     _local_path = field_validator("path")(_page_path)
+
+    @property
+    def restore_probe(self):
+        """Choose a read that observed changed state after a successful write."""
+        if not self.api_checks:
+            return None
+        final = self.api_checks[-1]
+        if final.method != "GET" or not 200 <= final.status < 300:
+            return None
+        expected = json.dumps(final.expect, sort_keys=True)
+        baseline = False
+        for step in self.api_checks[:-1]:
+            if not 200 <= step.status < 300:
+                continue
+            if step.method == "GET" and step.path == final.path:
+                baseline = json.dumps(step.expect, sort_keys=True) != expected
+            elif step.method == "POST" and baseline:
+                return final
+        return None
 
     @model_validator(mode="after")
     def valid_entry(self):
         if len(self.viewports) != len(set(self.viewports)):
             raise ValueError("Browser viewports must be distinct")
+        if self.api_checks and self.server == "static":
+            raise ValueError("API checks require an isolated backend")
+        if self.require_service_state and (self.server == "static" or self.restore_probe is None):
+            raise PydanticCustomError("service_state_probe",
+                                      "State verification requires a successful API GET, POST, and final GET "
+                                      "of the original read path with a different expected JSON value")
+        if self.api_checks and len(self.model_dump_json().encode("utf-8")) > 12_000:
+            raise ValueError("The combined browser and API plan exceeds the byte limit")
         if self.server == "static" and self.entry == ".":
             return self
         try:
@@ -130,12 +193,19 @@ class _Viewport(Strict):
     checks: list[_BrowserAssertion] = Field(min_length=1, max_length=MAX_BROWSER_ACTIONS + 2)
 
 
+class _ApiResult(Strict):
+    status: Annotated[int, Field(ge=100, le=599)] | None
+    passed: bool
+
+
 class _Report(Strict):
     passed: bool
     viewports: list[_Viewport] = Field(max_length=3)
     error: _ERRORS | None
     screenshot: bool
     isolated_backend: bool
+    api_results: list[_ApiResult] = Field(default_factory=list, max_length=MAX_API_CHECKS,
+                                          exclude_if=lambda results: not results)
 
 
 def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout=35):
@@ -165,6 +235,11 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
     widths = [row.width for row in report.viewports]
     types = ["http_status", *(step.type for step in check.actions),
              *(["responsive"] if check.require_responsive else [])]
+    api_results = report.api_results
+    valid_api_results = (len(api_results) <= len(check.api_checks)
+                         and all(not row.passed or row.status == spec.status
+                                 for row, spec in zip(api_results, check.api_checks))
+                         and all(row.passed for row in api_results[:-1]))
     if (widths != check.viewports[:len(widths)] or (bitmap is not None) != report.screenshot
             or (report.screenshot and report.isolated_backend != (check.server != "static"))
             or any([item.type for item in row.checks] != types
@@ -172,12 +247,25 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
                    or (check.require_responsive and row.checks[-1].passed != (
                        row.document_width is not None and row.document_width <= row.width + 1))
                    for row in report.viewports)
+            or not valid_api_results
             or report.passed and (report.error is not None or bitmap is None or widths != check.viewports
-                                  or not all(item.passed for row in report.viewports for item in row.checks))
+                                  or not all(item.passed for row in report.viewports for item in row.checks)
+                                  or len(api_results) != len(check.api_checks)
+                                  or not all(row.passed for row in api_results))
             or not report.passed and report.error is None):
         return failure, None
     receipt = {**report.model_dump(exclude={"screenshot"}), "duration_ms": result.duration_ms,
                "screenshot_sha256": digest(bitmap) if bitmap is not None else None}
+    if check.require_service_state and report.passed:
+        proof = getattr(result, "service_state", None)
+        if proof == "restored":
+            receipt["service_state"] = proof
+        else:
+            reason = {
+                "checkpoint_failed": "service_state_checkpoint_failed",
+                "restore_failed": "service_state_restore_failed",
+            }.get(proof, "invalid_browser_receipt")
+            receipt.update(passed=False, error=reason)
     if not report.passed and check.server != "static" and result.stderr:
         receipt["backend_log_excerpt"] = result.stderr[-1500:]
     return receipt, bitmap

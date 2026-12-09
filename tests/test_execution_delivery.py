@@ -108,6 +108,20 @@ class DeliveryTests(TestCase):
 
 
 class BrowserProtocolTests(TestCase):
+    def test_api_checks_require_a_dynamic_backend_and_bounded_local_json(self):
+        check = {"method": "POST", "path": "/records", "status": 200,
+                 "request": {"name": "sample"}, "expect": {"saved": True}}
+        profile = {"server": "python", "entry": "server.py"}
+        self.assertEqual(BrowserCheck(**profile, api_checks=[check]).api_checks[0].path, "/records")
+        self.assertNotIn("api_checks", BrowserCheck().model_dump())
+        with self.assertRaises(ValidationError):
+            BrowserCheck(api_checks=[check])
+        for update in ({"path": "//other.example/records"}, {"path": "/records%2F.."},
+                       {"method": "GET"}, {"status": 302}, {"method": "DELETE"},
+                       {"request": {"oversized": "x" * 4096}}, {"expect": float("nan")}):
+            with self.subTest(update=update.keys()), self.assertRaises(ValidationError):
+                BrowserCheck(**profile, api_checks=[{**check, **update}])
+
     def test_stateful_workflow_fits_the_action_and_receipt_bounds(self):
         actions = [
             {"type": "fill", "selector": "#date", "text": "2024-01-15"},
