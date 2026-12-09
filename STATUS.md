@@ -4,7 +4,7 @@
 
 ## Relay Next local integration · 2026-12-09
 
-Ordinary Auto chat can classify requests without a software keyword match and report project execution readiness. Native model Auto chooses among eligible installed models, while existing manual settings remain compatible. Engineering keeps a resumable correction cursor and exposes observed verification and model receipts. The first real-model passes include authenticated chat, sandboxed model-generated builds and independent checks of delivered bytes. The 18-of-20 and matched OpenHands gates are open. [Evaluation protocol](docs/validation/relay-next-acceptance.md)
+Ordinary Auto chat can classify requests without a software keyword match and report project execution readiness. Native model Auto chooses among eligible installed models, while existing manual settings remain compatible. Engineering keeps a resumable correction cursor and exposes observed verification and model receipts. The active development workbench delivered a bill splitter with automatic model selection. Its exact downloaded bytes passed 18 independent browser assertions. The 18-of-20 and matched OpenHands gates are open. [Local validation](docs/validation/relay-next-local-2026-12-09.md) · [Evaluation protocol](docs/validation/relay-next-acceptance.md)
 
 ## Hebrew response verification · 2026-12-07
 
