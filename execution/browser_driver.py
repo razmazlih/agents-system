@@ -387,5 +387,15 @@ def run(spec, isolated_backend):
 
 
 if __name__ == "__main__":
-    print(json.dumps(run(json.loads(sys.argv[1]), sys.argv[2:] == ["attach-isolated-server"]), allow_nan=False))
+    arguments = json.loads(sys.argv[1])
+    if sys.argv[2:] == ["verify-restored-service"]:
+        # The host selected this read-only check from the original scenario.
+        deadline = time.monotonic() + 8
+        wait_for_server(None, deadline)
+        if arguments["method"] != "GET":
+            raise BrowserError("invalid_restore_probe")
+        result = check_api(arguments, deadline)
+    else:
+        result = run(arguments, sys.argv[2:] == ["attach-isolated-server"])
+    print(json.dumps(result, allow_nan=False))
 '''

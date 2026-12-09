@@ -2,6 +2,7 @@
 
 import base64
 import binascii
+from hashlib import sha256
 import json
 import math
 import re
@@ -159,16 +160,35 @@ def valid_state(value):
     return 512 <= page_size <= 65536 and page_size & (page_size - 1) == 0 and len(value) % page_size == 0
 
 
+def read_service_state(sandbox, name, env, deadline, cancel=None):
+    """Read the broker-managed SQLite file without exposing application paths."""
+    command = sandbox._exec_args(name, (
+        "python3", "-I", "-S", "-B", "-c", BACKUP_DRIVER, STATE_PATH, str(STATE_LIMIT),
+    ), backend=True)
+    code, output, _ = sandbox._cli(env, command, min(deadline, time.monotonic() + 3),
+                                    cancel, limit=STATE_LIMIT + 4096)
+    if code:
+        raise RuntimeError("Private service state could not be checkpointed")
+    if output and not valid_state(output):
+        raise ValueError("Private service checkpoint is invalid")
+    return output or None
+
+
 class PrivateService:
     """A single trusted caller at a time, with an independently expiring container."""
 
-    def __init__(self, sandbox, name, start_path, deadline, release, checkpoint=None, cleanup_deadline=None):
+    def __init__(self, sandbox, name, start_path, deadline, release, checkpoint=None, cleanup_deadline=None,
+                 *, durable_writes=False):
+        if durable_writes and checkpoint is None:
+            raise ValueError("Durable service writes require a revision checkpoint store")
         self._sandbox = sandbox
         self._name = name
         self.start_path = local_target(start_path)
         self.deadline = deadline
         self._release = release
         self._checkpoint = checkpoint
+        self._durable_writes = durable_writes
+        self._write_uncertain = False
         self._cleanup_deadline = cleanup_deadline or deadline + 20
         self._lock = Lock()
         self._closed = False
@@ -182,6 +202,10 @@ class PrivateService:
     def state_mode(self):
         return "same_revision_sqlite" if self._checkpoint is not None else "lease"
 
+    @property
+    def available(self):
+        return not self._closed and time.monotonic() < self.deadline
+
     def request(self, method, target, body=b"", *, deadline=None, cancel=None):
         if method not in {"GET", "POST"} or type(body) is not bytes or len(body) > REQUEST_LIMIT or (
             method == "GET" and body
@@ -193,45 +217,74 @@ class PrivateService:
         try:
             end = min(self.deadline, time.monotonic() + HTTP_CALL_SECONDS,
                       self.deadline if deadline is None else deadline)
-            if self._closed or end <= time.monotonic():
+            if not self.available or self._write_uncertain or end <= time.monotonic():
                 raise RuntimeError("The private service has expired")
             with tempfile.TemporaryDirectory(prefix="relay-engine-") as config:
                 env = self._sandbox._engine_env(config)
+                durable_post = self._durable_writes and method == "POST"
+                if durable_post:
+                    baseline = self._state_digest(env, end, cancel)
+                    # If dispatch or durable acknowledgement fails, don't reuse this
+                    # service or silently save the unacknowledged state on close.
+                    self._write_uncertain = True
                 command = self._sandbox._exec_args(self._name, (
                     "python3", "-I", "-S", "-B", "-c", REQUEST_DRIVER, method, target, str(RESPONSE_LIMIT),
                 ), interactive=method == "POST")
                 code, out, _ = self._sandbox._cli(env, command, end, cancel,
                                                   data=body if method == "POST" else None)
-            if code:
-                raise RuntimeError("The private service did not return a bounded response")
-            try:
-                status, media, encoded = json.loads(out)
-                data = base64.b64decode(encoded, validate=True)
-                if type(status) is not int or not (200 <= status < 300 or 400 <= status < 500):
-                    raise ValueError
-                if type(media) is not str or len(data) > RESPONSE_LIMIT:
-                    raise ValueError
-            except (binascii.Error, TypeError, ValueError, RecursionError):
-                raise RuntimeError("The private service returned an invalid response") from None
+                if code:
+                    raise RuntimeError("The private service did not return a bounded response")
+                status, media, data = self._decode_response(out)
+                if durable_post:
+                    self._write_uncertain = not self._settle_write(status, baseline, env, end, cancel)
             # Candidate HTML and scripts are delivered only as inert text on the
             # trusted broker origin. No candidate headers are forwarded.
             content_type = "application/json" if JSON_MEDIA.fullmatch(media) else "text/plain; charset=utf-8"
             return status, data, content_type
         finally:
+            uncertain = self._write_uncertain
             self._lock.release()
+            if uncertain:
+                self.close(save=False)
+
+    @staticmethod
+    def _decode_response(out):
+        try:
+            status, media, encoded = json.loads(out)
+            data = base64.b64decode(encoded, validate=True)
+            if type(status) is not int or not (200 <= status < 300 or 400 <= status < 500):
+                raise ValueError
+            if type(media) is not str or len(data) > RESPONSE_LIMIT:
+                raise ValueError
+        except (binascii.Error, TypeError, ValueError, RecursionError):
+            raise RuntimeError("The private service returned an invalid response") from None
+        return status, media, data
+
+    def _state_digest(self, env, deadline, cancel):
+        state = self._snapshot_state(env, deadline, cancel)
+        return sha256(state).digest() if state is not None else None
+
+    def _snapshot_state(self, env, deadline, cancel):
+        try:
+            return read_service_state(self._sandbox, self._name, env, deadline, cancel)
+        except (OSError, ValueError):
+            raise RuntimeError("Private service state could not be checkpointed") from None
+
+    def _settle_write(self, status, baseline, env, deadline, cancel):
+        if status >= 400:
+            # A valid rejection keeps the lease only if it left the SQLite state
+            # unchanged. A backend that wrote anyway loses its uncommitted state.
+            return self._state_digest(env, deadline, cancel) == baseline
+        state = self._snapshot_state(env, deadline, cancel)
+        if state is None:
+            raise RuntimeError("The service did not write to its verified SQLite file")
+        self._checkpoint(state)
+        return True
 
     def _save_state(self, env):
-        command = self._sandbox._exec_args(self._name, (
-            "python3", "-I", "-S", "-B", "-c", BACKUP_DRIVER, STATE_PATH, str(STATE_LIMIT),
-        ), backend=True)
-        code, output, _ = self._sandbox._cli(env, command, time.monotonic() + 3,
-                                             limit=STATE_LIMIT + 4096)
-        if code:
-            raise RuntimeError("Private service state could not be checkpointed")
-        if output:
-            if not valid_state(output):
-                raise ValueError("Private service checkpoint is invalid")
-            self._checkpoint(output)
+        state = read_service_state(self._sandbox, self._name, env, time.monotonic() + 3)
+        if state is not None:
+            self._checkpoint(state)
 
     def close(self, *, save=True):
         with self._lock:
@@ -243,7 +296,7 @@ class PrivateService:
                 with tempfile.TemporaryDirectory(prefix="relay-engine-") as config:
                     env = self._sandbox._engine_env(config)
                     try:
-                        if save and self._checkpoint is not None:
+                        if save and self._checkpoint is not None and not self._durable_writes:
                             self._save_state(env)
                     except (OSError, RuntimeError, ValueError):
                         pass  # Retain the prior committed checkpoint.

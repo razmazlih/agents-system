@@ -15,7 +15,9 @@ async (page) => {
   const completed = {id: "a".repeat(32), status: "completed", strategy: "specialist", strength:"medium",
     steps: {weather: {checkpoint: {}}}, plan: {nodes: [step], acceptance_criteria: criteria,
       rationale: "The goal is to find the current temperature in Ashdod. This requires data retrieval from a reliable weather source."},
-    result: {verification: {status: "needs_review", criteria}, engineering: {}, delivery: {
+    result: {verification: {status: "needs_review", criteria},
+      engineering: {browser: {service_state: "restored", api_results: [{passed: true}, {passed: true}, {passed: true}]}},
+      delivery: {
       download_url: "http://127.0.0.1:8783/d/" + "z".repeat(43) + "/project.zip",
       screenshot: {screenshot_url: "http://127.0.0.1:8783/s/" + "w".repeat(43) + "/preview.png"},
     }}};
@@ -173,6 +175,8 @@ async (page) => {
   await keyboardOpen(sandbox, sandboxSummary);
   ensure(await screenshotLink.getAttribute("href") === completed.result.delivery.screenshot.screenshot_url,
     "The sandbox screenshot was unavailable from the expanded evidence");
+  await sandbox.getByText("בדיקות API שעברו 3/3", {exact: true}).waitFor();
+  await sandbox.getByText("הנתונים שוחזרו בשירות מבודד חדש", {exact: true}).waitFor();
   await sandboxSummary.press("Space");
   const runMetadata = plan.locator("details.plan-run-metadata");
   const teamSize = runMetadata.getByText("גודל הצוות · 1 מתוך 2 תתי־סוכנים · בינוני", {exact:true});

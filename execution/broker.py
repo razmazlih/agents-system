@@ -634,7 +634,9 @@ class Broker:
                 del self._engineering_publications[key]
         key = (project, conversation, revision)
         if key in self._engineering_publications:
-            return self._engineering_publications[key][1]
+            cached = self._engineering_publications[key][1]
+            if "service" not in cached or self.delivery.private_link_available(cached["preview_url"]):
+                return cached
         result = dict(self._publish_snapshot(project, snapshot, cancel, (conversation, revision)),
                       revision=revision, parent_revision=snapshot.parent)
         expires = result.get("service", {}).get("expires_seconds", PREVIEW_SECONDS)

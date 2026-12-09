@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
 from pydantic import Field, JsonValue, ValidationError, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from .delivery import MAX_SCREENSHOT_BYTES
 from .protocol import ExecutionError, Strict, digest, source_path
@@ -123,8 +124,28 @@ class BrowserCheck(Strict):
     api_checks: list[_ApiCheck] = Field(default_factory=list, max_length=MAX_API_CHECKS,
                                        exclude_if=lambda checks: not checks)
     require_responsive: bool = True
+    require_service_state: bool = Field(default=False, exclude_if=lambda value: not value)
 
     _local_path = field_validator("path")(_page_path)
+
+    @property
+    def restore_probe(self):
+        """Choose a read that observed changed state after a successful write."""
+        if not self.api_checks:
+            return None
+        final = self.api_checks[-1]
+        if final.method != "GET" or not 200 <= final.status < 300:
+            return None
+        expected = json.dumps(final.expect, sort_keys=True)
+        baseline = False
+        for step in self.api_checks[:-1]:
+            if not 200 <= step.status < 300:
+                continue
+            if step.method == "GET" and step.path == final.path:
+                baseline = json.dumps(step.expect, sort_keys=True) != expected
+            elif step.method == "POST" and baseline:
+                return final
+        return None
 
     @model_validator(mode="after")
     def valid_entry(self):
@@ -132,6 +153,10 @@ class BrowserCheck(Strict):
             raise ValueError("Browser viewports must be distinct")
         if self.api_checks and self.server == "static":
             raise ValueError("API checks require an isolated backend")
+        if self.require_service_state and (self.server == "static" or self.restore_probe is None):
+            raise PydanticCustomError("service_state_probe",
+                                      "State verification requires a successful API GET, POST, and final GET "
+                                      "of the original read path with a different expected JSON value")
         if self.api_checks and len(self.model_dump_json().encode("utf-8")) > 12_000:
             raise ValueError("The combined browser and API plan exceeds the byte limit")
         if self.server == "static" and self.entry == ".":
@@ -231,6 +256,16 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
         return failure, None
     receipt = {**report.model_dump(exclude={"screenshot"}), "duration_ms": result.duration_ms,
                "screenshot_sha256": digest(bitmap) if bitmap is not None else None}
+    if check.require_service_state and report.passed:
+        proof = getattr(result, "service_state", None)
+        if proof == "restored":
+            receipt["service_state"] = proof
+        else:
+            reason = {
+                "checkpoint_failed": "service_state_checkpoint_failed",
+                "restore_failed": "service_state_restore_failed",
+            }.get(proof, "invalid_browser_receipt")
+            receipt.update(passed=False, error=reason)
     if not report.passed and check.server != "static" and result.stderr:
         receipt["backend_log_excerpt"] = result.stderr[-1500:]
     return receipt, bitmap

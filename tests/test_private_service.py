@@ -1,6 +1,7 @@
 """Trust-boundary checks and opt-in enforcing OCI qualification for live API delivery."""
 
 from email.message import Message
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -12,8 +13,10 @@ from unittest.mock import MagicMock, Mock, patch
 from urllib.parse import urlsplit
 
 import httpx
+from pydantic import ValidationError
 
 from execution.broker import Broker
+from execution.browser import BrowserCheck, check_browser
 from execution.delivery import DeliveryService
 from execution.engineering_revisions import EngineeringRevision, EngineeringRevisions
 from execution.private_service import PrivateService, local_target
@@ -64,8 +67,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         record = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if record["entry"] == "reject":
+            self.send_error(422)
+            return
         with database() as conn:
             conn.execute("INSERT INTO records VALUES(?)", (record["entry"],))
+        if record["entry"] == "write then reject":
+            self.send_error(422)
+            return
         self.send({"saved": True})
 
 ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
@@ -205,6 +214,47 @@ class PrivateServicePolicyTests(unittest.TestCase):
         release.assert_not_called()
         deferred.assert_called_once_with(deadline + 20, release)
 
+    def test_stateful_contract_requires_observed_change_and_host_restore_result(self):
+        contract = {**CHECK, "api_checks": API_CHECKS, "require_service_state": True}
+        for checks in (API_CHECKS[1:], API_CHECKS[:2], [*API_CHECKS[:2], API_CHECKS[0]]):
+            with self.subTest(checks=checks), self.assertRaises(ValidationError):
+                BrowserCheck.model_validate({**contract, "api_checks": checks})
+        check = BrowserCheck.model_validate(contract)
+        self.assertEqual(check.restore_probe.expect, {"records": 1})
+        report = {
+            "passed": True, "viewports": [{
+                "width": 390, "height": 800, "document_width": 390, "status": 200,
+                "checks": [{"type": kind, "passed": True} for kind in ("http_status", "expect_text", "responsive")],
+            }],
+            "error": None, "screenshot": True, "isolated_backend": True,
+            "api_results": [{"status": 200, "passed": True}] * 3,
+        }
+        result = SimpleNamespace(exit_code=0, duration_ms=20, stdout=json.dumps(report), stderr="",
+                                 artifacts={"preview.png": b"\x89PNG\r\n\x1a\n"})
+        sandbox = Mock()
+        sandbox.run.return_value = result
+        self.assertEqual(check_browser(sandbox, FILES, check)[0]["error"], "invalid_browser_receipt")
+        result.stdout = json.dumps({**report, "service_state": "restored"})
+        self.assertEqual(check_browser(sandbox, FILES, check)[0]["error"], "invalid_browser_receipt")
+        result.stdout = json.dumps(report)
+        result.service_state = "restored"
+        self.assertTrue(check_browser(sandbox, FILES, check)[0]["passed"])
+
+    def test_durable_write_never_acknowledges_failed_checkpoint_or_resends_post(self):
+        sandbox = Mock()
+        sandbox._cli.return_value = (0, b'[200,"application/json","e30="]', b"")
+        release = Mock()
+        checkpoint = Mock(side_effect=RuntimeError("revision storage unavailable"))
+        handle = PrivateService(sandbox, "isolated", "/api/count", time.monotonic() + 60,
+                                release, checkpoint, durable_writes=True)
+        with patch("execution.private_service.read_service_state", side_effect=[b"before", b"after"]):
+            with self.assertRaisesRegex(RuntimeError, "revision storage unavailable"):
+                handle.request("POST", "/api/count", b"{}")
+        self.assertFalse(handle.available)
+        checkpoint.assert_called_once_with(b"after")
+        sandbox._cli.assert_called_once()
+        release.assert_called_once()
+
 
 @unittest.skipUnless(IMAGE, "set a full preinstalled image ID to qualify the enforcing OCI lifecycle")
 class PrivateServiceOCITests(unittest.TestCase):
@@ -222,7 +272,7 @@ class PrivateServiceOCITests(unittest.TestCase):
                         **scope, "base": source["base"],
                         "edits": [{"path": name, "content": data.decode(), "expected_sha256": None}
                                   for name, data in FILES.items()],
-                        "browser": {**CHECK, "api_checks": API_CHECKS},
+                        "browser": {**CHECK, "api_checks": API_CHECKS, "require_service_state": True},
                     }
                     rejected = broker.dispatch(PROJECT, "engineering.verify", {
                         **request, "browser": {**CHECK, "api_checks": [
@@ -232,9 +282,32 @@ class PrivateServiceOCITests(unittest.TestCase):
                     self.assertFalse(rejected["ok"])
                     self.assertNotIn("ticket", rejected)
                     self.assertEqual(rejected["browser"]["error"], "api_assertion_failed")
+                    wrong_file = request["edits"][0].copy()
+                    wrong_file["content"] = wrong_file["content"].replace(
+                        'state = os.environ["RELAY_SERVICE_STATE"]', 'state = "records.db"',
+                    )
+                    checkpoint_failure = broker.dispatch(PROJECT, "engineering.verify", {
+                        **request, "edits": [wrong_file],
+                    })
+                    self.assertFalse(checkpoint_failure["ok"])
+                    self.assertNotIn("ticket", checkpoint_failure)
+                    self.assertEqual(checkpoint_failure["browser"]["api_results"], [{"status": 200, "passed": True}] * 3)
+                    self.assertEqual(checkpoint_failure["browser"]["error"], "service_state_checkpoint_failed")
+                    wrong_file["content"] = wrong_file["content"].replace(
+                        'state = "records.db"',
+                        'state = "records.db"\nwith sqlite3.connect(os.environ["RELAY_SERVICE_STATE"]) as unrelated:\n'
+                        '    unrelated.execute("CREATE TABLE IF NOT EXISTS unrelated(value TEXT)")',
+                    )
+                    restore_failure = broker.dispatch(PROJECT, "engineering.verify", {
+                        **request, "edits": [wrong_file],
+                    })
+                    self.assertFalse(restore_failure["ok"])
+                    self.assertNotIn("ticket", restore_failure)
+                    self.assertEqual(restore_failure["browser"]["error"], "service_state_restore_failed")
                     verification = broker.dispatch(PROJECT, "engineering.verify", request)
                     self.assertTrue(verification["ok"], verification.get("browser"))
                     self.assertEqual(verification["browser"]["api_results"], [{"status": 200, "passed": True}] * 3)
+                    self.assertEqual(verification["browser"]["service_state"], "restored")
                     record = broker.dispatch(PROJECT, "engineering.deliver", {
                         "conversation": CONVERSATION, "ticket": verification["ticket"],
                     })
@@ -250,8 +323,26 @@ class PrivateServiceOCITests(unittest.TestCase):
                     self.assertEqual(result.raise_for_status().json(), {"saved": True})
                     self.assertNotIn("set-cookie", result.headers)
                     self.assertEqual(http.get(url).raise_for_status().json(), {"records": 1})
+                    self.assertEqual(http.post(url, json={"entry": "reject"}).status_code, 422)
+                    self.assertEqual(broker.dispatch(PROJECT, "engineering.reopen", {
+                        "conversation": CONVERSATION, "revision": record["revision"],
+                    })["preview_url"], url)
+                    self.assertEqual(http.post(url, json={"entry": "write then reject"}).status_code, 422)
+                    self.assertEqual(http.get(url).status_code, 404)
+                    replacement = broker.dispatch(PROJECT, "engineering.reopen", {
+                        "conversation": CONVERSATION, "revision": record["revision"],
+                    })
+                    self.assertNotEqual(replacement["preview_url"], url)
+                    url = replacement["preview_url"]
+                    self.assertEqual(http.get(url).raise_for_status().json(), {"records": 1})
                     self.assertEqual(http.get(url.replace(url.split("/")[-2], "x" * 43)).status_code, 404)
                     original_archive = http.get(record["download_url"]).raise_for_status().content
+                    # Force-stop the exact test workload before the service can
+                    # take any graceful shutdown checkpoint.
+                    service = delivery._publications[url.split("/")[-2]].service
+                    with TemporaryDirectory(prefix="relay-forced-oci-stop-") as config:
+                        sandbox._cleanup(sandbox._engine_env(config), service._name)
+                    service.close(save=False)
                 finally:
                     delivery.close()
                 reopened_delivery = DeliveryService()

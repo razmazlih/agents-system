@@ -258,6 +258,15 @@ class DeliveryService:
         origin, (token,) = self._register(publication)
         return self._image_receipt(origin, token, publication)
 
+    def private_link_available(self, url):
+        path = urlsplit(url).path
+        match = re.fullmatch(r"/p/([A-Za-z0-9_-]{43})/", path)
+        if match is None:
+            return False
+        with self._lock:
+            item = self._publications.get(match[1])
+            return bool(item and item.service and item.service.available)
+
     def close(self):
         with self._lock:
             self._closed = True
@@ -310,6 +319,8 @@ class DeliveryService:
             return 200, item.payload, {"Content-Type": "image/png", "Content-Security-Policy": _DOWNLOAD_CSP,
                                       "Content-Disposition": "attachment; filename=relay-preview.png"}
         if kind == "p" and item.service is not None:
+            if not item.service.available:
+                return missing
             if method == "HEAD":
                 return 405, b"", {"Allow": "GET, POST", "Content-Security-Policy": _DOWNLOAD_CSP}
             # Route by decoded token, but preserve percent-encoded upstream path

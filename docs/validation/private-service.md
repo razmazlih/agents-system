@@ -19,9 +19,13 @@ A dynamic verification plan can include up to six `api_checks`. The trusted cont
 
 ## SQLite state
 
-A generated backend can use the path supplied in `RELAY_SERVICE_STATE`, with a local filename fallback in ordinary development. Browser checks use fresh scratch state. During a graceful service close or lease expiry, the broker can preserve a supported SQLite database up to 1 MiB from that fixed filename. SQLite parses and copies committed data inside the sandbox, including committed write-ahead log pages. The broker holds an exclusive revision lease, checksums the resulting bytes and commits them atomically in its private retained-revision store.
+A generated backend can open `RELAY_SERVICE_STATE` directly as an absolute SQLite filename. It may initially be absent. The application may use a local filename when the environment variable is unset. SQLite parses and copies committed data inside the sandbox, including committed write-ahead log pages. The broker holds an exclusive revision lease, checksums the bounded database (up to 1 MiB) and commits it atomically in its private retained-revision store.
 
-A reopened session restores the state for the same project, conversation and revision. A different revision starts with new state. The state checkpoint does not contain other filesystem changes. A hard process or host failure before checkpoint completion can lose newer writes. An oversized, unavailable or invalid database preserves the last committed checkpoint if one exists.
+With restart persistence required, the verification plan must cover a changed record or count using a successful GET, POST and GET sequence. After the browser and JSON checks, the broker reads the fixed file and starts a fresh isolated backend from the same source and a copy of that database. It repeats only the final GET. The proof comes from the host-controlled sandbox workflow. A missing or unrelated SQLite file fails verification and prevents a delivery ticket. Verification data stays in the test containers.
+
+For a verified durable service, the broker saves a valid checkpoint before acknowledging a successful POST. A failed response that changed SQLite state, or an uncertain POST, revokes the lease and discards unacknowledged state. Relay sends no automatic retry. An authenticated reopen creates a fresh lease if needed and restores the last checkpoint for the same project, conversation and revision. An HTTP response lost after the checkpoint may describe a write that survived. Clients should inspect the restored state before retrying. Services without this contract retain best-effort checkpointing on graceful close.
+
+A different source revision starts with new state. Only the designated SQLite database participates in recovery.
 
 ## Observed checks · 2026-12-09
 

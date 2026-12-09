@@ -2,6 +2,10 @@
 
 **Current deployment target.** Native Relay Single Machine on Apple Silicon with native Ollama. Earlier Ubuntu/NVIDIA blockers describe the historical or optional server profile. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
+## Reliability diagnostics · 2026-12-09
+
+A paired Gemma check recovered two build tasks that previously failed during design. Durable private SQLite APIs require a fresh-container restart proof and acknowledge writes after checkpointing. Broad model acceptance, interactive dynamic frontends and cross-revision migration are separate gates. [Measured results](docs/validation/relay-reliability-2026-12-09.md)
+
 ## Relay Next shared execution follow-up · 2026-12-09
 
 Source construction, managed staging, retrieval, research and approved schedules share a bounded action loop. Software actions can use native Ollama proposals or validated structured text. The broker can start private APIs from verified revisions and checkpoint a bounded SQLite file for the same revision. The full acceptance target remains open. [Execution verification](docs/validation/relay-core-2026-12-09.md) · [Private services](docs/validation/private-service.md)

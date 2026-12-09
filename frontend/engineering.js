@@ -115,6 +115,13 @@ export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
     el("li", { dir: "auto" }, `${row.width} × ${row.height} · `,
       t("passed browser checks", "בדיקות דפדפן שעברו"), ` ${row.checks.filter((check) => check.passed).length}`),
   );
+  const apiChecks = evidence.browser?.api_results;
+  const backendChecks = [
+    apiChecks?.length ? el("li", {}, t("API checks passed", "בדיקות API שעברו"),
+      ` ${apiChecks.filter((check) => check.passed).length}/${apiChecks.length}`) : null,
+    evidence.browser?.service_state === "restored" ? el("li", {},
+      t("Data restored in a fresh isolated service", "הנתונים שוחזרו בשירות מבודד חדש")) : null,
+  ];
   const commands = evidence.commands?.map((record) =>
     el("li", {},
       el("code", { dir: "ltr" }, record.argv.join(" ")),
@@ -134,7 +141,7 @@ export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
   const sandbox = el("details", { class: "plan-evidence", "data-plan-section": "sandbox-evidence" },
     el("summary", {}, t("Sandbox execution evidence", "תיעוד הביצוע בסביבה המבודדת")),
     withDeliveryLinks ? null : screenshot,
-    el("ul", {}, commands, viewports, cliChecks),
+    el("ul", {}, commands, viewports, backendChecks, cliChecks),
     delivery ? el("p", { dir: "ltr" }, delivery.source_sha256) : null,
   );
   if (!withDeliveryLinks || !delivery) return sandbox;
@@ -156,13 +163,20 @@ export function engineeringFailure(events) {
   const failed = events.findLast((event) => event.kind === "engineering.checked" && !event.detail.ok)?.detail;
   if (!failed) return null;
   const commands = failed.commands.filter((command) => command.exit_code !== 0);
+  const code = failed.error || failed.browser?.error;
+  const reason = {
+    service_state_checkpoint_failed: t("The broker could not save the required SQLite state.",
+      "מתווך הביצוע לא הצליח לשמור את נתוני ה־SQLite הנדרשים."),
+    service_state_restore_failed: t("The service did not recover the expected data after restart.",
+      "השירות לא שחזר את הנתונים הצפויים לאחר הפעלה מחדש."),
+  }[code] || code;
   return el("details", { class: "plan-evidence", "data-plan-section": "sandbox-failure" },
     el("summary", {}, t("Last failed sandbox check", "בדיקת הסביבה האחרונה שנכשלה")),
     commands.map((command) => el("div", {},
       el("code", { dir: "ltr" }, command.argv.join(" ")),
       el("pre", { dir: "auto" }, command.error_excerpt),
     )),
-    el("p", { dir: "auto" }, failed.error || failed.browser?.error),
+    el("p", { dir: "auto" }, reason),
     failed.browser?.backend_log_excerpt ? el("pre", { dir: "auto" }, failed.browser.backend_log_excerpt) : null,
   );
 }

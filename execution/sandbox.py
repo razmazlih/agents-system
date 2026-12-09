@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from .private_service import (PrivateService, RESTORE_DRIVER, SERVICE_COUNT_LIMIT, STATE_LIMIT, STATE_PATH,
-                              deferred_release, local_target, valid_state)
+                              deferred_release, local_target, read_service_state, valid_state)
 
 
 _MAX_FILES = 256
@@ -279,6 +279,7 @@ class SandboxResult:
     artifacts: dict[str, bytes]
     duration_ms: int
     failure_stage: str | None = None
+    service_state: str | None = None
 
 
 def _fail(code, message):
@@ -594,6 +595,34 @@ class ContainerSandbox:
                               dependencies=bool(wheels), backend=True, detached=True)
         self._checked(self._cli(env, app, deadline, cancel), "Could not launch the isolated backend")
 
+    def _probe_restored_service(self, env, image_env, deadline, cancel, data, browser, wheels, state):
+        from .browser_driver import BROWSER_DRIVER
+
+        name = "relay-exec-" + uuid.uuid4().hex
+        probe = browser.restore_probe
+        if probe is None or time.monotonic() >= deadline:
+            return False
+        try:
+            self._prepare_container(env, name, deadline, cancel, data, image_env,
+                                    lifetime=int(deadline - time.monotonic()) + 10, shared_source=True)
+            if wheels and self._install_wheels(env, name, deadline, cancel, wheels):
+                return False
+            self._launch_backend(env, name, deadline, cancel, browser, wheels=wheels, state=state)
+            command = self._exec_args(name, (
+                "python3", "-I", "-S", "-B", "-c", BROWSER_DRIVER,
+                probe.model_dump_json(), "verify-restored-service",
+            ))
+            code, output, _ = self._cli(env, command, deadline, cancel, limit=4096)
+            return not code and json.loads(output) == {"status": probe.status, "passed": True}
+        except SandboxError as error:
+            if error.code == "sandbox_cancelled":
+                raise
+            return False
+        except (OSError, ValueError):
+            return False
+        finally:
+            self._cleanup(env, name)
+
     def _install_wheels(self, env, name, deadline, cancel, wheels):
         install = self._exec_args(
             name, ("python3", "-I", "-m", "pip", "--isolated", "install", "--no-index", "--no-deps",
@@ -617,7 +646,8 @@ class ContainerSandbox:
             raise _fail("invalid_command", "The snapshot has no supported private service entry")
         path = local_target(browser.path)
         data = self._snapshot(files, wheels)
-        if state is not None and (checkpoint is None or not valid_state(state)):
+        if ((state is not None and not valid_state(state))
+                or checkpoint is None and (state is not None or browser.require_service_state)):
             raise _fail("invalid_snapshot", "Invalid private service state")
         if not self._service_slots.acquire(blocking=False):
             raise _fail("service_capacity", "The private service process limit has been reached")
@@ -645,7 +675,8 @@ class ContainerSandbox:
                         raise _fail("dependency_install_failed", "Offline wheel installation failed")
                     self._launch_backend(env, name, deadline, cancel, browser, wheels=wheels, state=state)
                     handle = PrivateService(self, name, path, time.monotonic() + lifetime,
-                                            release, checkpoint, cleanup_deadline)
+                                            release, checkpoint, cleanup_deadline,
+                                            durable_writes=browser.require_service_state)
                     while time.monotonic() < deadline:
                         if cancel is not None and cancel.is_set():
                             raise _fail("sandbox_cancelled", "Private service startup cancelled")
@@ -841,6 +872,7 @@ class ContainerSandbox:
         started = time.monotonic()
         deadline = started + timeout
         name = "relay-exec-" + uuid.uuid4().hex
+        state, service_state = None, None
         with tempfile.TemporaryDirectory(prefix="relay-engine-") as config:
             env = self._engine_env(config)
             image_env = self._preflight(env, deadline, cancel)
@@ -914,10 +946,23 @@ class ContainerSandbox:
                 if isolated_backend and browser_report.get("passed") is not True:
                     remaining = _MAX_CAPTURE - len(stdout) - len(stderr) - len(work_out) - len(work_err)
                     work_err += self._backend_diagnostics(env, name, deadline, cancel, remaining)
-                return SandboxResult(code, _text(stdout + work_out), _text(stderr + work_err), captured,
-                                     round((time.monotonic() - started) * 1000))
+                if browser and browser.require_service_state and browser_report.get("passed") is True:
+                    try:
+                        state = read_service_state(self, name, env, deadline, cancel)
+                    except (RuntimeError, OSError, ValueError) as error:
+                        if getattr(error, "code", None) == "sandbox_cancelled":
+                            raise
+                    if state is None:
+                        service_state = "checkpoint_failed"
             finally:
                 self._cleanup(env, name)
+            if state is not None:
+                restored = self._probe_restored_service(
+                    env, image_env, deadline, cancel, data, browser, wheels, state,
+                )
+                service_state = "restored" if restored else "restore_failed"
+            return SandboxResult(code, _text(stdout + work_out), _text(stderr + work_err), captured,
+                                 round((time.monotonic() - started) * 1000), service_state=service_state)
 
 
 def _text(data):

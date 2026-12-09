@@ -28,6 +28,7 @@ from tests.test_adaptive_gateway import LIGHT, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.engineering import EngineeringRun, Implementation, _one_source_proposal, _repair_evidence
+from orchestration.reports import InvalidReport
 
 
 BROWSER = {"server": "static", "entry": ".", "actions": [
@@ -289,10 +290,15 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         emit = lambda *_: None
         plan = await runner.prepare(goal, [], "engineering", budget, emit)
         await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, budget=budget, prior={}, project="one",
-                                  context=[{"role": "compacted", "content": "older" * 700}], run_id="fixture", emit=emit)
+                                  context=[{"role": "compacted", "content": "older" * 700},
+                                           {"role": "user", "content": "Keep the referral form read-only."},
+                                           {"role": "assistant", "content": "Earlier proposed design"}],
+                                  run_id="fixture", emit=emit)
         self.assertEqual([request["requirements"] for request, _system in calls], [goal] * 3)
         self.assertIn("older_conversation_extracts", calls[0][0])
         self.assertNotIn("older_conversation_extracts", calls[1][0])
+        self.assertEqual(calls[1][0]["earlier_conversation"],
+                         [{"role": "user", "content": "Keep the referral form read-only."}])
         self.assertIn("complete proposal", calls[2][1])
 
     async def test_pinned_test_only_turn_skips_generation_and_delivery(self):
@@ -480,6 +486,47 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private-marker", calls[1]["system"])
         self.assertNotIn("private-server-value", calls[1]["system"])
         self.assertNotIn("private-schema-key", calls[1]["system"])
+
+    async def test_design_accepts_standard_device_names_without_another_model_call(self):
+        proposal = {
+            "design": "One local service", "source_files": ["server.py"], "single_file": True,
+            "browser": {"server": "python", "entry": "server.py", "viewports": ["phone", "desktop"],
+                        "actions": [{"type": "expect_text_exact", "selector": "#title", "text": "Records"}]},
+        }
+        reply = SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture",
+                                simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+        gateway = SimpleNamespace(generate=AsyncMock(return_value=reply))
+        workspace = {"base": "f" * 64, "files": [], "wheels": []}
+        adapter = EngineeringRun(SimpleNamespace(call=AsyncMock(return_value=workspace)), gateway, AgentRegistry.load())
+        goal = "Build a private records app. Verify it at phone and desktop widths."
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        result = await adapter.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                            budget=budget, project="fixture", run_id="fixture", emit=emit)
+        gateway.generate.assert_awaited_once()
+        browser = result["design"]["browser"]
+        self.assertTrue(browser["require_responsive"])
+        self.assertEqual(browser["viewports"], [390, 1280])
+        self.assertEqual(browser["actions"], proposal["browser"]["actions"])
+
+    def test_design_normalizes_exact_pixel_widths_without_changing_coverage(self):
+        def checked(widths):
+            design = {"browser": dict(BROWSER, viewports=widths), "single_file": False, "build_outputs": []}
+            return EngineeringRun._check_design(design, "Check at 360 and 1440 pixels")["browser"]
+
+        self.assertEqual(checked(["360px", "1440 px"])["viewports"], [360, 1440])
+        for widths in (["desktop", "1080px"], ["mobile", "phone", 1280], ["20%", 1280], [True, 1280]):
+            with self.subTest(widths=widths), self.assertRaises(InvalidReport):
+                checked(widths)
+
+    def test_state_probe_design_error_explains_how_to_correct_the_proposal(self):
+        design = {"browser": dict(BROWSER, server="python", entry="server.py"),
+                  "single_file": False, "build_outputs": []}
+        with self.assertRaisesRegex(InvalidReport, r"api_checks: include a successful API GET, POST, and final GET"):
+            EngineeringRun._check_delivery_design(
+                design, "Use the database across restarts", require_state=True, manifest=(), entry=None,
+            )
 
     async def test_explicit_static_manifest_controls_design_and_source_proposals(self):
         goal = "Serve a preview from public/index.html, public/palette.css and scripts/main.js."
@@ -703,6 +750,31 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                          ["fill", "click", "expect_text", "navigate", "expect_text"])
         self.assertEqual(plan["browser"]["actions"][0], {"type": "fill", "selector": "#new", "text": "proof"})
 
+    async def test_durable_backend_contract_follows_the_request_and_requires_broker_proof(self):
+        goal = "שמור את הרשומות במסד נתונים גם לאחר הפעלה מחדש של השרת"
+        self.assertTrue(EngineeringRun._requires_service_state(goal, None))
+        self.assertFalse(EngineeringRun._requires_service_state("Keep the draft after reloading the page", None))
+        checks = [
+            {"method": "GET", "path": "/records", "status": 200, "expect": {"count": 0}},
+            {"method": "POST", "path": "/records", "status": 200, "request": {"name": "sample"}, "expect": {}},
+            {"method": "GET", "path": "/records", "status": 200, "expect": {"count": 1}},
+        ]
+        design = {"browser": {"server": "python", "entry": "server.py", "api_checks": checks},
+                  "single_file": True, "build_outputs": []}
+        plan = EngineeringRun._check_delivery_design(design, goal, require_state=True, manifest=(), entry=None)
+        self.assertTrue(plan["browser"]["require_service_state"])
+        self.assertTrue(EngineeringRun._requires_service_state("Add a search field", plan))
+        self.assertNotIn("require_service_state", design["browser"])
+        proof = {"ok": True, "commands": [], "browser": {"passed": True}, "source_sha256": "a" * 64,
+                 "ticket": "fixture"}
+        broker = SimpleNamespace(call=AsyncMock(return_value=proof))
+        adapter = EngineeringRun(broker, SimpleNamespace(), AgentRegistry.load())
+        with self.assertRaisesRegex(ExecutionError, "required verification evidence"):
+            await adapter._verify("proj", SimpleNamespace(id="verification"), "b" * 64, [], plan, lambda *_: None)
+        proof["browser"]["service_state"] = "restored"
+        self.assertIs(await adapter._verify(
+            "proj", SimpleNamespace(id="verification"), "b" * 64, [], plan, lambda *_: None), proof)
+
     def test_single_file_response_accepts_an_exact_path_envelope(self):
         edit = {"path": "./app.js", "content": "const saved = true;\n"}
         for raw in (json.dumps({"edits": [edit]}), json.dumps(edit)):
@@ -829,7 +901,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         async def generate(**kwargs):
             self.assertFalse(kwargs["json_object"])
             self.assertIn("exact absolute database filename in RELAY_SERVICE_STATE", kwargs["system"])
-            self.assertIn("relative SQLite filename in the writable working directory otherwise", kwargs["system"])
+            self.assertIn("Fall back to a relative filename only when the variable is unset", kwargs["system"])
             return SimpleNamespace(text="Source follows.\n```python\nprint('source')\n```\nEnd.", provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
 
