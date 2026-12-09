@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,10 +14,12 @@ import tempfile
 from threading import Thread
 from time import monotonic, sleep
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from models.hardware import Inventory
+from models.selection import write_model_selection
 from models.settings import Settings
 from scripts.config import ROOT
 from scripts.local_runtime import control_home, runtime_environment
@@ -56,6 +59,20 @@ class OllamaFixture(BaseHTTPRequestHandler):
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_automatic_preflight_supplies_an_installed_candidate_for_verification(self):
+        from scripts import local_runtime
+
+        chat = "local:chat"
+        observed = Inventory(("local:embed", chat), capabilities=(("local:embed", ("embedding",)),
+                                                                  (chat, ("completion",))))
+        with tempfile.TemporaryDirectory() as directory:
+            env = {"DATA_DIR": directory, "MODEL_LOCAL_NAME": "missing:configured"}
+            write_model_selection(directory, "auto")
+            with patch.object(local_runtime, "OllamaInventory", return_value=AsyncMock(return_value=observed)):
+                preflight = asyncio.run(local_runtime.model_preflight(env))
+            self.assertEqual(preflight["selection_mode"], "auto")
+            self.assertEqual((preflight["model"], preflight["model_state"]), (chat, "installed"))
+
     def test_stop_waits_for_a_learning_checkpoint_and_refuses_to_take_an_occupied_lock(self):
         from scripts import local_runtime
 

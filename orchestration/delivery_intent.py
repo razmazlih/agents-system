@@ -5,11 +5,10 @@ import re
 
 
 _REQUEST = re.compile(
-    r"^(?:(?:please|can you|could you|i need you to|i want you to|בבקשה|אנא)\s+){1,2}",
+    r"^(?:(?:please|can you|could you|i need you to|i want you to|now|go ahead and|בבקשה|אנא|עכשיו)\s+){1,2}",
     re.I,
 )
 _BUILD = r"^(?:build|create|implement|make|בנה|בני|תבנה|תבני|צור|צרי|תיצור|פתח|פתחי|תפתח)\s+"
-_BUILD_REQUEST = re.compile(_BUILD, re.I)
 _ARTICLE = r"(?:(?:me|us|a|an|the|new|simple|small|private|לי|את)\s+){0,6}"
 _DESCRIPTORS = r"complete|responsive|offline|hebrew|rtl|full[- ]stack|database[- ]backed"
 _WEB_MODIFIERS = rf"(?:(?:{_DESCRIPTORS}|standalone|static|[a-z]{{2,24}}-[a-z]{{2,24}})\s+){{0,5}}"
@@ -50,7 +49,7 @@ _REPO_DECLARATION = re.compile(
 )
 _LEADING_CONTEXT = re.compile(r"^(?:(?:for|in|inside)\s+|[בל](?=\w))[^,\n.!?;:\"" r"“”>`]{1,80},\s*", re.I)
 _REPOSITORY_EDIT = re.compile(
-    r"^(?:(?:find and |מצא ו)?(?:fix|repair|תקן|תקני|תתקן|תתקני)|refactor|update|implement|modify|עדכן|שנה|ממש)\s+",
+    r"^(?:(?:find and |מצא ו)?(?:fix|repair|תקן|תקני|תתקן|תתקני)|refactor|update|implement|modify|extend|עדכן|שנה|ממש)\s+",
     re.I,
 )
 _EDIT = re.compile(r"^(?:add|remove|rename|change|update|replace|fix|extend|"
@@ -86,6 +85,24 @@ _TEXT_ONLY = re.compile(
     r"^(?:תן|תני|תראה|תראי|הראה|הראי)(?: לי)? (?:דוגמה|דוגמא|קטע קוד)\b|"
     r"^(?:what (?:is|are|was|were)|מה (?:זה|הם|הן|היה|הייתה|היו))(?:\s|$)", re.I,
 )
+_SHORT_CREATIVE_REPLY = re.compile(
+    r"(?:write|compose|tell) (?:me |us )?(?:(?:a|an) )?(?:short |brief )?"
+    r"(?:greeting|poem|haiku|joke|story|toast|birthday wish)|"
+    r"(?:ת?כתוב|כתבי|ת?ספר|ספרי|ת?מציא|המציאי)(?: לי)? "
+    r"(?:ברכה|שיר|בדיחה|סיפור)(?: קצר[ה]?)?", re.I,
+)
+_CHECK_REQUEST = re.compile(
+    r"^(?:(?:run|rerun|re-run|execute) (?:all |(?:the|existing|current) ){0,3}(?:tests|checks|test suite)|"
+    r"(?:verify|test) (?:this|the|my|our) (?:app|website|repository|code|project)|"
+    r"(?:הרץ|הריצי|תריץ|תריצי|ת?בדוק|בדקי)(?: שוב)?(?: את)? "
+    r"(?:הבדיקות|היישום|האפליקציה|האתר|הקוד|הפרויקט))(?:\s|$|[.,!?])", re.I,
+)
+_NO_MUTATION = re.compile(
+    r"\b(?:(?:don't|do not|never) (?:modify|edit|change|write|fix|repair)|"
+    r"without (?:modifying|editing|changing|writing|fixing|repairing))\b|"
+    r"(?:בלי|ללא) (?:שינוי|שינויים|עריכ[הת]|תיקון)|"
+    r"אל (?:תשנ[הי]|תערו[ךכ]|תתקנ[יי])", re.I,
+)
 _INLINE_CODE_REQUEST = re.compile(
     r"^(?:write|show|give|כתוב|תכתוב|הראה)\b[^.?!\n]{0,100}\b(?:function|method|snippet|פונקציה|קטע קוד)\b", re.I,
 )
@@ -94,8 +111,7 @@ _CODE_DELIVERY_SCOPE = re.compile(
     r"\b(?:files?|repo(?:sitory)?|workspace|deliver|download|artifact|zip|קובץ|קבצים|ריפו|מאגר|תוצר)\b"
     r"|\b[\w-]+\.(?:[cm]?js|tsx?|jsx|py|html|css)\b", re.I,
 )
-# This is an admission hint for a model call. It neither selects a tool nor
-# infers whether a request is for production, learning or an example.
+# These hints affect the error shown when semantic routing is unavailable.
 _SOFTWARE_SURFACE = re.compile(
     r"\b(?:app(?:s?|lications?)|web\w*|code\w*|script\w*|software|program\w*|system\w*|"
     r"game\w*|tool\w*|automat\w*|files?|folder\w*|repo\w*|test\w*|bug\w*|"
@@ -104,6 +120,17 @@ _SOFTWARE_SURFACE = re.compile(
     r"(?<!\w)[ובכלמשה]{0,4}(?:אתר|אפליקצי[הת]|יישום|מערכ[תו]|תוכנ[הת]|קוד|סקריפט|משחק|"
     r"קובץ|קבצים|כלי|תיקי[יה]|אוטומצי[הת]|ריפו|בדיק[תהו]|תקלו?[הת]|באג|טופס|כפתור|לוח בקרה|ממשק|מלאי)",
     re.I,
+)
+_CAPABILITY_QUESTION = re.compile(
+    r"^(?:what (?:can|is) (?:relay|you) (?:build|do|able to (?:do|build))|"
+    r"(?:can|could) (?:relay|you) (?:build|create|run|test|deliver) (?:a |an )?"
+    r"(?:site|website|app(?:lication)?|software|programs?|systems?|websites?|applications?)|"
+    r"(?:what (?:are|is) (?:your|relay's) (?:capabilities|abilities))|"
+    r"(?:מה (?:אתה|את|ריליי|relay) (?:יכול|יכולה) (?:לעשות|לבנות|ליצור))|"
+    r"(?:מה (?:הן )?היכולות (?:שלך|של (?:relay|ריליי)))|"
+    r"(?:(?:האם )?(?:אתה|את|ריליי|relay) (?:יכול|יכולה|מסוגל|מסוגלת) "
+    r"(?:לבנות|ליצור|להריץ|לבדוק) (?:אתר(?:ים)?|אפליקצי[הת]|אפליקציות|מערכת|מערכות|תוכנה|תוכנות)))"
+    r"[\s?.!]*$", re.I,
 )
 _WORK_REQUEST = re.compile(
     r"^(?:(?:i (?:would like|could use|want|need)|we (?:want|need)|could we|let's)\b|"
@@ -136,6 +163,7 @@ def delivery_intent(prompt):
     directive, repository = _directive(text)
     if (text.startswith(('>', '"', "'", '“', '‘', '```', '~~~')) or _DISCUSSION.match(directive)
             or _TEXT_ONLY.match(directive)
+            or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))
             or _ADVICE.search(_QUOTES.sub(lambda match: " " * len(match[0]), text))):
         return DeliveryIntent(discussion=True)
     if _MANAGED_EDIT.match(directive):
@@ -162,10 +190,20 @@ def delivery_mode(mode, prompt):
     return delivery_intent(prompt).mode if mode == "auto" else mode
 
 
-def semantic_candidate(prompt: str, *, current_artifact: bool) -> tuple[bool, bool]:
-    """Classify unfamiliar build requests while preserving the fallback for ordinary chat."""
+def capability_question(prompt: str) -> bool:
+    return bool(_CAPABILITY_QUESTION.fullmatch(prompt.strip().replace("’", "'")))
+
+
+def explicitly_read_only_check(prompt: str) -> bool:
+    """An instruction to run an existing check with an explicit ban on changes."""
+    text = _QUOTES.sub("", prompt.lstrip().replace("’", "'"))
+    directive, _ = _directive(text)
+    return bool(_CHECK_REQUEST.match(directive) and _NO_MUTATION.search(text))
+
+
+def likely_delivery_request(prompt: str, *, current_artifact: bool) -> bool:
+    """Distinguish blocking routing failures from best-effort fallback for ordinary chat."""
     directive, _ = _directive(_QUOTES.sub("", prompt.lstrip().replace("’", "'")))
     software = bool(_SOFTWARE_SURFACE.search(directive))
     action = bool(_WORK_REQUEST.match(directive))
-    likely_work = action and (software or current_artifact)
-    return software or likely_work or bool(_BUILD_REQUEST.match(directive)), likely_work
+    return action and (software or current_artifact)

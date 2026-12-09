@@ -9,6 +9,7 @@ from .settings import _local_model
 
 
 FILE_NAME = "selected-ollama-model"
+AUTO_MODEL_SELECTION = "auto"
 
 
 def read_model_selection(data_dir):

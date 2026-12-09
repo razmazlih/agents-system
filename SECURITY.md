@@ -113,6 +113,10 @@ Adaptive Ollama routes require an installed non-remote tag and check returned mo
 
 ## Engineering execution boundary
 
+The intent classifier proposes a route. Project membership, broker capabilities and approval checks still control dispatch. Capability reports are read-only snapshots. They do not mint a grant, start a process or verify future sandbox operations.
+
+An engineering correction cursor is stored with its run. It carries candidate source and observed failure data under the existing project boundary. The resumed candidate must match its source base and pass the original broker checks before delivery. Saving or replaying a cursor does not publish a revision.
+
 Only the optional host broker can invoke the local OCI engine. A private owner-only Unix socket carries bounded typed messages. The application container has neither an engine mount nor a broker mount in the default Compose deployment. Linux engines must attest rootless cgroup v2 operation. Docker Desktop supplies the tested Linux VM boundary on macOS. Docker images are provisioned by the owner and pinned by immutable IDs. The broker verifies client arguments, image identity and OCI configuration before transferring source, and checks actual resource limits inside the guest. [Docker run options](https://docs.docker.com/reference/cli/docker/container/run/) · [Docker rootless mode](https://docs.docker.com/engine/security/rootless/)
 
 On Docker Desktop for Mac, an opt-in local Compose installation can use

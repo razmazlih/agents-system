@@ -63,6 +63,12 @@ class ResidentModel:
 
 
 @dataclass(frozen=True)
+class ModelDetails:
+    capabilities: tuple[str, ...]
+    context_tokens: int | None = None
+
+
+@dataclass(frozen=True)
 class Inventory:
     installed: tuple[str, ...] | None = None
     loaded: tuple[ResidentModel, ...] | None = None
@@ -70,6 +76,7 @@ class Inventory:
     quantizations: tuple[tuple[str, str], ...] = ()
     capabilities: tuple[tuple[str, tuple[str, ...]], ...] = ()
     contexts: tuple[tuple[str, int], ...] = ()
+    digests: tuple[tuple[str, str], ...] = ()
 
     def chat_models(self):
         """Installed text-model candidates sorted from smallest to largest."""
@@ -392,6 +399,10 @@ def _mib(value, *, accept_zero=False):
     return None
 
 
+def _context_tokens(value):
+    return value if type(value) is int and 512 <= value <= 2_000_000 else None
+
+
 class OllamaInventory:
     """Uses the administrator-validated engine URL. Never starts or fetches a model."""
 
@@ -420,18 +431,23 @@ class OllamaInventory:
         rows = response.get("models") if response is not None else None
         return list(_local_inventory_rows(rows)) if isinstance(rows, list) and len(rows) <= 1024 else None
 
-    async def model_capabilities(self, name):
-        """Some Ollama versions advertise capabilities only on the show endpoint."""
+    async def model_details(self, name):
+        """Read capabilities and model-specific context from the show endpoint."""
         async with httpx.AsyncClient(timeout=0.8, follow_redirects=False, trust_env=False,
                                      transport=self.transport) as client:
             data = await self._json(client, "POST", "show", json={"model": name})
         if data is None:
             return None
         if data.get("remote_host") or data.get("remote_model"):
-            return ()  # Never submit prompts to an Ollama cloud alias.
+            return ModelDetails(())  # Never submit prompts to an Ollama cloud alias.
         capabilities = data.get("capabilities")
         if isinstance(capabilities, list) and len(capabilities) <= 32:
-            return tuple(value for value in capabilities if isinstance(value, str) and len(value) <= 32)
+            info = data.get("model_info")
+            context = None
+            if isinstance(info, dict) and isinstance(arch := info.get("general.architecture"), str):
+                context = _context_tokens(info.get(f"{arch}.context_length"))
+            return ModelDetails(tuple(value for value in capabilities
+                                      if isinstance(value, str) and len(value) <= 32), context)
         return None
 
     async def __call__(self):
@@ -459,6 +475,8 @@ class OllamaInventory:
                   if isinstance(raw := row.get("capabilities"), list) and len(raw) <= 32),
             tuple((name, length) for name, row in installed or ()
                   if isinstance(row.get("details"), dict)
-                  and (length := _positive(row["details"].get("context_length"))) is not None
-                  and 512 <= length <= 2_000_000),
+                  and (length := _context_tokens(row["details"].get("context_length"))) is not None),
+            tuple((name, digest) for name, row in installed or ()
+                  if isinstance(digest := row.get("digest"), str)
+                  and re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", digest)),
         )

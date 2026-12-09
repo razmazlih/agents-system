@@ -30,6 +30,8 @@ The test types each request into the authenticated chat UI. It exercises automat
 
 ## Software delivery and follow-up through Auto
 
+The Relay Next cohort exercises 20 public bilingual tasks through authenticated Auto. It pins a local model digest and an already installed execution image, then grades the exact browser artifact or reviewed repository revision. Each case uses a disposable project and records independent checks, resource blockers and unverified completions. [Commands and matched baseline protocol](docs/validation/relay-next-acceptance.md)
+
 Run the authenticated routing regression and the two-turn scripted expense app. The second command uses an installed Chromium and Node. It sends two Hebrew messages through the normal HTTP endpoint, verifies a calculation failure and its repair through the Unix broker, and independently grades add, edit, delete, totals, reload and search over the downloaded versions at two widths. The host browser runs reviewed fixture bytes only.
 
 ```sh

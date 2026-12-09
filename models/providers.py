@@ -248,6 +248,7 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
         target = url.removesuffix("/v1") + "/api/chat"
         payload = {"model": model, "stream": on_delta is not None,
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+                   "truncate": False, "shift": False,
                    "options": {"num_ctx": ollama_context, "num_predict": max_output}}
         if json_object:
             payload["format"] = "json"
@@ -269,11 +270,18 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
                         raise ProviderUnavailable(
                             f"Local chat model {model!r} is unavailable. Choose an installed model in Settings.",
                             reason="model_not_installed")
-                    if status == 500 and response.headers.get("content-encoding", "identity") == "identity":
+                    if ollama_context is not None and status == 413:
+                        reason = "local_context"
+                    if status in {400, 500} and response.headers.get("content-encoding", "identity") == "identity":
                         async for chunk in response.aiter_bytes():
-                            if any(marker in chunk[:4096].lower() for marker in
+                            detail = chunk[:4096].lower()
+                            if status == 500 and any(marker in detail for marker in
                                    (b"out of memory", b"requires more system memory", b"failed to allocate")):
                                 reason = "out_of_memory"
+                            elif ollama_context is not None and (
+                                    b"context_length_exceeded" in detail
+                                    or b"context length" in detail and b"exceed" in detail):
+                                reason = "local_context"
                             break
                     raise ProviderUnavailable(f"Model provider returned HTTP {status}", reason=reason)
                 if response.headers.get("content-encoding", "identity").lower() != "identity":

@@ -156,6 +156,13 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             for mode in ("engineering", "repository"):
                 denied = await client.post(chat + "/messages", json={"prompt": "Inspect this project.", "mode": mode})
                 self.assertEqual(denied.status_code, 403)
+            with patch("backend.extensions.model_status", return_value={"status": "listed"}):
+                job = (await client.post(chat + "/messages", json={"prompt": "What can Relay build?"})).raise_for_status().json()
+                capabilities = await wait_finished(client, chat + "/runs/" + job["id"], timeout=5)
+            self.assertEqual(capabilities["status"], "completed")
+            self.assertEqual({item["id"]: item["status"]
+                              for item in capabilities["result"]["capabilities"]["execution"]},
+                             {"application": "configured", "engineering": "unsupported", "repository": "unsupported"})
             self.assertEqual(observed, [])
             run = await self.submit(client, chat, "Create an equipment inventory.")
             self.assertEqual(run["status"], "completed", run["error"])
@@ -214,6 +221,16 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sibling.status_code, 422, sibling.text)
                 self.assertEqual(sibling.json()["code"], "workspace_required")
 
+    async def test_read_only_auto_checks_can_target_imported_source_without_a_pin(self):
+        from scripts.accept_repository_model import seed
+
+        async with self.system([]) as (client, _, _):
+            chat = await seed(client)
+            submitted = await client.post(chat + "/messages", json={"prompt": "Run the tests without editing files."})
+            self.assertEqual(submitted.status_code, 202, submitted.text)
+            self.assertEqual(submitted.json()["strategy"], "repository")
+            self.assertEqual(submitted.json()["delivery_route"]["intent"], "test")
+
     def test_explicit_delivery_intent_keeps_discussion_and_overrides_in_chat(self):
         from orchestration.delivery_intent import delivery_mode
 
@@ -238,3 +255,13 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             decision = await select_strategy(ConversationMessage(prompt=prompt), context,
                                              gateway=None, capacity=None, limits=None)
             self.assertEqual((decision.mode, decision.intent), (expected, "edit"), prompt)
+
+    async def test_auto_and_manual_checks_preserve_a_no_edit_instruction(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+
+        context = {"artifact": {"mode": "engineering"}, "recent": []}
+        for mode in ("auto", "engineering", "repository"):
+            message = ConversationMessage(prompt="Run the existing tests without editing any files.", mode=mode)
+            decision = await select_strategy(message, context, gateway=None, capacity=None, limits=None)
+            self.assertEqual((decision.mode, decision.intent), ("engineering" if mode == "auto" else mode, "test"))

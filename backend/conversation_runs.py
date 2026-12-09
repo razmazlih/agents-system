@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from backend.chat_research import select_research_query, submit_research
+from backend.extensions import execution_capabilities
 from memory.conversation_research import cancel_review
 from execution.protocol import ExecutionError, source_path
 from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, AttemptLimit, ConversationConflict
@@ -148,7 +149,8 @@ def _failure(error):
 
 class ConversationRuns:
     def __init__(self, store, orchestrator, limits, capacity=None, *, engineering=None, repository=None, application=None,
-                 memory=None, skills=None, integrations=None, runtime_policies=None, model_call_limit=None):
+                 memory=None, skills=None, integrations=None, runtime_policies=None, model_call_limit=None,
+                 execution_broker=None):
         self.database = store
         self.store = store.conversations
         self.orchestrator = orchestrator
@@ -163,6 +165,7 @@ class ConversationRuns:
         self.runtime_policies = runtime_policies
         self.limits = limits
         self.model_call_limit = model_call_limit
+        self.execution_broker = execution_broker
         self.capacity = capacity or JobCapacity(limits)
         self._jobs = {}
         self._started = False
@@ -215,7 +218,8 @@ class ConversationRuns:
             logger.error("Scheduler lost durable conversation state for %s. Restart required.", run_id)
 
     async def submit(self, project, conversation, prompt, *, mode="auto", actor, editable_paths=None, replies=None,
-                     strength=None, runtime_route=None, submission=None, delivery_route=None, routing_usage=None):
+                     strength=None, runtime_route=None, submission=None, delivery_route=None, routing_usage=None,
+                     capability_report=False):
         if not isinstance(prompt, str) or len(prompt) > self.limits.max_prompt_chars:
             raise InvalidTask("Task text is invalid or too long")
         if replies and not prompt.strip():
@@ -235,7 +239,13 @@ class ConversationRuns:
                 raise InvalidTask("Select up to 24 editable paths in repository mode")
             if len({source_path(path).casefold() for path in editable_paths}) != len(editable_paths):
                 raise InvalidTask("Editable paths must be distinct")
-        if mode == "auto" and not replies and self.integrations and arithmetic_result(prompt) is None:
+        if capability_report:
+            plan = {"strategy": "capabilities", "version": 1, "mode": "direct",
+                    "rationale": "Inspect the registered tools and the project execution broker.",
+                    "nodes": [{"id": "capabilities", "kind": "inspect", "agent": "workflow", "objective": prompt,
+                               "dependencies": [], "capabilities": []}],
+                    "acceptance_criteria": [{"id": "live-status", "description": "Report observed readiness."}]}
+        if mode == "auto" and not capability_report and not replies and self.integrations and arithmetic_result(prompt) is None:
             if not self._started or not self.capacity.ready:
                 raise EngineUnavailable("Scheduler unavailable")
             query = await select_research_query(self.store, self.integrations.gateway, self.capacity,
@@ -258,7 +268,7 @@ class ConversationRuns:
                 "acceptance_criteria": [{"id": "original-checks", "description": "Pass the protected project tests."}],
             }
         matched_skill = (self.skills.match(project, prompt, automatic=True)
-                         if mode == "auto" and self.skills and not replies else None)
+                         if mode == "auto" and not capability_report and self.skills and not replies else None)
         if mode == "skill" or matched_skill:
             if self.skills is None:
                 raise InvalidTask("Reviewed skills are unavailable")
@@ -290,7 +300,8 @@ class ConversationRuns:
             return saved
         self._admit()
         return self._dispatch(self.store.create_run(
-            project, conversation, prompt, "workflow" if engineering or plan else mode, self.limits.max_tokens,
+            project, conversation, prompt, "workflow" if engineering or plan and not capability_report else mode,
+            self.limits.max_tokens,
             actor=actor, engineering=engineering, plan=plan, replies=replies, strength=strength,
             delivery_route=delivery_route, routing_usage=routing_usage,
             **({"submission": submission} if submission else {})),
@@ -406,6 +417,15 @@ class ConversationRuns:
         replies = message["replies"]
         goal = message["content"] or "Respond to each comment in its language, using the paired quote as context."
         reference = {"replies": replies} if replies else {}
+        plan = record.get("plan") or {}
+        if plan.get("strategy") == "capabilities":
+            if plan.get("version") != 1:
+                raise InvalidTask("Unsupported capability report plan")
+            self.store.event(run_id, "run.stage", {"stage": "understand"})
+            result = await execution_capabilities(self.orchestrator.tools, self.execution_broker,
+                                                  self.orchestrator.gateway, record["project"], goal)
+            self.store.event(run_id, "plan.route", {"method": "capability_discovery"})
+            return result
         delivery = record.get("delivery_route") or {}
         base = delivery.get("base") or {}
         if delivery and record.get("strategy") != "engineering":
@@ -439,8 +459,13 @@ class ConversationRuns:
                 bind_previous = base.get("revision") and not delivery["explicit"]
                 scope = dict(scope, **({"expected_base": base["revision"]} if bind_previous else {}),
                              **({"test_only": True} if delivery.get("intent") == "test" else {}))
+            user_context = [] if scope.get("test_only") else [
+                row["content"] for row in self.store.context(
+                    conversation, run_id, max_chars=1400, max_messages=6, user_only=True)
+            ]
             return await self.repository.run(
                 project=record["project"], goal=goal, scope=scope, budget=budget, state=state, **reference,
+                user_context=user_context,
                 emit=lambda kind, detail: self.store.event(run_id, kind, detail),
                 persist=lambda cursor: self.store.save_engineering_progress(run_id, "repository", cursor, budget.snapshot()))
         engineering = record.get("strategy") == "engineering"
@@ -685,6 +710,10 @@ class ConversationRuns:
                     if runner is self.engineering and delivery:
                         retrieved.update(conversation=record["conversation"], intent=delivery.get("intent"),
                                          revision=(delivery.get("base") or {}).get("revision"))
+                    if runner is self.engineering and step.id == "verification" and not plan.test_only:
+                        retrieved["repair_state"] = self.store.engineering_progress(run_id, "engineering")
+                        retrieved["persist_repair"] = lambda state: self.store.save_engineering_progress(
+                            run_id, "engineering", state, budget.snapshot())
                     if runner is self.orchestrator and step.id == plan.nodes[-1].id:
                         retrieved["on_delta"] = publish
                         if record.get("strength"):

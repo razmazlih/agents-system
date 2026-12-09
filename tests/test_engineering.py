@@ -221,6 +221,53 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_repeated_invalid_proposal_can_request_an_alternate_local_model(self):
+        requests = []
+        plan_reply = {"summary": "Fixture", "design": "Local HTML", "steps": ["Build"], "browser": BROWSER}
+
+        async def generate(**kwargs):
+            requests.append(kwargs.get("strengthen_after"))
+            alternate = requests[-1] == "first"
+            return SimpleNamespace(text=json.dumps(plan_reply if alternate else {}), provider="local",
+                                   model="second" if alternate else "first", simulated=False, input_tokens=1,
+                                   output_tokens=1, cost_usd=0, latency_ms=1)
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "a" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget()
+        plan = await runner.prepare("Build a site", [], "engineering", budget, lambda *_: None)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal="Build a site", context=[], prior={},
+                                           budget=budget, project="one", run_id="fixture", emit=lambda *_: None)
+        self.assertEqual(result["design"]["summary"], "Fixture")
+        self.assertEqual(requests, [None, None, "first"])
+
+    async def test_repair_can_fix_unchanged_file_from_verified_base(self):
+        markup = '<script src="app.js"></script>'
+        source = 'const total = 0;'
+        workspace = {"files": [{"path": "app.js", "sha256": digest(source.encode()), "bytes": len(source)},
+                               {"path": "index.html", "sha256": digest(markup.encode()), "bytes": len(markup)}],
+                     "wheels": []}
+        prior = [{"path": "index.html", "content": markup + '<output id="result"></output>',
+                  "expected_sha256": digest(markup.encode())}]
+
+        async def generate(**kwargs):
+            request = json.loads(kwargs["prompt"])
+            self.assertIn({"path": "app.js", "content": source}, request["candidate_files"])
+            response = {"edits": [{"path": "app.js", "content": "const total = 2;"}]}
+            return SimpleNamespace(text=json.dumps(response), provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        runner = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget()
+        plan = await runner.prepare("Fix the calculated total", [], "engineering", budget, lambda *_: None)
+        edits = await runner._implementation(
+            plan.nodes[2], "Fix the calculated total", {"browser": BROWSER, "single_file": False},
+            workspace, budget, lambda *_: None, previous=prior, failure="Wrong total",
+            sources=[{"path": "app.js", "content": source}],
+        )
+        self.assertEqual(edits[0], prior[0])
+        self.assertEqual(edits[1]["expected_sha256"], digest(source.encode()))
+
     async def test_provider_rejection_compacts_history_then_corrects_output(self):
         calls = []
         plan_reply = {"summary": "Fixture", "design": "Local HTML", "steps": ["Build", "Test"], "browser": BROWSER}

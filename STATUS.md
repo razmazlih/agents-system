@@ -2,6 +2,10 @@
 
 **Current deployment target.** Native Relay Single Machine on Apple Silicon with native Ollama. Earlier Ubuntu/NVIDIA blockers describe the historical or optional server profile. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
+## Relay Next local integration · 2026-12-09
+
+Ordinary Auto chat can classify requests without a software keyword match and report project execution readiness. Native model Auto chooses among eligible installed models, while existing manual settings remain compatible. Engineering keeps a resumable correction cursor and exposes observed verification and model receipts. The first real-model passes include authenticated chat, sandboxed model-generated builds and independent checks of delivered bytes. The 18-of-20 and matched OpenHands gates are open. [Evaluation protocol](docs/validation/relay-next-acceptance.md)
+
 ## Hebrew response verification · 2026-12-07
 
 Native direct chat retries a mixed-language Hebrew answer with a structured reply from the selected local model. It validates the extracted answer before saving it. If the retry still mixes languages, the chat gives the user a localized reason. The original calculator request produced runnable code in an isolated Chromium chat with `qwen3.6:27b`. Synthetic input checks passed for the four basic operations and division by zero. `qwen2.5:7b` still produced intermittent failures or incomplete calculator answers. [Regression and local verification commands](TESTING.md#single-machine-real-chat)

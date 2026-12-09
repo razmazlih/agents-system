@@ -15,11 +15,41 @@ from memory.store import SCHEMA, SCHEMA_VERSION, Store
 from models import ProviderUnavailable
 from models.budget import Usage
 from orchestration import EngineBusy, EngineLimits
+from orchestration.engineering import EngineeringPlan
 from orchestration.goals import Criterion, GoalPlan, Step
 from scripts.archive import DATABASE, MANIFEST, backup, restore, verify
 
 
 class ConversationStorageTests(unittest.TestCase):
+    def test_engineering_repair_cursor_holds_edits_and_observed_failure_together(self):
+        with closing(Store(":memory:")) as store:
+            repo = store.conversations
+            chat = repo.create_conversation("default", "Chat", actor="operator")["id"]
+            created = repo.create_run("default", chat, "Build example", "workflow", 100, actor="operator",
+                                      engineering=True)
+            repo.start(created["id"])
+            repo.set_plan(created["id"], EngineeringPlan().as_data())
+            cursor = {"edits": [{"path": "example.py", "content": "value = '''" + "\x07" * 21_670 + "'''",
+                                 "expected_sha256": None}],
+                      "failure": "פעולה נכשלה" * 400}
+            repo.save_engineering_progress(created["id"], "engineering", cursor, {"calls": 1})
+            self.assertEqual(repo.engineering_progress(created["id"], "engineering"), cursor)
+            with self.assertRaisesRegex(ValueError, "JSON payload exceeds limit"):
+                repo.save_engineering_progress(created["id"], "engineering", {"oversized": "a" * 262_144}, {"calls": 2})
+            self.assertEqual(repo.engineering_progress(created["id"], "engineering"), cursor)
+            self.assertEqual(repo.run("default", chat, created["id"])["usage"]["calls"], 1)
+
+    def test_user_context_selects_prior_requirements_before_packing(self):
+        with closing(Store(":memory:")) as store:
+            repo = store.conversations
+            chat = repo.create_conversation("default", "Chat", actor="operator")["id"]
+            first = repo.create_run("default", chat, "Use violet for the label.", "auto", 100, actor="operator")["id"]
+            repo.start(first)
+            repo.finish(first, "completed", result={"answer": "Unrelated explanation. " * 120})
+            follow_up = repo.create_run("default", chat, "Apply the convention.", "auto", 100, actor="operator")["id"]
+            context = repo.context(chat, follow_up, max_chars=160, max_messages=1, user_only=True)
+            self.assertEqual(context, [{"role": "user", "content": "Use violet for the label."}])
+
     def test_delete_conversation_protects_active_runs_and_cascades_transcript(self):
         with closing(Store(":memory:")) as store:
             repo = store.conversations
@@ -215,7 +245,8 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
     async def test_auto_calculates_literal_expressions_without_a_model(self):
         fixture = _Fixture(_no_wait)
         scheduler = await self.service(fixture)
-        for goal, expected in (("What is 17 × 23?", "391"), ("חשב 17 ÷ 4?", "17/4"), ("Calculate 1 - 1", "0")):
+        for goal, expected in (("What is 17 × 23?", "391"), ("חשב 17 ÷ 4?", "17/4"),
+                               ("Calculate 1 - 1", "0"), ("37 * 14", "518")):
             with self.subTest(goal=goal):
                 run = await scheduler.submit(*self.key, goal, actor="operator")
                 completed = await self.wait(scheduler, run["id"])

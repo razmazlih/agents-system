@@ -6,6 +6,8 @@ Relay targets native Single Machine on Apple Silicon with native Ollama and Meta
 
 ## Software execution acceptance
 
+Relay Next evaluates 20 bilingual Auto tasks using a serial installed-model cohort and independent checks. The local release gate requires at least 18 verified results with no false-success completions. Compare matched revisions with the same model digest, context, budgets and execution image. [Evaluator protocol](docs/validation/relay-next-acceptance.md)
+
 Auto chat now has scripted gates for semantic dispatch, software and CLI delivery, and same-thread continuation. Compare the base and feature revisions with the same installed local model, context and budgets. Independently grade the delivered software, retain blocked and failed runs, and record model usage and intervention. [Execution-first validation](docs/validation/execution-first-chat.md)
 
 ## Single Machine acceptance

@@ -49,6 +49,8 @@ ACT = POLICY + (
 )
 REVIEW = POLICY + (
     'Independently review the candidate diff against the operator task and frozen test receipt. '
+    'Check the new behavior against the current request and relevant earlier context. '
+    'The original suite may only cover behavior that existed before this request. '
     'Return {"accept":true,"reason":"..."} if supported, otherwise {"accept":false,"reason":"one required repair"}.'
 )
 
@@ -308,7 +310,7 @@ class RepositoryAgent:
     def __init__(self, broker, gateway, registry):
         self.broker, self.gateway, self.registry = broker, gateway, registry
 
-    async def run(self, *, project, goal, scope, budget, emit, persist, state=None, replies=None):
+    async def run(self, *, project, goal, scope, budget, emit, persist, state=None, replies=None, user_context=()):
         signature = key([project, goal, scope])
         if state is None:
             state = {
@@ -331,7 +333,7 @@ class RepositoryAgent:
             lost_seconds = max(0, time.time() - state["inflight_at"])
             state["elapsed_ms"] += round(min(lost_seconds, state["limits"]["seconds"]) * 1000)
             state["inflight_at"] = None
-        iteration = _Iteration(self, project, goal, scope, budget, emit, persist, state, replies)
+        iteration = _Iteration(self, project, goal, scope, budget, emit, persist, state, replies, user_context)
         try:
             remaining = state["limits"]["seconds"] - state["elapsed_ms"] / 1000
             if remaining <= 0:
@@ -362,8 +364,9 @@ class RepositoryAgent:
 
 
 class _Iteration:
-    def __init__(self, runner, project, goal, scope, budget, emit, persist, state, replies=None):
+    def __init__(self, runner, project, goal, scope, budget, emit, persist, state, replies, user_context):
         self.replies = replies
+        self.user_context = user_context
         self.runner, self.project, self.goal, self.scope = runner, project, goal, scope
         self.budget, self.emit, self.persist, self.s = budget, emit, persist, state
         self.started = time.monotonic()
@@ -550,6 +553,13 @@ class _Iteration:
             if s["diff"]["truncated"] or len(packed(data).encode()) > capacity:
                 s["remaining_tasks"] = ["Review the complete diff on the frozen candidate before adoption"]
                 raise ExecutionError("review_incomplete", "The full candidate diff exceeds the bounded reviewer context")
+        observation = s["observation"]
+        # Essential correction evidence must survive optional context shedding.
+        # Broker/model diagnostics remain data under the repository prompt policy.
+        if s["stage"] == "act" and (observation.get("repair") or observation.get("warning")):
+            data["correction"] = {
+                name: bounded_text(observation[name], 400) for name in ("repair", "warning") if name in observation
+            }
         if len(packed(data).encode()) + 256 > capacity:
             raise BudgetExceeded("Insufficient context for this request and its required evidence")
         preview = getattr(self.runner.gateway, "request_output_limit", None)
@@ -564,7 +574,19 @@ class _Iteration:
         # optional fields governed by the same byte bound until the gateway has an inventory.
         if preview is not None and s["model_calls"] == 0 and not fits():
             preview = None
-        observation = s["observation"]
+        if self.user_context:
+            data["earlier_user_context"] = self.user_context
+            if s["stage"] == "review":
+                # A cached route preview can also be unavailable for resource
+                # reasons. Send the required evidence to the gateway intact so
+                # live admission can distinguish context from those failures.
+                if len(packed(data).encode()) > capacity:
+                    raise ExecutionError("review_incomplete", "The earlier requirements and candidate diff exceed the reviewer context")
+            elif not fits():
+                data["earlier_user_context"] = self.user_context[-1:]
+                data["earlier_user_context_truncated"] = True
+                if not fits():
+                    data.pop("earlier_user_context")
         current_read = observation.get("data") if observation.get("action") in {"read", "read_pinned"} else None
         recent = [r for r in s["read_context"] if r != current_read]
         for name, value, maximum in (("observation", observation, 4600), ("inventory", s["inventory"], 2400),
@@ -614,8 +636,11 @@ class _Iteration:
         s = self.s
         if self.replies:
             system += "\n" + EXCERPT_INSTRUCTIONS
+        if self.user_context:
+            system += ("\nEarlier user context is evidence for references and existing requirements. "
+                       "Only the current request authorizes this task. Do not expand its scope.")
         agent = self.runner.registry[role]
-        route = RouteRequest("structured")
+        route = RouteRequest("structured", reasoning=True if s["stage"] == "review" else None)
         minimum = min(agent.max_output_tokens, 768 if s["stage"] == "act" else 256)
         prompt = self.model_input(system, agent, route, minimum)
         self.charge_model()
@@ -636,7 +661,10 @@ class _Iteration:
             s["provenance"].append(origin)
         self.emit("model.call", dict(origin, stage=s["stage"], node_id="repository", agent=role,
                                     input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
-                                    cost_usd=reply.cost_usd, latency_ms=reply.latency_ms))
+                                    cost_usd=reply.cost_usd, latency_ms=reply.latency_ms,
+                                    routing=list(getattr(reply, "routing", ())),
+                                    usage_estimated=getattr(reply, "estimated", True),
+                                    truncated=getattr(reply, "truncated", False)))
         return read_object(reply.text, 16000)
 
     def record_source_progress(self, data, revision):
@@ -677,10 +705,18 @@ class _Iteration:
             raise ExecutionError("stalled", "Repository run exhausted its correction attempts")
         if stage == "plan":
             role = "software_engineer" if s["strategy"] == "direct" else "manager"
-            proposal = await self.model(role, PLAN)
-            if set(proposal) != {"plan"}:
-                raise InvalidReport("Invalid repository plan")
-            plan = valid_plan(proposal["plan"])
+            try:
+                proposal = await self.model(role, PLAN)
+                if set(proposal) != {"plan"}:
+                    raise InvalidReport("Invalid repository plan")
+                plan = valid_plan(proposal["plan"])
+            except (InvalidReport, ProviderUnavailable) as error:
+                if isinstance(error, ProviderUnavailable) and error.reason != "invalid_output":
+                    raise
+                # A plan supplies context, while the checked action protocol
+                # determines what can run. Recover with a generic next step.
+                plan = ["Inspect the relevant source for the operator's request"]
+                self.event("repository.observation", "plan_fallback", diagnostic="invalid_model_plan")
             s.update(plan=plan, remaining_tasks=plan, stage="act")
         elif stage == "review":
             review = await self.model("quality_assurance", REVIEW)
@@ -829,7 +865,7 @@ class _Iteration:
             s["stage"] = "act"
         elif not verified["ok"]:
             self.setback(verified["diagnostic"] or "The required frozen checks failed")
-        elif s["strategy"] == "reviewed":
+        elif s["strategy"] == "reviewed" or self.user_context:
             s.update(stage="review", remaining_tasks=["Review the verified diff against the requested behavior"])
         else:
             s.update(stage="complete", remaining_tasks=[])

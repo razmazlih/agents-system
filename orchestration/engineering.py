@@ -16,6 +16,7 @@ from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
 from models.routing import RouteRequest
+from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.planning import InvalidTask
 from orchestration.strength import STRENGTH_CAPS
@@ -403,13 +404,15 @@ class EngineeringRun:
     def parse_plan(value, *, strength=None):
         return EngineeringPlan.parse(value, strength=strength)
 
-    async def _generate(self, step, system, payload, maximum, minimum, budget, emit, attempt, *, structured):
+    async def _generate(self, step, system, payload, maximum, minimum, budget, emit, attempt, *, structured,
+                        strengthen_after=None):
         try:
             reply = await self.gateway.generate(
                 agent=self.registry[step.agent].model, system=system, prompt=payload, budget=budget,
                 allow_external=False, max_output_tokens=maximum, min_output_tokens=minimum,
-                requirements=RouteRequest("structured" if structured else "analysis", reasoning=False),
+                requirements=self._route(step, structured),
                 json_object=structured,
+                **({"strengthen_after": strengthen_after} if strengthen_after else {}),
             )
         except ProviderUnavailable as error:
             if error.reason == "output_limit":
@@ -420,12 +423,23 @@ class EngineeringRun:
         emit("model.call", {"node_id": step.id, "agent": step.agent, "provider": reply.provider,
                             "model": reply.model, "transport": origin, "simulated": bool(reply.simulated or injected), "attempt": attempt,
                             "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
-                            "cost_usd": reply.cost_usd, "latency_ms": reply.latency_ms})
+                            "cost_usd": reply.cost_usd, "latency_ms": reply.latency_ms,
+                            "routing": list(getattr(reply, "routing", ())),
+                            "usage_estimated": getattr(reply, "estimated", True),
+                            "truncated": getattr(reply, "truncated", False)})
         if reply.simulated or reply.provider != "local" or reply.cost_usd != 0:
             raise ExecutionError("real_model_required", "Engineering runs require a configured local model")
         if getattr(reply, "truncated", False):
             raise _ProposalTruncated("The model reached its output limit before finishing the proposal")
-        return reply.text
+        return reply
+
+    @staticmethod
+    def _route(step, structured):
+        # Design and evidence-driven correction may benefit from the model's
+        # own reasoning policy. Keep a straight source write within its output budget.
+        return RouteRequest("structured" if structured else "analysis",
+                            reasoning=True if step.id == "verification" else
+                            False if step.id == "implementation" else None)
 
     @staticmethod
     def _compact_payload(data):
@@ -444,10 +458,12 @@ class EngineeringRun:
         if data.get("replies"):
             system += "\n" + EXCERPT_INSTRUCTIONS
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        invalid_model = None
+        alternate = None
         for attempt in range(1, 4):
             try:
-                text = await self._generate(step, system, payload, maximum, minimum, budget, emit, attempt,
-                                            structured=single_path is None)
+                reply = await self._generate(step, system, payload, maximum, minimum, budget, emit, attempt,
+                                             structured=single_path is None, strengthen_after=alternate)
             except _ProposalTruncated as error:
                 if split_on_truncation or attempt == 3:
                     raise
@@ -475,11 +491,17 @@ class EngineeringRun:
             else:
                 try:
                     if single_path is None:
-                        raw = read_object(text, 100_000)
+                        raw = read_object(reply.text, 100_000)
                     else:
-                        raw = _one_source_proposal(text, single_path)
+                        raw = _one_source_proposal(reply.text, single_path)
                     return validate(schema.model_validate(raw).model_dump())
                 except (InvalidReport, ValidationError, ExecutionError) as error:
+                    # Give the same model concrete validation feedback first.
+                    # A second malformed proposal can justify another eligible
+                    # route. The gateway still enforces manual selection and fit.
+                    if invalid_model == reply.model:
+                        alternate = reply.model
+                    invalid_model = reply.model
                     reason = (_proposal_feedback(error, schema) if isinstance(error, ValidationError) else str(error))
             if attempt == 3:
                 raise InvalidReport("The engineering model did not return a valid proposal") from None
@@ -566,7 +588,9 @@ class EngineeringRun:
         if replies is not None:
             data["replies"] = replies
         if previous is not None:
-            data.update(candidate_files=[{k: row[k] for k in ("path", "content")} for row in previous],
+            candidate = {row["path"]: row["content"] for row in sources or ()}
+            candidate.update({row["path"]: row["content"] for row in previous})
+            data.update(candidate_files=[{"path": path, "content": content} for path, content in candidate.items()],
                         failure_evidence=failure)
         read = {row["path"] for row in sources or ()} | {row["path"] for row in previous or ()}
 
@@ -739,7 +763,7 @@ class EngineeringRun:
         if isinstance(self.gateway, Gateway):
             return self.gateway.request_output_limit(
                 self.registry[step.agent].model,
-                RouteRequest("structured" if structured else "analysis", reasoning=False),
+                self._route(step, structured),
                 len((system + notes).encode("utf-8")) + len(payload.encode("utf-8")),
                 maximum, budget, minimum=minimum,
             ) > 0
@@ -816,7 +840,8 @@ class EngineeringRun:
         else:
             answer = "הבדיקות עברו על הגרסה הקיימת." if he else "The existing revision passed its checks."
         browser, cli = design.get("browser"), design.get("cli")
-        coverage = {"profile": "browser" if browser else "cli" if cli else "suite"}
+        coverage = {"profile": "browser" if browser else "cli" if cli else "suite",
+                    "live_preview": bool((delivery or {}).get("preview_url"))}
         if browser:
             actions = browser["actions"]
             coverage.update(assertions=sum(action["type"].startswith("expect_text") for action in actions),
@@ -843,7 +868,8 @@ class EngineeringRun:
         return result
 
     async def execute_step(self, step, *, plan, goal, context, prior, budget, project, run_id, emit, memory=None,
-                           replies=None, conversation=None, revision=None, intent=None):
+                           replies=None, conversation=None, revision=None, intent=None,
+                           repair_state=None, persist_repair=None):
         scope = {"conversation": conversation} if conversation else {}
         if revision:
             scope["revision"] = revision
@@ -880,30 +906,30 @@ class EngineeringRun:
             emit("engineering.proposed", {"node_id": step.id, "files": len(edits)})
             return {"edits": edits}
         if step.id == "verification":
-            edits = [] if test_only else prior["implementation"]["edits"]
-            attempts = 1 if test_only else 3
-            checked = set()
-            for attempt in range(attempts):
-                candidate = tuple(sorted((row["path"], digest(row["content"].encode("utf-8"))) for row in edits))
-                if candidate in checked:
-                    raise ExecutionError("checks_failed", "The proposed repair repeated an already failing candidate")
-                checked.add(candidate)
-                result = await self._verify(project, step, workspace["base"], edits, design, emit,
-                                            scope=scope, test_only=test_only)
-                if result["ok"]:
-                    return {"evidence": result, "edits": edits}
-                blocked = self._failed_verification(result, test_only=test_only)
-                if blocked:
-                    raise blocked
-                if attempt + 1 < attempts:
-                    emit("run.stage", {"stage": "correct", "node_id": step.id})
-                    failure = _repair_evidence(result, (design.get("browser") or {}).get("actions", []))
-                    edits = await self._implementation(step, goal, design, workspace, budget, emit,
-                                                       previous=edits, failure=failure, replies=replies, repair_round=attempt,
-                                                       sources=() if scope else None)
+            async def verify(edits):
+                return await self._verify(project, step, workspace["base"], edits, design, emit,
+                                          scope=scope, test_only=test_only)
+
             if test_only:
+                result = await verify([])
+                if result["ok"]:
+                    return {"evidence": result, "edits": []}
+                if blocked := self._failed_verification(result, test_only=True):
+                    raise blocked
                 raise ExecutionError("checks_failed", "Checks failed on the existing revision. Review the recorded sandbox results.")
-            raise ExecutionError("checks_failed", "Sandbox verification failed after bounded corrections")
+
+            async def repair(edits, failure, repair_round):
+                sources = await self._sources(project, scope, workspace, design)
+                return await self._implementation(step, goal, design, workspace, budget, emit,
+                                                  previous=edits, failure=failure, replies=replies,
+                                                  repair_round=repair_round, sources=sources)
+
+            actions = (design.get("browser") or {}).get("actions", [])
+            return await verify_candidates(
+                prior["implementation"]["edits"], base=workspace["base"], verify=verify, repair=repair,
+                blocker=self._failed_verification, failure_text=lambda result: _repair_evidence(result, actions),
+                emit=emit, node_id=step.id, state=repair_state, persist=persist_repair,
+            )
         verified = prior["verification"]
         evidence = verified["evidence"]
         if test_only:

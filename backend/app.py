@@ -159,7 +159,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
                     chat_limits, capacity=capacity,
                     engineering=engineering, repository=repository, application=application, memory=app.state.memory,
                     skills=app.state.skills, integrations=app.state.integrations,
-                    runtime_policies=learning.policies, model_call_limit=chat_call_limit)
+                    runtime_policies=learning.policies, model_call_limit=chat_call_limit, execution_broker=broker)
                 app.state.automation_disabled = automation_disabled
                 app.state.automation_store = AutomationStore(store)
                 if restored:
