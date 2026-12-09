@@ -73,6 +73,12 @@ ThreadingHTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forev
 }
 CHECK = {"server": "python", "entry": "service.py", "path": "/api/count", "viewports": [390],
          "actions": [{"type": "expect_text", "selector": "body", "text": '"records": 0'}]}
+API_CHECKS = [
+    {"method": "GET", "path": "/api/count", "status": 200, "expect": {"records": 0}},
+    {"method": "POST", "path": "/api/count", "status": 200, "request": {"entry": "verification only"},
+     "expect": {"saved": True}},
+    {"method": "GET", "path": "/api/count", "status": 200, "expect": {"records": 1}},
+]
 NODE_FILES = {"service.js": b'''
 const http = require("node:http");
 let requests = 0;
@@ -212,13 +218,23 @@ class PrivateServiceOCITests(unittest.TestCase):
                     broker = Broker(root, sandbox, delivery)
                     scope = {"conversation": CONVERSATION, "fresh": True}
                     source = broker.dispatch(PROJECT, "engineering.inspect", scope)
-                    verification = broker.dispatch(PROJECT, "engineering.verify", {
+                    request = {
                         **scope, "base": source["base"],
                         "edits": [{"path": name, "content": data.decode(), "expected_sha256": None}
                                   for name, data in FILES.items()],
-                        "browser": CHECK,
+                        "browser": {**CHECK, "api_checks": API_CHECKS},
+                    }
+                    rejected = broker.dispatch(PROJECT, "engineering.verify", {
+                        **request, "browser": {**CHECK, "api_checks": [
+                            *API_CHECKS[:2], {**API_CHECKS[2], "expect": {"records": 2}},
+                        ]},
                     })
+                    self.assertFalse(rejected["ok"])
+                    self.assertNotIn("ticket", rejected)
+                    self.assertEqual(rejected["browser"]["error"], "api_assertion_failed")
+                    verification = broker.dispatch(PROJECT, "engineering.verify", request)
                     self.assertTrue(verification["ok"], verification.get("browser"))
+                    self.assertEqual(verification["browser"]["api_results"], [{"status": 200, "passed": True}] * 3)
                     record = broker.dispatch(PROJECT, "engineering.deliver", {
                         "conversation": CONVERSATION, "ticket": verification["ticket"],
                     })

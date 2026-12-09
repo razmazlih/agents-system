@@ -5,6 +5,7 @@ BROWSER_DRIVER = r'''
 import base64
 import ctypes
 import fcntl
+import http.client
 import json
 import os
 from pathlib import Path
@@ -303,6 +304,40 @@ def run_viewport(executable, width, spec, deadline, *, screenshot):
             chrome.close()
 
 
+def json_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return result
+
+
+def check_api(step, deadline):
+    def canonical(value):
+        return json.dumps(value, sort_keys=True, allow_nan=False, ensure_ascii=False)
+
+    observed = {"status": None, "passed": False}
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return observed
+    connection = http.client.HTTPConnection("127.0.0.1", 4173, timeout=min(remaining, 2))
+    try:
+        body = canonical(step["request"]).encode("utf-8") if step["method"] == "POST" else None
+        headers = {"Content-Type": "application/json"} if body is not None else {}
+        connection.request(step["method"], step["path"], body=body, headers=headers)
+        response = connection.getresponse()
+        observed["status"] = response.status
+        if response.status == step["status"] and response.headers.get_content_type() == "application/json":
+            data = response.read(4097)
+            if len(data) <= 4096:
+                value = json.loads(data.decode("utf-8"), object_pairs_hook=json_object)
+                observed["passed"] = canonical(value) == canonical(step["expect"])
+    except (OSError, http.client.HTTPException, UnicodeError, RecursionError, ValueError):
+        pass
+    finally:
+        connection.close()
+    return observed
+
+
 def run(spec, isolated_backend):
     result = {"passed": False, "viewports": [], "error": None, "screenshot": False,
               "isolated_backend": isolated_backend}
@@ -332,6 +367,15 @@ def run(spec, isolated_backend):
         result["passed"] = all(check["passed"] for row in result["viewports"] for check in row["checks"])
         if not result["passed"]:
             result["error"] = "browser_assertion_failed"
+        elif spec.get("api_checks"):
+            result["api_results"] = []
+            for step in spec["api_checks"]:
+                observed = check_api(step, deadline)
+                result["api_results"].append(observed)
+                if not observed["passed"]:
+                    result["passed"] = False
+                    result["error"] = "api_assertion_failed"
+                    break
     except BrowserError as error:
         result["error"] = str(error)
     except (OSError, ValueError, KeyError):

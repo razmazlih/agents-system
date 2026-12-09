@@ -474,7 +474,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["design"]["browser"]["actions"], [exact])
         self.assertIn(f"Use at most {MAX_BROWSER_ACTIONS} browser actions", calls[0]["system"])
         self.assertIn('server: use exactly "static", "python" or "node"', calls[1]["system"])
-        self.assertIn("browser: use only server, entry, path, actions, viewports and require_responsive", calls[1]["system"])
+        self.assertIn("browser: use only server, entry, path, actions, viewports, require_responsive and api_checks",
+                      calls[1]["system"])
         self.assertIn("actions[0].text: required field missing", calls[1]["system"])
         self.assertNotIn("private-marker", calls[1]["system"])
         self.assertNotIn("private-server-value", calls[1]["system"])

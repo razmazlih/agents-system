@@ -24,7 +24,8 @@ def check_progress(result):
         check.get("passed") is True and not check.get("skipped")
         for viewport in browser.get("viewports", ())
         for check in viewport.get("checks", ())
-    ) + sum(passed is True for passed in cli.get("files", {}).values()) + (cli.get("stdout") is True)
+    ) + sum(check.get("passed") is True for check in browser.get("api_results", ()))
+    behavioral += sum(passed is True for passed in cli.get("files", {}).values()) + (cli.get("stdout") is True)
     commands = result.get("commands", ())
     if browser or cli:
         return 2, behavioral

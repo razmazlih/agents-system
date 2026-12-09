@@ -42,23 +42,21 @@ Return JSON with summary (<=280 chars), design (<=2200), steps (1–5 strings), 
 cli, source_files, build_outputs and single_file. Choose one of browser or cli; omit the other.
 List all source files for a new project, files to read and edit for a change, and exact dist/ outputs.
 Preserve existing behavior. Verify the main requested actions, invalid inputs and persistence after reload.
-browser keys: server, entry, path, actions and optional viewports.
+browser keys: server, entry, path, actions, optional viewports and api_checks.
 Use "server":"static","entry":"." for a browser-only page or "server":"static","entry":"dist"
 for a compiled static site. Use "server":"python" or "server":"node" and a script entry for a backend.
-Default to "path":"/" and omit viewports for [390,1280]. Custom widths must be integers for phone and desktop.
-Use at most {MAX_BROWSER_ACTIONS} browser actions, usually 6–12. For follow-ups check the new flow,
-its setup and the behavior most affected. Use prior checks as context for a short flow.
-Action objects have exactly these fields:
+Omit viewports for default phone and desktop widths. Use at most {MAX_BROWSER_ACTIONS} browser actions.
+An isolated backend can check JSON requests directly, once after browser actions:
+{{"method":"POST","path":"/items","status":200,"request":{{"name":"test"}},"expect":{{"saved":true}}}}
+For GET omit request. Use api_checks for API behavior. Use actions for requested UI behavior.
+Browser action objects:
 {{"type":"click","selector":"#button"}}
 {{"type":"fill","selector":"#field","text":"sample"}}
 {{"type":"navigate","path":"/"}}
 {{"type":"expect_text","selector":"#result","text":"sample"}}
 {{"type":"expect_text_exact","selector":"#total","text":"1.25"}}
-Use supplied selectors directly. Click already uses the first match. Assert visible text in the
-requested container. Input and textarea values are unavailable to text assertions. Fill prerequisites.
-After Edit, fill and save before asserting the changed rendered record or total. Check numbers exactly.
-Use browser_test_date for current-period records; use explicit date only when requested.
-Select the record's month before asserting filtered totals. Keep sample data separate.
+Use supplied selectors. Assert rendered text and exact numbers. Fill and save before asserting edits.
+Use browser_test_date for current-period records. Select the month before asserting filtered totals.
 cli: runtime (python/node), entry (runnable script), fixtures (path-to-text object), outputs
 (expected new file paths with exact text content), stdout_contains (expected runtime output).
 The isolated CLI receives no arguments. For file manipulation, use relative fixture and output paths
@@ -305,7 +303,7 @@ def _proposal_feedback(error, schema):
             issue = 'use exactly "static", "python" or "node"'
         if schema is BrowserCheck and item["type"] == "extra_forbidden" and label == "proposal":
             label = "browser"
-            issue = "use only server, entry, path, actions, viewports and require_responsive"
+            issue = "use only server, entry, path, actions, viewports, require_responsive and api_checks"
         feedback = f"{label}: {issue}"
         if feedback not in issues:
             issues.append(feedback)
@@ -330,6 +328,8 @@ def _repair_evidence(result, actions):
     browser = result.get("browser")
     if browser is not None:
         evidence["browser"] = {"error": browser.get("error"), "viewports": []}
+        if browser.get("api_results"):
+            evidence["browser"]["api_results"] = browser["api_results"]
         if browser.get("backend_log_excerpt"):
             evidence["browser"]["backend_log_excerpt"] = browser["backend_log_excerpt"][-1500:]
         for row in browser.get("viewports", []):
@@ -559,8 +559,9 @@ class EngineeringRun:
                 browser = BrowserCheck.model_validate(raw)
             except ValidationError as error:
                 raise InvalidReport("Invalid browser design: " + _proposal_feedback(error, BrowserCheck)) from None
-            if not any(action.type in {"expect_text", "expect_text_exact"} for action in browser.actions):
-                raise InvalidReport("browser.actions needs at least one nonempty expect_text or expect_text_exact assertion")
+            if not browser.api_checks and not any(action.type in {"expect_text", "expect_text_exact"}
+                                                  for action in browser.actions):
+                raise InvalidReport("Add a browser text assertion or an isolated backend API check")
             if not browser.require_responsive or min(browser.viewports) > 480 or max(browser.viewports) < 1024:
                 raise InvalidReport("Enable browser.require_responsive and include a viewport at most 480 and one at least 1024")
         if design["single_file"] and (not browser or browser.server == "static"):
@@ -752,6 +753,8 @@ class EngineeringRun:
             file_design["browser"]["assertions"] = [
                 action for action in browser.get("actions", ()) if action["type"] in {"expect_text", "expect_text_exact"}
             ]
+            if browser.get("api_checks"):
+                file_design["browser"]["api_checks"] = browser["api_checks"]
         else:
             file_design["cli"] = cli
         paths = sorted(selected, key=lambda name: (not name.endswith((".html", ".htm")), name))
@@ -940,6 +943,8 @@ class EngineeringRun:
             actions = browser["actions"]
             coverage.update(assertions=sum(action["type"].startswith("expect_text") for action in actions),
                             interactions=sum(not action["type"].startswith("expect_text") for action in actions))
+            if browser.get("api_checks"):
+                coverage["api_assertions"] = len(browser["api_checks"])
         if cli:
             coverage["assertions"] = len(cli["outputs"]) + bool(cli["stdout_contains"])
         if delivery and earlier_checks:
