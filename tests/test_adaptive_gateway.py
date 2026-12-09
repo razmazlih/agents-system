@@ -13,7 +13,7 @@ from agents import AgentRegistry
 from backend.app import create_app
 from backend.conversation_runs import _failure
 from memory.store import Store
-from models import BudgetExceeded, Gateway, ProviderUnavailable, RunBudget
+from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget, ToolSpec
 from models.hardware import GPU, Hardware, OllamaInventory
 from models.resources import ResourceManager
 from models.routing import RouteRequest
@@ -35,12 +35,13 @@ def native(model, content="answer"):
                 prompt_eval_count=5, eval_count=3)
 
 
-def make_gateway(handler, *, available=45_000, env=None, selection_path=None):
+def make_gateway(handler, *, available=45_000, env=None, selection_path=None, tools=False):
     def transport_handler(request):
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [
-                {"name": LIGHT, "size": 4_700_000_000, "capabilities": ["completion"]},
-                {"name": STRONG, "size": 18_800_000_000, "capabilities": ["completion", "thinking"]},
+                {"name": LIGHT, "size": 4_700_000_000, "capabilities": ["completion"] + (["tools"] if tools else [])},
+                {"name": STRONG, "size": 18_800_000_000,
+                 "capabilities": ["completion", "thinking"] + (["tools"] if tools else [])},
             ]})
         if request.url.path == "/api/ps":
             return httpx.Response(200, json={"models": []})
@@ -61,6 +62,131 @@ def make_gateway(handler, *, available=45_000, env=None, selection_path=None):
 
 
 class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
+    note_tool = ToolSpec("read_note", "Read a selected project note", {
+        "type": "object", "additionalProperties": False, "required": ["name"],
+        "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 40},
+                       "limit": {"type": "integer", "minimum": 1, "maximum": 5}},
+    })
+
+    @staticmethod
+    def action_reply(model, calls, *, text="", finish="stop"):
+        frame = native(model, text)
+        frame["done_reason"] = finish
+        frame["message"]["tool_calls"] = calls
+        return frame
+
+    async def test_native_tool_proposal_is_validated_and_does_not_dispatch_tools(self):
+        def handler(payload):
+            self.assertFalse(payload["stream"])
+            self.assertNotIn("format", payload)
+            self.assertEqual(payload["tools"], [self.note_tool.payload()])
+            calls = [{"id": "ignored", "function": {"name": "read_note", "arguments": {"name": "launch", "limit": 2}}}]
+            return httpx.Response(200, json=self.action_reply(payload["model"], calls))
+
+        result = await self.generate(make_gateway(handler, tools=True), requirements=RouteRequest("structured"),
+                                     json_object=True, native_tools=(self.note_tool,))
+        self.assertEqual(result.tool_call.name, "read_note")
+        self.assertEqual(result.tool_call.arguments, {"name": "launch", "limit": 2})
+        self.assertFalse(result.text)
+        self.assertEqual(result.routing, ("quality_fit", "native_tools"))
+
+    async def test_invalid_native_tool_proposals_fall_back_to_json_and_charge_both_calls(self):
+        known = {"function": {"name": "read_note", "arguments": {"name": "launch"}}}
+        for calls, text, finish in (
+            ([{"function": {"name": "unsupported", "arguments": {"name": "launch"}}}], "", "stop"),
+            ([known, known], "", "stop"),
+            ([known], '{"safe":true}', "stop"),
+            ([known], "", "length"),
+            ([{"function": {"name": "read_note", "arguments": {"name": "launch", "limit": True}}}], "", "stop"),
+            ([{"function": {"name": "read_note", "arguments": {"name": "launch", "extra": "value"}}}], "", "stop"),
+        ):
+            with self.subTest(calls=calls, text=text, finish=finish):
+                seen = []
+
+                def handler(payload):
+                    seen.append((payload["model"], "tools" in payload, payload.get("format")))
+                    data = (self.action_reply(payload["model"], calls, text=text, finish=finish)
+                            if "tools" in payload else native(payload["model"], '{"fallback":true}'))
+                    return httpx.Response(200, json=data)
+
+                budget = RunBudget()
+                result = await make_gateway(handler, tools=True).generate(
+                    agent="manager", system="Choose an action.", prompt="Inspect the project note.", budget=budget,
+                    requirements=RouteRequest("structured"), json_object=True, native_tools=(self.note_tool,),
+                )
+                self.assertEqual(seen, [(STRONG, True, None), (STRONG, False, "json")])
+                self.assertIsNone(result.tool_call)
+                self.assertEqual(result.routing, ("quality_fit", "native_tool_fallback", "invalid_tool_call"))
+                self.assertEqual(json.loads(result.text), {"fallback": True})
+                self.assertEqual((budget.calls, budget.input_tokens, budget.output_tokens), (2, 10, 6))
+
+    async def test_native_proposal_never_retries_native_after_oom(self):
+        seen = []
+
+        def handler(payload):
+            seen.append((payload["model"], "tools" in payload))
+            if payload["model"] == STRONG:
+                return httpx.Response(500, json={"error": "out of memory"})
+            return httpx.Response(200, json=native(LIGHT, '{}'))
+
+        result = await self.generate(make_gateway(handler, tools=True), requirements=RouteRequest("structured"),
+                                     json_object=True, native_tools=(self.note_tool,))
+        self.assertEqual(seen, [(STRONG, True), (LIGHT, False)])
+        self.assertEqual(result.routing, ("out_of_memory", "quality_fit"))
+
+    async def test_model_without_observed_native_tools_uses_existing_json_request(self):
+        def handler(payload):
+            self.assertNotIn("tools", payload)
+            self.assertEqual(payload["format"], "json")
+            return httpx.Response(200, json=native(payload["model"], "{}"))
+
+        result = await self.generate(make_gateway(handler), requirements=RouteRequest("structured"),
+                                     json_object=True, native_tools=(self.note_tool,))
+        self.assertIsNone(result.tool_call)
+        self.assertEqual(result.routing, ("quality_fit", "structured_action"))
+
+    async def test_schema_that_does_not_fit_context_preserves_large_required_prompt(self):
+        prompt = "a" * 3_500
+        tool = ToolSpec(self.note_tool.name, "x" * 399, self.note_tool.parameters)
+
+        def handler(payload):
+            self.assertNotIn("tools", payload)
+            self.assertEqual(payload["messages"][-1]["content"], prompt)
+            return httpx.Response(200, json=native(payload["model"], "{}"))
+
+        budget = RunBudget()
+        result = await make_gateway(handler, tools=True).generate(
+            agent="manager", system="Inspect.", prompt=prompt, budget=budget, requirements=RouteRequest("structured"),
+            json_object=True, native_tools=(tool,), max_output_tokens=256,
+        )
+        self.assertEqual(budget.calls, 1)
+        self.assertEqual(result.routing, ("quality_fit", "structured_action"))
+
+    async def test_complete_native_text_fallback_does_not_duplicate_inference(self):
+        def handler(payload):
+            self.assertIn("tools", payload)
+            return httpx.Response(200, json=native(payload["model"], '{"query":"launch"}'))
+
+        budget = RunBudget()
+        result = await make_gateway(handler, tools=True).generate(
+            agent="manager", system="Propose a note lookup.", prompt="Find launch notes.", budget=budget,
+            requirements=RouteRequest("structured"), json_object=True, native_tools=(self.note_tool,),
+        )
+        self.assertEqual(budget.calls, 1)
+        self.assertIsNone(result.tool_call)
+        self.assertEqual(result.routing, ("quality_fit", "native_tools", "native_tool_response_text"))
+        self.assertEqual(json.loads(result.text), {"query": "launch"})
+
+    async def test_unbounded_native_schema_is_rejected_before_inference(self):
+        open_tool = ToolSpec("unsafe", "Unbounded fixture", {"type": "object", "properties": {}})
+
+        def handler(_):
+            self.fail("Invalid application schema reached model inference")
+
+        with self.assertRaisesRegex(ModelError, "Invalid or oversized"):
+            await self.generate(make_gateway(handler), requirements=RouteRequest("structured"),
+                                json_object=True, native_tools=(open_tool,))
+
     def test_transient_provider_reasons_keep_the_retryable_route_code_without_leaking_details(self):
         # A private provider message must never reach the persisted run error.
         transient = ProviderUnavailable("private provider diagnostics", reason="provider")

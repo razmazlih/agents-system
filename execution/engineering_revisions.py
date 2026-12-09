@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+import fcntl
 from io import BytesIO
 import json
 import os
@@ -10,6 +11,7 @@ import stat
 from zipfile import BadZipFile, ZipFile
 
 from .delivery import MAX_SCREENSHOT_BYTES, _snapshot_files, _zip
+from .private_service import valid_state
 from .protocol import (ExecutionError, FRAME_LIMIT, MAX_FILE_BYTES, MAX_FILES, MAX_PROJECT_BYTES,
                        digest, fingerprint, validate_tree_paths)
 
@@ -17,6 +19,8 @@ from .protocol import (ExecutionError, FRAME_LIMIT, MAX_FILE_BYTES, MAX_FILES, M
 DATABASE = "engineering-revisions.sqlite3"
 MAX_REVISIONS = 512
 MAX_RETAINED_BYTES = 128 * 1024 * 1024
+MAX_SERVICE_STATE_BYTES = 16 * 1024 * 1024
+MAX_SERVICE_STATES = 32
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,11 @@ class EngineeringRevisions:
                     project TEXT NOT NULL, conversation TEXT NOT NULL, revision TEXT NOT NULL,
                     parent TEXT, source_hash TEXT NOT NULL, delivered_hash TEXT NOT NULL,
                     entry TEXT, checks TEXT NOT NULL, payload BLOB NOT NULL, screenshot BLOB,
+                    PRIMARY KEY (project, conversation, revision)
+                )""")
+                db.execute("""CREATE TABLE IF NOT EXISTS engineering_service_state (
+                    project TEXT NOT NULL, conversation TEXT NOT NULL, revision TEXT NOT NULL,
+                    sha256 TEXT NOT NULL, state BLOB NOT NULL,
                     PRIMARY KEY (project, conversation, revision)
                 )""")
                 yield db
@@ -114,3 +123,52 @@ class EngineeringRevisions:
         if fingerprint(files) != delivered_hash or fingerprint(sources) != source_hash:
             raise ExecutionError("digest_mismatch", "Retained files differ from the verified revision.")
         return EngineeringRevision(sources, files, entry, screenshot, checks, parent)
+
+    def read_service_state(self, project, conversation, revision):
+        with self._db() as db:
+            row = db.execute("""SELECT state, sha256 FROM engineering_service_state
+                WHERE project=? AND conversation=? AND revision=?""", (project, conversation, revision)).fetchone()
+        if row is None:
+            return None
+        state, identity = row
+        if not valid_state(state) or digest(state) != identity:
+            raise ExecutionError("digest_mismatch", "Saved private service state failed integrity checks.")
+        return state
+
+    def claim_service(self, project, conversation, revision):
+        # The hostname process owns this fence until checkpoint and sandbox
+        # shutdown finish. The candidate never reads or writes broker files.
+        filename = "service-lease-" + digest(json.dumps([project, conversation, revision]).encode())
+        fd = os.open(self.database.parent / filename, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077):
+                raise ExecutionError("revision_storage_unavailable", "Private service lease storage is invalid.")
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ExecutionError("service_busy", "This exact project revision already has a live service.") from None
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
+
+    def save_service_state(self, project, conversation, revision, state):
+        if not valid_state(state):
+            raise ExecutionError("invalid_artifacts", "Invalid private service checkpoint.")
+        keys = (project, conversation, revision)
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("""SELECT 1 FROM engineering_revisions WHERE project=? AND conversation=? AND revision=?""",
+                          keys).fetchone() is None:
+                raise ExecutionError("revision_unavailable", "The service checkpoint requires its retained revision.")
+            old = db.execute("""SELECT length(state) FROM engineering_service_state
+                WHERE project=? AND conversation=? AND revision=?""", keys).fetchone()
+            count, size = db.execute("SELECT count(*),coalesce(sum(length(state)),0) FROM engineering_service_state").fetchone()
+            if (count + int(old is None) > MAX_SERVICE_STATES
+                    or size - (old[0] if old else 0) + len(state) > MAX_SERVICE_STATE_BYTES):
+                raise ExecutionError("revision_capacity", "The private service checkpoint store reached its capacity.")
+            db.execute("""INSERT INTO engineering_service_state VALUES (?,?,?,?,?)
+                ON CONFLICT (project, conversation, revision) DO UPDATE SET sha256=excluded.sha256, state=excluded.state""",
+                       (*keys, digest(state), state))

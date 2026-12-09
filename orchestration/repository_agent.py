@@ -9,9 +9,10 @@ import time
 
 from execution.protocol import ExecutionError, source_path
 from execution.repository_edits import AMBIGUOUS_EDIT
-from models import BudgetExceeded, ModelError, ProviderUnavailable
+from models import BudgetExceeded, ModelError, ProviderUnavailable, ToolSpec
 from models.routing import RouteRequest
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
+from orchestration.action_engine import stage_action
 from orchestration.reports import InvalidReport
 
 
@@ -57,6 +58,32 @@ REVIEW = POLICY + (
 
 def packed(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+
+
+def action_tool(state):
+    names = ["read", "search", "symbols", "dependencies", "diff", "patch", "verify", "stop"]
+    if state.get("checkout"):
+        names.extend(("find_paths", "read_pinned"))
+    if (state.get("development") or {}).get("authorization_request"):
+        names.append("request_dependencies")
+    path = {"type": "string", "minLength": 1, "maxLength": 180}
+    edit = {"type": "object", "properties": {
+        "path": path, "search": {"type": "string", "maxLength": 12_000},
+        "replacement": {"type": "string", "maxLength": 12_000},
+    }, "required": ["path", "search", "replacement"], "additionalProperties": False}
+    return ToolSpec("repository_action", "Choose the next permitted action in the observed repository scope.", {
+        "type": "object", "additionalProperties": False, "required": ["action"], "properties": {
+            "action": {"type": "string", "enum": names},
+            "path": path,
+            "query": {"type": "string", "minLength": 1, "maxLength": 160},
+            "offset": {"type": "integer", "minimum": 0, "maximum": 262144},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 2000},
+            "cursor": {"type": "integer", "minimum": 0, "maximum": 20000},
+            "edits": {"type": "array", "items": edit, "minItems": 1, "maxItems": 12},
+            "plan": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 240},
+                     "minItems": 1, "maxItems": 6},
+        },
+    })
 
 
 def key(value):
@@ -643,12 +670,21 @@ class _Iteration:
         route = RouteRequest("structured", reasoning=True if s["stage"] == "review" else None)
         minimum = min(agent.max_output_tokens, 768 if s["stage"] == "act" else 256)
         prompt = self.model_input(system, agent, route, minimum)
+        correction = s.get("action_format") or s["observation"].get("repair") or s["observation"].get("warning")
+        native_enabled = getattr(self.runner.gateway, "supports_native_tools", False) is True
+        has_source = bool(s["read_paths"] or s.get("source_coverage"))
+        # Repository edits require exact, potentially long literal anchors.
+        # Use the compact established patch protocol after source inspection.
+        native = s["stage"] == "act" and native_enabled and not (correction or has_source)
         self.charge_model()
         self.event("repository.stage", "model", role=role)
+        if s["stage"] == "act" and native_enabled and (correction or has_source):
+            self.event("repository.observation", "structured_correction" if correction else "structured_edit")
         reply = await self.runner.gateway.generate(
             agent=agent.model, system=system, prompt=prompt, budget=_CallBudget(self),
             allow_external=False, json_object=True, requirements=route,
             max_output_tokens=agent.max_output_tokens, min_output_tokens=minimum,
+            **({"native_tools": (action_tool(s),)} if native else {}),
         )
         s["inflight_at"] = None
         if reply.provider not in {"local", "mock"} or reply.cost_usd != 0:
@@ -665,6 +701,10 @@ class _Iteration:
                                     routing=list(getattr(reply, "routing", ())),
                                     usage_estimated=getattr(reply, "estimated", True),
                                     truncated=getattr(reply, "truncated", False)))
+        if call := getattr(reply, "tool_call", None):
+            if not native or call.name != "repository_action":
+                raise InvalidReport("Unexpected native repository action")
+            return call.arguments
         return read_object(reply.text, 16000)
 
     def record_source_progress(self, data, revision):
@@ -734,7 +774,9 @@ class _Iteration:
                 action = parse_action(proposal, s["editable_paths"])
                 plan = valid_plan(proposal["plan"]) if "plan" in proposal else None
             except (InvalidReport, ProviderUnavailable) as error:
-                if isinstance(error, ProviderUnavailable) and error.reason != "invalid_output":
+                if isinstance(error, ProviderUnavailable) and error.reason not in {
+                    "invalid_output", "invalid_tool_call", "output_limit", "thinking_exhausted",
+                }:
                     raise
                 if s.get("action_format") is not None:
                     raise
@@ -749,18 +791,15 @@ class _Iteration:
             s.pop("action_format", None)
             if plan is not None:
                 s["remaining_tasks"] = s["plan"] = plan
-            fingerprint = key([s["candidate"], action])
             if action["action"] == "stop":
                 raise ExecutionError("stalled", "Model stopped before a verified candidate was available")
-            if fingerprint in s["seen"]:
-                s["stalls"] += 1
+            if not stage_action(s, s["candidate"], action):
                 s["observation"] = {**s["observation"],
                                     "warning": "This action already ran on this revision. Use the evidence and choose a different action."}
                 if s["stalls"] >= 2:
                     raise ExecutionError("stalled", "Repeated actions produced no new repository evidence")
             else:
-                s["seen"].append(fingerprint)
-                s.update(pending=action, stage="execute")
+                s["stage"] = "execute"
         elif stage == "execute":
             await self.execute()
         elif stage == "verify":

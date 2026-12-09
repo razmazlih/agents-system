@@ -710,6 +710,10 @@ class ConversationRuns:
                     if runner is self.engineering and delivery:
                         retrieved.update(conversation=record["conversation"], intent=delivery.get("intent"),
                                          revision=(delivery.get("base") or {}).get("revision"))
+                    if runner is self.engineering and step.id == "implementation":
+                        retrieved["construction_state"] = self.store.engineering_progress(run_id, "engineering_build")
+                        retrieved["persist_construction"] = lambda state: self.store.save_engineering_progress(
+                            run_id, "engineering", state, budget.snapshot(), slot="engineering_build")
                     if runner is self.engineering and step.id == "verification" and not plan.test_only:
                         retrieved["repair_state"] = self.store.engineering_progress(run_id, "engineering")
                         retrieved["persist_repair"] = lambda state: self.store.save_engineering_progress(

@@ -218,6 +218,11 @@ def turn_evidence(turn, run, events):
     turn["models"] = dict(Counter(
         c["model"] for c in calls if isinstance(c.get("model"), str) and
         re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}", c["model"])))
+    turn["routing"] = dict(Counter(
+        route for call in calls for route in (call["routing"] if isinstance(call.get("routing"), list) else ())
+        if isinstance(route, str) and re.fullmatch(r"[A-Za-z0-9_]{1,64}", route)))
+    turn["observed_actions"] = sum(e["kind"] == "execution.action" and e["detail"].get("status") == "observed"
+                                   for e in events)
     turn["retries"] = sum(e["kind"] == "node.retry" for e in events)
     turn["tool_receipts"] = sum(e["kind"] in EXECUTION_EVENTS for e in events)
 

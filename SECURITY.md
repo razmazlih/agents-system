@@ -113,6 +113,8 @@ Adaptive Ollama routes require an installed non-remote tag and check returned mo
 
 ## Engineering execution boundary
 
+The shared action loop persists pending candidate work and read-only operations. Authorization comes from the adapter on every dispatch, including resume. Native model tool outputs are proposals under closed operator-owned schemas. The automation scheduler retains its own effect journal and resolves uncertain dispatches through the existing policy.
+
 The intent classifier proposes a route. Project membership, broker capabilities and approval checks still control dispatch. Capability reports are read-only snapshots. They do not mint a grant, start a process or verify future sandbox operations.
 
 An engineering correction cursor is stored with its run. It carries candidate source and observed failure data under the existing project boundary. The resumed candidate must match its source base and pass the original broker checks before delivery. Saving or replaying a cursor does not publish a revision.

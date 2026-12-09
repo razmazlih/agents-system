@@ -17,6 +17,7 @@ MODES = {"auto", "direct", "specialist", "multi_agent", "workflow", "dynamic"}
 MAX_DISPATCHES = 3
 MAX_NODE_ATTEMPTS = 4
 MAX_ENGINEERING_CURSOR_BYTES = 262_144
+MAX_CONSTRUCTION_CURSOR_BYTES = 409_600
 INTERRUPTED = {"code": "interrupted", "message": "Execution was interrupted", "retryable": True}
 
 
@@ -634,10 +635,12 @@ class ConversationStore:
             VALUES(?,'skill',1,?)""", (run_id, packed(checkpoint, maximum=131_072)))
         self._event(run_id, "skill.completed", {key: result[key] for key in ("scope", "slug", "version", "receipt_id")})
 
-    def save_engineering_progress(self, run_id, strategy, state, usage):
+    def save_engineering_progress(self, run_id, strategy, state, usage, *, slot=None):
         """Commit the resumable cursor and corresponding resource usage together."""
         # A software cursor retains both source edits and the observed checks.
         maximum = MAX_ENGINEERING_CURSOR_BYTES if strategy == "engineering" else 131_072
+        if strategy == "engineering" and slot == "engineering_build":
+            maximum = MAX_CONSTRUCTION_CURSOR_BYTES
         cursor = packed(state, maximum=maximum)
         with self._store._write():
             changed = self._db.execute("""
@@ -653,7 +656,7 @@ class ConversationStore:
                 INSERT INTO conversation_run_steps(run_id,node_id,attempts,checkpoint)
                 VALUES(?,?,1,?)
                 ON CONFLICT(run_id,node_id) DO UPDATE SET checkpoint=excluded.checkpoint
-            """, (run_id, strategy, cursor))
+            """, (run_id, identifier(slot or strategy), cursor))
 
     def engineering_progress(self, run_id, strategy):
         with self._store._lock:

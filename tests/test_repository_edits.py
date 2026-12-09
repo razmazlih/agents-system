@@ -8,6 +8,18 @@ from execution.repository_edits import (
 
 
 class RepositoryEditTests(unittest.TestCase):
+    def test_value_error_and_bounded_integer_formats_within_pure_repository_scope(self):
+        sources = {
+            "labels.py": b"def label(value):\n    if not value:\n        raise ValueError('empty')\n    return f'{value:02d}'\n",
+            "dynamic.py": b"def label(value, width):\n    return f'{value:{width}d}'\n",
+            "huge.py": b"def label(value):\n    return f'{value:100000000d}'\n",
+            "exception.py": b"def label(value):\n    raise value\n",
+            "cause.py": b"def label(value):\n    raise ValueError('empty') from value\n",
+            "shadow.py": b"def label(ValueError):\n    raise ValueError('empty')\n",
+            "protected/test_labels.py": b"def label(value):\n    return f'{value:02d}'\n",
+        }
+        self.assertEqual(editable_sources(sources), {"labels.py"})
+
     def setUp(self):
         self.files = {
             "pricing.py": b"# price in cents\r\ndef net_cents(unit, quantity=1):\r\n    return unit + quantity\r\n",

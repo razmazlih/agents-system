@@ -1,4 +1,4 @@
-"""Text-only providers. No tool calls or model-supplied destinations are dispatched."""
+"""Model transport for text and validated action proposals. No tool execution."""
 
 import asyncio
 import hashlib
@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import httpx
 
 from .budget import ModelError
+from .tool_calls import ToolCall, parse_call
 
 
 class ProviderUnavailable(ModelError):
@@ -39,6 +40,7 @@ class Reply:
     estimated: bool = False
     truncated: bool = False
     provider_ms: dict[str, int] | None = None
+    tool_call: ToolCall | None = None
 
 
 def _trim_utf8(text: str, size: int):
@@ -143,17 +145,25 @@ async def _json_lines(response):
         yield json.loads(pending, object_pairs_hook=_strict_response_fields)
 
 
-async def _ollama_reply(response, model, max_output, input_estimate, on_delta, on_status):
+async def _ollama_reply(response, model, max_output, input_estimate, on_delta, on_status, tools):
     stage = None
     saw_thinking = False
     parts = []
     size = 0
-    async for frame in _json_lines(response):
+    tool_calls = None
+    ambiguous_calls = False
+    frames = _json_lines(response)
+    async for frame in frames:
         if frame.get("error"):
             raise ProviderUnavailable("Ollama interrupted the answer")
         if frame.get("model") != model:
             raise ProviderIdentityError("The local provider did not confirm the requested model identity")
         message = frame["message"]
+        calls = message.get("tool_calls")
+        if calls not in (None, []):
+            if tool_calls is not None or not tools:
+                ambiguous_calls = True
+            tool_calls = calls
         fragment, thought = message.get("content", ""), message.get("thinking", "")
         if not isinstance(fragment, str) or not isinstance(thought, str):
             raise ValueError("Invalid response text")
@@ -167,7 +177,7 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
             raise ValueError("Invalid response text")
         if fragment:
             parts.append(fragment)
-            if on_delta is not None:
+            if on_delta is not None and tool_calls is None:
                 await on_delta(fragment)
         if frame.get("done") is True:
             text = "".join(parts)
@@ -181,15 +191,29 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
             counts = None
             if "prompt_eval_count" in frame and "eval_count" in frame:
                 counts = (_token_value(frame["prompt_eval_count"]), _token_value(frame["eval_count"]))
+            if tools:
+                end = object()
+                if await anext(frames, end) is not end:
+                    raise ProviderUnavailable("Ollama returned an extra action frame", reason="invalid_tool_call",
+                                              usage=counts, provider_ms=times)
+            proposal = None
+            if tool_calls is not None:
+                try:
+                    if ambiguous_calls or finish != "stop" or text.strip():
+                        raise ValueError("Ambiguous or incomplete native tool call")
+                    proposal = parse_call(tool_calls, tools, 128 * max_output)
+                except (ValueError, RecursionError):
+                    raise ProviderUnavailable("Ollama returned an invalid action proposal",
+                                              reason="invalid_tool_call", usage=counts, provider_ms=times) from None
             if finish == "length" and not text.strip() and saw_thinking:
                 raise ProviderUnavailable("The model used its allowance on thinking before answering",
                                           reason="thinking_exhausted", usage=counts, provider_ms=times)
-            if finish not in {"stop", "length"} or not text.strip():
+            if finish not in {"stop", "length"} or not (text.strip() or proposal):
                 raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output",
                                           usage=counts, provider_ms=times)
             if counts is None:
-                return Reply(text, input_estimate, max_output, True, finish == "length", times)
-            return Reply(text, *counts, truncated=finish == "length", provider_ms=times)
+                return Reply(text, input_estimate, max_output, True, finish == "length", times, proposal)
+            return Reply(text, *counts, truncated=finish == "length", provider_ms=times, tool_call=proposal)
     raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output")
 
 
@@ -237,10 +261,12 @@ async def _stream_reply(response, model, require_response_model, max_output, inp
 async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
                      timeout, transport, json_object=False, require_response_model=False, on_delta=None,
                      reasoning_effort=None, ollama_context=None, ollama_keep_alive=None,
-                     on_status=None):
+                     on_status=None, tools=()):
     headers = {"Accept-Encoding": "identity"}
     target = url + "/chat/completions"
     if ollama_context is None:
+        if tools:
+            raise ModelError("Native tool proposals require the local Ollama endpoint")
         payload = chat_payload(model, system, prompt, max_output, json_object=json_object,
                                stream=on_delta is not None,
                                reasoning_effort=reasoning_effort)
@@ -250,7 +276,9 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
                    "truncate": False, "shift": False,
                    "options": {"num_ctx": ollama_context, "num_predict": max_output}}
-        if json_object:
+        if tools:
+            payload["tools"] = tools
+        elif json_object:
             payload["format"] = "json"
             payload["options"]["temperature"] = 0.1
         if reasoning_effort is not None:
@@ -283,11 +311,13 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
                                     or b"context length" in detail and b"exceed" in detail):
                                 reason = "local_context"
                             break
+                    if reason == "provider" and tools and status in {400, 422}:
+                        reason = "native_tools_unsupported"
                     raise ProviderUnavailable(f"Model provider returned HTTP {status}", reason=reason)
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
                     raise ProviderUnavailable("Unexpected model response encoding")
                 if ollama_context is not None:
-                    return await _ollama_reply(response, model, max_output, input_estimate, on_delta, on_status)
+                    return await _ollama_reply(response, model, max_output, input_estimate, on_delta, on_status, tools)
                 media_type = response.headers.get("content-type", "").partition(";")[0].strip().lower()
                 if on_delta is not None and media_type == "text/event-stream":
                     return await _stream_reply(response, model, require_response_model, max_output,

@@ -7,6 +7,12 @@ export function engineeringRequest(project, endpoint, operation, args, signal, a
     "POST", { operation, arguments: args, ...(approval ? { approval } : {}) }, signal);
 }
 
+function previewLink(record) {
+  return brokerLink(record.preview_url, "p", record.service?.transport === "private_loopback"
+    ? t("Open private API", "פתיחת API פרטי")
+    : t("Open local preview", "פתיחת תצוגה מקומית"));
+}
+
 function workspaceFiles(path, signal) {
   const label = t("Open verified project files", "פתיחת קובצי הפרויקט המאומתים");
   const name = t("Source file", "קובץ מקור");
@@ -62,19 +68,22 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
   if (!delivery || !result?.engineering) return null;
   const links = (record) => [
     brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
-    brokerLink(record.preview_url, "p", t("Open local preview", "פתיחת תצוגה מקומית")),
+    previewLink(record),
   ].filter(Boolean);
   const existing = links(delivery);
   if (!existing.length) return null;
   const retained = delivery.revision && workspacePath;
   const downloads = el("span", { class: "row" }, existing);
   const notice = el("small", { class: "muted", role: "status", hidden: true });
-  const renew = retained ? button(t("Renew links", "חידוש קישורים"), async () => {
+  const renew = retained ? button(delivery.service
+    ? t("Reopen service", "פתיחה מחדש של השירות") : t("Renew links", "חידוש קישורים"), async () => {
     renew.disabled = true;
     try {
       const reopened = await api(workspacePath + "/links", "POST", undefined, signal, {localErrors: true});
       downloads.replaceChildren(...links(reopened));
-      notice.textContent = t("Links are ready.", "הקישורים זמינים.");
+      notice.textContent = reopened.service
+        ? t("The private API is ready.", "ה־API הפרטי זמין.")
+        : t("Links are ready.", "הקישורים זמינים.");
     } catch (error) {
       if (!signal?.aborted) notice.textContent = chatError(error);
     } finally {
@@ -88,6 +97,10 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     el("div", {class:"row"}, downloads, renew),
     retained ? workspaceFiles(workspacePath, signal) : null,
     notice,
+    delivery.service ? el("small", {class:"muted"}, t(
+      "The private API runs for a limited session on the execution host.",
+      "ה־API הפרטי פועל לזמן מוגבל במחשב שמריץ את שירות הביצוע.",
+    )) : null,
     el("small", {class:"muted"}, t("Open on the computer running the execution service.",
       "הקישורים נפתחים במחשב שמריץ את שירות הביצוע.")));
 }
@@ -128,7 +141,7 @@ export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
   return el("section", { class: "plan-criteria" },
     el("h3", {}, t("Engineering delivery", "מסירת הפרויקט")),
     el("div", { class: "row" },
-      brokerLink(delivery.preview_url, "p", t("Open local preview", "פתיחת תצוגה מקומית")),
+      previewLink(delivery),
       brokerLink(delivery.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
       screenshot),
     el("small", { class: "muted" }, t(

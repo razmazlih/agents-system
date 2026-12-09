@@ -2,6 +2,10 @@
 
 **Current deployment target.** Native Relay Single Machine on Apple Silicon with native Ollama. Earlier Ubuntu/NVIDIA blockers describe the historical or optional server profile. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
+## Relay Next shared execution follow-up · 2026-12-09
+
+Source construction, managed staging, retrieval, research and approved schedules share a bounded action loop. Software actions can use native Ollama proposals or validated structured text. The broker can start private APIs from verified revisions and checkpoint a bounded SQLite file for the same revision. The full acceptance target remains open. [Execution verification](docs/validation/relay-core-2026-12-09.md) · [Private services](docs/validation/private-service.md)
+
 ## Relay Next local integration · 2026-12-09
 
 Ordinary Auto chat can classify requests without a software keyword match and report project execution readiness. Native model Auto chooses among eligible installed models, while existing manual settings remain compatible. Engineering keeps a resumable correction cursor and exposes observed verification and model receipts. The active development workbench delivered a bill splitter with automatic model selection. Its exact downloaded bytes passed 18 independent browser assertions. The 18-of-20 and matched OpenHands gates are open. [Local validation](docs/validation/relay-next-local-2026-12-09.md) · [Evaluation protocol](docs/validation/relay-next-acceptance.md)

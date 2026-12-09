@@ -9,7 +9,7 @@ import time
 from dataclasses import replace
 
 from memory.passages import PassageQuery
-from models import BudgetExceeded, ProviderUnavailable
+from models import BudgetExceeded, ProviderUnavailable, ToolSpec
 from models.routing import RouteRequest
 from strategy_contract import DynamicStrategy
 from orchestration.dynamic_workflow import (
@@ -23,6 +23,7 @@ from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS, Strength
 from orchestration.reports import AnswerLanguageError, InvalidReport, _valid_text
 from orchestration.exact_checks import arithmetic_result, has_result, missing_literals, response_format
 from orchestration.evidence_values import bind_evidence_value, evidence_lookup_query
+from orchestration.action_engine import run_actions
 from orchestration.verification import bound_value_verification, evidence_differences, parse_assessment, verification
 from orchestration.visual_responses import visual_response_instructions
 from orchestration.web_intent import needs_topic_context
@@ -368,20 +369,44 @@ class AdaptiveRun:
             if receipt["result"]["items"]:
                 # Preserve all returned records, including any competing assignment.
                 return notes(receipt, 5)
-        payload = default
-        try:
-            reply = await self._generate(step.id, step.agent, _TOOL_QUERY,
-                                         _data(task=goal, id=call_id, tools=self.tools.model_tools(grants)),
-                                         budget, emit, "structured", 160)
-            if not reply.simulated:
-                payload = read_object(reply.text, 2_000)
-                if payload.get("id") != call_id:
-                    payload = default  # Keep receipt correlation deterministic across retries.
-        except (InvalidReport, BudgetExceeded, ProviderUnavailable):
-            pass
-        receipt = await self._dispatch(step, project, grants, payload, emit)
-        if receipt["status"] != "ok" and payload is not default:
-            receipt = await self._dispatch(step, project, grants, default, emit)
+        async def propose(state):
+            if state.get("receipt") is not None:
+                return default
+            try:
+                offered = ()
+                if getattr(self.gateway, "supports_native_tools", False) is True:
+                    offered = (ToolSpec("search_project_notes", "Look up shared notes in the current project.", {
+                        "type": "object", "properties": {"query": {"type": "string", "minLength": 1, "maxLength": 320}},
+                        "required": ["query"], "additionalProperties": False,
+                    }),)
+                reply = await self._generate(step.id, step.agent, _TOOL_QUERY,
+                                             _data(task=goal, id=call_id, tools=self.tools.model_tools(grants)),
+                                             budget, emit, "structured", 160, native_tools=offered)
+                if not reply.simulated:
+                    if call := getattr(reply, "tool_call", None):
+                        if offered and call.name == "search_project_notes":
+                            return {**default, "arguments": call.arguments}
+                        raise InvalidReport("Unexpected native project note action")
+                    payload = read_object(reply.text, 2_000)
+                    if payload.get("id") == call_id:
+                        return payload
+            except (InvalidReport, BudgetExceeded, ProviderUnavailable):
+                pass
+            return default
+
+        async def lookup(payload, state):
+            receipt = await self._dispatch(step, project, grants, payload, emit)
+            state["receipt"] = receipt
+            state["complete"] = (
+                receipt["status"] == "ok" and bool(receipt["result"]["items"]) or payload == default
+            )
+
+        state = await run_actions(
+            state={}, propose=propose, validate=lambda payload, _: payload, execute=lookup,
+            revision=lambda _: project, finished=lambda state: state.get("complete", False),
+            persist=None, emit=emit, node_id=step.id, max_actions=2,
+        )
+        receipt = state["receipt"]
         if receipt["status"] != "ok":
             raise InvalidTask(receipt["error"]["message"])
         return notes(receipt, 2)
@@ -732,7 +757,7 @@ class AdaptiveRun:
             return {}
 
     async def _generate(self, node_id, agent_id, system, prompt, budget, emit, capability, maximum, attempt=1,
-                        on_delta=None, strengthen_after=None, *, json_object=False, requirements=None):
+                        on_delta=None, strengthen_after=None, *, json_object=False, requirements=None, native_tools=()):
         started = time.monotonic()
         show_progress = on_delta is not None and getattr(self.gateway, "native_selection", False)
         reply = await self.gateway.generate(
@@ -740,7 +765,8 @@ class AdaptiveRun:
             **({"on_status": lambda stage: emit("run.stage", {"stage": stage, "node_id": node_id})}
                if show_progress else {}),
             allow_external=False, max_output_tokens=maximum,
-            **({"json_object": True} if json_object else {}),
+            **({"json_object": True} if json_object or native_tools else {}),
+            **({"native_tools": native_tools} if native_tools else {}),
             requirements=requirements or RouteRequest(capability, prefer_quality=capability != "conversation"),
             **({"strengthen_after": strengthen_after} if strengthen_after and self.gateway.resources else {}),
             **({"on_delta": on_delta} if on_delta is not None else {}),

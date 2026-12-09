@@ -17,6 +17,8 @@ import unicodedata
 from urllib.parse import quote, unquote, urlsplit
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
+from .private_service import REQUEST_LIMIT, PrivateService, local_target, validate_json
+
 
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MAX_SNAPSHOT_FILES = 256
@@ -89,6 +91,7 @@ class _Publication:
     preview: dict[str, bytes]
     entry: str | None
     screenshot: bool = False
+    service: PrivateService | None = None
 
 
 class _Listener(ThreadingHTTPServer):
@@ -130,10 +133,39 @@ class _Request(BaseHTTPRequestHandler):
         self._serve()
 
     def do_HEAD(self):
-        self._serve(head=True)
+        self._serve(head=True, method="HEAD")
 
-    def _serve(self, head=False):
-        status, payload, headers = self.server.service.response(self.headers, self.path)
+    def do_POST(self):
+        sizes = self.headers.get_all("Content-Length", ())
+        if (len(sizes) != 1 or not re.fullmatch(r"[0-9]{1,5}", sizes[0])
+                or not 1 <= int(sizes[0]) <= REQUEST_LIMIT
+                or self.headers.get_all("Content-Type") != ["application/json"]
+                or "Transfer-Encoding" in self.headers):
+            self._write(400, b"Expected a bounded JSON request\n", {"Content-Security-Policy": _DOWNLOAD_CSP})
+            return
+        body = bytearray()
+        deadline = time.monotonic() + 2
+        try:
+            while len(body) < int(sizes[0]):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError
+                self.connection.settimeout(left)
+                chunk = self.rfile.read1(int(sizes[0]) - len(body))
+                if not chunk:
+                    raise EOFError
+                body.extend(chunk)
+        except (OSError, EOFError):
+            self._write(400, b"Incomplete JSON request\n", {"Content-Security-Policy": _DOWNLOAD_CSP})
+            return
+        self._serve(method="POST", body=bytes(body))
+
+    def _serve(self, head=False, *, method="GET", body=b""):
+        status, payload, headers = self.server.service.response(self.headers, self.path, method=method, body=body)
+        self._write(status, payload, headers, head=head)
+
+    def _write(self, status, payload, headers, *, head=False):
+        self.close_connection = True
         self.send_response_only(status)
         for name, value in {**_COMMON_HEADERS, **headers}.items():
             self.send_header(name, value)
@@ -179,7 +211,7 @@ class DeliveryService:
         return {"artifact_id": publication.id, "bytes": len(publication.payload),
                 "sha256": sha256(publication.payload).hexdigest(), "expires_seconds": PREVIEW_SECONDS}
 
-    def publish(self, project, snapshot, entry="index.html", *, screenshot=None):
+    def publish(self, project, snapshot, entry="index.html", *, screenshot=None, service=None):
         files = _snapshot_files(snapshot)
         if entry is not None and (not _safe_path(entry) or PurePosixPath(entry).suffix.lower() not in {".html", ".htm"}):
             raise ValueError("Preview entry must name a relative HTML document")
@@ -193,14 +225,21 @@ class DeliveryService:
                         and PurePosixPath(name).suffix.lower() in _PREVIEW_TYPES):
                     preview[name] = data
         expires = time.monotonic() + PREVIEW_SECONDS
+        if service is not None:
+            expires = min(expires, service.deadline)
         image = self._image(project, screenshot, expires) if screenshot is not None else None
         publication = _Publication(project, secrets.token_hex(16), expires,
-                                   _zip(files), preview, entry if entry in preview else None)
+                                   _zip(files), preview, entry if entry in preview else None, service=service)
         origin, tokens = self._register(publication, image) if image else self._register(publication)
         token = tokens[0]
         result = {**self._receipt(publication), "files": len(files),
                   "download_url": f"{origin}/d/{token}/project.zip",
-                  "preview_url": f"{origin}/p/{token}/" if publication.entry else None}
+                  "preview_url": f"{origin}/p/{token}/" if publication.entry or service else None}
+        if service is not None:
+            result["service"] = {
+                "status": "running", "transport": "private_loopback", "methods": ["GET", "POST"],
+                "expires_seconds": max(0, int(expires - time.monotonic())), "runtime_state": service.state_mode,
+            }
         if image:
             result["screenshot"] = self._image_receipt(origin, tokens[1], image)
         return result
@@ -222,6 +261,7 @@ class DeliveryService:
     def close(self):
         with self._lock:
             self._closed = True
+            services = [item.service for item in self._publications.values() if item.service is not None]
             self._publications.clear()
             listener, thread = self._listener, self._thread
             self._listener = self._thread = None
@@ -229,15 +269,18 @@ class DeliveryService:
             listener.shutdown()
             listener.server_close()
             thread.join(timeout=2)
+        for service in services:
+            service.close()
 
-    def response(self, headers, target):
+    def response(self, headers, target, *, method="GET", body=b""):
         missing = (404, b"Delivery unavailable\n", {"Content-Type": "text/plain; charset=utf-8",
                                                  "Content-Security-Policy": _DOWNLOAD_CSP})
         with self._lock:
             if self._listener is None or headers.get_all("Host") != [f"127.0.0.1:{self._listener.server_port}"]:
                 return missing
             origin = f"http://127.0.0.1:{self._listener.server_port}"
-            if headers.get("Transfer-Encoding") or headers.get("Content-Length", "0") != "0":
+            if ("Transfer-Encoding" in headers or method not in {"GET", "HEAD", "POST"}
+                    or method in {"GET", "HEAD"} and headers.get_all("Content-Length", ["0"]) != ["0"]):
                 return missing
             if len(target) > 2048:
                 return missing
@@ -257,12 +300,29 @@ class DeliveryService:
             if item is None:
                 return missing
         if kind == "d" and not item.screenshot and name == "project.zip":
+            if method == "POST":
+                return missing
             return 200, item.payload, {"Content-Type": "application/zip", "Content-Security-Policy": _DOWNLOAD_CSP,
                                       "Content-Disposition": "attachment; filename=relay-project.zip"}
         if kind == "s" and item.screenshot and name == "preview.png":
+            if method == "POST":
+                return missing
             return 200, item.payload, {"Content-Type": "image/png", "Content-Security-Policy": _DOWNLOAD_CSP,
                                       "Content-Disposition": "attachment; filename=relay-preview.png"}
-        if kind != "p" or item.entry is None:
+        if kind == "p" and item.service is not None:
+            if method == "HEAD":
+                return 405, b"", {"Allow": "GET, POST", "Content-Security-Policy": _DOWNLOAD_CSP}
+            # Route by decoded token, but preserve percent-encoded upstream path
+            # segments so the same target reaches the checked application.
+            prefix = f"/p/{token}/"
+            if not parsed.path.startswith(prefix):
+                return missing
+            target = parsed.path[len(prefix):]
+            target = "/" + target if target else item.service.start_path
+            if parsed.query:
+                target = target.partition("?")[0] + "?" + parsed.query
+            return self._service_response(item.service, origin, headers, method, target, body, missing)
+        if kind != "p" or item.entry is None or method == "POST":
             return missing
         allowed = f"{origin}/p/{token}/content/"
         if name == "":
@@ -296,3 +356,23 @@ class DeliveryService:
             # ES modules and fonts in the opaque frame use its serialized null origin.
             headers["Access-Control-Allow-Origin"] = "null"
         return 200, payload, headers
+
+    @staticmethod
+    def _service_response(service, origin, headers, method, target, body, missing):
+        if (headers.get_all("Origin") not in (None, [origin])
+                or headers.get("Sec-Fetch-Site") not in (None, "same-origin", "none")):
+            return missing
+        policy = {"Content-Type": "text/plain; charset=utf-8", "Content-Security-Policy": _DOWNLOAD_CSP}
+        try:
+            local_target(target)
+            if method == "POST":
+                if not 1 <= len(body) <= REQUEST_LIMIT or headers.get_all("Content-Type") != ["application/json"]:
+                    raise ValueError
+                validate_json(body)
+        except (TypeError, ValueError, UnicodeError, RecursionError):
+            return 400, b"Invalid private API request\n", policy
+        try:
+            status, payload, media = service.request(method, target, body)
+        except RuntimeError:
+            return 503, b"Private service unavailable\n", policy
+        return status, payload, {**policy, "Content-Type": media}

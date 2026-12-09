@@ -452,7 +452,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         plan = {"summary": "Planner", "design": "Static application", "steps": ["Build"],
                 "browser": dict(BROWSER, actions=[exact])}
         invalid_action = {"type": "expect_text_exact", "selector": "#total", "private-marker": True}
-        invalid = dict(plan, browser=dict(BROWSER, actions=[invalid_action]))
+        invalid = dict(plan, browser=dict(BROWSER, actions=[invalid_action],
+                                         server="private-server-value", unrelated="private-schema-key"))
         calls = []
 
         async def generate(**kwargs):
@@ -472,8 +473,59 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                                             run_id="fixture", emit=emit)
         self.assertEqual(result["design"]["browser"]["actions"], [exact])
         self.assertIn(f"Use at most {MAX_BROWSER_ACTIONS} browser actions", calls[0]["system"])
+        self.assertIn('server: use exactly "static", "python" or "node"', calls[1]["system"])
+        self.assertIn("browser: use only server, entry, path, actions, viewports and require_responsive", calls[1]["system"])
         self.assertIn("actions[0].text: required field missing", calls[1]["system"])
         self.assertNotIn("private-marker", calls[1]["system"])
+        self.assertNotIn("private-server-value", calls[1]["system"])
+        self.assertNotIn("private-schema-key", calls[1]["system"])
+
+    async def test_explicit_static_manifest_controls_design_and_source_proposals(self):
+        goal = "Serve a preview from public/index.html, public/palette.css and scripts/main.js."
+        files = {
+            "public/index.html": "<h1>Verified</h1>",
+            "public/palette.css": "body { color: black; }",
+            "scripts/main.js": "const ready = true;",
+        }
+        calls = []
+        proposals = [
+            {"summary": "Preview", "design": "Static application", "steps": ["Build"],
+             "browser": dict(BROWSER, entry="dist"), "source_files": ["index.html", "style.css"]},
+            {"edits": [{"path": path, "content": content} for path, content in {
+                **files, "packages.json": "{}",
+            }.items()]},
+            {"edits": [{"path": path, "content": content} for path, content in files.items()]},
+        ]
+
+        async def generate(**kwargs):
+            calls.append((kwargs["system"], json.loads(kwargs["prompt"])))
+            return SimpleNamespace(text=json.dumps(proposals.pop(0)), provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        workspace = {"base": "a" * 64, "files": [], "wheels": []}
+        adapter = EngineeringRun(SimpleNamespace(call=AsyncMock(return_value=workspace)),
+                                 SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        designed = await adapter.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                              budget=budget, project="fixture", run_id="fixture", emit=emit)
+        self.assertEqual(designed["design"]["source_files"], list(files))
+        self.assertEqual(designed["design"]["browser"]["entry"], "public")
+        built = await adapter.execute_step(plan.nodes[1], plan=plan, goal=goal, context=[],
+                                           prior={"design": designed}, budget=budget, project="fixture",
+                                           run_id="fixture", emit=emit)
+        self.assertEqual({row["path"]: row["content"] for row in built["edits"]}, files)
+        self.assertEqual([data["allowed_source_files"] for _, data in calls], [list(files)] * 3)
+        self.assertIn("Write only the explicitly listed source files", calls[-1][0])
+
+    def test_explicit_manifest_is_bilingual_and_ignores_open_ended_mentions(self):
+        from orchestration.source_actions import standalone_manifest
+
+        paths = ("index.html", "theme.css", "app/main.mjs")
+        self.assertEqual(standalone_manifest("השתמש בדיוק ב־`index.html`, theme.css ו־app/main.mjs."), (paths, "."))
+        self.assertEqual(standalone_manifest("Build a site and include index.html, theme.css and app/main.mjs."),
+                         ((), None))
 
     async def test_incomplete_manifest_is_corrected_before_any_build(self):
         calls = []
@@ -575,6 +627,72 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[2]["siblings"][1], {"path": "app.js", "references": ["saved"]})
         self.assertEqual(design["browser"]["actions"], actions)
         self.assertEqual({edit["path"]: edit["content"].strip() for edit in edits}, sources)
+
+    async def test_source_actions_choose_order_and_observe_only_scoped_staged_files(self):
+        from models.tool_calls import ToolCall
+
+        requests, events = [], []
+        proposals = [
+            ToolCall("write_source", {"path": "style.css", "content": "h1 { color: black; }"}),
+            ToolCall("read_source", {"path": "style.css"}),
+            ToolCall("write_source", {"path": "index.html", "content": '<h1 id="result">Verified</h1>'}),
+        ]
+
+        async def generate(**kwargs):
+            requests.append(json.loads(kwargs["prompt"]))
+            for tool in kwargs["native_tools"]:
+                tool.payload()
+            return SimpleNamespace(text="", tool_call=proposals.pop(0), provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate, supports_native_tools=True), AgentRegistry.load())
+        budget = RunBudget()
+        plan = await adapter.prepare("Build a site", [], "engineering", budget, lambda *_: None)
+        design = {"browser": BROWSER, "single_file": False, "source_files": ["style.css", "index.html"]}
+        edits = await adapter._implementation(plan.nodes[1], "Build a site", design, {"files": [], "wheels": []},
+                                              budget, lambda kind, data: events.append((kind, data)))
+        self.assertEqual([row["path"] for row in edits], ["index.html", "style.css"])
+        self.assertEqual(requests[2]["source_observation"],
+                         {"path": "style.css", "content": "h1 { color: black; }", "truncated": False})
+        observed = [data["action"] for kind, data in events
+                    if kind == "execution.action" and data["status"] == "observed"]
+        self.assertEqual(observed, ["write", "read", "write", "submit"])
+
+    async def test_incremental_source_resume_preserves_completed_files_and_design_binding(self):
+        from copy import deepcopy
+
+        requested, states = [], []
+        failure = True
+
+        async def generate(**kwargs):
+            path = json.loads(kwargs["prompt"])["target_file"]
+            requested.append(path)
+            if path == "app.js" and failure:
+                raise ProviderUnavailable("Interrupted source generation", reason="provider")
+            text = {"index.html": '<h1 id="result">Verified</h1>', "app.js": "const ready = true;",
+                    "style.css": "h1 { color: black; }"}[path]
+            return SimpleNamespace(text=text, provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget(max_tokens=30000)
+        plan = await adapter.prepare("Build a site", [], "engineering", budget, lambda *_: None)
+        actions = [{"type": "fill", "selector": f"#field-{i}", "text": str(i)} for i in range(8)] + BROWSER["actions"]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False,
+                  "source_files": ["index.html", "app.js", "style.css"]}
+        workspace = {"base": "a" * 64, "files": [], "wheels": []}
+        args = plan.nodes[1], "Build a site", design, workspace, budget, lambda *_: None
+        with self.assertRaises(ProviderUnavailable):
+            await adapter._implementation(*args, persist_construction=lambda state: states.append(deepcopy(state)))
+        self.assertEqual(list(states[-1]["files"]), ["index.html"])
+        self.assertEqual(requested, ["index.html", "app.js"])
+        failure = False
+        resumed = await adapter._implementation(*args, construction_state=deepcopy(states[-1]))
+        self.assertEqual([row["path"] for row in resumed], ["index.html", "app.js", "style.css"])
+        self.assertEqual(requested, ["index.html", "app.js", "app.js", "style.css"])
+        newer = plan.nodes[1], "Build a site", design, dict(workspace, base="b" * 64), budget, lambda *_: None
+        with self.assertRaisesRegex(ExecutionError, "current design and base"):
+            await adapter._implementation(*newer, construction_state=states[-1])
 
     def test_explicit_browser_flow_is_preserved_when_proposal_omits_interactions(self):
         design = {"browser": BROWSER, "single_file": False, "build_outputs": []}
@@ -709,6 +827,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
     async def test_single_file_sources_are_bound_to_the_declared_entry(self):
         async def generate(**kwargs):
             self.assertFalse(kwargs["json_object"])
+            self.assertIn("exact absolute database filename in RELAY_SERVICE_STATE", kwargs["system"])
+            self.assertIn("relative SQLite filename in the writable working directory otherwise", kwargs["system"])
             return SimpleNamespace(text="Source follows.\n```python\nprint('source')\n```\nEnd.", provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
 
@@ -758,6 +878,32 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(requests), 2)
         self.assertEqual(edits[0]["content"], prior[0]["content"].replace("const fixed = false;", "const fixed = true;"))
         self.assertEqual(edits[1:], prior[1:])
+
+    async def test_repairs_recheck_residency_before_rejecting_the_context(self):
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "mock"})
+        runner = EngineeringRun(None, gateway, AgentRegistry.load())
+        budget = RunBudget()
+        plan = await runner.prepare("Build a site", [], "engineering", budget, lambda *_: None)
+        refreshed = False
+
+        async def refresh():
+            nonlocal refreshed
+            refreshed = True
+
+        async def generate(**_):
+            return SimpleNamespace(text='{"edits":[{"path":"index.html","content":"<h1>Verified</h1>"}]}',
+                                   provider="local", model="fixture", simulated=False, input_tokens=1,
+                                   output_tokens=1, cost_usd=0, latency_ms=1)
+
+        with patch.object(gateway, "refresh_local_models", refresh), patch.object(gateway, "generate", generate), \
+                patch.object(gateway, "request_output_limit", side_effect=lambda *_, **__: int(refreshed)):
+            edits = await runner._implementation(
+                plan.nodes[2], "Build a site", {"browser": BROWSER, "single_file": False, "source_files": ["index.html"]},
+                {"files": [], "wheels": []}, budget, lambda *_: None,
+                previous=[{"path": "index.html", "content": "<h1>Wrong</h1>", "expected_sha256": None}],
+                failure='{"error":"assertion"}',
+            )
+        self.assertEqual(edits[0]["content"], "<h1>Verified</h1>")
 
     async def test_focused_repair_fits_without_repeating_the_frozen_browser_actions(self):
         prior = {"path": "app.js", "content": "const saved = false;", "expected_sha256": None}

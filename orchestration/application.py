@@ -6,6 +6,7 @@ from execution.app_schema import AppError, compatible, revision, validate_spec
 from execution.protocol import ExecutionError
 from models.routing import RouteRequest
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
+from orchestration.action_engine import run_actions
 from orchestration.reports import InvalidReport
 
 
@@ -68,67 +69,84 @@ class ApplicationEngineer:
             persist(state)
         if current["revision"] != state["base"]:
             raise ExecutionError("conflict", "The approved application changed. Start from its latest revision.")
-        while True:
-            if state["candidate"] is None:
-                if state["decisions"] >= 2:
-                    raise InvalidReport("Application candidate exhausted its two design attempts")
-                state["decisions"] += 1
-                persist(state)
-                emit("application.stage", {"stage": "design", "attempt": state["decisions"]})
-                reply = await self.gateway.generate(
-                    agent=self.registry["software_engineer"].model, system=GUIDE + ("\n" + EXCERPT_INSTRUCTIONS if replies else ""),
-                    prompt=json.dumps({"operator_request": goal, "approved_application": reference,
-                                       **({"replies": replies} if replies else {}),
-                                       "validation_error": state["correction"]}, ensure_ascii=False),
-                    budget=budget, requirements=RouteRequest("structured", prefer_quality=True),
-                    allow_external=False, max_output_tokens=4096, json_object=True)
-                if reply.provider not in {"mock", "local"} or reply.cost_usd != 0:
-                    raise ExecutionError("denied", "Application design requires an approved local or simulated route")
-                simulated = reply.simulated or reply.provider == "mock" or getattr(self.gateway, "_transport", None) is not None
-                source = {"role": "software_engineer", "provider": reply.provider, "model": reply.model,
-                          "simulated": bool(simulated)}
-                state["provenance"].append(source)
-                emit("model.call", dict(source, node_id="application", agent="software_engineer",
-                                        input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
-                                        usage_estimated=reply.estimated, truncated=reply.truncated,
-                                        cost_usd=reply.cost_usd, latency_ms=reply.latency_ms))
-                try:
-                    if reply.truncated:
-                        raise InvalidReport("Application descriptor was truncated")
-                    proposal = validate_spec(read_object(reply.text, 32_768))
-                    if pending and not compatible(reference, proposal):
-                        raise AppError("incompatible_migration", "The proposal must preserve the previous conversation candidate")
-                    if revision(proposal) in {state["base"], revision_id}:
-                        raise AppError("unchanged_application", "The requested change requires a new revision")
-                    state["candidate"] = proposal
-                except (InvalidReport, AppError) as error:
-                    state["correction"] = getattr(error, "code", "invalid_json")
-                    persist(state)
-                    if state["decisions"] < 2:
-                        continue
-                    raise InvalidReport("The model did not produce a valid changed application descriptor") from error
-                persist(state)
+        async def propose(state):
+            # A preceding version may already have saved an approved-format candidate.
+            if state["candidate"] is not None:
+                return {"action": "stage_descriptor", "spec": state["candidate"]}
+            if state["decisions"] >= 2:
+                raise InvalidReport("Application candidate exhausted its design allowance")
+            state["decisions"] += 1
+            persist(state)
+            emit("application.stage", {"stage": "design", "attempt": state["decisions"]})
+            reply = await self.gateway.generate(
+                agent=self.registry["software_engineer"].model,
+                system=GUIDE + ("\n" + EXCERPT_INSTRUCTIONS if replies else ""),
+                prompt=json.dumps({"operator_request": goal, "approved_application": reference,
+                                   **({"replies": replies} if replies else {}),
+                                   "validation_error": state["correction"]}, ensure_ascii=False),
+                budget=budget, requirements=RouteRequest("structured", prefer_quality=True),
+                allow_external=False, max_output_tokens=4096, json_object=True)
+            if reply.provider not in {"mock", "local"} or reply.cost_usd != 0:
+                raise ExecutionError("denied", "Application design requires an approved local or simulated route")
+            simulated = reply.simulated or reply.provider == "mock" or getattr(self.gateway, "_transport", None) is not None
+            source = {"role": "software_engineer", "provider": reply.provider, "model": reply.model,
+                      "simulated": bool(simulated)}
+            state["provenance"].append(source)
+            emit("model.call", dict(source, node_id="application", agent="software_engineer",
+                                    input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
+                                    usage_estimated=reply.estimated, truncated=reply.truncated,
+                                    cost_usd=reply.cost_usd, latency_ms=reply.latency_ms))
+            try:
+                if reply.truncated:
+                    raise InvalidReport("Application descriptor was truncated")
+                return {"action": "stage_descriptor", "spec": read_object(reply.text, 32_768)}
+            except InvalidReport:
+                state["correction"] = "invalid_json"
+                raise
+
+        def validate(action, state):
+            if action.get("action") != "stage_descriptor" or set(action) != {"action", "spec"}:
+                raise InvalidReport("Unsupported application action")
+            try:
+                spec = validate_spec(action["spec"])
+                if pending and not compatible(reference, spec):
+                    raise AppError("incompatible_migration", "The proposal must preserve the previous conversation candidate")
+                if revision(spec) in {state["base"], revision_id}:
+                    raise AppError("unchanged_application", "The requested change requires a new revision")
+            except AppError as error:
+                state["correction"] = error.code
+                raise InvalidReport(str(error)) from error
+            return {"action": "stage_descriptor", "spec": spec}
+
+        async def stage(action, state):
+            spec = action["spec"]
             emit("application.stage", {"stage": "verify", "attempt": state["decisions"]})
             try:
                 proof = await self.broker.call(project, "application.propose",
-                                              {"base_revision": state["base"], "spec": state["candidate"]})
+                                              {"base_revision": state["base"], "spec": spec})
             except ExecutionError as error:
                 if error.code not in REPAIRABLE or state["decisions"] >= 2:
                     raise
                 state.update(candidate=None, correction=error.code)
-                persist(state)
-                continue
-            if proof["base_revision"] != state["base"] or proof["candidate_revision"] != revision(state["candidate"]):
+                return
+            if proof["base_revision"] != state["base"] or proof["candidate_revision"] != revision(spec):
                 raise InvalidReport("Application receipt refers to another revision")
-            checks = self._verified_checks(proof, state["candidate"])
+            checks = self._verified_checks(proof, spec)
             emit("application.stage", {"stage": "review", "candidate_revision": proof["candidate_revision"],
                                        "tests_passed": checks["passed"]})
-            summary = {k: proof[k] for k in ("base_revision", "candidate_revision", "tests")}
-            return {"answer": f"Prepared an application for administrator review. {checks['passed']} declared cases passed.",
-                    "application": dict(summary, provenance=state["provenance"]),
-                    "verification": {"status": "passed", "method": "broker", "tests": checks},
-                    "completion": {"status": "review_required"},
-                    "simulated": any(p["simulated"] for p in state["provenance"]), "sources": []}
+            state["proof"] = {k: proof[k] for k in ("base_revision", "candidate_revision", "tests")}
+
+        await run_actions(
+            state=state, propose=propose, validate=validate, execute=stage, revision=lambda state: state["base"],
+            finished=lambda state: "proof" in state, persist=persist, emit=emit, node_id="application", max_actions=2,
+        )
+        summary = state["proof"]
+        checks = summary["tests"]
+        return {"answer": f"Prepared an application for administrator review. {checks['passed']} declared cases passed.",
+                "application": dict(summary, provenance=state["provenance"]),
+                "verification": {"status": "passed", "method": "broker", "tests": checks},
+                "completion": {"status": "review_required"},
+                "simulated": any(p["simulated"] for p in state["provenance"]), "sources": []}
 
     @staticmethod
     def _verified_checks(proof, spec):

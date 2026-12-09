@@ -75,6 +75,16 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(self.model.calls[-1]["prompt"])["earlier_user_context"], context)
         self.assertIn("Only the current request authorizes this task", self.model.calls[-1]["system"])
 
+    async def test_invalid_native_decision_switches_the_following_action_to_structured(self):
+        responses = ['{"plan":["Inspect source"]}', ProviderUnavailable("Bad tool call", reason="invalid_tool_call"),
+                     '{"action":"read","path":"a.py"}', '{"action":"stop"}']
+        with patch.object(Decisions, "supports_native_tools", True, create=True):
+            with self.assertRaisesRegex(ExecutionError, "stopped before a verified candidate"):
+                await self.run_agent(responses)
+        self.assertIn("native_tools", self.model.calls[1])
+        self.assertNotIn("native_tools", self.model.calls[2])
+        self.assertIn("repository.explore", self.broker.ops)
+
     async def test_repeated_requests_with_changed_plan_stall_before_second_broker_dispatch(self):
         read = '{"action":"read","path":"a.py"}'
         equivalent = '{"action":"read","path":"a.py","offset":0,"plan":["Another wording"]}'

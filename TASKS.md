@@ -4,6 +4,10 @@
 
 ## Software execution
 
+- [x] Connect a bounded action loop to ordinary software construction, managed staging, project notes, research leads and reviewed automation steps.
+- [x] Add native Ollama action proposals and keep broker-side scope validation on both protocols.
+- [ ] Qualify interactive full-stack frontend delivery, recovery across service interruptions and composition of research with software work in one approved run.
+
 - [x] Wire semantic fallback, project capability reporting and the durable correction loop into ordinary chat.
 - [x] Exercise browser delivery, exact downloaded bytes and failure recovery with scripted fixtures.
 - [ ] Qualify the full real-model Auto cohort and measure a matched OpenHands run where an isolated local runtime is available.

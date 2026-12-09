@@ -48,7 +48,7 @@ METHODS = frozenset("""
 """.split())
 ANNOTATIONS = {"bool", "dict", "float", "int", "list", "set", "str", "tuple"}
 NODES = (
-    ast.Return, ast.Assign, ast.AugAssign, ast.If, ast.For, ast.Break, ast.Continue, ast.Pass,
+    ast.Return, ast.Assign, ast.AugAssign, ast.If, ast.For, ast.Break, ast.Continue, ast.Pass, ast.Raise,
     ast.Expr, ast.Name, ast.Constant, ast.JoinedStr, ast.FormattedValue, ast.Call, ast.keyword,
     ast.Attribute, ast.Load, ast.Store,
     ast.IfExp, ast.BoolOp, ast.UnaryOp, ast.BinOp, ast.Compare, ast.Subscript, ast.Slice,
@@ -57,6 +57,13 @@ NODES = (
     ast.Mod, ast.UAdd, ast.USub, ast.Not, ast.And, ast.Or, ast.Eq, ast.NotEq, ast.Lt,
     ast.LtE, ast.Gt, ast.GtE, ast.In, ast.NotIn, ast.Is, ast.IsNot,
 )
+LITERAL_INTEGER_FORMAT = re.compile(r"(?:0?(?:[1-9]|1[0-2]))?d\Z")
+
+
+def _integer_format(spec):
+    return (isinstance(spec, ast.JoinedStr) and len(spec.values) == 1
+            and isinstance(spec.values[0], ast.Constant) and isinstance(spec.values[0].value, str)
+            and LITERAL_INTEGER_FORMAT.fullmatch(spec.values[0].value))
 
 
 def _reject():
@@ -274,9 +281,19 @@ def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=F
     nodes = [node for statement in fn.body for node in ast.walk(statement)]
     locals_ = {arg.arg for arg in params} | {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
     globals_ = BUILTINS | module.functions.keys() | module.imports.keys() | module.constants
-    if locals_ & globals_ or not all(_name(name) for name in locals_):
+    if locals_ & (globals_ | {"ValueError"}) or not all(_name(name) for name in locals_):
         _reject()
     direct = {node.func for node in nodes if isinstance(node, ast.Call)}
+    allowed_raises = set()
+    for node in nodes:
+        if isinstance(node, ast.Raise):
+            cause = node.exc
+            if (node.cause is not None or not isinstance(cause, ast.Call)
+                    or not isinstance(cause.func, ast.Name) or cause.func.id != "ValueError"
+                    or len(cause.args) != 1 or cause.keywords
+                    or not isinstance(cause.args[0], ast.Constant) or not isinstance(cause.args[0].value, str)):
+                _reject()
+            allowed_raises.add(cause)
     calls = set()
     allowed_methods = METHODS | {"encode", "decode"} if utf8_methods else METHODS
     for node in nodes:
@@ -284,7 +301,9 @@ def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=F
             _reject()
         if isinstance(node, ast.Constant) and not _constant(node):
             _reject()
-        if isinstance(node, ast.FormattedValue) and (node.format_spec is not None or node.conversion != -1):
+        if isinstance(node, ast.FormattedValue) and (
+            node.conversion != -1 or node.format_spec is not None and not _integer_format(node.format_spec)
+        ):
             _reject()
         if isinstance(node, ast.Name) and node not in direct and node.id not in locals_ | module.constants:
             _reject()
@@ -299,6 +318,8 @@ def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=F
                 or (isinstance(node, ast.keyword) and node.arg is None)):
             _reject()
         if isinstance(node, ast.Call):
+            if node in allowed_raises:
+                continue
             if isinstance(node.func, ast.Name):
                 target = node.func.id
                 if target not in BUILTINS | module.functions.keys() | module.imports.keys():
@@ -399,7 +420,7 @@ def _inspect(path, data):
         else:
             _reject()
         if (not all(_name(name) for name in names) or len(set(names)) != len(names)
-                or set(names) & (BUILTINS | module.functions.keys() | module.imports.keys() | module.constants)):
+                or set(names) & (BUILTINS | module.functions.keys() | module.imports.keys() | module.constants | {"ValueError"})):
             _reject()
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             module.functions[node.name] = set()

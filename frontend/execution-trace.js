@@ -5,6 +5,7 @@ const stepKinds = new Set(["node.started", "node.retry", "node.skipped", ...term
 const visibleKinds = new Set([
   ...stepKinds, "task.route", "plan.route", "plan.fallback", "run.planned", "run.replanned", "run.stalled", "intent.classified",
   "model.call", "tool.receipt", "report.validation", "context.visual_omitted", "engineering.checked",
+  "execution.action",
 ]);
 const limit = 24;
 const text = value => typeof value === "string" ? value : "";
@@ -117,6 +118,11 @@ function describe(event, t) {
       return {label:d.stage === "plan" ? t("Planning model call", "קריאת מודל לתכנון") : t("Model call", "קריאה למודל"),
         status:source, detail:detail(d.model, d.provider, timing, tokens, attemptText, routing)};
     }
+    case "execution.action":
+      return {label:d.status === "observed" ? t("Action result received", "התקבלה תוצאת פעולה") :
+        d.status === "invalid_action" ? t("Action format rejected", "פורמט הפעולה נדחה") :
+          d.status === "repeated_action" ? t("Repeated action skipped", "פעולה חוזרת דולגה") :
+          t("Action dispatched", "הפעולה נשלחה"), detail:text(d.action)};
     case "engineering.checked":
       return {label:t("Sandbox verification", "אימות בסביבת הבידוד"),
         status:d.ok === true ? t("Passed", "עבר") : failed,

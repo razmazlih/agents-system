@@ -132,6 +132,26 @@ The budget reserves before dispatch and records actual settlement separately fro
 
 ## Software engineering strategy
 
+### Shared action execution
+
+The execution engine in `orchestration/action_engine.py` drives bounded decisions over application-validated actions. It records an action before dispatch, prevents repeats against the same evidence revision, and keeps the pending action and settled observations at each durable boundary. Adapters define authority and terminal evidence. Source construction, managed application staging, project-note lookup, approved research leads, and scheduled workflow traversal use the loop. The repository strategy uses its action journal and maintains repository-specific review and lifetime budgets. Scheduled effects retain their own dispatch and uncertainty ledger.
+
+```mermaid
+flowchart LR
+    Chat[Chat and projects] --> Intent[Intent and current capability]
+    Intent --> Simple[Direct answer when appropriate]
+    Intent --> Engine[Bounded action engine]
+    Engine <--> Gateway[Local model and approved action schemas]
+    Engine --> Adapter[Scoped tool adapter]
+    Adapter --> Broker[Broker or reviewed registry]
+    Broker --> Evidence[Observation or verification receipt]
+    Evidence --> Engine
+    Evidence --> Result[Revision-bound deliverable]
+    Engine <--> Cursor[(Project context and action checkpoints)]
+```
+
+Native Ollama action proposals use a single closed schema. Models without a suitable native route can respond through the structured action protocol. The model gateway returns proposals and records usage. Domain adapters revalidate arguments against the current scope before any broker or registry call. See the [OpenHands SDK architecture](https://docs.openhands.dev/sdk/arch/overview) for the event and workspace separation considered here. Relay retains its existing scheduler, approval ledger and broker interfaces.
+
 Project environment inspection is a data-only broker operation. Source evidence selects a registered adapter. Package policy maps exact lock entries to reviewed registry artifacts. An administrator authorizes the project, lock and source revision. A separate broker-side HTTPS client verifies and caches bytes. Named actions stage a fresh snapshot and attach the exact approved wheel bundle to applicable Python jobs. The image ID, policy version and source/manifest fingerprints bind the inspected revision. The source distribution uses the existing deterministic ZIP and loopback delivery service. [Architecture and profile details](docs/DEVELOPMENT_ENVIRONMENTS.md)
 
 Repository conversations store an application-owned controller cursor in the existing step checkpoint. The gateway routes bounded decisions to engineer, manager and QA roles according to scope and budget. The broker re-derives the candidate from a versioned project snapshot and exact edits, and runs a fixed test command. Context search, dependency and symbol queries, verification and replanning can interleave. Checkpoints retain observations, outstanding work, provenance and spend before the next dispatch. The authenticated event stream can replay progress after reconnect.

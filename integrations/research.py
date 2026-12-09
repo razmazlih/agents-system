@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 from models import Gateway, ModelError, RunBudget
 from models.routing import RouteRequest
+from orchestration.action_engine import run_actions
 from orchestration.hebrew import mixed_words
 from orchestration.goals import read_object
 from orchestration.reports import InvalidReport
@@ -899,13 +900,33 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
         return assessment_for(rows, checked)["status"] == "supported"
 
     async def read_candidates(candidates, slots):
-        for url in candidates:
-            if slots <= 0 or trace.page_reads >= limits.pages or sufficient():
-                break
+        leads = tuple(url for url in dict.fromkeys(candidates) if url not in attempted)
+
+        async def select(state):
+            return {"action": "read_source", "index": state["next"]}
+
+        def validate(action, state):
+            if action != {"action": "read_source", "index": state["next"]} or state["next"] >= len(leads):
+                raise InvalidReport("Research action must select a lead from the admitted inventory")
+            return action
+
+        async def observe(action, state):
+            url = leads[action["index"]]
+            state["next"] += 1
             if url not in attempted:
                 await read_page(url, search_result=True)
-                slots -= 1
-        return slots
+                state["slots"] -= 1
+
+        def finished(state):
+            return (state["next"] >= len(leads) or state["slots"] <= 0
+                    or trace.page_reads >= limits.pages or sufficient())
+
+        state = await run_actions(
+            state={"next": 0, "slots": slots}, propose=select, validate=validate, execute=observe,
+            revision=lambda _: None, finished=finished, persist=None, emit=lambda *_: None,
+            node_id="research", max_actions=len(leads),
+        )
+        return state["slots"]
 
     remaining_primary = []
 
