@@ -4,7 +4,7 @@
 
 ## Reliability diagnostics · 2026-12-09
 
-A paired Gemma check recovered two build tasks that previously failed during design. Durable private SQLite APIs require a fresh-container restart proof and acknowledge writes after checkpointing. Broad model acceptance, interactive dynamic frontends and cross-revision migration are separate gates. [Measured results](docs/validation/relay-reliability-2026-12-09.md)
+A paired Gemma check recovered two build tasks that previously failed during design. Durable private SQLite APIs require a fresh-container restart proof and acknowledge writes after checkpointing. An Auto-generated backend recovered its SQLite record after a forced stop. The frozen public cohort verified 15/20 with zero false successes. The fresh cohort verified 2/3 with one false success on a conditional output. Interactive dynamic frontends and cross-revision migration remain open. [Measured results](docs/validation/relay-reliability-2026-12-09.md)
 
 ## Relay Next shared execution follow-up · 2026-12-09
 
