@@ -19,7 +19,7 @@ SELECTORS = {
         "test_adaptive_learning", "test_compose_local", "test_shared_postgres.ConnectionPolicyTests",
         "test_dynamic_workflow", "test_dynamic_families", "test_dynamic_system_cases", "test_dynamic_evaluation.GeneratorTests",
         "test_dynamic_evaluation.GradeTests", "test_dynamic_artifacts",
-        "test_research_evidence", "test_verification",
+        "test_research_evidence", "test_verification", "test_exact_checks",
         "test_web_intent", "test_sports_research", "test_research_links",
         "test_bilingual_memory",
         "test_hardware_resources",

@@ -1,0 +1,124 @@
+"""Unit coverage for the narrow literal and arithmetic requirements in exact_checks."""
+
+import unittest
+from fractions import Fraction
+
+from orchestration.exact_checks import (
+    arithmetic_result,
+    has_result,
+    literal_only_request,
+    missing_literals,
+    required_literals,
+    response_format,
+)
+
+
+class RequiredLiteralsTest(unittest.TestCase):
+    def test_required_literals_preserve_order_and_deduplicate(self):
+        self.assertEqual(
+            required_literals('Include exactly "READY". Include exactly "GO". Include exactly "READY" again.'),
+            ("READY", "GO"),
+        )
+        self.assertEqual(required_literals("Explain the migration."), ())
+
+    def test_literal_only_request_accepts_bare_directives_only(self):
+        self.assertTrue(literal_only_request('Write exactly "READY".'))
+        self.assertTrue(literal_only_request('כתוב בדיוק "מוכן"'))
+        self.assertFalse(literal_only_request('Please write exactly "READY"'))
+
+    def test_missing_literals_reports_only_absent_strings(self):
+        goal = 'Include exactly "READY". Include exactly "GO".'
+        self.assertEqual(missing_literals(goal, "Status: READY, GO"), [])
+        self.assertEqual(missing_literals(goal, "Status READY only"), ["GO"])
+        self.assertEqual(missing_literals(goal, "Status ok"), ["READY", "GO"])
+
+    def test_write_exactly_requires_the_literal_as_the_whole_answer(self):
+        self.assertEqual(missing_literals('כתוב בדיוק "מוכן"', "מוכן"), [])
+        self.assertEqual(missing_literals('כתוב בדיוק "מוכן"', "הוא מוכן כעת"), ["מוכן"])
+
+
+class ArithmeticResultTest(unittest.TestCase):
+    def test_requested_expressions_evaluate_to_exact_rationals(self):
+        self.assertEqual(arithmetic_result("Calculate 6 * 7"), Fraction(42))
+        self.assertEqual(arithmetic_result("Compute 10/4"), Fraction(5, 2))
+        self.assertEqual(arithmetic_result("חשב 8 − 3"), Fraction(5))
+        self.assertEqual(arithmetic_result("חשב 6 + 7"), Fraction(13))
+
+    def test_bare_expressions_need_explicit_separation_or_punctuation(self):
+        self.assertEqual(arithmetic_result("12 / 10"), Fraction(6, 5))
+        self.assertEqual(arithmetic_result("12/10?"), Fraction(6, 5))
+        self.assertEqual(arithmetic_result("12 - 10"), Fraction(2))
+        self.assertIsNone(arithmetic_result("12-10"))
+        self.assertIsNone(arithmetic_result("12/10"))
+
+    def test_non_requests_and_division_by_zero_have_no_result(self):
+        self.assertIsNone(arithmetic_result("Tell me about 12/10"))
+        self.assertIsNone(arithmetic_result("What is 5 / 0"))
+
+
+class HasResultTest(unittest.TestCase):
+    goal = "Calculate 6 * 7"
+    expected = Fraction(42)
+
+    def test_asserted_scalars_in_various_wrappers_match(self):
+        for answer in ("42", "**42**", "`42`", "The answer is 42.", "התשובה היא 42"):
+            with self.subTest(answer=answer):
+                self.assertTrue(has_result(answer, self.expected))
+
+    def test_equations_are_checked_against_the_requested_calculation(self):
+        self.assertTrue(has_result("6 * 7 = 42", self.expected, self.goal))
+        self.assertTrue(has_result("6 * 7 = 42", self.expected))
+        self.assertFalse(has_result("6 * 7 = 43", self.expected, self.goal))
+        self.assertFalse(has_result("6 + 7 = 42", self.expected, self.goal))
+        self.assertFalse(has_result("3 / 2 = 42", self.expected, self.goal))
+        self.assertFalse(has_result("5 / 0 = 1", Fraction(1)))
+
+    def test_prose_units_and_alternatives_do_not_count_as_results(self):
+        for answer in ("forty two", "42 items", "The result is 7, but 42"):
+            with self.subTest(answer=answer):
+                self.assertFalse(has_result(answer, self.expected))
+
+    def test_fractional_and_unicode_results_match_exactly(self):
+        self.assertTrue(has_result("3/2", Fraction(3, 2)))
+        self.assertTrue(has_result("−2", Fraction(-2)))
+
+
+class ResponseFormatJsonTest(unittest.TestCase):
+    def test_object_fields_types_and_required_keys_are_enforced(self):
+        goal = "החזר אובייקט JSON בלבד עם השדות town בעברית ו־count כמספר."
+        contract = response_format(goal)
+        self.assertEqual(contract.kind, "json_object")
+        self.assertEqual(contract.fields, (("town", "string"), ("count", "number")))
+        self.assertEqual(contract.required, ("town", "count"))
+        self.assertIn("town", contract.guidance)
+
+    def test_json_check_accepts_only_valid_unique_payloads(self):
+        goal = "החזר אובייקט JSON בלבד עם השדות town בעברית ו־count כמספר."
+        contract = response_format(goal)
+        payload = '{"town":"יפו", "count":3}'
+        self.assertEqual(contract.check("```json\n" + payload + "\n```"), (payload, None))
+        for invalid in ('{"עיר":"יפו","count":3}', '{"town":"יפו","count":true}',
+                        '{"town":"יפו","count":3,"count":4}', "Here is the JSON: " + payload, "[3]"):
+            with self.subTest(invalid=invalid):
+                answer, issue = contract.check(invalid)
+                self.assertEqual(answer, invalid)
+                self.assertTrue(issue)
+
+    def test_schema_declared_object_enforces_types_and_required_keys(self):
+        schema = ('{"type":"object","properties":{"item":{"type":"string"},'
+                  '"qty":{"type":"integer"}},"required":["item"],"additionalProperties":false}')
+        contract = response_format("Return only JSON matching this schema: " + schema)
+        self.assertEqual(contract.check('{"item":"salt"}'), ('{"item":"salt"}', None))
+        for invalid in ('{"item":1}', '{"qty":3}', '{"item":"salt","extra":0}'):
+            with self.subTest(invalid=invalid):
+                self.assertTrue(contract.check(invalid)[1])
+
+    def test_json_array_item_types_are_validated(self):
+        contract = response_format("Return a JSON array of the codes, without prose.")
+        self.assertEqual(contract.kind, "json_array")
+        self.assertEqual(contract.check('["Q", "R"]'), ('["Q", "R"]', None))
+        self.assertTrue(contract.check('{"code":"Q"}')[1])
+
+
+if __name__ == "__main__":
+    unittest.main()
