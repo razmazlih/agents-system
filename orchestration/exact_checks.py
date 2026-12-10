@@ -65,6 +65,63 @@ def arithmetic_result(goal: str) -> Fraction | None:
         return None
 
 
+_PRICE = r"(?:\$(?P<{name}_symbol>[0-9]{{1,7}}(?:\.[0-9]{{1,2}})?)|(?P<{name}_words>[0-9]{{1,7}}(?:\.[0-9]{{1,2}})?) dollars?)"
+_ITEM = r"(?:an? |the )?(?P<{name}>[a-z][a-z0-9_]{{0,39}})"
+_PRICE_DIFFERENCE = re.compile(
+    rf"{_ITEM.format(name='high')} costs {_PRICE.format(name='gap')} more than {_ITEM.format(name='low')}", re.I,
+)
+_PRICE_TOTAL = re.compile(rf"(?:together they cost|their total is) {_PRICE.format(name='total')}", re.I)
+_NAMED_PRICE_TOTAL = re.compile(
+    rf"{_ITEM.format(name='first')} and {_ITEM.format(name='second')} cost {_PRICE.format(name='total')} together",
+    re.I,
+)
+_PRICE_FIELDS = re.compile(r"return (?:only )?(?:a )?json object with numeric ([a-z][a-z0-9_]*) and "
+                           r"([a-z][a-z0-9_]*) prices(?: in dollars)?", re.I)
+
+
+def price_pair(goal: str) -> dict[str, Fraction] | None:
+    """Solve a fully specified two-item price request with named JSON fields."""
+    clauses = re.split(r"\.\s+", goal.strip().removesuffix("."))
+    if len(clauses) != 3 or not (fields := _PRICE_FIELDS.fullmatch(clauses[-1])):
+        return None
+    difference = _PRICE_DIFFERENCE.fullmatch(clauses[0])
+    total_clause = clauses[1]
+    if difference is None:
+        difference = _PRICE_DIFFERENCE.fullmatch(clauses[1])
+        total_clause = clauses[0]
+    if difference is None:
+        return None
+    high, low = difference["high"].lower(), difference["low"].lower()
+    names = {high, low}
+    if len(names) != 2 or {field.lower() for field in fields.groups()} != names:
+        return None
+    total_match = _NAMED_PRICE_TOTAL.fullmatch(total_clause)
+    if total_match is not None:
+        if {total_match["first"].lower(), total_match["second"].lower()} != names:
+            return None
+    elif total_clause == clauses[1]:
+        total_match = _PRICE_TOTAL.fullmatch(total_clause)
+    if total_match is None:
+        return None
+    total = Fraction(total_match["total_symbol"] or total_match["total_words"])
+    gap = Fraction(difference["gap_symbol"] or difference["gap_words"])
+    if gap > total:
+        return None
+    prices = {high: (total + gap) / 2, low: (total - gap) / 2}
+    return {field: prices[field.lower()] for field in fields.groups()}
+
+
+def has_prices(answer: str, expected: dict[str, Fraction]) -> bool:
+    try:
+        fields = _parse_json(answer)
+    except (ValueError, RecursionError, InvalidOperation):
+        return False
+    return type(fields) is dict and fields.keys() == expected.keys() and all(
+        type(fields[key]) in (int, Decimal) and fields[key] == value
+        for key, value in expected.items()
+    )
+
+
 def _math_text(text: str) -> str:
     text = text.strip()
     for marker in ("**", "`"):

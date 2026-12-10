@@ -24,7 +24,7 @@ from orchestration.model_requirements import (
 from orchestration.planning import InvalidTask
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS, Strength
 from orchestration.reports import AnswerLanguageError, InvalidReport, _valid_text
-from orchestration.exact_checks import arithmetic_result, has_result, literal_only_request, missing_literals, response_format
+from orchestration.exact_checks import arithmetic_result, has_prices, has_result, price_pair, literal_only_request, missing_literals, response_format
 from orchestration.finite_selection import selection_problem
 from orchestration.evidence_values import bind_evidence_value, evidence_lookup_query
 from orchestration.action_engine import run_actions
@@ -581,6 +581,10 @@ class AdaptiveRun:
         capability = ("synthesis" if synthesis else "coding" if domain == "software" else
                       "analysis" if specialist or warrants_deliberation(topic) else "conversation")
         action = "synthesis" if synthesis else "format" if literal_only_request(goal) else "answer"
+        prices = price_pair(goal)
+        if prices is not None:
+            system += ("\nUse these application-verified prices and return only the requested JSON object: "
+                       + json.dumps({name: float(value) for name, value in prices.items()}))
         json_output = bool(audit_answer or contract and contract.kind == "json_object" and provider == "local")
         requirements = action_route(capability, goal, strength=strength, action=action, domain=domain, topic=topic,
                                     complexity="complex" if synthesis or audit_answer else None, structured=json_output)
@@ -665,7 +669,7 @@ class AdaptiveRun:
         simulated = any(item.get("simulated") for item in sources)
         # These candidates require a separate review before becoming a public answer.
         publish_checked = on_delta if contract or audit_answer or hebrew_clarification else None
-        if contract or audit_answer or hebrew_clarification or synthesis or plan.acceptance_criteria:
+        if contract or audit_answer or hebrew_clarification or synthesis or prices is not None or plan.acceptance_criteria:
             on_delta = None
         for attempt in range(self.limits.max_retries + 1):
             try:
@@ -727,7 +731,8 @@ class AdaptiveRun:
             missing = missing_literals(goal, text)
             differences = evidence_differences(goal, history, sources, text) if synthesis else None
             wrong_result = arithmetic is not None and not has_result(text, arithmetic, goal)
-            known_wrong = bool(missing or wrong_result)
+            wrong_prices = prices is not None and not has_prices(text, prices)
+            known_wrong = bool(missing or wrong_result or wrong_prices)
             mixed = mixed_words(text, goal, hebrew_prose=hebrew_clarification) if hebrew_goal else []
             language_drift = hebrew_goal and (
                 bool(mixed) or _HEBREW_REMINDER in text or _HEBREW_RETRY in text or _HEBREW_JSON_RETRY in text or (
@@ -735,8 +740,8 @@ class AdaptiveRun:
                     and "סינית" not in goal and "chinese" not in goal.lower()
                 )
             )
-            exact_issue = bool(format_issue or missing or wrong_result or (differences and any(differences.values())))
-            if (arithmetic is not None or literal_only_request(goal)) and hasattr(self.gateway, "record_verified_outcome"):
+            exact_issue = bool(format_issue or known_wrong or (differences and any(differences.values())))
+            if (arithmetic is not None or prices is not None or literal_only_request(goal)) and hasattr(self.gateway, "record_verified_outcome"):
                 self.gateway.record_verified_outcome(reply, passed=not (exact_issue or language_drift))
             repeated = text in candidate_reviews
             if repeated:

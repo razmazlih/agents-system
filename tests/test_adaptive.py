@@ -12,6 +12,7 @@ from models.routing import RouteRequest
 from orchestration.adaptive import AdaptiveRun, GoalPlan, TruncatedAnswer
 from orchestration.exact_checks import arithmetic_result, has_result
 from orchestration.planning import EngineLimits, InvalidTask
+from orchestration.reports import InvalidReport
 from tools.registry import ToolRegistry
 
 
@@ -404,6 +405,19 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
                          ["answer", "repair"])
         self.assertEqual(done["answer"]["verification"]["status"], "passed")
         self.assertTrue(any(kind == "node.retry" for kind, _ in self.events))
+
+    async def test_auto_repairs_named_prices_and_rejects_persistent_wrong_answers(self):
+        goal = ("A lantern costs $7.50 more than a candle. Their total is $16.50. "
+                "Return a JSON object with numeric candle and lantern prices.")
+        wrong = '{"candle":6,"lantern":10.5}'
+        right = '{"candle":4.5,"lantern":12}'
+        answers = iter((wrong, right))
+        _, done = await self.run_plan(self.runtime(lambda _: response(next(answers))), goal, "auto")
+        self.assertEqual(done["answer"]["answer"], right)
+        self.assertEqual(done["answer"]["verification"]["status"], "passed")
+        self.assertTrue(any(kind == "node.retry" for kind, _ in self.events))
+        with self.assertRaisesRegex(InvalidReport, "deterministic checks"):
+            await self.run_plan(self.runtime(lambda _: response(wrong)), goal, "auto")
 
     async def test_constrained_direct_answer_uses_relevant_earlier_passage(self):
         chats = self.store.conversations

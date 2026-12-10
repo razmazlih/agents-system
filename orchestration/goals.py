@@ -16,7 +16,7 @@ from orchestration.roles import ROLE_LIMIT, task_role, valid_role
 from orchestration.planning import EngineLimits, InvalidTask
 from orchestration.strength import STRENGTH_CAPS, Strength
 from orchestration.reports import InvalidReport, _unique_fields, _valid_text
-from orchestration.exact_checks import arithmetic_result, required_literals
+from orchestration.exact_checks import arithmetic_result, price_pair, required_literals
 from orchestration.finite_selection import selection_problem
 
 
@@ -271,8 +271,8 @@ def build_plan(goal: str, requested: str, selected: PlanMode, proposal: PlanProp
     criteria = tuple(Criterion(f"criterion-{index}", value) for index, value in enumerate(descriptions, 1))
     criteria += tuple(Criterion(f"literal-{index}", f"Preserve exact text: {value}")
                       for index, value in enumerate(required_literals(goal), 1))
-    if arithmetic_result(goal) is not None:
-        criteria += (Criterion("arithmetic", "Check the result of the stated arithmetic expression."),)
+    if arithmetic_result(goal) is not None or price_pair(goal) is not None:
+        criteria += (Criterion("arithmetic", "Check the result against the stated arithmetic requirements."),)
     if requested == "auto" and mode == "direct" and proposal is None and selection_problem(goal) is not None:
         criteria += (Criterion("finite-selection", "Check feasibility and maximum total score."),)
     if mode in ("multi_agent", "workflow"):

@@ -234,6 +234,13 @@ async function main() {
       const turn = await send(prompt);
       checkpoint = name + "_api";
       const result = await finish(turn, "completed", modelExpected);
+      if (name === "obsolete_model_setting_ignored") {
+        note("restart_api_completed");
+        const persisted = (await api(turn.chat)).messages.filter(message =>
+          message.role === "assistant" && message.run_id === turn.id);
+        assert.deepEqual(persisted.map(message => message.content), [result.run.result.answer]);
+        note("restart_transcript_persisted");
+      }
       checkpoint = name + "_dom";
       await rendered(turn, result.usedModels);
       const answer = result.run.result.answer;
@@ -349,7 +356,24 @@ async function main() {
     const putSelection = await page.request.put(origin + "/api/local-models", {headers, data:{model:args.model}});
     assert.equal(putSelection.status(), 405, "The legacy write must be rejected");
     note("server_restart_keeps_automatic_routing");
-    await checked("obsolete_model_setting_ignored", "What shape has three sides? Answer in one word.", text => /triangle/i.test(text));
+    const afterRestart = await checked("obsolete_model_setting_ignored",
+      "What shape has three sides? Answer in one word.", text => /triangle/i.test(text));
+    const restored = answerFor(afterRestart);
+    assert.equal(await restored.count(), 1);
+    const beforeRefresh = await restored.innerText();
+    reached("restart_dom_visible");
+    await page.reload();
+    await login();
+    await shell.conversation("מה עיר הבירה של צרפת?");
+    await restored.waitFor({ timeout: 10000 });
+    assert.equal(await restored.count(), 1);
+    assert.equal(await restored.innerText(), beforeRefresh);
+    const restoredMessages = (await api(afterRestart.chat)).messages.filter(message =>
+      message.role === "assistant" && message.run_id === afterRestart.id);
+    assert.equal(restoredMessages.length, 1);
+    assert.equal(await page.locator(`[data-message-id="${restoredMessages[0].id}"] .reply-markdown`).count(), 1);
+    assert.equal((await api("/api/local-models")).selection_mode, "auto");
+    reached("restart_refresh_restored_answer");
     assert.equal(qualityFailures, 0, "One or more Relay answers failed the predeclared quality check");
   } catch (error) {
     note("acceptance_failed", { checkpoint, browserConnected: browser?.isConnected() ?? false,

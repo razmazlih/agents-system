@@ -6,6 +6,8 @@ from fractions import Fraction
 from orchestration.exact_checks import (
     arithmetic_result,
     has_result,
+    has_prices,
+    price_pair,
     literal_only_request,
     missing_literals,
     required_literals,
@@ -162,3 +164,24 @@ class ResponseFormatJsonTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PricePairTest(unittest.TestCase):
+    def test_both_constraints_and_field_names_are_required(self):
+        goal = ("A notebook costs 8 dollars more than a pen. Together they cost 12 dollars. "
+                "Return only a JSON object with numeric pen and notebook prices in dollars.")
+        prices = price_pair(goal)
+        self.assertEqual(prices, {"pen": 2, "notebook": 10})
+        self.assertTrue(has_prices('{"notebook": 10, "pen": 2}', prices))
+        for answer in ('{"pen": 4, "notebook": 8}', '{"pen": 10, "notebook": 2}',
+                       '{"pen": 2, "notebook": 10, "pen": 2}', '{"pen": "2", "notebook": 10}'):
+            with self.subTest(answer=answer):
+                self.assertFalse(has_prices(answer, prices))
+        self.assertIsNone(price_pair(goal.replace("Together they cost 12 dollars. ", "")))
+
+
+    def test_named_total_can_appear_first(self):
+        goal = ("A cable and an adapter cost $15 together. The adapter costs $3 more than the cable. "
+                "Return a JSON object with numeric adapter and cable prices.")
+        self.assertEqual(price_pair(goal), {"adapter": 9, "cable": 6})
+        self.assertIsNone(price_pair(goal.replace("A cable and an adapter", "A cable and a switch")))
