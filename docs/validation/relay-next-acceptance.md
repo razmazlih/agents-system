@@ -65,3 +65,9 @@ A successful run response, a persisted assistant message, and a rendered answer 
 separate observations in the native Chrome gate. The cancellation gate needs both a cancelled run
 and an interrupted partial answer in Chrome, followed by a working composer. The native browser
 harness and the fixed-cohort evaluator produce their own receipts.
+
+The ordinary Auto probe also covers a fully specified small subset-selection problem. Exact
+selection applies only when the request supplies its full item list, a single capacity, its objective,
+and two output fields. Relay computes the optimum for the local model and checks its reply before
+publishing. The independent probe grades feasibility and the optimum at each depth.
+Unknown constraints and unsupported formulations stay on the ordinary model path.

@@ -25,6 +25,7 @@ from orchestration.planning import InvalidTask
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS, Strength
 from orchestration.reports import AnswerLanguageError, InvalidReport, _valid_text
 from orchestration.exact_checks import arithmetic_result, has_result, literal_only_request, missing_literals, response_format
+from orchestration.finite_selection import selection_problem
 from orchestration.evidence_values import bind_evidence_value, evidence_lookup_query
 from orchestration.action_engine import run_actions
 from orchestration.verification import bound_value_verification, evidence_differences, parse_assessment, verification
@@ -173,6 +174,8 @@ class AdaptiveRun:
             raise InvalidTask("Invalid goal or execution mode")
         if strength is not None and strength not in STRENGTH_CAPS:
             raise InvalidTask("Invalid execution strength")
+        if mode == "auto" and not has_replies and selection_problem(goal) is not None:
+            return build_plan(goal, mode, "direct", None, self.registry, self.limits, [], 0)
         worker_cap = min(self.limits.max_workers, STRENGTH_CAPS[strength]) if strength else self.limits.max_workers
         await self.gateway.refresh_hardware()
         history = _context(context, goal)
@@ -552,6 +555,12 @@ class AdaptiveRun:
                 system += "\nUse Hebrew for the final answer unless another language was requested."
         elif contract:
             system += "\n" + contract.guidance
+        selection = (selection_problem(goal)
+                     if any(criterion.id == "finite-selection" for criterion in plan.acceptance_criteria) else None)
+        if selection is not None:
+            system += ("\nThe application computed an optimal feasible selection from the current request. "
+                       "Use these verified values and return only the requested JSON object: "
+                       + json.dumps(selection.solve(), ensure_ascii=False, separators=(",", ":")))
         if any(item["kind"] == "memory" for item in sources):
             system += "\n" + _MEMORY_RULES
         if sources and contract:
@@ -708,6 +717,13 @@ class AdaptiveRun:
                                     'Return only the JSON object with a short "check" and the final "answer".')
             if contract and format_issue is None:
                 text, format_issue = contract.check(text)
+            if selection is not None and format_issue is None:
+                try:
+                    optimal = selection.accepts(read_object(text, 5_000))
+                except InvalidReport:
+                    optimal = False
+                if not optimal:
+                    format_issue = "Return the application-verified selection and objective as the requested JSON."
             missing = missing_literals(goal, text)
             differences = evidence_differences(goal, history, sources, text) if synthesis else None
             wrong_result = arithmetic is not None and not has_result(text, arithmetic, goal)
@@ -780,7 +796,7 @@ class AdaptiveRun:
         if format_issue and not simulated:
             raise InvalidReport("The answer did not meet the requested format.")
         review = verification(goal, text, plan.acceptance_criteria, assessment, differences, simulated, fallback)
-        if any(item["status"] == "failed" and item["method"] in {"exact_text", "arithmetic"}
+        if any(item["status"] == "failed" and item["method"] in {"exact_text", "arithmetic", "finite_selection"}
                for item in review["criteria"]):
             raise InvalidReport("The answer did not pass its deterministic checks")
         if publish_checked is not None and not simulated:

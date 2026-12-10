@@ -11,6 +11,7 @@ from orchestration.delivery_intent import (
     likely_delivery_request, short_factual_question,
 )
 from orchestration.exact_checks import arithmetic_result
+from orchestration.finite_selection import selection_problem
 from orchestration.goals import read_object
 from orchestration.reports import InvalidReport
 
@@ -156,7 +157,7 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy(message.mode, blocker="discussion_requested" if discussion else None)
     if capability_question(message.prompt):
         return Strategy("auto", "capabilities")
-    if arithmetic_result(message.prompt) is not None:
+    if arithmetic_result(message.prompt) is not None or selection_problem(message.prompt) is not None:
         return Strategy("auto")
     if fast.discussion:
         return Strategy("auto")

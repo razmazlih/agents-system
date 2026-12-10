@@ -54,6 +54,9 @@ const builtInText = new Map([
     "Check the result of the stated arithmetic expression.",
     "בדוק את תוצאת הביטוי החשבוני שצוין.",
   ],
+  ["Check feasibility and maximum total score.", "בדוק עמידה באילוצים וניקוד כולל מרבי."],
+  ["Verified against the feasible subsets.", "אומת מול בחירות שעומדות באילוצים."],
+  ["Selection failed exact verification.", "הבחירה נכשלה באימות המדויק."],
   [
     "Check delegated numeric claims and references.",
     "בדוק את הנתונים המספריים ואת ההפניות שהציגו הסוכנים.",
@@ -107,7 +110,7 @@ function criterionText(row) {
       t(prefix, "שמור על הטקסט המדויק: "),
       el("bdi", {}, row.description.slice(prefix.length)),
     ];
-  if (["arithmetic", "synthesis-anchors", "sandbox", "delivery", "original-checks", "reviewed-steps", "application-checks"].includes(row.id))
+  if (["arithmetic", "finite-selection", "synthesis-anchors", "sandbox", "delivery", "original-checks", "reviewed-steps", "application-checks"].includes(row.id))
     return localizeBuiltIn(row.description);
   return row.description;
 }

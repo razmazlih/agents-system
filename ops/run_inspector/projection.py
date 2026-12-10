@@ -102,7 +102,7 @@ _NODE = re.compile(r"(?:answer|manager|synthesis|design|implementation|verificat
 _project = _pattern(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
 _uuid = _pattern(r"[0-9a-f]{32}")
 _digest = _pattern(r"[0-9a-f]{64}")
-_criterion_id = _pattern(r"(?:criterion-[0-9]{1,3}|literal-[0-9]{1,3}|arithmetic|synthesis-anchors|"
+_criterion_id = _pattern(r"(?:criterion-[0-9]{1,3}|literal-[0-9]{1,3}|arithmetic|finite-selection|synthesis-anchors|"
                          r"sandbox|delivery|original-checks|reviewed-steps|application-checks)")
 
 _status = _enum("queued running completed failed cancelled interrupted")
@@ -114,7 +114,7 @@ _stage = _enum("understand plan act observe verify correct complete design revie
 _strength = _enum("instant weak medium deep strong")
 _agent = _enum("manager research software_engineer quality_assurance devops data_analyst "
                "security_reviewer memory automation workflow")
-_method = _enum("model exact_text arithmetic exact_anchors broker")
+_method = _enum("model exact_text arithmetic finite_selection exact_anchors broker")
 _verdict = _enum("passed failed unverified needs_review simulated")
 _operation = _enum("inspect read search symbols dependencies diff patch stop verify explore model plan complete "
                    "request_dependencies approved_dependencies")

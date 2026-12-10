@@ -16,7 +16,7 @@ from backend.build_info import source_checkout
 from backend.conversation_runs import DurableBudget
 from backend.runtime import InstanceLock
 from memory.store import Store
-from models import Gateway
+from models import Gateway, Generation
 
 
 class APITests(unittest.IsolatedAsyncioTestCase):
@@ -50,6 +50,38 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 if row["status"] not in {"running", "queued"}:
                     return row
                 await asyncio.sleep(0.01)
+
+    async def test_auto_computes_a_fully_specified_finite_selection_at_both_depths(self):
+        request = ('Select a subset of items with a total cost at most 7. Items are listed as (cost, score): '
+                   'oak (5, 9), pine (4, 8), ash (3, 7), elm (2, 3). Maximize total score. '
+                   'Return only a JSON object with an array of selected IDs named "pick" and integer "total".')
+        model_prompts = []
+
+        async def answer(_gateway, **kwargs):
+            model_prompts.append(kwargs["system"])
+            content = ('{"pick":["oak"],"total":9}' if len(model_prompts) % 2
+                       else '{"pick":["ash","pine"],"total":15}')
+            return Generation(content, "local", "fixture", 10, 10, 0, 1, False, False)
+
+        with patch.object(Gateway, "generate", answer):
+            async with self.server() as client:
+                base = "/api/projects/default/conversations"
+                for depth in ("instant", "deep"):
+                    chat = (await client.post(base, headers=self.auth(), json={"title": "Workshop"})).raise_for_status().json()
+                    path = f"{base}/{chat['id']}"
+                    response = await client.post(path + "/messages", headers=self.auth(),
+                                                 json={"prompt": request, "mode": "auto", "strength": depth})
+                    self.assertEqual(response.status_code, 202)
+                    run_path = path + "/runs/" + response.json()["id"]
+                    async with asyncio.timeout(5):
+                        (await client.get(run_path + "/stream", headers=self.auth())).raise_for_status()
+                    run = (await client.get(run_path, headers=self.auth())).raise_for_status().json()
+                    self.assertEqual(run["status"], "completed", run.get("error"))
+                    self.assertFalse(run["result"]["simulated"])
+                    self.assertEqual(run["result"]["verification"]["status"], "passed")
+                    self.assertEqual(json.loads(run["result"]["answer"]), {"pick": ["ash", "pine"], "total": 15})
+        self.assertEqual(len(model_prompts), 4)
+        self.assertTrue(all('{"pick":["ash","pine"],"total":15}' in prompt for prompt in model_prompts))
 
     async def test_preloaded_openapi_includes_the_runtime_bearer_requirement(self):
         app = create_app(self.env)

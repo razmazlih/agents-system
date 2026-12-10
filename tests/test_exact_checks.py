@@ -114,6 +114,42 @@ class ResponseFormatJsonTest(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.assertTrue(contract.check(invalid)[1])
 
+    def test_finite_selection_solves_inputs_and_rejects_extra_constraints(self):
+        from orchestration.finite_selection import selection_problem
+
+        request = ('Select a subset of items with a total cost at most 6. Items are listed as (cost, profit): '
+                   'plum (4, 5), reed (3, 6), fern (2, 4), moss (1, 2). Maximize total profit. '
+                   'Return only a JSON object with an array of selected IDs named "chosen" and integer "profit".')
+        self.assertEqual(selection_problem(request).solve(), {"chosen": ["fern", "moss", "reed"], "profit": 12})
+        self.assertIsNone(selection_problem(request.replace("reed (3, 6)", "plum (3, 6)")))
+        self.assertIsNone(selection_problem(request.replace("reed (3, 6)", "İtem (3, 6)")))
+        problem = selection_problem(request)
+        for incorrect in ({"chosen": ["plum"], "profit": 5}, {"chosen": ["plum", "reed"], "profit": 12},
+                          {"chosen": ["reed", "reed"], "profit": 12}, {"chosen": [], "profit": False}):
+            self.assertFalse(problem.accepts(incorrect))
+        self.assertTrue(problem.accepts({"chosen": ["reed", "fern", "moss"], "profit": 12}))
+        self.assertIsNone(selection_problem(request.replace("Maximize", "Include plum. Maximize")))
+        self.assertIsNone(selection_problem(request.replace("(cost, profit)", "(weight, profit)")))
+        self.assertIsNone(selection_problem(request.replace('integer "profit"', 'integer "chosen"')))
+        self.assertIsNone(selection_problem(request.replace("at most 6", "at most 10000000000")))
+        self.assertEqual(selection_problem(request.replace("at most 6", "at most 0")).solve(),
+                         {"chosen": [], "profit": 0})
+
+    def test_nested_array_does_not_replace_the_json_root(self):
+        for goal in ('Return only JSON with an array named "labels" and integer "revision".',
+                     'Return only a JSON object with an array named "labels" and integer "revision".'):
+            with self.subTest(goal=goal):
+                contract = response_format(goal)
+                self.assertEqual(contract.kind, "json_object")
+                valid = '{"labels":["plum"],"revision":4}'
+                self.assertEqual(contract.check(valid), (valid, None))
+                self.assertIsNotNone(contract.check('["plum"]')[1])
+        for goal in ("Return only a JSON array of strings.", "Return only an array in JSON.",
+                     "Return only JSON as a top-level array.", "החזר רק JSON בפורמט מערך."):
+            self.assertEqual(response_format(goal).kind, "json_array")
+        self.assertEqual(response_format("Return only an object in JSON.").kind, "json_object")
+        self.assertEqual(response_format("Return only JSON with a list of named entries.").kind, "json")
+
     def test_json_array_item_types_are_validated(self):
         schema = '{"type":"array","items":{"type":"integer"}}'
         contract = response_format("Return only JSON matching this schema: " + schema)

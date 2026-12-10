@@ -120,6 +120,7 @@ _LABELS.update({
     "includes_reservations": ("Includes estimates for uncertain calls", "כולל אומדנים לקריאות לא ודאיות"),
     "observed": ("Observed", "נצפה"), "coverage": ("Coverage", "כיסוי"),
     "exact_text": ("Exact text check", "בדיקת טקסט מדויק"),
+    "finite_selection": ("Optimization check", "בדיקת אופטימיזציה"),
     "arithmetic": ("Arithmetic check", "בדיקה חשבונית"), "exact_anchors": ("Anchor check", "בדיקת עוגנים"),
     "planning": ("Planning", "תכנון"), "observation": ("Observation", "תצפית"),
     "correction": ("Correction", "תיקון"), "completion": ("Completion", "סיום"),

@@ -235,7 +235,7 @@ def _verification(run, checks, events):
         status = "reported_pass"
     if criteria:
         methods = {c["method"] for c in criteria}
-        if methods <= {"exact_text", "arithmetic"}:
+        if methods <= {"exact_text", "arithmetic", "finite_selection"}:
             method = "exact_checks"
         else:
             method = next(iter(methods)) if len(methods) == 1 else "mixed"

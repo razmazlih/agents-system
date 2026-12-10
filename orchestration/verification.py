@@ -8,6 +8,7 @@ from decimal import Decimal
 from orchestration.reports import InvalidReport
 from orchestration.goals import read_object
 from orchestration.exact_checks import arithmetic_result, has_result, literal_only_request, missing_literals, required_literals
+from orchestration.finite_selection import selection_problem
 
 
 _REFERENCE = re.compile(r"(?<![\w-])(?:https?://[^\s<>()]+|[A-Z][A-Z0-9]{0,15}[-‑]?[0-9]+(?:-[A-Z0-9]+)*)(?![\w-])")
@@ -92,6 +93,17 @@ def verification(goal: str, answer: str, criteria, assessment: dict, differences
                             "status": "passed" if present else "failed", "method": "arithmetic",
                             "detail": "The exact rational result appears in the answer." if present else
                                       "The answer did not match the requested calculation."})
+    finite_selection = (selection_problem(goal)
+                        if any(criterion.id == "finite-selection" for criterion in criteria) else None)
+    if finite_selection is not None:
+        try:
+            ok = finite_selection.accepts(read_object(answer, 5_000))
+        except InvalidReport:
+            ok = False
+        evaluations.append({"id": "finite-selection", "method": "finite_selection",
+                            "description": "Check feasibility and maximum total score.",
+                            "status": "passed" if ok else "failed",
+                            "detail": "Verified against the feasible subsets." if ok else "Selection failed exact verification."})
     if differences is not None:
         clean = not differences["added"] and not differences["omitted"]
         comparable = not clean or bool(anchors(answer))
@@ -104,8 +116,8 @@ def verification(goal: str, answer: str, criteria, assessment: dict, differences
         for item in evaluations:
             item["status"] = "unverified"
     # Model assessments and anchor overlap can pass while an answer misstates or omits a fact.
-    independently_checked = (arithmetic is not None or literal_only_request(goal)) and all(
-        item["status"] == "passed" and item["method"] in {"exact_text", "arithmetic"}
+    independently_checked = (arithmetic is not None or literal_only_request(goal) or finite_selection is not None) and all(
+        item["status"] == "passed" and item["method"] in {"exact_text", "arithmetic", "finite_selection"}
         for item in evaluations
     )
     status = "simulated" if simulated else "passed" if independently_checked and not fallback else "needs_review"

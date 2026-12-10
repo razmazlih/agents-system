@@ -802,6 +802,25 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         actual = EngineeringRun._check_design(design, goal)["browser"]["actions"]
         self.assertNotIn(unexpected, actual)
 
+    def test_compact_change_checks_each_real_transition_after_fill(self):
+        goal = "Build an interactive request tray. Click #add and click #remove."
+        actions = [
+            ["fill", "#new", "plum"],
+            ["change", "#add", "#count", "0", "1"],
+            ["change", "#remove", "#count", "1", "0"],
+        ]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+        checked = EngineeringRun._check_design(design, goal)["browser"]["actions"]
+        self.assertEqual([a["type"] for a in checked],
+                         ["fill", "expect_text_exact", "click", "expect_text_exact",
+                          "expect_text_exact", "click", "expect_text_exact"])
+        design["browser"]["actions"] = [*actions[:2], ["change", "#remove", "#count", "1", "1"]]
+        with self.assertRaisesRegex(InvalidReport, "observable"):
+            EngineeringRun._check_design(design, goal)
+        design["browser"]["actions"] = actions * 4
+        with self.assertRaisesRegex(InvalidReport, "Invalid browser design"):
+            EngineeringRun._check_design(design, goal)
+
     async def test_truncated_design_keeps_budget_and_can_use_compact_actions(self):
         actions = [["expect_text_exact", "#slot", "Open"], ["click", "#reserve"],
                    ["expect_text_exact", "#slot", "Reserved"]]

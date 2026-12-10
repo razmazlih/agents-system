@@ -300,8 +300,17 @@ def response_format(goal: str) -> ResponseFormat | None:
             or re.search(r"[.!?;]\s+\w|\b(?:and (?:explain|its|the|also)|then|followed by)\b|והסבר", clause, re.I)):
         return None
     if re.search(r"\bJSON\b", clause, re.I):
-        kind = ("json_array" if re.search(r"\barray\b|מערך", clause, re.I) else
-                "json_object" if re.search(r"\bobject\b|אובייקט", clause, re.I) else "json")
+        root = re.search(r"\bJSON\s+(?:(?:as|in)\s+(?:an?\s+)?)?(?:top-level\s+)?(array|object)\b"
+                         r"|(?<!\w)(array|object|מערך|אובייקט)\s+(?:in\s+)?JSON\b"
+                         r"|\bJSON\s+ב(?:פורמט|צורת)\s+(מערך|אובייקט)", clause, re.I)
+        shape = next((group.casefold() for group in root.groups() if group), None) if root else None
+        if shape in {"array", "מערך"}:
+            kind = "json_array"
+        elif (shape in {"object", "אובייקט"} or _FIELD_LIST.search(clause)
+              or re.search(rf'\bwith\b[^.!?]+\bnamed\s+["`]{_FIELD_NAME}["`]', goal[start:], re.I)):
+            kind = "json_object"
+        else:
+            kind = "json"
         return _json_format(goal[start:].strip(), kind)
     kinds = [kind for kind, pattern in _SHAPES.items() if re.search(pattern, clause, re.I)]
     if "integer" in kinds and "number" in kinds:

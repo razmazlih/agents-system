@@ -17,6 +17,7 @@ from orchestration.planning import EngineLimits, InvalidTask
 from orchestration.strength import STRENGTH_CAPS, Strength
 from orchestration.reports import InvalidReport, _unique_fields, _valid_text
 from orchestration.exact_checks import arithmetic_result, required_literals
+from orchestration.finite_selection import selection_problem
 
 
 MODES = ("auto", "direct", "specialist", "multi_agent", "workflow", "dynamic")
@@ -214,7 +215,7 @@ class GoalPlan:
 def parse_criteria(raw) -> tuple[Criterion, ...]:
     if not isinstance(raw, list) or len(raw) > 12:
         raise InvalidTask("Invalid goal plan acceptance criteria")
-    allowed_ids = {"arithmetic", "synthesis-anchors"} | {
+    allowed_ids = {"arithmetic", "finite-selection", "synthesis-anchors"} | {
         f"{kind}-{index}" for kind in ("criterion", "literal") for index in range(1, 6)
     }
     criteria = []
@@ -272,6 +273,8 @@ def build_plan(goal: str, requested: str, selected: PlanMode, proposal: PlanProp
                       for index, value in enumerate(required_literals(goal), 1))
     if arithmetic_result(goal) is not None:
         criteria += (Criterion("arithmetic", "Check the result of the stated arithmetic expression."),)
+    if requested == "auto" and mode == "direct" and proposal is None and selection_problem(goal) is not None:
+        criteria += (Criterion("finite-selection", "Check feasibility and maximum total score."),)
     if mode in ("multi_agent", "workflow"):
         criteria += (Criterion("synthesis-anchors", "Check delegated numeric claims and references."),)
     if mode == "direct":

@@ -23,6 +23,7 @@ from orchestration.capacity import EngineUnavailable, JobCapacity
 from orchestration.adaptive import DYNAMIC_MODEL_CALLS
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
 from orchestration.exact_checks import arithmetic_result
+from orchestration.finite_selection import selection_problem
 from orchestration.goals import GoalPlan, build_plan
 from orchestration.model_requirements import SHARED_MODEL_FAILURES
 from orchestration.strength import STRENGTH_CAPS
@@ -249,7 +250,8 @@ class ConversationRuns:
                     "nodes": [{"id": "capabilities", "kind": "inspect", "agent": "workflow", "objective": prompt,
                                "dependencies": [], "capabilities": []}],
                     "acceptance_criteria": [{"id": "live-status", "description": "Report observed readiness."}]}
-        if mode == "auto" and not capability_report and not replies and self.integrations and arithmetic_result(prompt) is None:
+        if (mode == "auto" and not capability_report and not replies and self.integrations
+                and arithmetic_result(prompt) is None and selection_problem(prompt) is None):
             if not self._started or not self.capacity.ready:
                 raise EngineUnavailable("Scheduler unavailable")
             query = await select_research_query(self.store, self.integrations.gateway, self.capacity,
