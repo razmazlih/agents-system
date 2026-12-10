@@ -1,5 +1,8 @@
 # Software engineering workbench
 
+For conversation-scoped builds, run the execution broker from the same Relay checkout as the backend. Older brokers may report protocol version 1 and advertise engineering while accepting only the unscoped inspection request. If Relay reports `broker_upgrade_required`, restart the broker using the matching checkout and the existing broker state and TLS configuration. The rejected inspection performs no project write. Review the saved failed run before resubmitting.
+
+
 Relay's **Software engineering** conversation mode designs a candidate from the current request and the managed project's source. It asks a configured local model for a technical design, bounded source edits and behavioral checks. The broker builds and tests the candidate. The correction loop saves the candidate and observed failure before requesting another edit. It stops after two checks without progress, a repeated candidate, the run budget, or five total checks. The criteria stay fixed during correction. A completed run includes the applicable command and behavior receipts and a verified project ZIP. A supported static project includes a browser screenshot and preview link.
 
 For a new static site with three to eight source files and at least nine planned browser actions, Relay starts with one response per file. Smaller plans can use a batch and fall back to individual files after truncation. Each cut-off file can get a larger bounded output allowance on correction. The run's configured time, token and cost ceilings apply to both generation paths. If a full verification repair exceeds the remaining allowance, Relay can ask for short, uniquely anchored replacements in one existing candidate file and rerun the frozen checks.
