@@ -5,7 +5,8 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
+import asyncio
 import json
 import os
 import sqlite3
@@ -19,7 +20,7 @@ from execution.broker import Broker
 from execution.browser import MAX_BROWSER_ACTIONS
 from execution.client import BrokerClient
 from execution.dependencies import ApprovedDependencies
-from execution.protocol import ExecutionError, digest, fingerprint
+from execution.protocol import ExecutionError, VERSION, digest, encode, fingerprint
 from memory.store import CONVERSATION_SCHEMA, SCHEMA, SCHEMA_VERSION, Store
 from models import Gateway, ProviderUnavailable, RunBudget
 from models.hardware import OllamaInventory
@@ -1087,6 +1088,52 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0]["browser"], calls[1]["browser"])
         self.assertEqual(calls[0]["edits"][0]["path"], "index.html")
         self.assertEqual(completed["delivery"]["verification"]["status"], "passed")
+
+
+class ScopedEngineeringProtocolTests(unittest.IsolatedAsyncioTestCase):
+    async def test_legacy_inspection_is_blocked_and_current_scope_is_preserved(self):
+        from backend.conversation_runs import _failure
+
+        with TemporaryDirectory(dir="/tmp") as state:
+            broker = Broker(Path(state), SimpleNamespace(), None)
+            scope = {"conversation": "a" * 32, "preflight": True, "fresh": True}
+            client = BrokerClient("/tmp/synthetic-broker.sock")
+            for legacy in (True, False):
+                seen = []
+
+                async def connect():
+                    reader, writer = asyncio.StreamReader(), Mock()
+                    writer.drain = AsyncMock()
+
+                    def dispatch(frame):
+                        request = json.loads(frame)
+                        operation, arguments = request["operation"], request["arguments"]
+                        seen.append((operation, arguments))
+                        reply = {"version": VERSION}
+                        if legacy and operation == "probe":
+                            reply["result"] = {"version": VERSION}
+                        elif legacy and arguments.keys() - {"worktree"}:
+                            reply["error"] = {"code": "invalid_arguments",
+                                              "message": "Invalid workspace inspection request"}
+                        else:
+                            reply["result"] = broker.dispatch("default", operation, arguments)
+                        reader.feed_data(encode(reply))
+
+                    writer.write.side_effect = dispatch
+                    return reader, writer
+
+                with self.subTest(legacy=legacy), patch.object(client, "connect", side_effect=connect):
+                    if legacy:
+                        with self.assertRaises(ExecutionError) as rejected:
+                            await client.call("default", "engineering.inspect", scope)
+                        failure = _failure(rejected.exception)
+                        self.assertEqual(failure["code"], "broker_upgrade_required")
+                        self.assertFalse(failure["retryable"])
+                        self.assertEqual(seen, [("probe", {})])
+                        self.assertEqual((await client.call("default", "engineering.inspect"))["files"], [])
+                    else:
+                        self.assertEqual((await client.call("default", "engineering.inspect", scope))["files"], [])
+                        self.assertEqual(seen, [("probe", {}), ("engineering.inspect", scope)])
 
 
 class ComposeBrokerTransportTests(unittest.IsolatedAsyncioTestCase):

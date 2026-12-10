@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import ssl
 
-from .protocol import Envelope, ExecutionError, FRAME_LIMIT, VERSION, encode
+from .protocol import Envelope, ExecutionError, FRAME_LIMIT, SCOPED_ENGINEERING, VERSION, encode
 
 
 class BrokerClient:
@@ -49,6 +49,15 @@ class BrokerClient:
         return {name for name in ("engineering", "repository", "application") if name in supported}
 
     async def call(self, project, operation, arguments=None):
+        if operation == "engineering.inspect" and arguments and arguments.keys() & {
+            "conversation", "revision", "fresh", "preflight",
+        }:
+            probe = await self.call(project, "probe")
+            if probe.get("scoped_engineering") != SCOPED_ENGINEERING:
+                raise ExecutionError(
+                    "broker_upgrade_required",
+                    "Restart the local execution broker from the same Relay checkout as the backend.",
+                )
         request = Envelope(version=VERSION, project=project, operation=operation, arguments=arguments or {})
         writer = None
         try:

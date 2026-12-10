@@ -48,6 +48,10 @@ export function researchPlan(run, caps) {
 }
 
 export function chatError(error) {
+  if (error?.code === "broker_upgrade_required") {
+    return t("Restart the local execution broker from the same Relay checkout as the backend.",
+      "יש להפעיל מחדש את שירות הביצוע המקומי מאותו עותק של Relay שממנו פועל השרת.");
+  }
   if (error?.code === "verification_failed" && error.reason === "response_language") {
     return t("The available models did not produce a reply in the requested language. Try again.",
       "המודלים הזמינים לא הפיקו תשובה בשפה המבוקשת. נסו שוב.");
