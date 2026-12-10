@@ -771,11 +771,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
             return EngineeringRun._check_design(design, goal)["browser"]["actions"]
 
-        initial = {"type": "expect_text", "selector": "#preview", "text": "Waiting"}
+        initial = {"type": "expect_text_exact", "selector": "#preview", "text": "Waiting"}
         create = {"type": "click", "selector": "#apply"}
         clear = {"type": "click", "selector": "#clear"}
-        changed = {"type": "expect_text", "selector": "#preview", "text": "Updated"}
-        empty = {"type": "expect_text", "selector": "#preview", "text": "Empty"}
+        changed = {"type": "expect_text_exact", "selector": "#preview", "text": "Updated"}
+        empty = {"type": "expect_text_exact", "selector": "#preview", "text": "Empty"}
         navigation = {"type": "navigate", "path": "/"}
         for goal in ("Build an interactive stencil preview.", "בנה דף תצוגה אינטראקטיבי."):
             for actions in ([initial], [initial, create, initial], [create, navigation, changed]):
@@ -791,6 +791,54 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         good = [initial, create, changed, clear, empty]
         self.assertEqual(check(goal, good), good)
         self.assertEqual(check("Build a static stencil reference page.", [initial]), [initial])
+
+    def test_interactive_model_plan_cannot_treat_static_heading_as_an_effect(self):
+        goal = "Build an interactive occupancy display. A visitor can click #mark."
+        trigger = {"type": "click", "selector": "#mark"}
+
+        def text(selector, value, exact=True):
+            return {"type": "expect_text_exact" if exact else "expect_text",
+                    "selector": selector, "text": value}
+
+        before = text("#output", "Vacant")
+        after = text("#output", "Occupied")
+        title = text("h1", "Room occupancy")
+        for actions in (
+            [trigger, title], [before, trigger, title], [trigger, before, after],
+            [before, trigger, text("#output", "Vac", exact=False)],
+            [text("#output", "Vacant", exact=False), trigger, text("#output", "Occupied", exact=False)],
+        ):
+            design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+            with self.subTest(actions=actions), self.assertRaisesRegex(InvalidReport, "observable"):
+                EngineeringRun._check_design(design, goal)
+
+        for actions in ([before, trigger, after], [before, trigger, text("#output", "Occ", exact=False)]):
+            design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+            self.assertEqual(EngineeringRun._check_design(design, goal)["browser"]["actions"], actions)
+
+    def test_each_naturally_named_control_needs_its_own_bound_result(self):
+        def expect(selector, value):
+            return {"type": "expect_text_exact", "selector": selector, "text": value}
+
+        bright = {"type": "click", "selector": "#action1"}
+        dim = {"type": "click", "selector": 'button[aria-label="Dim"]'}
+        other = {"type": "click", "selector": "#dim"}  # The ID alone is not the requested label.
+        low = expect("#light", "Low")
+        high = expect("#light", "High")
+        title = expect("h1", "Light panel")
+        for goal in ('Build a light panel with a "Brighten" button and a "Dim" button.',
+                     'Build a light panel with a Brighten button and a Dim button.',
+                     'Build a light panel with "Brighten" and "Dim" buttons.',
+                     'בנה לוח תאורה עם כפתור ״Brighten״ וכפתור ״Dim״.'):
+            for actions in ([expect("#action1", "Brighten"), low, bright, high],
+                            [expect("#action1", "Brighten"), low, bright, high, other, low],
+                            [expect("#action1", "Brighten"), low, bright, high, dim, title]):
+                design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+                with self.subTest(goal=goal, actions=actions), self.assertRaisesRegex(InvalidReport, "observable"):
+                    EngineeringRun._check_design(design, goal)
+            good = [expect("#action1", "Brighten"), low, bright, high, dim, low]
+            design = {"browser": dict(BROWSER, actions=good), "single_file": False, "build_outputs": []}
+            self.assertEqual(EngineeringRun._check_design(design, goal)["browser"]["actions"], good)
 
     async def test_resume_does_not_verify_or_deliver_a_load_only_interactive_plan(self):
         evidence = {"ticket": "old", "ok": True, "commands": [], "browser": {"passed": True},
@@ -814,6 +862,26 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rejected.exception.code, "checks_failed")
         broker.call.assert_not_awaited()
         adapter.gateway.generate.assert_not_awaited()
+
+    async def test_resumed_ticket_cannot_certify_a_click_without_an_observed_change(self):
+        goal = "Build an interactive occupancy display."
+        broker = SimpleNamespace(call=AsyncMock(return_value={"source_sha256": "d" * 64}))
+        adapter = EngineeringRun(broker, None, AgentRegistry.load())
+        budget = RunBudget()
+        plan = await adapter.prepare(goal, [], "engineering", budget, lambda *_: None)
+        actions = [{"type": "click", "selector": "#mark"},
+                   {"type": "expect_text_exact", "selector": "h1", "text": "Occupancy"}]
+        evidence = {"ticket": "old", "ok": True, "commands": [], "browser": {"passed": True},
+                    "source_sha256": "d" * 64}
+        prior = {"design": {"design": {"browser": dict(BROWSER, actions=actions)}, "workspace": {"base": "c" * 64}},
+                 "verification": {"evidence": evidence, "edits": [HTML]}}
+        with self.assertRaises(ExecutionError) as rejected:
+            await adapter.execute_step(
+                plan.nodes[-1], plan=plan, goal=goal, context=[], prior=prior, budget=budget,
+                project="fixture", run_id="fixture", emit=lambda *_: None,
+            )
+        self.assertEqual(rejected.exception.code, "checks_failed")
+        broker.call.assert_not_awaited()
 
     async def test_durable_backend_contract_follows_the_request_and_requires_broker_proof(self):
         goal = "שמור את הרשומות במסד נתונים גם לאחר הפעלה מחדש של השרת"

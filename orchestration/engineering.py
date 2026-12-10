@@ -42,9 +42,10 @@ Return one JSON object with design (brief implementation decisions), source_file
 or cli. List project paths for all new files and relevant existing files. Include build_outputs only for
 exact dist/ build outputs; include single_file=true only for a self-contained backend entry.
 Verify requested behavior, invalid inputs and persistence; preserve existing behavior.
-For an interactive UI, exercise each requested operation and assert its observable result immediately
-afterward. A page-load heading, button caption, or unchanged result does not test the operation.
-Include every literal operator check in order. Use before/after text when the control itself changes.
+For an interactive UI, prove each requested control changes an observable result: assert exact text on
+a result selector before the click or fill, then assert different exact text on that same selector.
+For named controls use an exact visible caption assertion or a selector with the required aria-label.
+A new heading assertion after a click is not proof of a change. Keep every literal operator check in order.
 browser: server ("static", "python" or "node"), entry ("." or "dist" for static, script for backend),
 path (defaults to "/"), actions and optional api_checks. Omit viewports for default phone and desktop
 widths; give integer pixels for requested custom widths. Use at most {MAX_BROWSER_ACTIONS} browser actions.
@@ -147,6 +148,20 @@ _INTERACTIVE_REQUEST = re.compile(
 )
 _RELOAD_FLOW = re.compile(rf"\bnavigate to (/[^\s,]{{0,120}}) and expect {_TEXT} in {_SELECTOR}", re.I)
 _PIXEL_WIDTH = re.compile(r"([0-9]{3,4})(?:\s*px)?", re.I)
+# Label syntax is deliberately limited to explicit UI nouns with adjacent quoted
+# labels or title-cased labels. Do not infer requirements from arbitrary prose.
+_QUOTED_LABEL = r"""["“״‘]([^"“”״‘’\r\n]{1,64})["”״’]"""
+_CONTROL_NOUN = r"(?:button|toggle|control)"
+_LABEL_NOUN = rf"(?<!\w)(?:{_CONTROL_NOUN}|[וה]?(?:כפתור|לחצן))(?!\w)"
+_NAMED_CONTROL_LABELS = (
+    re.compile(rf"{_LABEL_NOUN}\s+(?:(?:named|called|labelled|labeled|בשם|עם הכיתוב)\s+)?{_QUOTED_LABEL}", re.I),
+    re.compile(rf"{_QUOTED_LABEL}\s+{_LABEL_NOUN}", re.I),
+    re.compile(rf"{_QUOTED_LABEL}\s*(?:and|,|ו)\s*{_QUOTED_LABEL}\s+{_CONTROL_NOUN}s\b", re.I),
+    re.compile(rf"(?i:\b(?:a|an|the)\s+)([A-Z][a-z0-9-]{{1,23}}(?: [A-Z][a-z0-9-]{{1,23}}){{0,2}})"
+               rf"\s+(?i:{_CONTROL_NOUN})\b"),
+)
+_ARIA_CONTROL = re.compile(r"""(?:button|input|\[role=(?:"button"|'button')\])?\[aria-label=(?P<quote>["'])(?P<label>[^\]\r\n]+)(?P=quote)\]""")
+
 
 
 def _operator_browser_actions(goal):
@@ -190,41 +205,84 @@ def _has_operator_sequence(actions, expected):
         for start in range(len(actions) - len(expected) + 1))
 
 
+def _control_label(text):
+    return " ".join(text.casefold().split())
+
+
+def _requested_control_labels(goal):
+    return {_control_label(label) for pattern in _NAMED_CONTROL_LABELS
+            for match in pattern.finditer(goal) for label in match.groups() if label.strip()}
+
+
+def _assertions_exclude_each_other(before, after):
+    if before is None:
+        return False
+    earlier, later = before["text"].strip(), after["text"].strip()
+    earlier_exact = before["type"] == "expect_text_exact"
+    later_exact = after["type"] == "expect_text_exact"
+    if earlier_exact and later_exact:
+        return earlier != later
+    # Both substring checks can hold on one string, however different the
+    # substrings look. An exact value can exclude the other substring. Strip
+    # the substring to account conservatively for space around exact text.
+    return ((earlier_exact and later not in earlier)
+            or (later_exact and earlier not in later))
+
+
 def _check_browser_behavior(goal, browser, operator_actions):
+    named = set(_NAMED_CLICK.findall(goal))
+    labels = _requested_control_labels(goal)
     if browser is None:
-        if operator_actions or _NAMED_CLICK.search(goal):
+        if operator_actions or named or labels:
             raise InvalidReport("Use a browser design for the explicit operator browser workflow")
         return
 
     actions = browser["actions"]
     if operator_actions and not _has_operator_sequence(actions, operator_actions):
         raise InvalidReport("The browser plan omits part of the explicit operator checks")
-    named = set(_NAMED_CLICK.findall(goal))
-    if not named and not _INTERACTIVE_REQUEST.search(goal):
+    if not named and not labels and not _INTERACTIVE_REQUEST.search(goal):
         return
 
-    # Associate an assertion with the latest interaction only, not with several
-    # unrelated operations or a prior page. A repeated assertion and a stable
-    # caption on the clicked element cannot stand in for a behavioral result.
+    # Operator-authored literal tests are authoritative for those controls.
+    # Model-authored checks must instead rule out an unchanged result and
+    # observe that result on both sides of the same interaction.
+    observed = {(action["type"], action["selector"]) for action in operator_actions
+                if action["type"] in {"click", "fill"}}
+    label_selectors = {}
     pending = None
-    observed = set()
-    previous = {}
+    baseline = {}
     for action in actions:
         kind = action["type"]
         if kind == "navigate":
             pending = None
-            previous.clear()
+            baseline = {}
         elif kind in {"click", "fill"}:
-            pending = (kind, action["selector"])
+            pending = (kind, action["selector"], baseline)
+            baseline = {}  # Observations before a preceding action are not fresh proof.
         else:
-            selector, value = action["selector"], action["text"].strip()
-            before = previous.get(selector)
-            if pending and before != value and (selector != pending[1] or before is not None):
-                observed.add(pending)
+            selector = action["selector"]
+            if pending and _assertions_exclude_each_other(pending[2].get(selector), action):
+                operation, control, earlier = pending
+                observed.add((operation, control))
+                if operation == "click" and labels:
+                    caption = earlier.get(control)
+                    aria = _ARIA_CONTROL.fullmatch(control)
+                    names = set()
+                    if aria:
+                        names.add(_control_label(aria["label"]))
+                    if caption and caption["type"] == "expect_text_exact":
+                        names.add(_control_label(caption["text"]))
+                    label_selectors.setdefault(control, set()).update(names & labels)
                 pending = None
-            previous[selector] = value
-    if not observed or not named.issubset({selector for kind, selector in observed if kind == "click"}):
-        raise InvalidReport("Add an observable result assertion after each explicitly requested control")
+            baseline[selector] = action
+
+    # Do not let one selector satisfy two requested distinct labels.
+    covered_labels = {next(iter(names)) for names in label_selectors.values() if len(names) == 1}
+    covered_selectors = {selector for kind, selector in observed if kind == "click"}
+    if not observed or not named.issubset(covered_selectors) or not labels.issubset(covered_labels):
+        raise InvalidReport("Add an observable result change for each requested control, using different exact "
+                            "before/after text on the same result selector and an exact caption or aria-label "
+                            "for each named control")
 
 
 class Design(Strict):
