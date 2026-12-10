@@ -21,3 +21,21 @@ The first transition-only development run verified the split calculator and repo
 The next five-case run verified four cases with zero false successes. A separate targeted run bound the unique explicitly stated numeric output in the remaining collection workflow. The actual ordered assertions checked the count at each transition and the list entries separately. The independent browser grader accepted that artifact. All five previously failing cases therefore have focused passes across these development runs. The repository continuation passed three focused Gemma runs. The final frozen cohort is a separate gate.
 
 A deterministic Chromium regression reproduced the opaque-origin restriction in the pinned OCI image. A module that reads storage before registering its handler fails. The same module with guarded storage access runs and changes the expected text once. Deterministic regressions also cover inconsistent plans, explicit repeated clicks, named numeric results, fixed-step inputs, readonly value diagnostics, textual source envelopes and repository format correction.
+
+## Final frozen cohort
+
+The clean tested runtime was `de88367c6dd08cd2f093be1b126636ccb7f01418`. It used Gemma 4 12B at digest `sha256:c7597fc90b86aff6965317f37dd5465402284e26382d9b4bf2dfe3ef1491f4b6`, context 8,192, seed 241029 and the preinstalled OCI image `sha256:2159f9f1b69f156b1961bc42bd92d03969c393b099bcf004aa6ead80fbcf019b`. The original evaluator and cohort hashes matched the prior pinned run. The host waited for nominal thermal state, AC power and normal memory pressure between cases, as in the preceding complete run.
+
+| Measurement | Prior candidate | Stabilized candidate |
+| --- | ---: | ---: |
+| Verified / failed / blocked | 15 / 5 / 0 | 18 / 2 / 0 |
+| False successes | 0 | 0 |
+| Accounting tokens | 88,228 | 82,712 |
+| Model calls | 92 | 89 |
+| Summed case-seconds | 506.605 | 441.497 |
+| Measured waiting for cooling (seconds, approximate) | 162.8 | 114.5 |
+| Case-seconds excluding reported cooling (approximate) | 343.8 | 327.0 |
+
+The complete new run retained all 15 previously passing cases. It added `temperature-card`, `packing-count` and `allow-empty`. The split calculator and queue workflow passed focused runs but still exhausted design proposals in the frozen run. Both terminated before a candidate entered browser verification. Further work should capture the rejected plan drafts together with specific validation feedback under the normal entry point before changing another planning contract.
+
+The exact tested commit passed 382 unit tests and ten enforcing OCI checks. The broad local offline run attempted 1,330 tests and reported 11 failures, 13 errors and six skips. The same 24 failures and errors were reproduced on the preceding Mac baseline. The focused and frozen build successes exercised real isolated Chromium and the original independent artifact assertions. Source review was separate from authorship and did not supply an independently held workload. The numerical 18-of-20 gate passed. Hosted CI on the feature candidate, final independent release review and an independent holdout remain open. PR #39 stays in draft.

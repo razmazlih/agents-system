@@ -69,7 +69,8 @@ Open research acceptance work includes grading fresh answers against contemporan
 
 - [x] Diagnose the seven observed misses and retain sanitized evidence from the pinned integration baseline.
 - [x] Compare the seven misses and run the fixed cohort on the committed candidate with the same pinned model and OCI image.
-- [ ] Address the remaining static design and browser failures, and qualify the inconsistent repository continuation.
+- [x] Qualify browser rendering, opaque preview behavior and the archival continuation through focused regressions and the frozen cohort.
+- [ ] Capture and stabilize the two static plans that passed focused runs and failed in the frozen cohort.
 - [ ] Qualify the final revision in hosted CI and run the independently held cohort before considering merge.
 
 ## Model evidence and next engineering gate
