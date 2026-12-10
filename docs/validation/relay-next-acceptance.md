@@ -52,3 +52,16 @@ Keep model digest, hardware and host power state, execution image, test order, s
 Keep any other workspace idle during inference, including disposable chat smoke instances. The hardware probe sees all resident Ollama models on the host. If a run stops admitting work, preserve the original receipt and resume with a new filename and the specific cases that were blocked.
 
 The unit checks validate the evaluator's criteria and exercise a disposable authenticated ASGI service without real inference. Browser checks and real model runs generate distinct receipts. An OpenHands comparison needs its own runner and independent result grading under matched conditions.
+
+## Diagnose a failed run
+
+Read the first recorded failure alongside the terminal run status. Design rejections can carry a
+bounded category. A failed browser check can identify the kind of action that failed. The broker
+reports a fixed policy category when it can distinguish an edit outside the approved scope, an
+unsupported source shape, or an unsupported test. A missing category on an older receipt is unknown.
+The receipt retains no submitted text, test output, or candidate content in these diagnostic fields.
+
+A successful run response, a persisted assistant message, and a rendered answer after reconnect are
+separate observations in the native Chrome gate. The cancellation gate needs both a cancelled run
+and an interrupted partial answer in Chrome, followed by a working composer. The native browser
+harness and the fixed-cohort evaluator produce their own receipts.

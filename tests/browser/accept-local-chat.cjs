@@ -126,15 +126,21 @@ async function main() {
       cwd: root, env, stdio: ["ignore", "ignore", "inherit"],
     });
   }
-  let server, browser, closing = false;
+  let server, browser, page, closing = false;
+  let checkpoint = "native_startup";
   try {
     server = boot();
     await waitForServer(server, origin);
     const bundled = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome",
       "/usr/bin/chromium"].find(exe => fs.existsSync(exe));
     browser = await chromium.launch({ executablePath: args.chrome || bundled });
-    browser.on("disconnected", () => { if (!closing) console.error("Chrome disconnected during acceptance"); });
-    const page = await browser.newPage({ viewport: { width: 1280, height: 880 } });
+    checkpoint = "browser_launch";
+    const reached = name => { checkpoint = name; note(name); };
+    const browserEvent = kind => { if (!closing) note(kind, { checkpoint }); };
+    browser.on("disconnected", () => browserEvent("chrome_disconnected"));
+    page = await browser.newPage({ viewport: { width: 1280, height: 880 } });
+    page.on("crash", () => browserEvent("chrome_page_crashed"));
+    page.on("close", () => browserEvent("chrome_page_closed"));
     const shell = eval(fs.readFileSync(path.join(__dirname, "shell.js"), "utf8").trim())(page);
     const composer = page.getByRole("textbox", { name: "הודעה ל־Relay", exact: true });
     const preview = page.locator("[data-streaming-answer] .message-text");
@@ -171,7 +177,7 @@ async function main() {
       const chat = new URL(accepted.url()).pathname.replace(/\/messages$/, "");
       return { chat, run: chat + "/runs/" + run.id, start, id: run.id };
     }
-    async function finish(turn, expected = "completed", modelExpected = true) {
+    async function finish(turn, expected = "completed", modelExpected = true, checkRendered = true) {
       const limit = performance.now() + 180000;
       let run;
       do {
@@ -206,18 +212,21 @@ async function main() {
         } else {
           assert.equal(calls.length, 0, "Expected the app to ask about the explicit missing details without inference");
         }
-        const message = answerFor(turn);
-        await message.waitFor({ timeout: 10000 });
-        if (usedModels.size) {
-          const panel = page.locator(`[data-run-id="${turn.id}"]`);
-          const details = panel.locator(".chat-run-details");
-          if (!await details.evaluate(node => node.open)) await details.locator(":scope > summary").click();
-          const models = details.locator("[data-used-models] bdi");
-          await models.waitFor();
-          assert.equal(await models.innerText(), [...usedModels].join(", "), "Browser put a different model on the run");
-        }
+        if (checkRendered) await rendered(turn, usedModels);
       }
-      return { run, kinds, stages, calls, intent, first };
+      return { run, kinds, stages, calls, intent, first, usedModels };
+    }
+    async function rendered(turn, usedModels) {
+      const message = answerFor(turn);
+      await message.waitFor({ timeout: 10000 });
+      if (usedModels.size) {
+        const panel = page.locator(`[data-run-id="${turn.id}"]`);
+        const details = panel.locator(".chat-run-details");
+        if (!await details.evaluate(node => node.open)) await details.locator(":scope > summary").click();
+        const models = details.locator("[data-used-models] bdi");
+        await models.waitFor();
+        assert.equal(await models.innerText(), [...usedModels].join(", "), "Browser put a different model on the run");
+      }
     }
     async function checked(name, prompt, judge, { compare = false, mode, modelExpected = true } = {}) {
       if (mode) await shell.mode(mode);
@@ -275,22 +284,43 @@ async function main() {
     await preview.waitFor({ timeout: 60000 });
     const partial = await preview.innerText();
     assert((await api(long.run)).status === "running", "Expected a visible preview before the run finished");
+    reached("long_preview_visible_while_running");
     await page.reload();
     await login();
+    reached("reload_login_completed");
     await shell.conversation("מה עיר הבירה של צרפת?");
-    const streamed = await finish(long);
+    reached("conversation_reopened");
+    const streamed = await finish(long, "completed", true, false);
+    reached("long_run_api_completed");
+    const longMessages = (await api(long.chat)).messages.filter(message =>
+      message.role === "assistant" && message.run_id === long.id);
+    assert.equal(longMessages.length, 1, "The durable conversation must contain one final answer for the run");
+    assert(longMessages[0].content === streamed.run.result.answer, "Persisted answer differs from the completed run");
+    reached("long_transcript_persisted");
+    await rendered(long, streamed.usedModels);
+    const restoredAnswer = page.locator('[data-message-id="' + longMessages[0].id + '"] .reply-markdown');
+    await restoredAnswer.waitFor({ timeout: 10000 });
     assert(streamed.kinds.filter(kind => kind === "answer_delta").length > 5, "Expected multiple durable answer fragments");
     assert.match(streamed.run.result.answer, /^24[.)]/m);
     assert(streamed.run.result.answer.length > partial.length, "Final transcript must extend the preview");
-    const listItems = answerFor(long).locator("ol > li");
+    const listItems = restoredAnswer.locator("ol > li");
     assert.equal(await listItems.count(), 24, "Browser renders all 24 entries");
     note("streaming_refresh_reopen", { chars: streamed.run.result.answer.length });
     await shell.mode("direct");
     const cancellable = await send("List 80 unrelated household objects. For each object write a complete English sentence about how it is used.");
     await preview.waitFor({ timeout: 60000 });
+    const cancelledPreview = page.locator('[data-run-id="' + cancellable.id + '"] + [data-streaming-answer]');
+    await cancelledPreview.locator(".message-text").waitFor();
+    reached("cancel_preview_visible");
     await page.getByRole("button", { name: "עצירת הרצה", exact: true }).click();
     await finish(cancellable, "cancelled");
-    note("cancelled");
+    reached("cancel_api_completed");
+    await cancelledPreview.getByText("התשובה נקטעה", { exact: true }).waitFor();
+    assert((await cancelledPreview.locator(".message-text").innerText()).trim(), "Cancelled partial answer disappeared");
+    assert.equal(await answerFor(cancellable).count(), 0, "Cancelled output was promoted to a final answer");
+    assert(!(await api(cancellable.chat)).messages.some(message =>
+      message.role === "assistant" && message.run_id === cancellable.id), "Cancelled run persisted a final answer");
+    reached("cancel_ui_interrupted");
     await checked("hebrew_clarification",
       "בבדיקה מקומית מדומה צריך לתאם פגישה. לא נתתי זמן או תאריך. שאל אותי בעברית שאלה קצרה כדי להשלים את הפרט החסר.",
       text => text.trim() === "מה התאריך והשעה המתאימים?", { modelExpected: false });
@@ -317,6 +347,10 @@ async function main() {
     note("server_restart_keeps_automatic_routing");
     await checked("obsolete_model_setting_ignored", "What shape has three sides? Answer in one word.", text => /triangle/i.test(text));
     assert.equal(qualityFailures, 0, "One or more Relay answers failed the predeclared quality check");
+  } catch (error) {
+    note("acceptance_failed", { checkpoint, browserConnected: browser?.isConnected() ?? false,
+      pageClosed: page?.isClosed() ?? false, timeout: error.name === "TimeoutError" });
+    throw error;
   } finally {
     closing = true;
     await browser?.close();

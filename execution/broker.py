@@ -715,6 +715,8 @@ class UnixBroker:
             code = error.code if hasattr(error, "code") else "execution_failed"
             message = str(error) if hasattr(error, "code") else "The broker operation could not be completed"
             reply = {"version": VERSION, "error": {"code": code, "message": message}}
+            if isinstance(error, ExecutionError) and error.category:
+                reply["error"]["category"] = error.category
         finally:
             if isinstance(disconnected, asyncio.Task):
                 disconnected.cancel()

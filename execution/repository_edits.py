@@ -225,7 +225,7 @@ def validate_added_python_test(data, candidate, *, enrolled=None):
         if not seen_class:
             _reject()
     except (ValueError, SyntaxError, RecursionError, OverflowError):
-        raise ExecutionError("policy_denied", "New regression tests require static assertions on reviewed functions") from None
+        raise ExecutionError("policy_denied", "New regression tests require static assertions on reviewed functions", category="test_profile") from None
 
 
 def _constant(node):
@@ -509,7 +509,7 @@ def prepare_repository_edits(snapshot: dict[str, bytes], edits: list[dict],
         if (not isinstance(path, str) or path not in editable_paths or path in snapshot and path not in original
                 or not (eligible_source_path(path) or new_test_allowed(path, snapshot)
                         or framework and path in framework.new_tests and path not in snapshot)):
-            raise ExecutionError("policy_denied", "Path is outside the approved repository edit scope")
+            raise ExecutionError("policy_denied", "Path is outside the approved repository edit scope", category="edit_scope")
         if not isinstance(search, str) or not isinstance(replacement, str):
             raise ExecutionError("invalid_source", "Expected UTF-8 text for the edit")
         if len(search) + len(replacement) > MAX_CHANGE_BYTES:
@@ -548,5 +548,5 @@ def prepare_repository_edits(snapshot: dict[str, bytes], edits: list[dict],
         approved.add(framework.path)
     if (any(candidate[path] == snapshot.get(path) for path in touched)
             or not (original | (touched - supplemental)) <= approved):
-        raise ExecutionError("policy_denied", "Edits must produce valid, bounded application source")
+        raise ExecutionError("policy_denied", "Edits must produce valid, bounded application source", category="source_profile")
     return candidate

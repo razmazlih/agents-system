@@ -86,7 +86,9 @@ class BrokerClient:
                     raise ValueError("Unsupported broker reply")
                 if "error" in reply:
                     error = reply["error"]
-                    raise ExecutionError(error["code"], error["message"])
+                    category = error.get("category")
+                    raise ExecutionError(error["code"], error["message"],
+                                         category=category if isinstance(category, str) else None)
                 if type(reply.get("result")) is not dict:
                     raise ValueError("Missing broker result")
                 return reply["result"]

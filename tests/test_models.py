@@ -5,6 +5,7 @@ import unittest
 import httpx
 
 from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget
+from models.providers import chat_reply
 from models.routing import LocalModelProfile, load_builtin_profiles, load_profiles
 from models.settings import _local_model
 
@@ -58,6 +59,27 @@ class LocalCatalogTests(unittest.TestCase):
 
 
 class ModelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ollama_parser_error_is_distinct_from_generic_unavailability(self):
+        parse_error = {"error": "invalid arguments in call to tool stage: repair failed to produce valid JSON arguments"}
+        valid = {"model": "fixture:local", "message": {"content": "{}"}, "done": True, "done_reason": "stop"}
+        for status, frame, reason in (
+            (500, parse_error, "invalid_output"), (200, parse_error, "invalid_output"),
+            (500, {"error": "private crash details"}, "provider"),
+            (200, {"error": "private service details"}, "provider"), (200, valid, None),
+        ):
+            with self.subTest(status=status, reason=reason):
+                request = chat_reply(url="http://127.0.0.1:11434/v1", model="fixture:local", system="",
+                                     prompt="Return JSON", max_output=128, input_estimate=8, timeout=2,
+                                     ollama_context=8192, json_object=True,
+                                     transport=httpx.MockTransport(lambda _: httpx.Response(status, json=frame)))
+                if reason is None:
+                    self.assertEqual((await request).text, "{}")
+                else:
+                    with self.assertRaises(ProviderUnavailable) as caught:
+                        await request
+                    self.assertEqual(caught.exception.reason, reason)
+                    self.assertNotIn(frame["error"], str(caught.exception))
+
     async def test_mock_is_deterministic_and_unicode_preserving(self):
         gateway = Gateway.from_env({"MODEL_PROVIDER": "mock"})
         budget = RunBudget()

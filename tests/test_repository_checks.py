@@ -109,6 +109,17 @@ class RepositoryChecks(unittest.TestCase):
                 call("inspect", editable_paths=[path])
             self.assertEqual(denied.exception.code, "scope_denied")
 
+    def test_frozen_test_edit_is_denied_with_a_safe_scope_category(self):
+        frozen = "tests/test_arithmetic.py"
+        with self.assertRaises(ExecutionError) as denied:
+            self.call("verify", **dict(self.args, edits=[
+                {"path": frozen, "search": "midpoint(2, 4)", "replacement": "midpoint(0, 0)"}
+            ]))
+        self.assertEqual(denied.exception.code, "policy_denied")
+        self.assertEqual(denied.exception.category, "edit_scope")
+        self.assertFalse(self.calls)
+        self.assertTrue(self.call("verify", **self.args)["ok"])
+
     def test_ambiguous_edit_reports_character_offsets_without_changing_candidate(self):
         original = "# חיוב\ndef cents():\n    return 9 + 9\n"
         self.broker.dispatch("offsets", "files.import", {"files": {"amount.py": original}})

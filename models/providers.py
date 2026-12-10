@@ -143,6 +143,13 @@ async def _json_lines(response):
         yield json.loads(pending, object_pairs_hook=_strict_response_fields)
 
 
+def _ollama_error_reason(message):
+    if (isinstance(message, str) and message.startswith("invalid arguments in call to tool ")
+            and message.endswith("repair failed to produce valid JSON arguments")):
+        return "invalid_output"
+    return "provider"
+
+
 async def _ollama_reply(response, model, max_output, input_estimate, on_delta, on_status, tools):
     stage = None
     saw_thinking = False
@@ -153,7 +160,7 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
     frames = _json_lines(response)
     async for frame in frames:
         if frame.get("error"):
-            raise ProviderUnavailable("Ollama interrupted the answer")
+            raise ProviderUnavailable("Ollama interrupted the answer", reason=_ollama_error_reason(frame["error"]))
         if frame.get("model") != model:
             raise ProviderIdentityError("The local provider did not confirm the requested model identity")
         message = frame["message"]
@@ -301,8 +308,8 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
                     if ollama_context is not None and status == 413:
                         reason = "local_context"
                     if status in {400, 500} and response.headers.get("content-encoding", "identity") == "identity":
-                        async for chunk in response.aiter_bytes():
-                            detail = chunk[:4096].lower()
+                        async for chunk in response.aiter_bytes(chunk_size=4096):
+                            detail = chunk.lower()
                             if status == 500 and any(marker in detail for marker in
                                    (b"out of memory", b"requires more system memory", b"failed to allocate")):
                                 reason = "out_of_memory"
@@ -310,6 +317,13 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
                                     b"context_length_exceeded" in detail
                                     or b"context length" in detail and b"exceed" in detail):
                                 reason = "local_context"
+                            elif ollama_context is not None and status == 500:
+                                try:
+                                    body = json.loads(chunk)
+                                except (ValueError, RecursionError):
+                                    body = None
+                                if isinstance(body, dict):
+                                    reason = _ollama_error_reason(body.get("error"))
                             break
                     if reason == "provider" and tools and status in {400, 422}:
                         reason = "native_tools_unsupported"

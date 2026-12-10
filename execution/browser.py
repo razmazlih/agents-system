@@ -71,8 +71,9 @@ class _Text(_SelectorAction):
 
     @model_validator(mode="after")
     def check_assertion(self):
-        if self.type != "fill" and not self.text.strip():
-            raise ValueError("A browser text assertion requires nonempty text")
+        if not self.text.strip() and (self.type == "expect_text" or
+                                      self.type == "expect_text_exact" and self.text != ""):
+            raise ValueError("Use nonempty assertion text or an exact empty string")
         return self
 
 

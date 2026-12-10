@@ -20,7 +20,7 @@ import httpx
 
 from backend.app import create_app
 from execution.broker import Broker, UnixBroker
-from execution.protocol import FRAME_LIMIT
+from execution.protocol import FRAME_LIMIT, POLICY_CATEGORIES
 from execution.sandbox import ContainerSandbox, SandboxError
 from scripts import repository_regression
 from scripts.acceptance_profile import AcceptanceProfile
@@ -136,7 +136,9 @@ async def observe_run(client, url, *, timeout, receipt=None):
     if receipt is not None:
         for event in events:
             kind, detail = event["kind"], event["detail"]
-            if (kind in {"node.failed", "node.retry"}
+            if (kind in {"node.failed", "node.retry", "engineering.proposal_rejected"}
+                    or kind == "repository.stage" and detail.get("action") == "failed"
+                    or kind == "model.route" and detail.get("phase") == "failed"
                     or kind == "engineering.checked" and detail.get("ok") is False
                     or kind == "repository.receipt" and (detail.get("check_status") == "failed"
                         or detail.get("outcome") in {"error", "denied", "interrupted"})):
@@ -146,6 +148,30 @@ async def observe_run(client, url, *, timeout, receipt=None):
                     value = detail.get(key)
                     if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", value):
                         failure[key] = value
+                for key, allowed in (
+                    ("policy_category", POLICY_CATEGORIES),
+                    ("category", {"browser_behavior", "proposal_schema", "invalid_design"}),
+                    ("failure_reason", {"invalid_output", "output_limit", "thinking_exhausted", "timeout",
+                                        "provider", "ollama_offline", "model_not_installed", "model_not_configured",
+                                        "model_identity", "local_context", "local_resources", "invalid_report",
+                                        "invalid_tool_call", "native_tools_unsupported", "out_of_memory",
+                                        "provider_authorization", "rate_limit", "budget_exceeded"}),
+                ):
+                    value = detail.get(key)
+                    if isinstance(value, str) and value in allowed:
+                        failure[key] = value
+                if kind == "engineering.checked":
+                    browser = detail.get("browser") or {}
+                    failed = next((check for view in browser.get("viewports", [])
+                                   for check in view["checks"] if check.get("passed") is False
+                                   and not check.get("skipped")), None)
+                    if failed and failed.get("type") in {"click", "fill", "navigate", "expect_text",
+                            "expect_text_exact", "http_status", "responsive"}:
+                        failure["browser_check"] = failed["type"]
+                    elif any(command["exit_code"] for command in detail.get("commands", [])):
+                        failure["check_category"] = "command"
+                    elif (detail.get("cli") or {}).get("passed") is False:
+                        failure["check_category"] = "cli"
                 receipt["first_failure"] = failure
                 break
     return run, events

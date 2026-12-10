@@ -26,10 +26,14 @@ MAX_FILES = 256
 MAX_TREE_ENTRIES = 1024
 
 
+POLICY_CATEGORIES = frozenset({"edit_scope", "source_profile", "test_profile"})
+
+
 class ExecutionError(RuntimeError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, *, category=None):
         super().__init__(message)
         self.code = code
+        self.category = category if code in {"policy_denied", "scope_denied", "denied"} and category in POLICY_CATEGORIES else None
 
 
 class Strict(BaseModel):

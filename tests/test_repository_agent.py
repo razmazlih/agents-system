@@ -68,6 +68,22 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
                                 budget=RunBudget(16000, timeout_seconds=timeout_seconds), persist=self.copies.append,
                                 emit=lambda *event: self.events.append(event), state=state, user_context=user_context)
 
+    async def test_advisory_plan_output_failure_keeps_authorized_continuation_context(self):
+        context = ["Preserve the existing ocean label when updating the selected report."]
+        read = '{"action":"read","path":"a.py"}'
+        for reason in ("output_limit", "thinking_exhausted"):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ExecutionError, "stopped before"):
+                await self.run_agent([ProviderUnavailable("private provider detail", reason=reason), read,
+                                      '{"action":"stop"}'], user_context=context)
+            self.assertEqual(json.loads(self.model.calls[1]["prompt"])["earlier_user_context"], context)
+        before = self.broker.ops.count("repository.explore")
+        with self.assertRaises(ProviderUnavailable):
+            await self.run_agent([ProviderUnavailable("private timeout", reason="timeout")], user_context=context)
+        self.assertEqual(self.broker.ops.count("repository.explore"), before)
+        failure = next(v for k, v in reversed(self.events) if k == "repository.stage")
+        self.assertEqual((failure["stage"], failure["failure_reason"]), ("plan", "timeout"))
+        self.assertNotIn("private timeout", str(self.events))
+
     async def test_recent_user_requirements_reach_the_repository_action_prompt(self):
         context = ["Use violet for the optional label in the next revision."]
         with self.assertRaisesRegex(ExecutionError, "stopped before a verified candidate"):
@@ -358,6 +374,75 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             await self.run_agent([], state)
         self.assertFalse(self.model.calls)
         self.assertIn("complete diff", self.copies[-1]["remaining_tasks"][0])
+
+    async def test_policy_denied_candidate_can_be_replaced_without_widening_scope(self):
+        inspect = self.broker.call
+        verified_edits = []
+        replacement = "return 4"
+        source, revision = "e" * 64, "f" * 64
+        counts = dict(run=1, failures=0, errors=0, skipped=0, expected_failures=0, unexpected_successes=0)
+        proof = dict(candidate_id="2" * 32, base_revision=BASE, candidate_revision=revision)
+
+        async def broker(project, operation, arguments):
+            if operation == "repository.explore" and arguments.get("kind") == "diff":
+                edits = arguments["edits"]
+                fixed = edits[0]["replacement"] == replacement
+                return {"candidate_revision": revision if fixed else "d" * 64,
+                        "source_sha256": source if fixed else "c" * 64,
+                        "changes": [dict(path="a.py", diff="+return", truncated=False)]}
+            if operation == "repository.verify":
+                self.assertEqual(arguments["editable_paths"], ["a.py"])
+                verified_edits.append(arguments["edits"])
+                if len(verified_edits) == 1:
+                    raise ExecutionError("policy_denied", "PRIVATE_POLICY_DETAIL", category="source_profile")
+                return dict(ok=True, source_sha256=source, candidate_revision=revision, base=BASE,
+                            exit_code=0, tests=counts, adoption=proof)
+            return await inspect(project, operation, arguments)
+
+        read = '{"action":"read","path":"a.py"}'
+        def proposal(value):
+            return json.dumps({"action": "patch", "edits": [
+                {"path": "a.py", "search": "return 1", "replacement": value}
+            ]})
+
+        with patch.object(self.broker, "call", broker):
+            result = await self.run_agent(['{"plan":["Correct result"]}', read, proposal("return 0"),
+                                           read, proposal(replacement)])
+        self.assertEqual(result["repository"]["adoption"], proof)
+        self.assertEqual([[e["replacement"] for e in edits] for edits in verified_edits], [["return 0"], [replacement]])
+        self.assertTrue(any(d.get("policy_category") == "source_profile" for _, d in self.events))
+        self.assertNotIn("PRIVATE_POLICY_DETAIL", str(self.events) + str(self.model.calls))
+
+    async def test_malformed_continuation_review_retries_once_with_frozen_evidence(self):
+        source, revision = "c" * 64, "d" * 64
+        counts = dict(run=2, failures=0, errors=0, skipped=0, expected_failures=0, unexpected_successes=0)
+        proof = dict(candidate_id="1" * 32, base_revision=BASE, candidate_revision=revision)
+        change = dict(path="a.py", diff="-return 1\n+return 3", truncated=False)
+        inspect = self.broker.call
+
+        async def broker(project, operation, arguments):
+            if operation == "repository.explore" and arguments.get("kind") == "diff":
+                return {"source_sha256": source, "candidate_revision": revision, "changes": [change]}
+            if operation == "repository.verify":
+                return dict(ok=True, source_sha256=source, candidate_revision=revision, base=BASE,
+                            exit_code=0, tests=counts, adoption=proof)
+            return await inspect(project, operation, arguments)
+
+        context = ["The existing output label must stay in the previous language."]
+        actions = ['{"plan":["Update the calculation"]}', '{"action":"read","path":"a.py"}',
+                   '{"action":"patch","edits":[{"path":"a.py","search":"return 1","replacement":"return 3"}]}']
+        malformed = '{"accept":"yes","reason":"PRIVATE_REVIEW"}'
+        with patch.object(self.broker, "call", broker):
+            result = await self.run_agent([*actions, malformed, '{"accept":true,"reason":"Existing label kept"}'],
+                                          user_context=context)
+            self.assertEqual(result["completion"]["status"], "review_required")
+            review = json.loads(self.model.calls[-1]["prompt"])
+            self.assertEqual(review["earlier_user_context"], context)
+            self.assertEqual(review["diff"]["changes"], [change])
+            self.assertNotIn("PRIVATE_REVIEW", str(self.model.calls[-1]["system"]))
+            with self.assertRaisesRegex(InvalidReport, "Invalid repository review"):
+                await self.run_agent([*actions, malformed, malformed], user_context=context)
+        self.assertNotIn("repository.adopt", self.broker.ops)
 
     async def test_review_keeps_user_context_when_cached_admission_is_unavailable(self):
         with self.assertRaises(asyncio.CancelledError):

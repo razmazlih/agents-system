@@ -45,6 +45,9 @@ Verify requested behavior, invalid inputs and persistence; preserve existing beh
 For an interactive UI, prove each requested control changes an observable result: assert exact text on
 a result selector before the click or fill, then assert different exact text on that same selector.
 For named controls use an exact visible caption assertion or a selector with the required aria-label.
+Use an exact empty string when the result is initially blank or clears after an action.
+Put captions and the initial result before the relevant interaction. Reuse the latest result assertion
+as the baseline for a subsequent interaction when no intervening action changes it.
 A new heading assertion after a click is not proof of a change. Keep every literal operator check in order.
 browser: server ("static", "python" or "node"), entry ("." or "dist" for static, script for backend),
 path (defaults to "/"), actions and optional api_checks. Omit viewports for default phone and desktop
@@ -101,7 +104,7 @@ When repairing, fix the observed compiler or browser failure without weakening t
 _ONE_PROJECT_FILE = """Write only the complete source for target_file as plain text or one fenced block.
 A filename by itself is a placeholder. Return the working contents, without a filename heading.
 Implement its part of the requirements using the agreed filenames, selectors and build outputs.
-Honor generated browser assertions by rendering the expected text format for actual user data.
+Follow ordered browser actions [operation, target, optional text] with actual state changes and matching output format.
 Never hardcode test values.
 For a static preview, use type="button" for action buttons. Register a direct click handler that
 updates the page even when the button is inside a form. The preview blocks native form submission.
@@ -206,9 +209,20 @@ def _has_operator_sequence(actions, expected):
                 and actual.get("type") == "expect_text_exact"
                 and actual.get("selector") == required["selector"] and actual.get("text") == required["text"])
 
-    return any(all(matches(actual, required) for actual, required in zip(
-        actions[start:start + len(expected)], expected, strict=True))
-        for start in range(len(actions) - len(expected) + 1))
+    for start in range(len(actions)):
+        if not matches(actions[start], expected[0]):
+            continue
+        matched = 1
+        for action in actions[start + 1:]:
+            if matched == len(expected):
+                break
+            if matches(action, expected[matched]):
+                matched += 1
+            elif not isinstance(action, dict) or action.get("type") not in {"expect_text", "expect_text_exact"}:
+                break
+        if matched == len(expected):
+            return True
+    return False
 
 
 def _control_label(text):
@@ -235,17 +249,21 @@ def _assertions_exclude_each_other(before, after):
             or (later_exact and earlier not in later))
 
 
+class _BrowserBehavior(InvalidReport):
+    pass
+
+
 def _check_browser_behavior(goal, browser, operator_actions):
     named = set(_NAMED_CLICK.findall(goal))
     labels = _requested_control_labels(goal)
     if browser is None:
         if operator_actions or named or labels:
-            raise InvalidReport("Use a browser design for the explicit operator browser workflow")
+            raise _BrowserBehavior("Use a browser design for the explicit operator browser workflow")
         return
 
     actions = browser["actions"]
     if operator_actions and not _has_operator_sequence(actions, operator_actions):
-        raise InvalidReport("The browser plan omits part of the explicit operator checks")
+        raise _BrowserBehavior("The browser plan omits part of the explicit operator checks")
     if not named and not labels and not _INTERACTIVE_REQUEST.search(goal):
         return
 
@@ -286,7 +304,7 @@ def _check_browser_behavior(goal, browser, operator_actions):
     covered_labels = {next(iter(names)) for names in label_selectors.values() if len(names) == 1}
     covered_selectors = {selector for kind, selector in observed if kind == "click"}
     if not observed or not named.issubset(covered_selectors) or not labels.issubset(covered_labels):
-        raise InvalidReport("Add an observable result change for each requested control, using different exact "
+        raise _BrowserBehavior("Add an observable result change for each requested control, using different exact "
                             "before/after text on the same result selector and an exact caption or aria-label "
                             "for each named control")
 
@@ -710,6 +728,10 @@ class EngineeringRun:
                         alternate = reply.model
                     invalid_model = reply.model
                     reason = (_proposal_feedback(error, schema) if isinstance(error, ValidationError) else str(error))
+                    if schema is Design:
+                        category = ("browser_behavior" if isinstance(error, _BrowserBehavior)
+                                    else "proposal_schema" if isinstance(error, ValidationError) else "invalid_design")
+                        emit("engineering.proposal_rejected", {"node_id": step.id, "category": category})
             if attempt == 3:
                 raise InvalidReport("The engineering model did not return a valid proposal") from None
             syntax = "Return valid JSON." if single_path is None else "Return the complete entry source."
@@ -951,11 +973,10 @@ class EngineeringRun:
         file_design = {key: design[key] for key in ("design", "build_outputs") if key in design}
         if browser:
             file_design["browser"] = {key: browser[key] for key in ("server", "entry")}
-            file_design["browser"]["selectors"] = list(dict.fromkeys(
-                action["selector"] for action in browser.get("actions", ()) if "selector" in action
-            ))
-            file_design["browser"]["assertions"] = [
-                action for action in browser.get("actions", ()) if action["type"] in {"expect_text", "expect_text_exact"}
+            file_design["browser"]["actions"] = [
+                [action["type"], action.get("selector", action.get("path")),
+                 *([action["text"]] if "text" in action else [])]
+                for action in browser.get("actions", ())
             ]
             if browser.get("api_checks"):
                 file_design["browser"]["api_checks"] = browser["api_checks"]
@@ -994,11 +1015,7 @@ class EngineeringRun:
                 focused = {key: file_data[key] for key in ("requirements", "target_file", "siblings", "replies")
                            if key in file_data}
                 content = original[0]["content"]
-                browser_contract = dict(file_design["browser"])
-                asserted = {action["selector"] for action in browser_contract["assertions"]}
-                browser_contract["selectors"] = [selector for selector in browser_contract["selectors"]
-                                                 if selector not in asserted]
-                focused.update(existing_source=content, browser=browser_contract)
+                focused.update(existing_source=content, browser=file_design["browser"])
                 if not self._fits(step, _FOCUSED_CHANGE, focused, _PATCH_OUTPUT_TOKENS, _PATCH_MIN_OUTPUT, budget):
                     raise
                 emit("run.stage", {"stage": "correct", "node_id": step.id,

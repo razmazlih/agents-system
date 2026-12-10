@@ -71,7 +71,7 @@ class FrameworkBehavior(Strict):
             checked = sandbox.run_development({"input.txt": content},
                 ("framework-node-new-test", path, self.path, self.symbol), timeout=20, cancel=cancel)
             if checked.exit_code != 0 or not re.fullmatch(r"[1-9][0-9]{0,2}", checked.stdout.strip()):
-                raise ExecutionError("policy_denied", "The added Node test exceeds the fixed assertion profile")
+                raise ExecutionError("policy_denied", "The added Node test exceeds the fixed assertion profile", category="test_profile")
             return int(checked.stdout.strip())
         validate_added_python_test(content, candidate, enrolled=self)
         tree = ast.parse(content)
@@ -129,4 +129,4 @@ class FrameworkBehavior(Strict):
                 raise ValueError("global builtin shadow")
             compile(tree, "<candidate>", "exec", dont_inherit=True)
         except (ValueError, TypeError, RecursionError, SyntaxError, OverflowError):
-            raise ExecutionError("policy_denied", "The patch exceeds the enrolled function's source policy") from None
+            raise ExecutionError("policy_denied", "The patch exceeds the enrolled function's source policy", category="source_profile") from None

@@ -658,9 +658,10 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             requests.append(request)
             self.assertIs(kwargs["budget"], budget)
             self.assertFalse(kwargs["json_object"])
-            self.assertEqual(request["design"]["browser"]["selectors"],
-                             [action["selector"] for action in actions])
-            self.assertEqual(request["design"]["browser"]["assertions"], BROWSER["actions"])
+            self.assertEqual(request["design"]["browser"]["actions"], [
+                *[["fill", f"#field-{i}", str(i)] for i in range(7)],
+                ["click", "#save"], ["expect_text", "h1", "Verified"],
+            ])
             self.assertEqual(request["required_source_files"], sorted(sources))
             return SimpleNamespace(text=sources[request["target_file"]], provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
@@ -765,6 +766,39 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             {"type": "click", "selector": "#clear"},
             {"type": "expect_text", "selector": "#output", "text": "Empty"},
         ])
+
+    def test_literal_flow_preserves_additional_non_mutating_observations(self):
+        goal = ('Click #raise, and expect "High" in #level. '
+                'Click #lower, and expect "Low" in #level.')
+        actions = [
+            {"type": "expect_text_exact", "selector": "#level", "text": "Low"},
+            {"type": "click", "selector": "#raise"},
+            {"type": "expect_text_exact", "selector": "#level", "text": "High"},
+            {"type": "expect_text_exact", "selector": "#lower", "text": "Lower"},
+            {"type": "click", "selector": "#lower"},
+            {"type": "expect_text_exact", "selector": "#level", "text": "Low"},
+        ]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+        self.assertEqual(EngineeringRun._check_design(design, goal)["browser"]["actions"], actions)
+        unexpected = {"type": "click", "selector": "#reset"}
+        design["browser"]["actions"] = [*actions[:4], unexpected, *actions[4:]]
+        actual = EngineeringRun._check_design(design, goal)["browser"]["actions"]
+        self.assertNotIn(unexpected, actual)
+
+    def test_exact_empty_result_is_observable_before_a_named_action(self):
+        goal = 'Build an interactive display. Click "Stage".'
+        empty = {"type": "expect_text_exact", "selector": "#state", "text": ""}
+        click = {"type": "click", "selector": '[aria-label="Stage"]'}
+        ready = dict(empty, text="Ready")
+        design = {"browser": dict(BROWSER, actions=[empty, click, ready]),
+                  "single_file": False, "build_outputs": []}
+        self.assertEqual(EngineeringRun._check_design(design, goal)["browser"]["actions"], [empty, click, ready])
+        design["browser"]["actions"] = [empty, click, empty]
+        with self.assertRaisesRegex(InvalidReport, "observable"):
+            EngineeringRun._check_design(design, goal)
+        design["browser"]["actions"] = [dict(empty, type="expect_text"), click, ready]
+        with self.assertRaisesRegex(InvalidReport, "Invalid browser design"):
+            EngineeringRun._check_design(design, goal)
 
     def test_explicit_interactive_request_requires_post_action_evidence(self):
         def check(goal, actions):
@@ -1010,8 +1044,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(kwargs["min_output_tokens"], 512)
                 self.assertEqual(payload["existing_source"], current[1]["content"])
                 self.assertEqual(payload["siblings"][0]["path"], paths[0])
-                self.assertEqual(payload["browser"]["assertions"], BROWSER["actions"])
-                self.assertEqual(payload["browser"]["selectors"], [])
+                self.assertEqual(payload["browser"]["actions"], [["expect_text", "h1", "Verified"]])
                 if calls.count((target, True)) == 1:
                     raise ProviderUnavailable("Incomplete structured output", reason="output_limit")
                 self.assertIn("Previous patch exceeded output", kwargs["system"])
