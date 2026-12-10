@@ -927,6 +927,28 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((events[-1]["phase"], events[-1]["fallback_reason"], events[-1]["reasoning_applied"]),
                          ("dispatch", "thinking_exhausted", "none"))
 
+    async def test_replaced_model_is_not_dispatched_again_after_thinking_retry(self):
+        tag = self.models[0]
+        tag["digest"] = "1" * 64
+        gateway = self.gateway(pinned_model=self.model)
+        self.exhaust_thinking = True
+        budget = RunBudget()
+        events = []
+
+        def track(event):
+            events.append(event)
+            if event.get("failure_reason") == "thinking_exhausted":
+                tag["digest"] = "2" * 64
+
+        with self.assertRaises(ProviderUnavailable) as rejected:
+            await gateway.generate(agent="manager", system="Respond naturally.", prompt="שלום", budget=budget,
+                                   requirements=RouteRequest("analysis"), max_output_tokens=900, on_route=track)
+        self.assertEqual(rejected.exception.reason, "model_not_installed")
+        self.assertEqual([(call["model"], call["think"]) for call in self.calls], [(self.model, True)])
+        self.assertEqual(budget.snapshot()["calls"], 1)
+        self.assertEqual((events[-1]["phase"], events[-1]["failure_reason"], events[-1]["dispatched"]),
+                         ("failed", "model_not_installed", False))
+
     async def test_replaced_queued_tag_cannot_run_under_the_old_model_identity(self):
         tag = self.models[0]
         tag["digest"] = "1" * 64

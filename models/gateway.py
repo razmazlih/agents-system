@@ -645,6 +645,17 @@ class Gateway:
         kwargs = dict(json_object=json_object, on_delta=on_delta, on_status=on_status)
 
         async def attempt(allowance, reason_codes, *, use_tools=False, disable_thinking=False, fallback_reason=None):
+            if native and fallback_reason is not None:
+                # An earlier call can take long enough for the selected tag to
+                # disappear or change identity. Reuse the admission probe and
+                # its refresh cadence; never charge a retry under a stale profile.
+                try:
+                    async with asyncio.timeout(max(0, budget.deadline - time.monotonic())):
+                        await self.resources.refresh()
+                except TimeoutError:
+                    stage("failed", failure_reason="budget_exceeded", dispatched=False)
+                    raise BudgetExceeded("Task model deadline reached before retry dispatch") from None
+                verify_identity()
             requested, applied, wire, limitation = self._attempt_effort(profile, requirements, allowance,
                                                                       disabled=disable_thinking)
             if limitation and requirements and requirements.strength:

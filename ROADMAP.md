@@ -2,7 +2,7 @@
 
 ## Deployment target
 
-Relay targets native Single Machine on Apple Silicon with native Ollama and Metal. Linux remains the full offline CI environment and provides a separate enforcing OCI lane. Ubuntu/NVIDIA is an optional deployment profile. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+Relay targets an Apple Silicon MacBook with native Ollama and Metal. Linux runs the full offline CI suite and provides a separate enforcing OCI lane. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 ## Software execution acceptance
 

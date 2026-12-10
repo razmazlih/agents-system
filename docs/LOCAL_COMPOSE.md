@@ -1,41 +1,30 @@
-# Relay on a local machine with Docker Compose
+# Relay on an Apple Silicon MacBook with Docker Compose
 
-Compose is optional for local services and validation. Use [native Single Machine with native Ollama](SINGLE_MACHINE.md) as the primary Apple Silicon deployment and qualify it with the [Mac checklist](MAC_ACCEPTANCE.md).
-
-For the default one-machine setup, [run the native launcher](SINGLE_MACHINE.md).
-The Compose profiles below are available for separately managed installations.
-
-The host-installed service is documented separately in [Server setup](../SERVER_SETUP.md).
+The default [Single Machine setup](SINGLE_MACHINE.md) runs Relay and Ollama natively.
+For a containerized workbench on the same MacBook, Docker Desktop runs Relay and
+connects to native Ollama on the host. [Mac acceptance](MAC_ACCEPTANCE.md)
 
 ## One-time setup
 
-Use Docker Compose v2, Git, and Python 3.12 on macOS/Linux or on WSL2 on Windows.
-From the checkout run `./scripts/setup` once, then choose **one** profile:
+Install Docker Desktop, Git and native Python 3.12 or newer. From the checkout:
 
-| Profile | One-time configuration | Runtime |
-| --- | --- | --- |
-| CPU | `.venv/bin/python -m scripts.compose_setup cpu` | App and Ollama CPU |
-| NVIDIA GPU | `.venv/bin/python -m scripts.compose_setup gpu` | App and Ollama GPU |
-| Mac with native Ollama | `.venv/bin/python -m scripts.compose_setup mac` | App uses the existing Ollama on the Mac through Docker Desktop |
-| vLLM | Set `VLLM_MODEL_DIR` in the private `.env` to the path of an existing snapshot, then run `.venv/bin/python -m scripts.compose_setup vllm --model YOUR_SERVED_NAME` | App and vLLM with the mounted snapshot |
+```sh
+./scripts/setup
+.venv/bin/python -m scripts.compose_setup
+```
 
-On Mac, check `ollama list` on the host first. As Docker Desktop networking varies by
+Check `ollama list` on the host first. As Docker Desktop networking varies by
 version, verify the Docker-to-host connection in **Workspace**. If the host-only
 listener is inaccessible, use the native `./scripts/start` path instead. Do not
-publish Ollama to the LAN to make this work. For managed Ollama, provisioning
-an approved model into the Compose weights volume is an explicit operation;
-startup never pulls model weights. See [server setup](../SERVER_SETUP.md) for
-model preparation and hardware prerequisites. The app image and model service
-images are not model weights.
+publish Ollama to the LAN to make this work.
 
-The inference service profile persists in the checkout's ignored private `.env`.
-Relay discovers the configured Ollama service's installed chat models and routes each call automatically.
-For vLLM, the served alias identifies the single mounted model.
-Use the same directory and existing Compose project name to retain the current
-state and weights volumes. Do not run the native and Compose workbenches on the same port;
-native SQLite state is separate. If changing profiles, run `docker compose down`
-before saving the new profile. Clear old shell exports for the profile, model,
-and Compose project name; Docker gives them precedence over `.env`.
+The setup saves the host connection in the ignored private `.env`. Relay discovers
+the native Ollama service's installed chat models and routes each call automatically.
+Use the same directory and Compose project name to keep the existing Compose state.
+Native and Compose workbenches use separate SQLite state and require different
+ports if they run simultaneously. If switching from an existing managed Compose
+installation, stop it with `docker compose down` before running setup and clear old
+shell exports for the model and profile. The setup leaves existing volumes intact.
 
 ## Optional shared storage
 
@@ -58,12 +47,11 @@ Set `RELAY_COMPOSE_REQUIRE_KEY=1` in `.env` before exposing Relay through a
 proxy or tunnel. Keep the host port published only on loopback and the Docker
 networks limited to trusted services. Never add the volume-deletion flag to `down`.
 
-Use the same startup command for updates so the app is rebuilt and the configured
-profile starts with its persistent volumes. On Apple Silicon, start native Ollama
-and the configured private broker on the Mac before starting Compose.
+Use the same startup command for updates so the app rebuilds and uses its persistent
+volume. Start native Ollama and any configured private broker before starting Compose.
 
 `docker compose ps` reports process health. In **Settings**, local inference status
-reports the available model count or the served alias for a single-model engine.
+reports the available model count.
 The authenticated `/api/readiness?components=true` endpoint also probes the
 configured broker. A broker marked available answered the capability probe.
 Listed models and advertised broker capabilities still need runtime checks.
@@ -71,17 +59,14 @@ If no local model can serve the call, Relay reports the blocker. To check
 real local inference explicitly, run
 `docker compose exec -T app python -m scripts.check_server --inference`.
 
-The resource policy uses `OLLAMA_MEMORY_LIMIT` for the managed Ollama service,
-along with the configured context and parallelism. Docker Desktop cannot observe
-the native Mac's memory pressure from the app container, so the Mac profile
+Docker Desktop cannot observe the native Mac's memory pressure from the app container, so the workbench
 uses a conservative declared budget. Set `COMPOSE_OLLAMA_HOST_MEMORY_MIB` only
 to an amount reserved for Ollama on the host. Requests still pass context and
 model residency admission. See [resource policy](ADAPTIVE_HARDWARE.md).
 
 ### Website building on Mac
 
-For an installed local model, use the Mac profile above. A default Compose
-installation keeps execution disabled. To enable it on Docker Desktop, start
+A default Compose installation keeps execution disabled. To enable it on Docker Desktop, start
 the [native broker](ENGINEERING.md#start-the-private-runtime) with an immutable
 execution image and `--compose-tls-dir /absolute/private/server`. Use a broker
 state directory dedicated to the Compose installation.
@@ -108,5 +93,5 @@ and a downloadable project archive.
 - Isolated fresh and upgrade runs: verify role keys and a seeded synthetic project
   across `down` / `up` from a fresh shell, reject a wrong key, verify the
   available and missing inventory states and one authentic inference.
-- On native Mac verify a model listed through Docker Desktop; `down` must leave
-  it running. With a managed profile, verify the app and managed model stop.
+- Verify a native Ollama model listed through Docker Desktop. `down` must leave
+  the native Ollama service running.

@@ -751,6 +751,70 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                          ["fill", "click", "expect_text", "navigate", "expect_text"])
         self.assertEqual(plan["browser"]["actions"][0], {"type": "fill", "selector": "#new", "text": "proof"})
 
+    def test_explicit_browser_contract_retains_all_operator_checks_in_order(self):
+        design = {"browser": BROWSER, "single_file": False, "build_outputs": []}
+        goal = ('Fill #label with "Sample", click #apply, and expect "Sample" in #output. '
+                'Then navigate to / and expect "Sample" in #output. '
+                'Then click #clear, and expect "Empty" in #output.')
+        self.assertEqual(EngineeringRun._check_design(design, goal)["browser"]["actions"], [
+            {"type": "fill", "selector": "#label", "text": "Sample"},
+            {"type": "click", "selector": "#apply"},
+            {"type": "expect_text", "selector": "#output", "text": "Sample"},
+            {"type": "navigate", "path": "/"},
+            {"type": "expect_text", "selector": "#output", "text": "Sample"},
+            {"type": "click", "selector": "#clear"},
+            {"type": "expect_text", "selector": "#output", "text": "Empty"},
+        ])
+
+    def test_explicit_interactive_request_requires_post_action_evidence(self):
+        def check(goal, actions):
+            design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+            return EngineeringRun._check_design(design, goal)["browser"]["actions"]
+
+        initial = {"type": "expect_text", "selector": "#preview", "text": "Waiting"}
+        create = {"type": "click", "selector": "#apply"}
+        clear = {"type": "click", "selector": "#clear"}
+        changed = {"type": "expect_text", "selector": "#preview", "text": "Updated"}
+        empty = {"type": "expect_text", "selector": "#preview", "text": "Empty"}
+        navigation = {"type": "navigate", "path": "/"}
+        for goal in ("Build an interactive stencil preview.", "בנה דף תצוגה אינטראקטיבי."):
+            for actions in ([initial], [initial, create, initial], [create, navigation, changed]):
+                with self.subTest(goal=goal, actions=actions):
+                    with self.assertRaisesRegex(InvalidReport, "observable"):
+                        check(goal, actions)
+            self.assertEqual(check(goal, [initial, create, changed]), [initial, create, changed])
+
+        goal = "Build a page for stencil previews. Users click #apply and then click #clear."
+        for actions in ([initial, create, changed], [initial, create, clear, empty]):
+            with self.subTest(actions=actions), self.assertRaisesRegex(InvalidReport, "observable"):
+                check(goal, actions)
+        good = [initial, create, changed, clear, empty]
+        self.assertEqual(check(goal, good), good)
+        self.assertEqual(check("Build a static stencil reference page.", [initial]), [initial])
+
+    async def test_resume_does_not_verify_or_deliver_a_load_only_interactive_plan(self):
+        evidence = {"ticket": "old", "ok": True, "commands": [], "browser": {"passed": True},
+                    "source_sha256": "d" * 64}
+        delivery = {"source_sha256": evidence["source_sha256"], "preview_url": "/preview"}
+        broker = SimpleNamespace(call=AsyncMock(side_effect=[evidence, delivery]))
+        adapter = EngineeringRun(broker, SimpleNamespace(generate=AsyncMock()), AgentRegistry.load())
+        budget = RunBudget()
+        goal = "Build an interactive stencil preview."
+        plan = await adapter.prepare(goal, [], "engineering", budget, lambda *_: None)
+        prior = {"design": {"design": {"browser": BROWSER}, "workspace": {"base": "c" * 64}},
+                 "implementation": {"edits": [HTML]},
+                 "verification": {"evidence": evidence, "edits": [HTML]}}
+        for step in plan.nodes[2:]:
+            with self.subTest(step=step.id):
+                with self.assertRaises(ExecutionError) as rejected:
+                    await adapter.execute_step(
+                        step, plan=plan, goal=goal, context=[], prior=prior, budget=budget,
+                        project="fixture", run_id="fixture", emit=lambda *_: None,
+                    )
+                self.assertEqual(rejected.exception.code, "checks_failed")
+        broker.call.assert_not_awaited()
+        adapter.gateway.generate.assert_not_awaited()
+
     async def test_durable_backend_contract_follows_the_request_and_requires_broker_proof(self):
         goal = "שמור את הרשומות במסד נתונים גם לאחר הפעלה מחדש של השרת"
         self.assertTrue(EngineeringRun._requires_service_state(goal, None))

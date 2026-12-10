@@ -1,5 +1,10 @@
 #!/bin/sh
 set -eu
+host=$(uname -sm)
+case "$host:${RELAY_LINUX_VALIDATION:-}" in
+    'Darwin arm64:'* | Linux\ *:1) ;;
+    *) echo 'Relay requires macOS on Apple Silicon.' >&2; exit 1 ;;
+esac
 cd "$(dirname "$0")/.."
 umask 077
 case "$#:${1:-}" in
@@ -21,4 +26,7 @@ fi
 if [ -e .git ] && command -v git >/dev/null 2>&1; then
     .venv/bin/python -m scripts.commit_checks --install
 fi
-echo 'Setup complete. Run ./scripts/start and open http://127.0.0.1:8780.'
+case "$host" in
+    'Darwin arm64') echo 'Setup complete. Run ./scripts/start and open http://127.0.0.1:8780.' ;;
+    *) echo 'Linux validation environment ready.' ;;
+esac

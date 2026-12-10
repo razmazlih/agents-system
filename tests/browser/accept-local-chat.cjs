@@ -7,6 +7,7 @@ const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const { parseArgs } = require("node:util");
+const { gradeReasoningPrices } = require("./grade-reasoning.cjs");
 const { chromium } = require("playwright");
 
 const { values: args } = parseArgs({ options: {
@@ -260,8 +261,8 @@ async function main() {
     assert.equal(Object.hasOwn(features, "cluster_peer"), false);
     const anchor = await checked("hebrew", "מה עיר הבירה של צרפת? ענה במשפט אחד.", text => /(?:פריז|פאריס|פריס)/.test(text), { compare: true });
     await checked("english", "What is the capital of Japan? Answer in one sentence.", text => /Tokyo/i.test(text), { compare: true });
-    await checked("reasoning", "A notebook costs 8 dollars more than a pen. Together they cost 12 dollars. What does each cost? Explain briefly.",
-      text => /(?:\$|dollars?\s*)?\b2\b/.test(text) && /\b10\b/.test(text));
+    await checked("reasoning", "A notebook costs 8 dollars more than a pen. Together they cost 12 dollars. Return only a JSON object with numeric pen and notebook prices in dollars.",
+      gradeReasoningPrices);
     await checked("context_seed", "For this conversation, my imaginary lighthouse is called Alder Beacon. Reply only with its name.", text => /Alder Beacon/i.test(text));
     await checked("context_followup_1", "What is the second word of its name? Reply with just that word.", text => /Beacon/i.test(text));
     await checked("context_followup_2", "What is the first word instead?", text => /Alder/i.test(text));

@@ -1,6 +1,6 @@
 # Supervised server acceptance
 
-This runbook applies to optional Linux deployments. The primary Relay deployment is [native Single Machine on Apple Silicon](MAC_ACCEPTANCE.md). Use Linux evidence independently to qualify the execution broker and any optional server profile.
+This runbook records the checks for legacy Linux server deployments. Use [native Single Machine on an Apple Silicon MacBook](MAC_ACCEPTANCE.md) for a release installation. Qualify enforcing Linux execution independently.
 
 Use one private Ubuntu Server 24.04 LTS host, one Relay app process per data directory, and one selected local inference service. The installer's explicit `--apply` enables and starts the core service for commissioning. Keep scheduled dispatch and routine traffic held while qualifying the intended hardware and data paths. Record the full release commit, image IDs, local model revision and quantization, date and topology beside every receipt. Carry forward the development-host results as a reference.
 

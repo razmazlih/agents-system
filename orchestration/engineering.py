@@ -42,6 +42,9 @@ Return one JSON object with design (brief implementation decisions), source_file
 or cli. List project paths for all new files and relevant existing files. Include build_outputs only for
 exact dist/ build outputs; include single_file=true only for a self-contained backend entry.
 Verify requested behavior, invalid inputs and persistence; preserve existing behavior.
+For an interactive UI, exercise each requested operation and assert its observable result immediately
+afterward. A page-load heading, button caption, or unchanged result does not test the operation.
+Include every literal operator check in order. Use before/after text when the control itself changes.
 browser: server ("static", "python" or "node"), entry ("." or "dist" for static, script for backend),
 path (defaults to "/"), actions and optional api_checks. Omit viewports for default phone and desktop
 widths; give integer pixels for requested custom widths. Use at most {MAX_BROWSER_ACTIONS} browser actions.
@@ -136,8 +139,92 @@ _NODE_SOURCE = re.compile(r"\bnode[ \t]+([A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:mjs
 _SELECTOR = r"(#[A-Za-z][A-Za-z0-9_-]{0,63})"
 _TEXT = r'"([^"\r\n]{1,120})"'
 _FORM_FLOW = re.compile(rf"\bfill {_SELECTOR} with {_TEXT},\s*click {_SELECTOR},\s*(?:and )?expect {_TEXT} in {_SELECTOR}", re.I)
+_CLICK_FLOW = re.compile(rf"\bclick {_SELECTOR},\s*(?:and )?expect {_TEXT} in {_SELECTOR}", re.I)
+_NAMED_CLICK = re.compile(rf"\bclick {_SELECTOR}(?![A-Za-z0-9_-])", re.I)
+_INTERACTIVE_REQUEST = re.compile(
+    r"(?<!non-)\binteractive\b|\bwhen (?:the user |I )?(?:clicks?|press(?:es)?|taps?|selects?)\b"
+    r"|אינטראקטיבי(?:ת|ים|ות)?|בלחיצה על|כשלוחצים על|אחרי לחיצה על|כשבוחרים", re.I,
+)
 _RELOAD_FLOW = re.compile(rf"\bnavigate to (/[^\s,]{{0,120}}) and expect {_TEXT} in {_SELECTOR}", re.I)
 _PIXEL_WIDTH = re.compile(r"([0-9]{3,4})(?:\s*px)?", re.I)
+
+
+def _operator_browser_actions(goal):
+    """Keep literal, bounded operator checks in order rather than the first match only."""
+    matches = sorted(
+        ((match, kind) for pattern, kind in (
+            (_FORM_FLOW, "fill"), (_CLICK_FLOW, "click"), (_RELOAD_FLOW, "navigate"),
+        ) for match in pattern.finditer(goal)),
+        key=lambda pair: pair[0].start(),
+    )
+    actions = []
+    end = 0
+    for match, kind in matches:
+        if match.start() < end:  # A form match already includes its click.
+            continue
+        if kind == "fill":
+            field, value, trigger, expected, target = match.groups()
+            actions.extend([{"type": "fill", "selector": field, "text": value},
+                            {"type": "click", "selector": trigger}])
+        elif kind == "click":
+            trigger, expected, target = match.groups()
+            actions.append({"type": "click", "selector": trigger})
+        else:
+            path, expected, target = match.groups()
+            actions.append({"type": "navigate", "path": path})
+        actions.append({"type": "expect_text", "selector": target, "text": expected})
+        end = match.end()
+    return actions
+
+
+def _has_operator_sequence(actions, expected):
+    """Do not let another planned action intervene between literal operator steps."""
+    def matches(actual, required):
+        return (actual == required or
+                isinstance(actual, dict) and required["type"] == "expect_text"
+                and actual.get("type") == "expect_text_exact"
+                and actual.get("selector") == required["selector"] and actual.get("text") == required["text"])
+
+    return any(all(matches(actual, required) for actual, required in zip(
+        actions[start:start + len(expected)], expected, strict=True))
+        for start in range(len(actions) - len(expected) + 1))
+
+
+def _check_browser_behavior(goal, browser, operator_actions):
+    if browser is None:
+        if operator_actions or _NAMED_CLICK.search(goal):
+            raise InvalidReport("Use a browser design for the explicit operator browser workflow")
+        return
+
+    actions = browser["actions"]
+    if operator_actions and not _has_operator_sequence(actions, operator_actions):
+        raise InvalidReport("The browser plan omits part of the explicit operator checks")
+    named = set(_NAMED_CLICK.findall(goal))
+    if not named and not _INTERACTIVE_REQUEST.search(goal):
+        return
+
+    # Associate an assertion with the latest interaction only, not with several
+    # unrelated operations or a prior page. A repeated assertion and a stable
+    # caption on the clicked element cannot stand in for a behavioral result.
+    pending = None
+    observed = set()
+    previous = {}
+    for action in actions:
+        kind = action["type"]
+        if kind == "navigate":
+            pending = None
+            previous.clear()
+        elif kind in {"click", "fill"}:
+            pending = (kind, action["selector"])
+        else:
+            selector, value = action["selector"], action["text"].strip()
+            before = previous.get(selector)
+            if pending and before != value and (selector != pending[1] or before is not None):
+                observed.add(pending)
+                pending = None
+            previous[selector] = value
+    if not observed or not named.issubset({selector for kind, selector in observed if kind == "click"}):
+        raise InvalidReport("Add an observable result assertion after each explicitly requested control")
 
 
 class Design(Strict):
@@ -569,23 +656,13 @@ class EngineeringRun:
     def _check_design(design, goal, *, manifest=(), entry=None):
         raw = dict(design["browser"]) if design.get("browser") is not None else None
         cli = design.get("cli")
-        # An explicit operator test sequence takes precedence over a proposed test.
-        # This surface only recognizes literal text and ID selectors, then validates
-        # each operation with the same browser schema as the model proposal.
-        form = _FORM_FLOW.search(goal)
-        if form:
-            if raw is None:
-                raise InvalidReport("Use a browser design for the explicit operator browser workflow")
-            field, value, trigger, expected, target = form.groups()
-            actions = [{"type": "fill", "selector": field, "text": value},
-                       {"type": "click", "selector": trigger},
-                       {"type": "expect_text", "selector": target, "text": expected}]
-            reload = _RELOAD_FLOW.search(goal, form.end())
-            if reload:
-                path, text, target = reload.groups()
-                actions.extend([{"type": "navigate", "path": path},
-                                {"type": "expect_text", "selector": target, "text": text}])
-            raw["actions"] = actions
+        # Prefer the operator's bounded sequence to missing model coverage,
+        # but retain model-proposed checks alongside a complete sequence.
+        operator_actions = _operator_browser_actions(goal)
+        if operator_actions and raw is not None:
+            proposed = raw.get("actions")
+            if not isinstance(proposed, list) or not _has_operator_sequence(proposed, operator_actions):
+                raw["actions"] = operator_actions
         if (raw is None) == (cli is None):
             raise InvalidReport("Choose exactly one of browser or cli verification")
         if manifest and (raw is None or raw.get("server", "static") != "static" or design["build_outputs"]):
@@ -609,6 +686,7 @@ class EngineeringRun:
                 raise InvalidReport("Add a browser text assertion or an isolated backend API check")
             if not browser.require_responsive or min(browser.viewports) > 480 or max(browser.viewports) < 1024:
                 raise InvalidReport("Enable browser.require_responsive and include a viewport at most 480 and one at least 1024")
+        _check_browser_behavior(goal, browser.model_dump() if browser else None, operator_actions)
         if design["single_file"] and (not browser or browser.server == "static"):
             raise InvalidReport("Use single_file only for a self-contained backend server")
         try:
@@ -1081,6 +1159,11 @@ class EngineeringRun:
             )
             emit("engineering.proposed", {"node_id": step.id, "files": len(edits)})
             return {"edits": edits}
+        if not test_only and step.id in {"verification", "delivery"}:
+            try:
+                _check_browser_behavior(goal, design.get("browser"), _operator_browser_actions(goal))
+            except InvalidReport as error:
+                raise ExecutionError("checks_failed", str(error)) from None
         if step.id == "verification":
             async def verify(edits):
                 return await self._verify(project, step, workspace["base"], edits, design, emit,

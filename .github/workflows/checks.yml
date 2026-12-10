@@ -79,7 +79,7 @@ jobs:
             echo "::group::Offline checks for $sha"
             work="$RUNNER_TEMP/offline-$sha"
             if git worktree add --quiet --detach "$work" "$sha" && (
-              cd "$work" && ./scripts/setup || exit 1
+              cd "$work" && RELAY_LINUX_VALIDATION=1 ./scripts/setup || exit 1
               if [[ -f requirements-postgres.txt ]]; then .venv/bin/python -m pip install --require-hashes -r requirements-postgres.txt || exit 1; fi
               .venv/bin/python -m pip check || exit 1
               result=0
@@ -125,7 +125,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install locked Python dependencies and create disposable settings
-        run: ./scripts/setup
+        run: RELAY_LINUX_VALIDATION=1 ./scripts/setup
       - run: .venv/bin/python -m pip check
       - name: Ensure the PDF parser is available for integration tests
         if: matrix.tier == 'integration'

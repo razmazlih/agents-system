@@ -1,6 +1,6 @@
 # Task ledger
 
-**Current release target.** Apple Silicon running Relay and Ollama natively. Use the [Mac acceptance checklist](docs/MAC_ACCEPTANCE.md) for active release gates. Linux CI and enforcing OCI have independent gates.
+**Current release target.** An Apple Silicon MacBook running Relay and Ollama natively. Use the [Mac acceptance checklist](docs/MAC_ACCEPTANCE.md) for active release gates. Linux CI and enforcing OCI have independent gates.
 
 ## Software execution
 
@@ -48,7 +48,7 @@
 ## Adaptive inference
 
 - [x] Connect macOS and Linux probes, local model inventory, task routing and shared leases to model dispatch.
-- [ ] Qualify real Linux GPU serving, sustained concurrency, comparative bilingual quality and one limited foreground/background overlap. [Operator procedure](docs/ADAPTIVE_HARDWARE.md)
+- [ ] Qualify sustained concurrency, comparative bilingual quality and one limited foreground/background overlap on Apple Silicon. [Operator procedure](docs/ADAPTIVE_HARDWARE.md)
 
 ## Research validation
 
@@ -225,7 +225,7 @@ Open research acceptance work includes grading fresh answers against contemporan
 - **TESTED** · Preserve reviewed Debian patch floors when the signed mirror moves forward. Rebuild and inventory ARM64 and AMD64. Review deployment reachability and optional inference images under M9.
 - **TESTED** · Accept common fenced JSON report variants and reject duplicate fields. Compare two local synthesis variants on both installed models. Retain H3 as open because both variants made 7B completion worse.
 - **BLOCKED** · Qualify manager answers on a representative owner-reviewed Hebrew and English reference set. The existing synthetic anchors measure selected facts and operational completion.
-- **Historical Ubuntu gate** · Installer, NVIDIA inference, power recovery, encrypted media restore and private access required target-specific evidence for that optional profile.
+- **Historical Ubuntu gate** · Installer, NVIDIA inference, power recovery, encrypted media restore and private access required host-specific evidence.
 
 - [x] Phase 0 · Inventory and architecture decisions.
 - [x] Phase 1 · Runtime and setup.
@@ -240,7 +240,7 @@ Open research acceptance work includes grading fresh answers against contemporan
 - [x] Phase 10 · Server handover.
 - [x] Independent audit · Review the full checkout, fix transactional, credential, file, browser and packaging defects, exercise the real local model and verify the resulting Docker release by restore. [Evidence](AUDIT_REPORT.md)
 
-## Optional Ubuntu server preparation
+## Legacy Ubuntu server preparation
 
 - [x] Implement Noble installer plan/apply, managed Compose lifecycle and private runtime selection. Check installer options, profile rendering and fail-closed conditions on the development machine.
 - [x] Add model staging, consent-bound download, model/role selection, resource controls and runtime probes. Validate local multi-model routing through the API with existing 7B and 14B weights.
@@ -248,7 +248,7 @@ Open research acceptance work includes grading fresh answers against contemporan
 - [x] Measure development-host load and two local models on bilingual work samples. [Measurements](BENCHMARK_GUIDE.md)
 - [x] Exercise the owner-reviewed hybrid handoff with synthetic HTTP transports including decline and budget denial.
 - [x] Install the managed Mock stack on clean Ubuntu Server 24.04.5 ARM64, verify the systemd unit and local-only publication, and recover the same task plus a new task after a VM cold boot.
-- [ ] If this optional profile is deployed, enumerate the NVIDIA GPU, prove physical boot and disk unlock, and measure restore time from an independent encrypted backup.
+- [ ] When maintaining a legacy host, enumerate the NVIDIA GPU, prove physical boot and disk unlock, and measure restore time from an independent encrypted backup.
 - [ ] Stage licensed production weights, qualify Ollama GPU and vLLM against them, compare 1/2 active jobs and simultaneous model residency, and review per-language quality with a bilingual human.
 - [ ] Check private tailnet grants from permitted and denied devices, confirm absence of public listeners, and rehearse an actual version upgrade with retained rollback images and state.
 

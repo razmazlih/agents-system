@@ -11,6 +11,22 @@ from security.ingress import Access
 
 
 class SetupTest(unittest.TestCase):
+    def test_native_commands_reject_unsupported_hosts_before_running_python(self):
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        with tempfile.TemporaryDirectory() as folder:
+            tools = Path(folder)
+            uname = tools / "uname"
+            uname.write_text('#!/bin/sh\nprintf "%s\\n" "$TEST_HOST"\n')
+            uname.chmod(0o700)
+            for host in ("Linux arm64", "Darwin x86_64", "MINGW64_NT x86_64"):
+                for script in ("setup", "start", "dev"):
+                    with self.subTest(host=host, script=script):
+                        env = {"PATH": f"{tools}:/usr/bin:/bin", "TEST_HOST": host,
+                               "PYTHON": "/unavailable", "RELAY_PYTHON": "/unavailable"}
+                        result = subprocess.run([scripts / script], env=env, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 1)
+                        self.assertEqual(result.stderr, "Relay requires macOS on Apple Silicon.\n")
+
     def test_setup_rejects_unsupported_python_before_touching_lower_version_environment(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -23,7 +39,8 @@ class SetupTest(unittest.TestCase):
                 "assert sys.argv[1] == '-c'\nsys.version_info = (3, 11, 9)\nexec(sys.argv[2])\n"
             )
             old_python.chmod(0o700)
-            result = subprocess.run([root / "scripts/setup"], env={**os.environ, "PYTHON": str(old_python)},
+            result = subprocess.run([root / "scripts/setup"],
+                                    env={**os.environ, "PYTHON": str(old_python), "RELAY_LINUX_VALIDATION": "1"},
                                     capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Python 3.12", result.stderr)

@@ -1,6 +1,10 @@
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from pathlib import Path
 import secrets
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -12,8 +16,8 @@ from backend.app import create_app
 from backend.compose_readiness import model_status
 from models import Gateway
 from models.settings import Settings
-from scripts.compose_setup import configure
-from scripts.config import ROOT, ROLES, initialize, read_env
+from scripts.compose_setup import configure, main
+from scripts.config import ROOT, ROLES, initialize, read_env, update_env
 
 
 class ComposeSetupTests(unittest.TestCase):
@@ -21,48 +25,52 @@ class ComposeSetupTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         (self.root / ".env.example").write_text((ROOT / ".env.example").read_text())
 
-    def test_ollama_profiles_preserve_existing_keys_and_need_no_model(self):
+    def test_native_ollama_setup_preserves_keys_and_leaves_managed_models_disabled(self):
         initialize(self.root)
         old = read_env(self.root / ".env")
-        configure(self.root, "mac")
-        configure(self.root, "gpu")
-        configure(self.root, "cpu")
+        update_env(self.root / ".env", {"COMPOSE_PROFILES": "vllm", "VLLM_SERVED_MODEL_NAME": "fixture:2"})
+        configure(self.root)
         saved = read_env(self.root / ".env")
         self.assertEqual([old[key] for key in ROLES], [saved[key] for key in ROLES])
         self.assertEqual(saved["MODEL_LOCAL_NAME"], "")
-        self.assertEqual(saved["COMPOSE_PROFILES"], "cpu")
-        self.assertEqual(saved["COMPOSE_OLLAMA_EXECUTION"], "cpu")
+        self.assertEqual(saved["COMPOSE_PROFILES"], "")
+        self.assertEqual(saved["COMPOSE_OLLAMA_EXECUTION"], "")
+        self.assertEqual(saved["VLLM_SERVED_MODEL_NAME"], "fixture:2")
         self.assertEqual(saved["MODEL_FALLBACK"], "")
         self.assertNotIn("RELAY_SHARED_CLUSTER_ID", saved)
         self.assertEqual((self.root / ".env").stat().st_mode & 0o777, 0o600)
 
-    def test_invalid_config_does_not_replace_profile(self):
-        initialize(self.root)
-        original = (self.root / ".env").read_bytes()
-        with self.assertRaisesRegex(ValueError, "only for a vLLM"):
-            configure(self.root, "cpu", "fixture:2")
-        self.assertEqual((self.root / ".env").read_bytes(), original)
+    def test_removed_profile_arguments_are_rejected_by_the_cli(self):
+        for args in (("cpu",), ("gpu",), ("vllm", "--model", "fixture:2")):
+            with self.subTest(args=args):
+                result = subprocess.run([sys.executable, "-m", "scripts.compose_setup", *args], cwd=ROOT,
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("unrecognized arguments", result.stderr)
 
-    def test_vllm_served_alias_is_kept_separate_from_ollama(self):
-        configure(self.root, "vllm", "fixture:2")
-        configure(self.root, "mac")
-        saved = read_env(self.root / ".env")
-        self.assertEqual(saved["VLLM_SERVED_MODEL_NAME"], "fixture:2")
-        self.assertEqual(saved["COMPOSE_OLLAMA_EXECUTION"], "")
+    def test_setup_rejects_unsupported_hosts_before_writing_configuration(self):
+        with (patch("sys.argv", ["compose_setup"]),
+              patch("scripts.compose_setup.platform.system", return_value="Linux"),
+              patch("scripts.compose_setup.ROOT", self.root),
+              redirect_stderr(StringIO()) as stderr,
+              self.assertRaises(SystemExit) as stopped):
+            main()
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn("macOS on Apple Silicon", stderr.getvalue())
+        self.assertFalse((self.root / ".env").exists())
 
     def test_native_shared_settings_are_not_forwarded_by_compose(self):
-        from scripts.config import update_env
         initialize(self.root)
         private_env = self.root / ".env"
         update_env(private_env, {"RELAY_SHARED_URL": "https://test.invalid", "RELAY_SHARED_CLUSTER_ID": "c" * 32})
-        configure(self.root, "cpu")
+        configure(self.root)
         self.assertEqual(read_env(private_env)["RELAY_SHARED_URL"], "https://test.invalid")
         compose = (ROOT / "compose.yaml").read_text()
         for name in ("RELAY_SHARED_", "DATABASE_URL", "DOCKER_HOST", "docker.sock"):
             self.assertNotIn(name, compose)
 
     def test_docker_desktop_local_provider_is_exact(self):
-        configure(self.root, "mac")
+        configure(self.root)
         saved = read_env(self.root / ".env")
         self.assertEqual(saved["COMPOSE_PROFILES"], "")
         self.assertEqual(saved["COMPOSE_MODEL_URL"], "http://host.docker.internal:11434/v1")

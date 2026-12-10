@@ -194,7 +194,7 @@ function environment() {
   const browser = ua.match(/(Edg(?:A|iOS)?|OPR|Firefox|FxiOS|Chrome|CriOS)\/(\d{1,4})\b/)
     ?? (/Safari\//.test(ua) ? ua.match(/(Version)\/(\d{1,4})\b/) : null);
   const platform = /iPhone|iPad|iPod/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android"
-    : /Macintosh/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "unknown";
+    : /Macintosh/.test(ua) ? "macOS" : /Linux/.test(ua) ? "Linux" : "other";
   return `${browser ? (browser[1] === "Version" ? "Safari" : browser[1]) + " " + browser[2] : "unknown browser"} · ${platform} · UI ${document.documentElement.lang === "he" ? "he" : "en"}`;
 }
 

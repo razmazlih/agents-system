@@ -2,9 +2,9 @@
 
 [חזרה לסקירה החזותית](../README.md) · [בדיקות קבלה ל־Mac](MAC_ACCEPTANCE.md)
 
-יעד ההפעלה הוא Mac עם Apple Silicon ו־Ollama Native. Ubuntu, ‏NVIDIA ו־vLLM הם מסלולי התקנה אופציונליים.
+Relay פועלת על MacBook עם Apple Silicon ו־Ollama Native.
 
-[התחלה מהירה](#run-locally) · [עבודה בממשק](#what-you-can-do) · [מודלים](#models) · [שרת ו־Compose](#server) · [יישומים ופיתוח](#engineering) · [אוטומציה ומעבדה](#automation) · [API](#api) · [בדיקות ופתרון תקלות](#checks) · [גיבוי ומפת התיעוד](#reference)
+[התחלה מהירה](#run-locally) · [עבודה בממשק](#what-you-can-do) · [מודלים](#models) · [Compose על המק](#server) · [יישומים ופיתוח](#engineering) · [אוטומציה ומעבדה](#automation) · [API](#api) · [בדיקות ופתרון תקלות](#checks) · [גיבוי ומפת התיעוד](#reference)
 
 English documentation is available for [installation and operation](../DEPLOYMENT.md), [the API](EXTENDING.md) and [architecture](../ARCHITECTURE.md).
 
@@ -12,7 +12,7 @@ English documentation is available for [installation and operation](../DEPLOYMEN
 
 ## התחלה מהירה על המחשב
 
-להתקנה מקומית נדרשים Git, דפדפן ו־Python 3.12 עם `venv`. ב־Ubuntu 24.04 שמות החבילות הם `git`, `python3.12` ו־`python3.12-venv`. ב־macOS אפשר להשתמש ב־Python 3.12 שמותקן עבור ארכיטקטורת המחשב. להפעלה רגילה נדרשים Ollama ומודל שיחה שכבר מותקן. בהתקנה נדרשת גישה למקור חבילות Python או לתיקייה מקומית עם הגלגלים הנעולים. [התקנה ללא אינטרנט](../DEPLOYMENT.md#choose-an-installation)
+להתקנה נדרשים Git, דפדפן ו־Python 3.12 ומעלה ל־macOS ARM64 עם `venv`. להפעלה רגילה נדרשים Ollama Native ומודל שיחה שכבר מותקן. בהתקנה נדרשת גישה למקור חבילות Python או לתיקייה מקומית עם הגלגלים הנעולים. [התקנה ללא אינטרנט](../DEPLOYMENT.md#choose-an-installation)
 
 **1. מורידים ומתקינים.** אם כבר יש עותק של המאגר, נכנסים לתיקייה שלו ומתחילים מ־`./scripts/setup`. כל הפקודות במדריך מורצות משורש המאגר, אלא אם מצוין אחרת.
 
@@ -97,9 +97,9 @@ cd agents-system
 <a id="install-on-a-private-server"></a>
 <a id="server"></a>
 
-## Docker Compose ושרת פרטי
+## Docker Compose על המק
 
-**Compose עם מודל מקומי.** בצעו את ההגדרה החד־פעמית ובחרו ב־CPU, ב־GPU, ב־Ollama של ה־Mac או ב־vLLM לפי המנוע שהותקן. בדיקת בריאות תקינה אינה מוכיחה שהמשקלים נטענו. [פרופילים ופקודות](LOCAL_COMPOSE.md)
+Docker Desktop יכול להפעיל את היישום ולחבר אותו ל־Ollama Native. אחרי ההגדרה החד־פעמית בדקו בריאות ומלאי מודלים. [הגדרת Compose](LOCAL_COMPOSE.md)
 
 ```sh
 docker compose up -d
@@ -109,25 +109,10 @@ docker compose exec -T app python -m scripts.check_server
 
 נכנסים לאותה כתובת עם המפתח של מופע Compose. עצירה באמצעות `docker compose stop app` והפעלה חוזרת באמצעות `docker compose up -d --wait app` שומרות את הנתונים בכרך `state` של אותו פרויקט Compose. כרך זה נפרד מ־`.data` המקומי. שינוי `RELAY_PORT` משנה את פורט המארח ב־Compose. [הפעלה, יומנים והעברת מצב](../DEPLOYMENT.md)
 
-| פריסת מודל | איך מפעילים |
-|---|---|
-| Ollama ב־Compose | בוחרים פרופיל אחד, `cpu` או `gpu`. מכינים את תמונת השירות ואת המשקלים בכרך `weights`, בודקים מלאי עם `python3 -m scripts.model_admin list --profile cpu` ובוחרים תג עם `switch`. מפעילים את `app` ואת שירות המודל של אותו פרופיל. כתובת שרת ההיסק מנקודת המבט של מכולת האפליקציה היא `http://ollama:11434/v1`. [פקודות CPU ו־GPU לפי סדר](../MODEL_COMPATIBILITY.md#stage-and-select-ollama-models) |
-| vLLM ב־Compose | מכינים NVIDIA ועותק מקומי מאומת של safetensors עם tokenizer ותבנית שיחה, מבצעים `model_admin stage` ו־`switch` ומפעילים את פרופיל `vllm`. [הכנת vLLM](../MODEL_COMPATIBILITY.md#stage-and-select-vllm) |
-| שרת Ubuntu 24.04 עם systemd | מעמידים גרסה בדוקה בבעלות root ב־`/opt/relay`. משם `./scripts/server-install --dry-run --profile cpu` מציגה את התוכנית. לאחר אישור מנהל שרת, `sudo ./scripts/server-install --apply --profile cpu` מתקינה ומפעילה. לבדיקת הסטטוס משתמשים ב־`sudo systemctl status relay-workbench.service`. [מדריך השרת בעברית, כולל עצירה, אתחול ו־NVIDIA](../SERVER_SETUP.md) |
-
-לדוגמה, ב־Compose עצמאי עם תמונת CPU מוכנה ותג המודל `qwen2.5:7b` שכבר נמצא בכרך `weights`, מסיימים משימות פעילות ועוברים למודל עם הפקודות הבאות. השתמשו בשם המדויק שמופיע ב־`list`. אחרי העלייה אפשר לבדוק היסק מורשה עם `docker compose exec -T app python -m scripts.check_server --inference`. עצירה מסודרת של הפרופיל נעשית עם `docker compose --profile cpu stop app ollama-cpu`.
+לכניסה ממכשיר מורשה אפשר לפתוח מנהרת SSH למק, להשאיר את הפקודה רצה ולפתוח בדפדפן של המכשיר `http://127.0.0.1:18780`. לפני העברת הפורט דרשו מפתח התחברות לפי הגדרות המופע. החליפו `user@mac` בחשבון ובכתובת של המק. [הגדרות התחברות](SINGLE_MACHINE.md#installation-and-daily-use)
 
 ```sh
-docker compose --profile cpu up -d --pull never --wait ollama-cpu
-python3 -m scripts.model_admin list --profile cpu
-python3 -m scripts.model_admin switch --profile cpu --model qwen2.5:7b
-docker compose --profile cpu up -d --pull never --wait app ollama-cpu
-```
-
-לכניסה ממחשב אחר אפשר לפתוח מנהרת SSH בחשבון המורשה, להשאיר את הפקודה רצה ולפתוח בדפדפן המקומי `http://127.0.0.1:18780`. החליפו `user@server` בחשבון ובכתובת השרת שלכם. שירותי המודל נשארים ברשת הפרטית. [בדיקות גישה ופריסה פרטית](SERVER_ACCEPTANCE.md)
-
-```sh
-ssh -N -L 127.0.0.1:18780:127.0.0.1:8780 user@server
+ssh -N -L 127.0.0.1:18780:127.0.0.1:8780 user@mac
 ```
 
 <a id="engineering"></a>
@@ -270,5 +255,5 @@ mkdir -p "$HOME/relay-backups"
 | מודלים, תקציבים ומדידה | `models/`, `monitoring/`, `scripts/model_admin.py` | [תאימות מודלים](../MODEL_COMPATIBILITY.md) · [חומרה](../HARDWARE_REQUIREMENTS.md) · [מדדי איכות וקיבולת](../BENCHMARK_GUIDE.md) |
 | כלים, בידוד ואחסון | `execution/`, `tools/`, `memory/` | [גבולות האמון](THREAT_MODEL.md) · [סביבת ביצוע](ENGINEERING.md) · [ידע פרויקט](KNOWLEDGE.md) |
 | חיבורים, תזמון וניסויים | `integrations/`, `automation/`, `lab/` | [חיבורים](INTEGRATIONS.md) · [תזמונים](AUTOMATIONS.md) · [מעבדה](LAB.md) |
-| התקנה ותפעול | `scripts/`, `compose.yaml`, `infrastructure/` | [מדריך תפעול](../DEPLOYMENT.md) · [התקנת שרת](../SERVER_SETUP.md) · [בדיקות קבלה למארח](SERVER_ACCEPTANCE.md) |
+| התקנה ותפעול | `scripts/start`, `scripts/local_runtime.py`, `scripts/compose_setup.py` | [מדריך תפעול](../DEPLOYMENT.md) · [בדיקות קבלה ל־Mac](MAC_ACCEPTANCE.md) |
 | מצב ופיתוח עתידי | `tests/`, `docs/validation/` | [מצב המערכת](../STATUS.md) · [חזון](../VISION.md) · [מפת דרכים](../ROADMAP.md) · [משימות פתוחות](../TASKS.md) · [החלטות](../DECISIONS.md) · [ביקורת](../AUDIT_REPORT.md) |

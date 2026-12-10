@@ -1,6 +1,6 @@
 # Relay
 
-Relay היא סביבת עבודה עם AI בעברית ובאנגלית. לכל פרויקט יש שיחות, מקורות והרצות שאפשר לחזור אליהם. אפשר לשאול מודל מקומי שאלה, לבקש מחקר עם ציטוטים או למסור משימת פיתוח ולבדוק את התוצר. יעד ההתקנה הוא Mac עם Apple Silicon, במצב Single Machine שבו השרת, המודלים והסוכנים פועלים על אותו מחשב. מכשירים מורשים יכולים להשתמש באותו ממשק בהתאם להגדרות הגישה של ההתקנה.
+Relay היא סביבת עבודה עם AI בעברית ובאנגלית. לכל פרויקט יש שיחות, מקורות והרצות שאפשר לחזור אליהם. אפשר לשאול מודל מקומי שאלה, לבקש מחקר עם ציטוטים או למסור משימת פיתוח ולבדוק את התוצר. Relay מיועדת להתקנה ולהפעלה על MacBook עם Apple Silicon, במצב Single Machine שבו השרת, המודלים והסוכנים פועלים על אותו מחשב. מכשירים מורשים יכולים להשתמש באותו ממשק בהתאם להגדרות הגישה של ההתקנה.
 
 [![בדיקות הענף הראשי](https://github.com/razmazlih/agents-system/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/razmazlih/agents-system/actions/workflows/checks.yml)
 
@@ -12,7 +12,7 @@ Relay היא סביבת עבודה עם AI בעברית ובאנגלית. לכל
 
 ## הפעלה ראשונה על מחשב אחד
 
-ב־Mac נדרשים Git, ‏Python 3.12 ומעלה עם `venv`, דפדפן ו־Ollama Native עם מודל שיחה מותקן. Linux זמין גם לפיתוח ולבדיקות. המפעיל של Relay משתמש במשקלי המודל שכבר מותקנים במחשב.
+להפעלה נדרשים Git, ‏Python 3.12 ומעלה עם `venv`, דפדפן ו־Ollama Native עם מודל שיחה מותקן. Relay משתמשת במשקלים שכבר מותקנים במחשב.
 
 ```sh
 git clone https://github.com/razmazlih/agents-system.git
@@ -28,7 +28,7 @@ cd agents-system
 
 **בהתקנה קיימת**, השתמשו באותו קובץ `.env` פרטי ובאותו `DATA_DIR` כדי לשמור על השיחות והפרויקטים. במעבר לעותק אחר של הריפו אפשר להפנות את `RELAY_ENV_FILE` לקובץ הקיים. לפני העברת הפורט למחשב אחר הגדירו `RELAY_LOCAL_REQUIRE_KEY=1` והפעילו מחדש. [הפעלה ושדרוג](docs/SINGLE_MACHINE.md) · [גיבוי ושחזור](BACKUP_AND_RECOVERY.md)
 
-ל־Docker Compose באותו מחשב יש הגדרה חד־פעמית ואחסון מתמשך משלו. [Compose מקומי](docs/LOCAL_COMPOSE.md) · [בדיקות קבלה ל־Mac](docs/MAC_ACCEPTANCE.md) · [מסלול Ubuntu אופציונלי](SERVER_SETUP.md)
+אפשר להריץ את היישום ב־Docker Desktop על אותו MacBook ולהמשיך להשתמש ב־Ollama המקומי. לתצורת Compose יש אחסון מתמשך משלה. [Compose מקומי](docs/LOCAL_COMPOSE.md) · [בדיקות קבלה ל־Mac](docs/MAC_ACCEPTANCE.md)
 
 דרישות ההיסק לפי שלב מוגדרות ב־`orchestration/model_requirements.py`. גילוי המלאי, דירוג והקצאה נמצאים ב־`models/gateway.py` וב־`models/resources.py`. הלוח **תהליך החשיבה** מציג אסטרטגיה, מודלים שהשיבו בפועל, סיבת ניסיון חוזר וטוקנים מדודים או מוערכים. [מדידת חמש רמות ההעמקה](docs/validation/automatic-model-routing-2026-12-10.md) · [אימות ההתאוששות ב־Relay Next](docs/validation/adaptive-recovery-2026-12-10.md)
 
@@ -70,7 +70,7 @@ cd agents-system
 
 | תחום | איפה להתחיל |
 | --- | --- |
-| הפעלה ותצורה | [מפעיל מקומי](scripts/start) · [מחזור חיי השרת](scripts/local_runtime.py) · [Compose](compose.yaml) |
+| הפעלה ותצורה | [הפעלה ב־macOS](scripts/start) · [מחזור חיי השרת](scripts/local_runtime.py) · [Compose על המק](scripts/compose_setup.py) |
 | ממשק, שיחה ומקורות | [ממשק השיחה](frontend/conversations.js) · [תצוגת המקורות](frontend/chat-sources.js) · [API לשיחות](backend/conversations.py) · [אחסון שיחות](memory/conversations.py) |
 | בחירת מסלול, מודלים ואימות | [ניתוב תוכנה](backend/strategy_routing.py) · [תכנון אדפטיבי](orchestration/adaptive.py) · [שער המודלים](models/gateway.py) |
 | ביצוע תוכנה ומסירה | [מתזמן השיחות](backend/conversation_runs.py) · [מנוע הפעולות](orchestration/action_engine.py) · [פעולות בניית מקור](orchestration/source_actions.py) · [גרסאות מאומתות](execution/engineering_revisions.py) |
@@ -78,7 +78,7 @@ cd agents-system
 | תורים, למידה ומשאבים | [קיבולת תורים](orchestration/capacity.py) · [בקרת משאבי מודלים](models/resources.py) · [מעבדה](lab/) · [אישור מדיניות](docs/RUNTIME_POLICY.md) |
 | בדיקות וראיות | [חבילות הבדיקה](tests/) · [מסלולי CI](.github/workflows/checks.yml) · [דוחות אימות](docs/validation/) |
 
-לאחר ההתקנה אפשר להריץ את בדיקות היחידה מקומית. למסלול האינטגרציה המלא התקינו גם את התלות האופציונלית עם `./scripts/setup --with-postgres` ואת כלי שרת PostgreSQL ב־Linux לפי מדריך הבדיקות. האפשרות `--with-postgres` יוצרת מסד זמני ומסירה אותו בסיום. [דרישות ופקודות לכל מסלול](TESTING.md#offline-regression)
+לאחר ההתקנה אפשר להריץ את בדיקות היחידה על המק. Linux משמש ל־CI ולבדיקות בידוד OCI. למסלול האינטגרציה המלא ב־Linux, התקינו את התלויות עם `RELAY_LINUX_VALIDATION=1 ./scripts/setup --with-postgres` ואת כלי PostgreSQL לפי מדריך הבדיקות. לאחר ההתקנה, `.venv/bin/python -m scripts.test_offline integration --with-postgres` מפעיל מסד זמני ומסיר אותו בסיום. [דרישות ופקודות לכל מסלול](TESTING.md#offline-regression)
 
 ```sh
 .venv/bin/python -m scripts.test_offline unit

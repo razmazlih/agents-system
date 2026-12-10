@@ -1,6 +1,6 @@
 # Status
 
-**Current deployment target.** Native Relay Single Machine on Apple Silicon with native Ollama. Earlier Ubuntu/NVIDIA blockers describe the historical or optional server profile. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+**Current deployment target.** Relay Single Machine on an Apple Silicon MacBook with native Ollama. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. Earlier Ubuntu/NVIDIA results describe legacy server deployments. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 ## Adaptive recovery follow-up · 2026-12-10
 
