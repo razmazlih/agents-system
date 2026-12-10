@@ -28,7 +28,9 @@ BROKER_ERRORS = {
 }
 PATCH_POLICY_GUIDANCE = {
     "edit_scope": "Edit only the approved source paths. Leave existing tests and configuration unchanged.",
-    "source_profile": "Keep a minimal valid edit within the existing supported source profile.",
+    "source_profile": ("Edit the existing source with a short exact replacement. Keep existing valid imports "
+                       "and the function signature. Use simple arithmetic and existing helpers; avoid new "
+                       "imports, library calls, top-level effects and changes to tests."),
     "test_profile": "Leave frozen tests unchanged. Any approved new test must use the static assertion profile.",
 }
 MODEL_OUTPUT_FAILURES = {"invalid_output", "output_limit", "thinking_exhausted"}

@@ -48,6 +48,9 @@ For named controls use an exact visible caption assertion or a selector with the
 Use an exact empty string when the result is initially blank or clears after an action.
 Put captions and the initial result before the relevant interaction. Reuse the latest result assertion
 as the baseline for a subsequent interaction when no intervening action changes it.
+For each required_control_selectors entry, click it and prove an actual change. Show a positive
+effect even if the control must also do nothing at a boundary. For ordered collections, use
+distinct entries and verify what is retained after removal. Assert any separate count or status.
 A new heading assertion after a click is not proof of a change. Keep every literal operator check in order.
 browser: server ("static", "python" or "node"), entry ("." or "dist" for static, script for backend),
 path (defaults to "/"), actions and optional api_checks. Omit viewports for default phone and desktop
@@ -144,7 +147,10 @@ _SELECTOR = r"(#[A-Za-z][A-Za-z0-9_-]{0,63})"
 _TEXT = r'"([^"\r\n]{1,120})"'
 _FORM_FLOW = re.compile(rf"\bfill {_SELECTOR} with {_TEXT},\s*click {_SELECTOR},\s*(?:and )?expect {_TEXT} in {_SELECTOR}", re.I)
 _CLICK_FLOW = re.compile(rf"\bclick {_SELECTOR},\s*(?:and )?expect {_TEXT} in {_SELECTOR}", re.I)
-_NAMED_CLICK = re.compile(rf"\bclick {_SELECTOR}(?![A-Za-z0-9_-])", re.I)
+_NAMED_CLICK = re.compile(rf"\b(?:click(?:s|ed|ing)?|press(?:es|ed|ing)?|tap(?:s|ped|ping)?)"
+                          rf"\s+(?:on\s+)?{_SELECTOR}(?![A-Za-z0-9_-])", re.I)
+_SELECTOR_EFFECT = re.compile(rf"{_SELECTOR}\s+(?:adds|removes|deletes|clears|resets|toggles|"
+                              r"enables|disables|submits|saves|appends)\b", re.I)
 _INTERACTIVE_REQUEST = re.compile(
     r"(?<!non-)\binteractive\b|\bwhen (?:the user |I )?(?:clicks?|press(?:es)?|taps?|selects?)\b"
     r"|אינטראקטיבי(?:ת|ים|ות)?|בלחיצה על|כשלוחצים על|אחרי לחיצה על|כשבוחרים", re.I,
@@ -214,7 +220,8 @@ def _design_actions(actions):
         if isinstance(action, list):
             names = fields.get(action[0]) if action and isinstance(action[0], str) else None
             if names is None or len(action) != len(names) + 1:
-                raise _BrowserBehavior("Use action arrays with the expected operation and arguments")
+                raise _BrowserBehavior("Use action arrays with the expected operation and arguments",
+                                       category="browser_action_format")
             action = dict(zip(("type", *names), action, strict=True))
         expanded.append(action)
     return expanded
@@ -269,11 +276,17 @@ def _assertions_exclude_each_other(before, after):
 
 
 class _BrowserBehavior(InvalidReport):
-    pass
+    def __init__(self, message, *, category="browser_effect_missing"):
+        super().__init__(message)
+        self.category = category
+
+
+def _requested_control_selectors(goal):
+    return set(_NAMED_CLICK.findall(goal)) | set(_SELECTOR_EFFECT.findall(goal))
 
 
 def _check_browser_behavior(goal, browser, operator_actions):
-    named = set(_NAMED_CLICK.findall(goal))
+    named = _requested_control_selectors(goal)
     labels = _requested_control_labels(goal)
     if browser is None:
         if operator_actions or named or labels:
@@ -282,7 +295,8 @@ def _check_browser_behavior(goal, browser, operator_actions):
 
     actions = browser["actions"]
     if operator_actions and not _has_operator_sequence(actions, operator_actions):
-        raise _BrowserBehavior("The browser plan omits part of the explicit operator checks")
+        raise _BrowserBehavior("The browser plan omits part of the explicit operator checks",
+                               category="browser_contract")
     if not named and not labels and not _INTERACTIVE_REQUEST.search(goal):
         return
 
@@ -322,10 +336,12 @@ def _check_browser_behavior(goal, browser, operator_actions):
     # Do not let one selector satisfy two requested distinct labels.
     covered_labels = {next(iter(names)) for names in label_selectors.values() if len(names) == 1}
     covered_selectors = {selector for kind, selector in observed if kind == "click"}
-    if not observed or not named.issubset(covered_selectors) or not labels.issubset(covered_labels):
+    missing_selectors = named - covered_selectors
+    if not observed or missing_selectors or not labels.issubset(covered_labels):
+        controls = ", ".join(sorted(missing_selectors))[:220]
         raise _BrowserBehavior("Add an observable result change for each requested control, using different exact "
-                            "before/after text on the same result selector and an exact caption or aria-label "
-                            "for each named control")
+                               "before/after text on the same result selector and an exact caption or aria-label "
+                               "for each named control" + (f". Missing change evidence for {controls}" if controls else ""))
 
 
 class Design(Strict):
@@ -393,6 +409,23 @@ def _failed_javascript_syntax(failure):
         if command["exit_code"] and len(argv) == 3 and argv[:2] == ["node", "--check"]:
             return argv[2]
     return None
+
+
+def _failed_only_browser_text(failure):
+    if not failure:
+        return False
+    try:
+        evidence = json.loads(failure)
+    except json.JSONDecodeError:
+        return False
+    browser = evidence.get("browser") or {}
+    failed = evidence.get("failed_actions", ())
+    text_checks = {"expect_text", "expect_text_exact"}
+    return (browser.get("error") == "browser_assertion_failed" and bool(failed)
+            and not browser.get("api_results")
+            and not any(command["exit_code"] for command in evidence.get("commands", ()))
+            and all(item["action"]["type"] in text_checks for item in failed)
+            and all(kind in text_checks for row in browser.get("viewports", ()) for kind in row["failed_checks"]))
 
 
 def _apply_replacements(content, replacements):
@@ -755,7 +788,7 @@ class EngineeringRun:
                     invalid_model = reply.model
                     reason = (_proposal_feedback(error, schema) if isinstance(error, ValidationError) else str(error))
                     if schema is Design:
-                        category = ("browser_behavior" if isinstance(error, _BrowserBehavior)
+                        category = (error.category if isinstance(error, _BrowserBehavior)
                                     else "proposal_schema" if isinstance(error, ValidationError) else "invalid_design")
                         emit("engineering.proposal_rejected", {"node_id": step.id, "category": category})
             if attempt == attempts:
@@ -924,7 +957,9 @@ class EngineeringRun:
             if isinstance(self.gateway, Gateway):
                 await self.gateway.refresh_local_models()
             focused_fallback = bool(browser and not single_path and len(data["candidate_files"]) > 1)
-            if self._fits(step, system, data, 3600, _SOURCE_MIN_OUTPUT, budget, structured=not single_path):
+            prefer_focused = focused_fallback and browser["server"] == "static" and _failed_only_browser_text(failure)
+            batch_fits = self._fits(step, system, data, 3600, _SOURCE_MIN_OUTPUT, budget, structured=not single_path)
+            if batch_fits and not prefer_focused:
                 try:
                     return await self._model(step, system, data, Implementation, 3600, budget, emit,
                                              validate=validate, single_path=single_path,
@@ -977,6 +1012,9 @@ class EngineeringRun:
                         return await self._model(step, _FOCUSED_REPAIR, focused, _FocusedPatch,
                                                  _PATCH_OUTPUT_TOKENS, budget, emit, validate=merge_patch,
                                                  minimum=_PATCH_MIN_OUTPUT)
+                if prefer_focused and batch_fits:
+                    return await self._model(step, system, data, Implementation, 3600, budget, emit,
+                                             validate=validate)
                 raise BudgetExceeded("Engineering repair cannot fit the required source and failure evidence. Narrow the requested change or context.")
         selected = required | ({row["path"] for row in sources or ()} & set(design.get("source_files", ())))
         can_split = previous is None and single_path is None and 2 <= len(selected) <= 8 and (not existing or bool(sources))
@@ -1250,8 +1288,10 @@ class EngineeringRun:
             older = next((item["content"] for item in context if item["role"] == "compacted"), None)
             manifest, entry = standalone_manifest(goal) if not workspace["files"] else ((), None)
             require_state = self._requires_service_state(goal, workspace.get("verification"))
+            controls = sorted(_requested_control_selectors(goal))
             proposal = await self._model(step, _DESIGN, {
                 "requirements": goal, "browser_test_date": date.today().isoformat(), "earlier_conversation": history,
+                **({"required_control_selectors": controls[:MAX_BROWSER_ACTIONS]} if controls else {}),
                 **({"require_service_state": True} if require_state else {}),
                 **({"allowed_source_files": list(manifest), "static_entry": entry} if manifest else {}),
                 **({"replies": replies} if replies else {}),

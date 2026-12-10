@@ -151,7 +151,8 @@ async def observe_run(client, url, *, timeout, receipt=None):
                         failure[key] = value
                 for key, allowed in (
                     ("policy_category", POLICY_CATEGORIES),
-                    ("category", {"browser_behavior", "proposal_schema", "invalid_design"}),
+                    ("category", {"browser_behavior", "browser_action_format", "browser_contract",
+                                  "browser_effect_missing", "proposal_schema", "invalid_design"}),
                     ("failure_reason", {"invalid_output", "output_limit", "thinking_exhausted", "timeout",
                                         "provider", "ollama_offline", "model_not_installed", "model_not_configured",
                                         "model_identity", "local_context", "local_resources", "invalid_report",

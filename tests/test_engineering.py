@@ -767,6 +767,23 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             {"type": "expect_text", "selector": "#output", "text": "Empty"},
         ])
 
+    def test_explicit_selector_actions_require_each_effect_across_verb_forms(self):
+        initial = {"type": "expect_text_exact", "selector": "#inventory", "text": "0"}
+        updated = dict(initial, text="1")
+        add = {"type": "click", "selector": "#increase"}
+        remove = {"type": "click", "selector": "#decrease"}
+        for goal in (
+            "Build a badge counter. Clicking on #increase adds one badge. Pressing #decrease removes one.",
+            "Build a badge counter. #increase adds a badge. #decrease removes one.",
+        ):
+            for actions in ([initial, add, updated], [initial, add, updated, remove, updated]):
+                design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+                with self.subTest(goal=goal, actions=actions), self.assertRaisesRegex(InvalidReport, "#decrease"):
+                    EngineeringRun._check_design(design, goal)
+            actions = [initial, add, updated, remove, initial]
+            design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+            self.assertEqual(EngineeringRun._check_design(design, goal)["browser"]["actions"], actions)
+
     def test_literal_flow_preserves_additional_non_mutating_observations(self):
         goal = ('Click #raise, and expect "High" in #level. '
                 'Click #lower, and expect "Low" in #level.')
@@ -813,6 +830,42 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                "single_file": False, "build_outputs": []}
         with self.assertRaisesRegex(InvalidReport, "observable"):
             adapter._check_design(raw, goal)
+
+    async def test_observed_static_text_failure_starts_with_a_bounded_repair(self):
+        previous = [
+            HTML,
+            {"path": "main.js", "content": 'const total = (count) => count + 2;',
+             "expected_sha256": None},
+        ]
+        failure = json.dumps({
+            "commands": [{"argv": ["node", "--check", "main.js"], "exit_code": 0}],
+            "browser": {"error": "browser_assertion_failed"},
+            "failed_actions": [{"width": 390, "action_number": 2,
+                                "action": {"type": "expect_text_exact", "selector": "#total", "text": "6"},
+                                "observed_text": "5"}],
+        })
+        calls = []
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            calls.append(data)
+            self.assertEqual(data["target_file"], "main.js")
+            self.assertEqual(data["failure_evidence"], failure)
+            self.assertEqual(data["sibling_paths"], ["index.html"])
+            return SimpleNamespace(text=json.dumps({"replacements": [{"old": "count + 2", "new": "count * 2"}]}),
+                                   provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await adapter.prepare("Update the running total", [], "engineering", budget, emit)
+        design = {"browser": BROWSER, "source_files": ["index.html", "main.js"], "single_file": False}
+        result = await adapter._implementation(plan.nodes[2], "Update the running total", design,
+                                                {"files": [], "wheels": []}, budget, emit,
+                                                previous=previous, failure=failure)
+        self.assertEqual(result[0], HTML)
+        self.assertIn("count * 2", result[1]["content"])
+        self.assertEqual(len(calls), 1)
 
     async def test_truncated_browser_repair_can_use_an_exact_edit_to_a_failed_file(self):
         previous = [HTML, {"path": "main.js", "content": 'const label = "Pending";',
