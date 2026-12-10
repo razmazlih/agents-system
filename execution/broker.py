@@ -27,7 +27,7 @@ from .engineering_revisions import EngineeringRevision, EngineeringRevisions
 from .engineering_checks import CliCheck
 from .source_index import dependencies as inspect_dependencies, search
 from .protocol import (
-    Candidate, Envelope, ExecutionError, FRAME_LIMIT, MAX_PROJECT_BYTES, Strict, VERSION,
+    Candidate, Envelope, ExecutionError, FRAME_LIMIT, MAX_PROJECT_BYTES, SCOPED_ENGINEERING, Strict, VERSION,
     apply_edits, digest, encode, fingerprint, source_path, source_revision,
 )
 
@@ -160,7 +160,8 @@ class Broker:
     def _dispatch(self, key, project, operation, args, cancel):
         if operation == "probe":
             return {"version": VERSION, "profile": "managed_apps_only" if self.managed_apps_only else "full",
-                    "strategies": ["application"] if self.managed_apps_only else ["engineering", "repository", "application"]}
+                    "strategies": ["application"] if self.managed_apps_only else ["engineering", "repository", "application"],
+                    **({} if self.managed_apps_only else {"scoped_engineering": SCOPED_ENGINEERING})}
         if operation == "checkout.status":
             if args:
                 raise ExecutionError("invalid_arguments", "Checkout availability takes no arguments")

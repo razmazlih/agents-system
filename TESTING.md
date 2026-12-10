@@ -16,6 +16,10 @@ The full Linux unit and integration suite passed 1,202 tests on the exact follow
 
 For the December 7 change, the offline Linux suite with disposable PostgreSQL passed 1,190 tests on candidate tree `9c48d28ad48bb196a39b29df6a49962151904e1d`. After the final visual admission fix and evaluator provider guard, 101 affected tests passed on implementation tree `b82ebbf9b50de833fd5595d95a0e66bb91307268` in the same local Linux image. The Mac commit hook verified all 372 unit tests on the final implementation commit. Chrome 158 and Playwright CLI 0.1.25 passed the chat streaming, plan and research flows through isolated servers with scripted model or web inputs. The Mac baseline suite reported 13 failures and 14 errors in its native full run with disposable PostgreSQL. Linux is the full-suite gate for this change.
 
+## Broker compatibility for conversation builds
+
+`python -m unittest tests.test_engineering.ScopedEngineeringProtocolTests` checks the version-1 broker exchange for a fresh conversation build. The legacy response must stop before dispatching the incompatible inspection. A current broker must receive the unchanged conversation scope. Unscoped inspections remain compatible. The historical broker at `57a2297` reproduced `invalid_arguments` with the message “Invalid workspace inspection request” against a temporary workspace. The observation report did not contain the production server commit.
+
 ## Website delivery through ordinary chat
 
 Install the locked JavaScript dependencies with `npm ci --prefix tests/browser`. Then run the three reviewed website fixtures with the installed Chromium executable.
