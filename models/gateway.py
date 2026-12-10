@@ -318,7 +318,8 @@ class Gateway:
     async def generate(self, *, agent: str, system: str, prompt: str, budget: RunBudget,
                        allow_external: bool = False, max_output_tokens: int = 256, min_output_tokens: int | None = None,
                        requirements: RouteRequest | None = None, json_object: bool = False, on_delta=None,
-                       strengthen_after: str | None = None, on_status=None, native_tools=(), on_route=None) -> Generation:
+                       strengthen_after: str | None = None, on_status=None, native_tools=(), on_route=None,
+                       response_schema: dict | None = None) -> Generation:
         if requirements is not None and requirements.requires_structured and type(json_object) is bool:
             json_object = True
         if (json_object or native_tools) and on_delta is not None:
@@ -327,6 +328,17 @@ class Gateway:
             raise ModelError("Only local model inference is supported")
         if type(json_object) is not bool or json_object and requirements is None:
             raise ModelError("Structured JSON output requires a local capability route")
+        schema_bytes = 0
+        if response_schema is not None:
+            if (not self.uses_ollama or not json_object or native_tools or type(response_schema) is not dict
+                    or response_schema.get("type") != "object"):
+                raise ModelError("A response schema requires a structured Ollama route without tools")
+            try:
+                schema_bytes = len(json.dumps(response_schema, allow_nan=False, separators=(",", ":")).encode())
+            except (TypeError, ValueError, RecursionError):
+                raise ModelError("Invalid structured response schema") from None
+            if schema_bytes > 4096:
+                raise ModelError("Structured response schema exceeds the byte limit")
         tools, tool_bytes = (), 0
         if native_tools != ():
             if requirements is None:
@@ -345,7 +357,7 @@ class Gateway:
         if not isinstance(system, str) or not isinstance(prompt, str) or len(system) + len(prompt) > 256_000:
             raise ModelError("Invalid or oversized model input")
         try:
-            input_bytes = len(system.encode("utf-8")) + len(prompt.encode("utf-8"))
+            input_bytes = len(system.encode("utf-8")) + len(prompt.encode("utf-8")) + schema_bytes
         except UnicodeEncodeError:
             raise ModelError("Invalid model input encoding") from None
         if input_bytes > 256_000:
@@ -363,6 +375,7 @@ class Gateway:
         return await self._generate_adaptive(
             agent, system, prompt, input_bytes, max_output_tokens, budget, requirements,
             json_object, on_delta, strengthen_after, on_status, min_output_tokens, tools, tool_bytes, on_route,
+            response_schema,
         )
 
     def _available(self, profile):
@@ -598,7 +611,7 @@ class Gateway:
 
     async def _dispatch_route(self, route, agent, system, prompt, input_bytes, output, budget, requirements,
                               json_object, on_delta, reasons, on_status, minimum, tools, tool_bytes,
-                              on_route, attempted):
+                              on_route, attempted, response_schema=None):
         profile = route.profile
         policy = self.settings.hardware_policy
         native = self.uses_ollama and profile is not None
@@ -643,6 +656,8 @@ class Gateway:
             reject("No route can fit the required native tool schema.", "local_resources")
 
         kwargs = dict(json_object=json_object, on_delta=on_delta, on_status=on_status)
+        if response_schema is not None:
+            kwargs["response_schema"] = response_schema
 
         async def attempt(allowance, reason_codes, *, use_tools=False, disable_thinking=False, fallback_reason=None):
             if native and fallback_reason is not None:
@@ -769,7 +784,8 @@ class Gateway:
 
     async def _generate_adaptive(self, agent, system, prompt, input_bytes, max_output, budget,
                                  requirements, json_object, on_delta,
-                                 strengthen_after, on_status, min_output, tools, tool_bytes, on_route):
+                                 strengthen_after, on_status, min_output, tools, tool_bytes, on_route,
+                                 response_schema=None):
         floor = min(64, max_output) if min_output is None else min_output
         required_bytes = input_bytes + (tool_bytes if requirements and requirements.requires_tools else 0)
         input_estimate = self._input_estimate(self.settings.provider, required_bytes)
@@ -798,7 +814,7 @@ class Gateway:
                     route, agent, system, prompt, input_bytes, output, budget, requirements, json_object, on_delta,
                     (*reasons, route.reason), on_status, floor,
                     tools if index == 0 or requirements and requirements.requires_tools else (), tool_bytes, on_route,
-                    attempted,
+                    attempted, response_schema=response_schema,
                 )
             except ResourceUnavailable as error:
                 reasons.append("local_resources")
@@ -846,7 +862,7 @@ class Gateway:
                        *, json_object=False, on_delta=None, reasoning_effort=None, reasons=(),
                        ollama_context=None, ollama_keep_alive=None, on_status=None, tools=(), ollama_think=None,
                        reasoning_requested=None, reasoning_applied=None, require_tool_call=False,
-                       on_dispatch=None, on_failure=None):
+                       on_dispatch=None, on_failure=None, response_schema=None):
         cfg = self.settings
         if provider == "local" and self._ollama_context is not None:
             ollama_context = min(ollama_context or self._ollama_context, self._ollama_context)
@@ -885,6 +901,7 @@ class Gateway:
                         reasoning_effort=reasoning_effort,
                         ollama_context=ollama_context, ollama_keep_alive=ollama_keep_alive, on_status=on_status,
                         tools=tools, ollama_think=ollama_think,
+                        **({"response_schema": response_schema} if response_schema is not None else {}),
                     )
             actual = Usage(reply.input_tokens, reply.output_tokens, Decimal(0))
             measured = provider == "local" and not reply.estimated

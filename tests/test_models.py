@@ -59,6 +59,24 @@ class LocalCatalogTests(unittest.TestCase):
 
 
 class ModelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ollama_response_schema_is_sent_only_for_schema_requests(self):
+        schema = {"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]}
+        seen = []
+
+        def transport(request):
+            body = json.loads(request.content)
+            seen.append(body["format"])
+            return httpx.Response(200, json={"model": "fixture:local",
+                "message": {"content": '{"label":"sample"}'}, "done": True, "done_reason": "stop"})
+
+        for options in ({}, {"response_schema": schema}):
+            reply = await chat_reply(url="http://127.0.0.1:11434/v1", model="fixture:local",
+                                     system="", prompt="Return the supplied label.", max_output=128,
+                                     input_estimate=12, timeout=2, ollama_context=8192, json_object=True,
+                                     transport=httpx.MockTransport(transport), **options)
+            self.assertEqual(reply.text, '{"label":"sample"}')
+        self.assertEqual(seen, ["json", schema])
+
     async def test_ollama_parser_error_is_distinct_from_generic_unavailability(self):
         parse_error = {"error": "invalid arguments in call to tool stage: repair failed to produce valid JSON arguments"}
         valid = {"model": "fixture:local", "message": {"content": "{}"}, "done": True, "done_reason": "stop"}

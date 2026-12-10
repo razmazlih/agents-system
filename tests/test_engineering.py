@@ -802,6 +802,17 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         actual = EngineeringRun._check_design(design, goal)["browser"]["actions"]
         self.assertNotIn(unexpected, actual)
 
+    def test_static_navigation_normalizes_only_enrolled_local_markup(self):
+        actions = [["navigate", "./panel.htm"], ["expect_text_exact", "#count", "0"]]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+        manifest = ("index.html", "panel.htm", "main.js")
+        check = lambda: EngineeringRun._check_design(design, "Display an inventory", manifest=manifest, entry=".")
+        self.assertEqual(check()["browser"]["actions"][0], {"type": "navigate", "path": "/panel.htm"})
+        for invalid in ("../panel.htm", "https://example.invalid/panel.htm", "secret.htm", "main.js"):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(InvalidReport, "Invalid browser design"):
+                design["browser"]["actions"] = [["navigate", invalid], actions[1]]
+                check()
+
     def test_compact_change_checks_each_real_transition_after_fill(self):
         goal = "Build an interactive request tray. Click #add and click #remove."
         actions = [

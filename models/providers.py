@@ -267,7 +267,7 @@ async def _stream_reply(response, model, require_response_model, max_output, inp
 async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
                      timeout, transport, json_object=False, require_response_model=False, on_delta=None,
                      reasoning_effort=None, ollama_context=None, ollama_keep_alive=None,
-                     on_status=None, tools=(), ollama_think=None):
+                     on_status=None, tools=(), ollama_think=None, response_schema=None):
     headers = {"Accept-Encoding": "identity"}
     target = url + "/chat/completions"
     if ollama_context is None:
@@ -285,7 +285,7 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
         if tools:
             payload["tools"] = tools
         elif json_object:
-            payload["format"] = "json"
+            payload["format"] = response_schema if response_schema is not None else "json"
             payload["options"]["temperature"] = 0.1
         if ollama_think is not None:
             payload["think"] = ollama_think
