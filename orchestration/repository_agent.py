@@ -8,7 +8,9 @@ import re
 import time
 
 from execution.protocol import ExecutionError, source_path
-from execution.repository_edits import AMBIGUOUS_EDIT, is_public_test_path, node_test_path
+from execution.repository_edits import (
+    AMBIGUOUS_EDIT, BUILTINS, SOURCE_PROFILE_DIAGNOSTICS, SOURCE_PROFILE_ERROR, is_public_test_path, node_test_path,
+)
 from models import BudgetExceeded, ModelError, ProviderUnavailable, ToolSpec
 from orchestration.auto_routing import warrants_deliberation
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
@@ -29,9 +31,17 @@ BROKER_ERRORS = {
 PATCH_POLICY_GUIDANCE = {
     "edit_scope": "Edit only the approved source paths. Leave existing tests and configuration unchanged.",
     "source_profile": ("Edit the existing source with a short exact replacement. Keep existing valid imports "
-                       "and the function signature. Use simple arithmetic and existing helpers; avoid new "
+                       "and preserve the requested calling behavior. Use simple arithmetic and existing helpers; avoid new "
                        "imports, library calls, top-level effects and changes to tests."),
     "test_profile": "Leave frozen tests unchanged. Any approved new test must use the static assertion profile.",
+}
+PYTHON_EDIT_GUIDANCE = (
+    "For Python edits, use arithmetic, ordinary conditions and existing approved local imports or helpers. "
+    "The permitted builtins are " + ", ".join(sorted(BUILTINS)) + "."
+)
+REVIEW_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["accept", "reason"],
+    "properties": {"accept": {"type": "boolean"}, "reason": {"type": "string", "minLength": 1, "maxLength": 360}},
 }
 MODEL_OUTPUT_FAILURES = {"invalid_output", "output_limit", "thinking_exhausted"}
 MODEL_FAILURE_REASONS = MODEL_OUTPUT_FAILURES | {
@@ -137,6 +147,15 @@ def development_summary(value):
         request = expected
     return {"profile": profile, "status": value["status"], "diagnostics": codes.copy(), "approved": approved,
             "packages": rows, **revisions, "authorization_request": request}
+
+
+def patch_policy_guidance(error):
+    guidance = PATCH_POLICY_GUIDANCE[error.category]
+    if error.category == "source_profile":
+        for code, diagnostic in SOURCE_PROFILE_DIAGNOSTICS.items():
+            if str(error) == f"{SOURCE_PROFILE_ERROR} ({code})":
+                return f"{diagnostic} {guidance}"
+    return guidance
 
 
 class _ActionFormat(InvalidReport):
@@ -698,7 +717,7 @@ class _Iteration:
                     data.pop("unread_editable_paths")
         return packed(data)
 
-    async def model(self, role, system):
+    async def model(self, role, system, *, response_schema=None):
         s = self.s
         if self.replies:
             system += "\n" + EXCERPT_INSTRUCTIONS
@@ -712,6 +731,8 @@ class _Iteration:
                              complexity="complex" if action in {"review", "repair"} else None, structured=True)
         if self.strength and action in {"plan", "review", "repair"}:
             system += "\n" + DEPTH_GUIDANCE[self.strength]
+        if s["stage"] == "act" and any(path.endswith(".py") for path in s["read_paths"]):
+            system += "\n" + PYTHON_EDIT_GUIDANCE
         native_enabled = getattr(self.runner.gateway, "supports_native_tools", False) is True
         has_source = bool(s["read_paths"] or s.get("source_coverage"))
         # Repository edits require exact, potentially long literal anchors.
@@ -729,6 +750,7 @@ class _Iteration:
             allow_external=False, json_object=True, requirements=route, on_route=route_event(self.emit, "repository", role),
             max_output_tokens=agent.max_output_tokens, min_output_tokens=minimum,
             **({"native_tools": native_tools} if native_tools else {}),
+            **({"response_schema": response_schema} if response_schema is not None else {}),
         )
         s["inflight_at"] = None
         if reply.provider not in {"local", "mock"} or reply.cost_usd != 0:
@@ -807,7 +829,8 @@ class _Iteration:
             correction = s.get("review_format", False)
             system = REVIEW + (" Previous output was malformed. Return exactly the required fields." if correction else "")
             try:
-                review = await self.model("quality_assurance", system)
+                schema = REVIEW_SCHEMA if getattr(self.runner.gateway, "uses_ollama", False) is True else None
+                review = await self.model("quality_assurance", system, response_schema=schema)
                 if (set(review) != {"accept", "reason"} or type(review["accept"]) is not bool
                         or not isinstance(review["reason"], str) or not 1 <= len(review["reason"]) <= 360):
                     raise InvalidReport("Invalid repository review")
@@ -905,7 +928,7 @@ class _Iteration:
             observed = await self.broker("explore", args)
         except ExecutionError as error:
             if kind == "patch" and error.code == "policy_denied" and error.category in PATCH_POLICY_GUIDANCE:
-                self.setback(PATCH_POLICY_GUIDANCE[error.category])
+                self.setback(patch_policy_guidance(error))
                 return
             if kind == "patch" and error.code in {"invalid_patch", "invalid_edit", "invalid_source"}:
                 ambiguous = AMBIGUOUS_EDIT.fullmatch(str(error)) if error.code == "invalid_edit" else None
@@ -938,7 +961,13 @@ class _Iteration:
                      pending=None, verification=None, adoption=None)
         else:
             data = observed
+            # A read can supply the replacement anchor while the diagnosis
+            # still applies to this unchanged candidate.
             observation = {"action": kind}
+            if "repair" in s["observation"]:
+                observation.update({field: s["observation"][field]
+                                    for field in ("repair", "path", "sha256", "matches", "offsets")
+                                    if field in s["observation"]})
             if kind == "read":
                 if action["path"] not in s["read_paths"]:
                     s["read_paths"].append(action["path"])
@@ -969,7 +998,7 @@ class _Iteration:
             s.update(edits=[], candidate=s["base_source"], candidate_revision=s["base"],
                      diff={"changes": [], "truncated": False}, verification=None,
                      read_paths=[], read_context=[], source_coverage={}, seen=[], stalls=0)
-            self.setback(PATCH_POLICY_GUIDANCE[error.category])
+            self.setback(patch_policy_guidance(error))
             return
         s.update(verification=verified, adoption=adoption, observation={"action": "verify"}, pending=None)
         self.event("repository.observation", "verify", ok=verified["ok"], tests=verified["tests"])

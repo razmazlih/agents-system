@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from agents import AgentRegistry
 from execution.protocol import ExecutionError
+from execution.repository_edits import prepare_repository_edits
 from orchestration.engineering import EngineeringRun
 from models import BudgetExceeded, ProviderUnavailable, RunBudget
 from orchestration.repository_agent import RepositoryAgent, broker_summary, check_receipt, key, parse_action, scope_limits, select_strategy
@@ -389,6 +390,42 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.model.calls)
         self.assertIn("complete diff", self.copies[-1]["remaining_tasks"][0])
 
+    async def test_profile_feedback_repairs_a_denied_edit_against_the_original_candidate(self):
+        original = self.broker.call
+        snapshot = {"a.py": b"def value():\n    return 1\n"}
+        scope = {"a.py"}
+        attempts = []
+
+        async def broker(project, operation, arguments):
+            if operation == "repository.explore" and arguments.get("kind") == "diff":
+                self.assertEqual(arguments["editable_paths"], ["a.py"])
+                attempts.append(arguments["edits"])
+                prepared = prepare_repository_edits(snapshot, arguments["edits"], scope)
+                self.assertEqual(prepared["a.py"], b"def value():\n    return 2\n")
+                raise asyncio.CancelledError()
+            return await original(project, operation, arguments)
+
+        def proposal(value):
+            return json.dumps({"action": "patch", "edits": [
+                {"path": "a.py", "search": "return 1", "replacement": value},
+            ]})
+
+        rejected = "return private_call_name()"
+        with patch.object(self.broker, "call", broker), self.assertRaises(asyncio.CancelledError):
+            await self.run_agent(['{"plan":["Update the value"]}', '{"action":"read","path":"a.py","limit":20}',
+                                  proposal(rejected), '{"action":"read","path":"a.py","offset":4}',
+                                  proposal("return 2")])
+        repair = self.model.calls[-1]
+        repair_context = json.loads(repair["prompt"])
+        self.assertIn("outside the approved builtins", repair_context["correction"]["repair"])
+        self.assertEqual(repair_context["observation"]["data"]["offset"], 4)
+        self.assertIn("return 1", repair_context["observation"]["data"]["content"])
+        self.assertIn("permitted builtins", repair["system"])
+        self.assertNotIn("private_call_name", str(repair) + str(self.events))
+        self.assertEqual([[edit["replacement"] for edit in batch] for batch in attempts], [[rejected], ["return 2"]])
+        self.assertEqual(self.copies[-1]["candidate"], ORIGINAL)
+        self.assertNotIn("repository.verify", self.broker.ops)
+
     async def test_policy_denied_candidate_can_be_replaced_without_widening_scope(self):
         inspect = self.broker.call
         verified_edits = []
@@ -446,13 +483,17 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         actions = ['{"plan":["Update the calculation"]}', '{"action":"read","path":"a.py"}',
                    '{"action":"patch","edits":[{"path":"a.py","search":"return 1","replacement":"return 3"}]}']
         malformed = '{"accept":"yes","reason":"PRIVATE_REVIEW"}'
-        with patch.object(self.broker, "call", broker):
+        with patch.object(self.broker, "call", broker), patch.object(Decisions, "uses_ollama", True, create=True):
             result = await self.run_agent([*actions, malformed, '{"accept":true,"reason":"Existing label kept"}'],
                                           user_context=context)
             self.assertEqual(result["completion"]["status"], "review_required")
             review = json.loads(self.model.calls[-1]["prompt"])
             self.assertEqual(review["earlier_user_context"], context)
             self.assertEqual(review["diff"]["changes"], [change])
+            schema = self.model.calls[-1]["response_schema"]
+            self.assertEqual(schema["required"], ["accept", "reason"])
+            self.assertEqual(schema["properties"]["accept"], {"type": "boolean"})
+            self.assertNotIn("response_schema", self.model.calls[2])
             self.assertNotIn("PRIVATE_REVIEW", str(self.model.calls[-1]["system"]))
             with self.assertRaisesRegex(InvalidReport, "Invalid repository review"):
                 await self.run_agent([*actions, malformed, malformed], user_context=context)

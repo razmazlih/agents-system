@@ -647,7 +647,17 @@ class ConversationStore:
         maximum = MAX_ENGINEERING_CURSOR_BYTES if strategy == "engineering" else 131_072
         if strategy == "engineering" and slot == "engineering_build":
             maximum = MAX_CONSTRUCTION_CURSOR_BYTES
-        cursor = packed(state, maximum=maximum)
+        try:
+            cursor = packed(state, maximum=maximum)
+        except ValueError as error:
+            anchor = state.get("repair_anchor")
+            if (str(error) != "JSON payload exceeds limit" or not anchor
+                    or strategy != "engineering" or slot is not None):
+                raise
+            # Persist the verified repair starting point if the staged proposal
+            # and the starting point together exceed the existing byte limit.
+            compact = {key: value for key, value in state.items() if key != "repair_anchor"}
+            cursor = packed(dict(compact, **anchor), maximum=maximum)
         with self._store._write():
             changed = self._db.execute("""
                 UPDATE conversation_runs SET usage=?, updated_at=?

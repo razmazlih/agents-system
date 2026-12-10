@@ -58,6 +58,20 @@ class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
         resumed_verify.assert_awaited_once_with(candidate("repaired"))
         resumed_repair.assert_not_awaited()
 
+    async def test_resumes_from_best_source_and_evidence_after_regression(self):
+        best, regressed = failed(3), failed(1)
+        verify = AsyncMock(side_effect=[best, regressed])
+        repair = AsyncMock(side_effect=[candidate("regressed"), TimeoutError])
+        checkpoints = []
+        with self.assertRaises(TimeoutError):
+            await self.run_loop(verify, repair, checkpoints)
+
+        resumed_repair = AsyncMock(return_value=candidate("fixed"))
+        resumed_verify = AsyncMock(return_value={"ok": True})
+        await self.run_loop(resumed_verify, resumed_repair, [], checkpoints[-1])
+        resumed_repair.assert_awaited_once_with(candidate("original"), str(best["browser"]), 1)
+        resumed_verify.assert_awaited_once_with(candidate("fixed"))
+
     async def test_resumes_with_observed_failure_if_the_model_stops_before_returning_a_repair(self):
         failure = failed(1)
         verify = AsyncMock(return_value=failure)

@@ -219,14 +219,22 @@ class BrowserProtocolTests(TestCase):
         actions = [{"type": "click"}, {"type": "expect_text", "selector": "#total"}, {"type": "click"}]
         chrome = Mock()
         chrome.observed_text.return_value = "16 hours"
-        chrome.action.side_effect = [True, False, AssertionError("must not run after failed assertion")]
+        chrome.action.side_effect = [True, "text_mismatch", AssertionError("must not run after failed assertion")]
         self.assertEqual(run_actions(chrome, actions), [
             {"type": "click", "passed": True},
-            {"type": "expect_text", "passed": False, "observed_text": "16 hours"},
+            {"type": "expect_text", "passed": False, "failure_reason": "text_mismatch",
+             "observed_text": "16 hours"},
             {"type": "click", "passed": False, "skipped": True},
         ])
         self.assertEqual(chrome.action.call_count, 2)
         chrome.observed_text.assert_called_once_with("#total")
+        chrome.reset_mock()
+        chrome.action.side_effect = ["selector_missing", AssertionError("must skip dependent actions")]
+        self.assertEqual(run_actions(chrome, actions)[0], {
+            "type": "click", "passed": False, "failure_reason": "selector_missing",
+        })
+        self.assertEqual(chrome.action.call_count, 1)
+        chrome.observed_text.assert_not_called()
         chrome.reset_mock()
         chrome.action.side_effect = [True, True, True]
         self.assertTrue(all(item["passed"] for item in run_actions(chrome, actions)))
@@ -274,6 +282,21 @@ class BrowserProtocolTests(TestCase):
         receipt, screenshot = check_browser(sandbox, {}, check)
         self.assertEqual(receipt["error"], "invalid_browser_receipt")
         self.assertIsNone(screenshot)
+
+        checks = result["viewports"][0]["checks"]
+        result.update(passed=False, error="browser_assertion_failed")
+        checks[1]["failure_reason"] = "selector_missing"
+        checks[2].update(passed=False, skipped=True)
+        checks[3].update(passed=False, skipped=True)
+        response.stdout = json.dumps(result)
+        receipt, _ = check_browser(sandbox, {}, check)
+        self.assertEqual(receipt["viewports"][0]["checks"][1]["failure_reason"], "selector_missing")
+        self.assertNotIn("failure_reason", receipt["viewports"][0]["checks"][2])
+
+        checks[2]["failure_reason"] = "control_disabled"
+        response.stdout = json.dumps(result)
+        receipt, _ = check_browser(sandbox, {}, check)
+        self.assertEqual(receipt["error"], "invalid_browser_receipt")
         response.stdout = json.dumps({"passed": False, "error": "chromium_unavailable", "screenshot": False,
                                       "viewports": [], "isolated_backend": False})
         response.artifacts = {}

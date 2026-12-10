@@ -193,39 +193,49 @@ class Chrome:
 
     def action(self, step):
         if step["type"] == "navigate":
-            return 200 <= self.navigate(step["path"]) < 400
+            return True if 200 <= self.navigate(step["path"]) < 400 else "http_status"
         script = """(() => {
-            if (location.origin !== ORIGIN) return false;
-            const element = document.querySelector(ACTION.selector);
-            if (!element) return false;
-            if (ACTION.type === 'expect_text') return element.textContent.includes(ACTION.text);
-            if (ACTION.type === 'expect_text_exact') return element.textContent.trim() === ACTION.text;
+            if (location.origin !== ORIGIN) return 'wrong_document';
+            let element;
+            try {
+                element = document.querySelector(ACTION.selector);
+            } catch (error) {
+                if (error.name === 'SyntaxError') return 'selector_invalid';
+                throw error;
+            }
+            if (!element) return 'selector_missing';
+            if (ACTION.type === 'expect_text') return element.textContent.includes(ACTION.text) || 'text_mismatch';
+            if (ACTION.type === 'expect_text_exact') return element.textContent.trim() === ACTION.text || 'text_mismatch';
             if (ACTION.type === 'click') {
-                if (element.disabled || !element.getClientRects().length) return false;
+                if (element.disabled) return 'control_disabled';
+                if (!element.getClientRects().length) return 'control_hidden';
                 element.click();
                 return true;
             }
             if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
-                element instanceof HTMLSelectElement) || element.disabled || element.readOnly) return false;
+                element instanceof HTMLSelectElement)) return 'control_not_fillable';
+            if (element.disabled || element.readOnly) return 'control_disabled';
             if (element instanceof HTMLSelectElement &&
                 !Array.from(element.options).some(option => option.value === ACTION.text &&
                     !option.disabled && !(option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled)))
-                return false;
+                return 'value_rejected';
             const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype :
                 element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLTextAreaElement.prototype;
             Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, ACTION.text);
-            if (element.value !== ACTION.text) return false;
+            if (element.value !== ACTION.text) return 'value_rejected';
             element.dispatchEvent(new Event('input', {bubbles: true}));
             element.dispatchEvent(new Event('change', {bubbles: true}));
             return true;
         })()"""
         prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; "
         end = min(self.deadline, time.monotonic() + 1.5)
+        observed = None
         while time.monotonic() < end:
-            if self.evaluate(prefix + script) is True:
+            observed = self.evaluate(prefix + script)
+            if observed is True:
                 return True
             time.sleep(.05)
-        return False
+        return observed if isinstance(observed, str) else "page_unavailable"
 
     def observed_text(self, selector):
         return self.evaluate("document.querySelector(" + json.dumps(selector, ensure_ascii=True)
@@ -273,12 +283,15 @@ def run_actions(chrome, actions, *, ready=True):
     checks = []
     for step in actions:
         if ready:
-            ready = chrome.action(step)
+            outcome = chrome.action(step)
+            ready = outcome is True
             check = {"type": step["type"], "passed": ready}
-            if not ready and step["type"] in {"expect_text", "expect_text_exact"} and "selector" in step:
-                observed = chrome.observed_text(step["selector"])
-                if isinstance(observed, str):
-                    check["observed_text"] = observed
+            if not ready:
+                check["failure_reason"] = outcome
+                if outcome == "text_mismatch":
+                    observed = chrome.observed_text(step["selector"])
+                    if isinstance(observed, str):
+                        check["observed_text"] = observed
             checks.append(check)
         else:
             checks.append({"type": step["type"], "passed": False, "skipped": True})

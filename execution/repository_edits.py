@@ -66,8 +66,22 @@ def _integer_format(spec):
             and LITERAL_INTEGER_FORMAT.fullmatch(spec.values[0].value))
 
 
-def _reject():
-    raise ValueError("Source is outside the repository edit profile")
+SOURCE_PROFILE_DIAGNOSTICS = {
+    "python_syntax": "The edited Python source is not syntactically valid.",
+    "python_import": "A proposed Python import is outside the approved local dependency profile.",
+    "python_call": "A proposed Python function call is outside the approved builtins and local helpers.",
+    "python_format": "Use a literal integer f-string format with a bounded width, without conversions.",
+    "no_change": "At least one edited file has the same bytes as the base after applying the ordered changes.",
+}
+SOURCE_PROFILE_ERROR = "Edits must produce valid, bounded application source"
+
+
+class _SourceProfileViolation(ValueError):
+    """Carries a fixed diagnostic code without exposing candidate source."""
+
+
+def _reject(diagnostic=None):
+    raise _SourceProfileViolation(diagnostic)
 
 
 def _name(value):
@@ -304,7 +318,7 @@ def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=F
         if isinstance(node, ast.FormattedValue) and (
             node.conversion != -1 or node.format_spec is not None and not _integer_format(node.format_spec)
         ):
-            _reject()
+            _reject("python_format")
         if isinstance(node, ast.Name) and node not in direct and node.id not in locals_ | module.constants:
             _reject()
         if isinstance(node, ast.Attribute):
@@ -323,7 +337,7 @@ def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=F
             if isinstance(node.func, ast.Name):
                 target = node.func.id
                 if target not in BUILTINS | module.functions.keys() | module.imports.keys():
-                    _reject()
+                    _reject("python_call")
                 if target == "range" and (not 1 <= len(node.args) <= 3 or node.keywords or not all(
                     _constant(arg) and type(arg.value) is int and abs(arg.value) <= 4096 for arg in node.args
                 )):
@@ -382,7 +396,7 @@ def _import_path(path, node):
         _reject()
     parts = node.module.split(".")
     if not all(_name(part) for part in parts) or parts[0] in sys.stdlib_module_names:
-        _reject()
+        _reject("python_import")
     base = PurePosixPath(path).parent if node.level else PurePosixPath()
     return str(base.joinpath(*parts).with_suffix(".py"))
 
@@ -409,6 +423,8 @@ def _inspect(path, data):
         elif isinstance(node, ast.ClassDef):
             names = [node.name]
             classes.append(node)
+        elif isinstance(node, ast.Import):
+            _reject("python_import")
         elif isinstance(node, ast.ImportFrom):
             destination = _import_path(path, node)
             names = [alias.asname or alias.name for alias in node.names]
@@ -440,7 +456,7 @@ def _inspect(path, data):
     return module
 
 
-def visible_sources(files: dict[str, bytes]) -> dict[str, bytes]:
+def visible_sources(files: dict[str, bytes], *, diagnostics=None) -> dict[str, bytes]:
     """Return sources eligible for the edit and test profiles, including their validated import graph."""
     if len(files) > MAX_FILES or sum(map(len, files.values())) > MAX_PROJECT_BYTES:
         raise ExecutionError("limit", "Repository exceeds the project limits")
@@ -453,7 +469,13 @@ def visible_sources(files: dict[str, bytes]) -> dict[str, bytes]:
         try:
             if path.endswith(".py") and eligible_source_path(path) and not active_packages.intersection(PurePosixPath(path).parents):
                 modules[path] = _inspect(path, data)
-        except (ValueError, SyntaxError, RecursionError, OverflowError, ExecutionError):
+        except _SourceProfileViolation as error:
+            if diagnostics is not None and error.args[0] in SOURCE_PROFILE_DIAGNOSTICS:
+                diagnostics[path] = error.args[0]
+        except SyntaxError:
+            if diagnostics is not None:
+                diagnostics[path] = "python_syntax"
+        except (ValueError, RecursionError, OverflowError, ExecutionError):
             continue
     # Resolve the import DAG starting with leaves. Missing, cyclic, or disallowed
     # dependencies stay outside the eligible edit and test set.
@@ -541,12 +563,16 @@ def prepare_repository_edits(snapshot: dict[str, bytes], edits: list[dict],
     for path in supplemental:
         if is_public_test_path(path):
             validate_added_python_test(candidate[path], candidate, enrolled=framework)
-    approved = editable_sources(candidate)
+    diagnostics = {}
+    approved = set(visible_sources(candidate, diagnostics=diagnostics))
     if framework and framework.path in original:
         if framework.path in touched:
             framework.validate(snapshot[framework.path], candidate[framework.path])
         approved.add(framework.path)
-    if (any(candidate[path] == snapshot.get(path) for path in touched)
-            or not (original | (touched - supplemental)) <= approved):
-        raise ExecutionError("policy_denied", "Edits must produce valid, bounded application source", category="source_profile")
+    unchanged = any(candidate[path] == snapshot.get(path) for path in touched)
+    if unchanged or not (original | (touched - supplemental)) <= approved:
+        kinds = {diagnostics[path] for path in touched if path in diagnostics}
+        diagnostic = "no_change" if unchanged else next(iter(kinds)) if len(kinds) == 1 else None
+        message = f"{SOURCE_PROFILE_ERROR} ({diagnostic})" if diagnostic else SOURCE_PROFILE_ERROR
+        raise ExecutionError("policy_denied", message, category="source_profile")
     return candidate

@@ -39,6 +39,23 @@ class ConversationStorageTests(unittest.TestCase):
             self.assertEqual(repo.engineering_progress(created["id"], "engineering"), cursor)
             self.assertEqual(repo.run("default", chat, created["id"])["usage"]["calls"], 1)
 
+    def test_oversized_staged_repair_saves_anchor_without_raising_checkpoint_limit(self):
+        with closing(Store(":memory:")) as store:
+            repo = store.conversations
+            chat = repo.create_conversation("default", "Chat", actor="operator")["id"]
+            run = repo.create_run("default", chat, "Build example", "workflow", 100, actor="operator",
+                                  engineering=True)["id"]
+            repo.start(run)
+            repo.set_plan(run, EngineeringPlan().as_data())
+            anchor = {"edits": [{"path": "app.js", "content": "/*" + "\x01" * 23_000 + "*/"}],
+                      "failure": "Observed browser failure"}
+            staged = {"edits": [{"path": "app.js", "content": "/*" + "\x02" * 23_000 + "*/"}],
+                      "repair_anchor": anchor, "failure": None, "checked": ["a" * 64]}
+            repo.save_engineering_progress(run, "engineering", staged, {"calls": 2})
+            self.assertEqual(repo.engineering_progress(run, "engineering"),
+                             {**anchor, "checked": staged["checked"]})
+            self.assertEqual(repo.run("default", chat, run)["usage"]["calls"], 2)
+
     def test_user_context_selects_prior_requirements_before_packing(self):
         with closing(Store(":memory:")) as store:
             repo = store.conversations

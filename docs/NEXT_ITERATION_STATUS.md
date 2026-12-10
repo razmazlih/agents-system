@@ -2,6 +2,10 @@
 
 The current product target is native Relay on Apple Silicon with native Ollama. Historical Linux/Cloud and Ubuntu/NVIDIA rows report their original environment. The [Mac acceptance checklist](MAC_ACCEPTANCE.md) tracks current deployment requirements.
 
+## Execution recovery on PR #39 · 2026-12-10
+
+The isolated feature branch starts at `d87dd02f0bd2ef24a8c3c228cad266ccd330abeb`. Resume from the [execution recovery report](validation/relay-execution-recovery-2026-12-10.md) for the seven misses, the pinned inputs and remaining release gates.
+
 ## Execution-first software in Auto chat · 2026-12-07
 
 The clean Cloud baseline matched upstream `57a2297fdbb17aefc6263b2a54933dd3ed49fa1a`. Implementation `8ff40c74feac227b99a99393740927ffe5f19cbd` routes natural software requests through a bounded local intent decision. The broker retains verified source by conversation revision, exposes the same bytes for inspection and download, and supports read-only checks and bounded correction. Existing project and managed-application approval gates remain in force. Resume from the [execution-first validation report](validation/execution-first-chat.md) and its installed Ollama qualification command.

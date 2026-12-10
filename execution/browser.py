@@ -179,10 +179,19 @@ class _BrowserAssertion(Strict):
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
     observed_text: Annotated[str | None, Field(max_length=160, exclude_if=lambda value: value is None)] = None
 
+    failure_reason: Annotated[
+        Literal["http_status", "wrong_document", "selector_invalid", "selector_missing", "text_mismatch",
+                "control_disabled", "control_hidden", "control_not_fillable", "value_rejected",
+                "page_unavailable"] | None,
+        Field(exclude_if=lambda value: value is None),
+    ] = None
+
     @model_validator(mode="after")
-    def skipped_cannot_pass(self):
+    def validate_observation(self):
         if self.skipped and self.passed:
             raise ValueError("A skipped action cannot pass")
+        if self.failure_reason is not None and (self.passed or self.skipped):
+            raise ValueError("A failure reason requires a failed action that ran")
         return self
 
 

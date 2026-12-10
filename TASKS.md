@@ -65,6 +65,12 @@ Five live chat research questions passed on the same local Qwen 3.6 27B revision
 
 Open research acceptance work includes grading fresh answers against contemporaneous sources and exercising public PDFs on an enforcing OCI broker. [Reproduction and evidence](docs/RESEARCH_CHECKPOINT.md)
 
+## Relay Next execution recovery
+
+- [x] Diagnose the seven observed misses and retain sanitized evidence from the pinned integration baseline.
+- [ ] Compare the seven misses and run the fixed cohort on the committed candidate with the same pinned model and OCI image.
+- [ ] Qualify the final revision in hosted CI and run the independently held cohort before considering merge.
+
 ## Model evidence and next engineering gate
 
 - [x] Select a CRM model and endpoint through the public CLI, inspect host and inventory without inference, and exercise wrong-model denial through Relay and the private broker.

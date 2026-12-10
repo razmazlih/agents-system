@@ -57,8 +57,11 @@ async def verify_candidates(edits, *, base, verify, repair, blocker, failure_tex
                 raise ExecutionError("checks_failed", "Sandbox checks failed without sufficient progress toward verification")
             emit("run.stage", {"stage": "correct", "node_id": node_id,
                                "attempt": len(state["checked"]), "progress": state["best"][1]})
+            # A regression can discard passing behavior. Resume from the best
+            # observed source and its matching evidence, even after restart.
             repaired = await repair(state["edits"], state["failure"], len(state["checked"]) - 1)
-            state.update(edits=repaired, failure=None)
+            state.update(repair_anchor={"edits": state["edits"], "failure": state["failure"]},
+                         edits=repaired, failure=None)
             save()
 
         fingerprint = candidate_digest(state["edits"])
@@ -71,10 +74,12 @@ async def verify_candidates(edits, *, base, verify, repair, blocker, failure_tex
         if error := blocker(result):
             raise error
         progress = list(check_progress(result))
+        failure = failure_text(result)
+        anchor = state.pop("repair_anchor", None)
         if progress > state["best"]:
-            state.update(best=progress, non_improving=0)
+            state.update(best=progress, non_improving=0, failure=failure)
         else:
             state["non_improving"] += 1
+            state.update(anchor or {"failure": failure})
         state["checked"].append(fingerprint)
-        state["failure"] = failure_text(result)
         save()

@@ -44,7 +44,7 @@ Measure graph admission, fallback, final correctness, sample coverage and resour
 
 Extend the matched automatic-routing comparison to a representative bilingual holdout and longer contexts. Qualify memory, GPU placement and concurrency on target inference hosts. Validate separate Compose CPU/GPU and vLLM engines with approved installed weights. [Profiles and validation procedure](docs/ADAPTIVE_HARDWARE.md)
 
-Qualify the integrated Relay Next branch with an enforcing broker. Replay the five existing public misses with a pinned digest and the unchanged evaluator, then run all 20 cases and grade a fresh protected workload. Use a separate Auto arm to measure model selection and resource use. The release threshold remains 18/20 with zero false successes. [Acceptance protocol](docs/validation/relay-next-acceptance.md)
+Qualify the integrated Relay Next branch with an enforcing broker. Replay the seven misses from the December 10 integration receipt with a pinned digest and the unchanged evaluator, then run all 20 cases and grade a fresh protected workload. Use a separate Auto arm to measure model selection and resource use. The release threshold remains 18/20 with zero false successes. [Acceptance protocol](docs/validation/relay-next-acceptance.md)
 
 ## Personal coding workflow qualification
 

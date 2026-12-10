@@ -14,6 +14,10 @@ Ollama workbenches route local inference automatically in Native and Compose. Co
 
 A paired Gemma check recovered two build tasks that previously failed during design. Durable private SQLite APIs require a fresh-container restart proof and acknowledge writes after checkpointing. An Auto-generated backend recovered its SQLite record after a forced stop. The frozen public cohort verified 15/20 with zero false successes. The fresh cohort verified 2/3 with one false success on a conditional output. Interactive dynamic frontends and cross-revision migration remain open. [Measured results](docs/validation/relay-reliability-2026-12-09.md)
 
+## Relay Next execution recovery · 2026-12-10
+
+The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. An isolated feature branch addresses static planning, browser feedback, preservation of candidate progress and repository correction. The fixed cohort and independent release gates remain in force. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
+
 ## Relay Next shared execution follow-up · 2026-12-09
 
 Source construction, managed staging, retrieval, research and approved schedules share a bounded action loop. Software actions can use native Ollama proposals or validated structured text. The broker can start private APIs from verified revisions and checkpoint a bounded SQLite file for the same revision. The full acceptance target remains open. [Execution verification](docs/validation/relay-core-2026-12-09.md) · [Private services](docs/validation/private-service.md)

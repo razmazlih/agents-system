@@ -861,6 +861,27 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(InvalidReport, "observable"):
             adapter._check_design(raw, goal)
 
+    def test_button_effect_can_start_from_a_computed_result(self):
+        goal = "Clicking #apply updates #result using the value in #input."
+        steps = [
+            ["fill", "#input", "2"], ["click", "#apply"], ["expect_text_exact", "#result", "4"],
+            ["fill", "#input", "3"], ["change_from_last", "#apply", "#result", "6"],
+        ]
+        raw = Design(design="Verify two computed values", browser={"actions": steps}).model_dump()
+        checked = EngineeringRun._check_design(raw, goal)["browser"]["actions"]
+        self.assertEqual([step["text"] for step in checked if step["type"] == "expect_text_exact"],
+                         ["4", "4", "6"])
+        self.assertEqual([step["type"] for step in checked[:3]], ["fill", "click", "expect_text_exact"])
+
+    def test_change_from_last_requires_a_known_result_after_the_last_click(self):
+        raw = Design(design="Verify output", browser={"actions": [
+            ["expect_text_exact", "#result", "4"],
+            ["click", "#other"],
+            ["change_from_last", "#apply", "#result", "6"],
+        ]}).model_dump()
+        with self.assertRaisesRegex(InvalidReport, "Assert a different exact result"):
+            EngineeringRun._check_design(raw, "Clicking #apply updates #result.")
+
     async def test_observed_static_text_failure_starts_with_a_bounded_repair(self):
         previous = [
             HTML,
@@ -896,6 +917,34 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result[0], HTML)
         self.assertIn("count * 2", result[1]["content"])
         self.assertEqual(len(calls), 1)
+
+    async def test_rejected_focused_repair_switches_to_complete_source_edits(self):
+        script = {"path": "app.js", "content": 'let status = "Pending";', "expected_sha256": None}
+        failure = json.dumps({"browser": {"error": "browser_assertion_failed"}, "failed_actions": [
+            {"action": {"type": "expect_text_exact", "selector": "#status", "text": "Ready"}},
+        ]})
+        design = {"browser": BROWSER, "source_files": ["index.html", "app.js"], "single_file": False}
+        prompts = []
+
+        async def generate(**kwargs):
+            prompt = json.loads(kwargs["prompt"])
+            prompts.append(prompt)
+            if "target_file" in prompt:
+                output = {"replacements": [{"old": "missing anchor", "new": "Ready"}]}
+            else:
+                output = {"edits": [{"path": "app.js", "content": 'let status = "Ready";'}]}
+            return SimpleNamespace(text=json.dumps(output), provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget()
+        plan = await adapter.prepare("Update the status card", [], "engineering", budget, lambda *_: None)
+        edits = await adapter._implementation(plan.nodes[2], "Update the status card", design,
+                                              {"files": [], "wheels": []}, budget, lambda *_: None,
+                                              previous=[HTML, script], failure=failure)
+        self.assertEqual([prompt.get("target_file") for prompt in prompts], ["app.js", "app.js", None])
+        self.assertEqual(prompts[-1]["design"]["browser"], BROWSER)
+        self.assertEqual(edits, [HTML, dict(script, content='let status = "Ready";')])
 
     async def test_truncated_browser_repair_can_use_an_exact_edit_to_a_failed_file(self):
         previous = [HTML, {"path": "main.js", "content": 'const label = "Pending";',
@@ -1379,7 +1428,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 calls.append(args)
                 if len(calls) == 1:
                     checks = [{"type": "http_status", "passed": True},
-                              {"type": "expect_text", "passed": False, "observed_text": "Wrong"},
+                              {"type": "expect_text", "passed": False, "observed_text": "Wrong",
+                               "failure_reason": "text_mismatch"},
                               {"type": "responsive", "passed": True}]
                     return {"ok": False, "commands": [], "browser": {"error": "browser_assertion_failed",
                             "viewports": [{"width": 390, "status": 200, "document_width": 390, "checks": checks}]}}
@@ -1400,7 +1450,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         failure = json.loads(messages[-1]["failure_evidence"])
         self.assertEqual(failure["browser"]["error"], "browser_assertion_failed")
         self.assertEqual(failure["failed_actions"], [{"width": 390, "action_number": 1,
-                          "action": BROWSER["actions"][0], "observed_text": "Wrong"}])
+                          "action": BROWSER["actions"][0], "observed_text": "Wrong",
+                          "failure_reason": "text_mismatch"}])
         self.assertEqual(calls[0]["browser"], calls[1]["browser"])
         self.assertEqual(calls[0]["edits"][0]["path"], "index.html")
         self.assertEqual(completed["delivery"]["verification"]["status"], "passed")
