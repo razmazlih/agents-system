@@ -49,8 +49,8 @@ export function researchPlan(run, caps) {
 
 export function chatError(error) {
   if (error?.code === "verification_failed" && error.reason === "response_language") {
-    return t("The selected model could not answer in the requested language. Choose a different model and try again.",
-      "המודל שנבחר לא הצליח לענות בשפה המבוקשת. בחרו מודל אחר ונסו שוב.");
+    return t("The available models did not produce a reply in the requested language. Try again.",
+      "המודלים הזמינים לא הפיקו תשובה בשפה המבוקשת. נסו שוב.");
   }
   if (error?.code === "model_unavailable") {
     switch (error.reason) {
@@ -59,8 +59,8 @@ export function chatError(error) {
       case "invalid_output":
         return t("The model returned an incomplete answer. Try again.", "המודל החזיר תשובה חלקית. נסו שוב.");
       case "out_of_memory":
-        return t("The model ran out of memory. Try a shorter request or a smaller model.",
-          "למודל נגמר הזיכרון. נסו בקשה קצרה יותר או מודל קטן יותר.");
+        return t("The model ran out of memory. Try a shorter request.",
+          "למודל נגמר הזיכרון. נסו בקשה קצרה יותר.");
       case "output_limit":
         return t("The model reached its response limit. Try a shorter request.",
           "המודל הגיע למגבלת אורך התשובה. נסו בקשה קצרה יותר.");
@@ -70,11 +70,11 @@ export function chatError(error) {
     }
   }
   const labels = {
-    model_unavailable: t("The selected model could not answer. Check that Ollama is running and the model is installed, then try again.",
-      "המודל שנבחר לא הצליח לענות. בדקו ש־Ollama פועל ושהמודל מותקן, ונסו שוב."),
+    model_unavailable: t("Inference failed. Check the model service and try again.",
+      "ההסקה נכשלה. בדקו את שירות המודלים ונסו שוב."),
     ollama_offline: t("Ollama is unavailable. Start Ollama and try again.", "Ollama אינו זמין. הפעילו את Ollama ונסו שוב."),
-    model_not_installed: t("The selected model is missing. Select an installed model and try again.",
-      "המודל שנבחר חסר. בחרו מודל מותקן ונסו שוב."),
+    model_not_installed: t("No suitable installed model was found. Check the model inventory and try again.",
+      "לא נמצא מודל מותקן מתאים. בדקו את מלאי המודלים ונסו שוב."),
     local_resources: t("The selected model cannot run with the current context or available memory.",
       "המודל שנבחר אינו יכול לרוץ עם חלון ההקשר או הזיכרון הזמין."),
     revision_unavailable: t("The saved revision is unavailable in this workspace.", "הגרסה השמורה אינה זמינה בסביבת העבודה הזאת."),

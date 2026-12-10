@@ -20,6 +20,9 @@ _METADATA = frozenset({
     "engine", "execution", "quantization", "version", "kv_mib_per_ktoken", "recommendation_tier",
     "reasoning", "evidence", "source", "measurement_ref", "priority",
 })
+STRENGTHS = ("instant", "weak", "medium", "deep", "strong")
+EFFORTS = ("none", "low", "medium", "high")
+LIGHTWEIGHT_ACTIONS = frozenset({"intent", "tool_selection", "extraction", "lookup", "format", "formatting"})
 
 
 @dataclass(frozen=True)
@@ -27,11 +30,47 @@ class RouteRequest:
     capability: str
     prefer_quality: bool = True
     reasoning: bool | None = None
+    strength: str | None = None
+    action: str = "answer"
+    complexity: str = "standard"
+    language: str | None = None
+    domain: str | None = None
+    requires_tools: bool = False
+    requires_structured: bool = False
 
     def __post_init__(self):
         if (self.capability not in CAPABILITIES or type(self.prefer_quality) is not bool
-                or self.reasoning is not None and type(self.reasoning) is not bool):
+                or self.reasoning is not None and type(self.reasoning) is not bool
+                or self.strength is not None and self.strength not in STRENGTHS
+                or self.complexity not in {"routine", "standard", "complex"}
+                or not _route_label(self.action) or self.domain is not None and not _route_label(self.domain)
+                or self.language is not None and self.language not in {"he", "en", "other"}
+                or type(self.requires_tools) is not bool or type(self.requires_structured) is not bool):
             raise ValueError("Invalid model routing requirements")
+
+    def requested_effort(self, mode):
+        if self.reasoning is False or self.strength == "instant":
+            return "none"
+        if self.strength is None:
+            return "medium" if self.reasoning or mode == "maximum-intelligence" or (
+                self.prefer_quality and self.capability in {"analysis", "reasoning", "coding", "synthesis"}
+            ) else "none"
+        lightweight = self.complexity == "routine" or self.action in LIGHTWEIGHT_ACTIONS
+        if lightweight and not self.reasoning:
+            return "none"
+        if self.requires_structured and self.complexity != "complex" and not self.reasoning:
+            return "none"
+        if self.strength == "weak":
+            return "low" if self.complexity == "complex" or self.reasoning else "none"
+        if self.strength == "medium":
+            return "low" if self.complexity == "complex" or self.reasoning else "none"
+        if self.strength == "deep":
+            return "medium" if self.complexity == "complex" or self.reasoning else "low"
+        return "high" if self.complexity == "complex" or self.reasoning else "medium"
+
+
+def _route_label(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,39}", value)
 
 
 @dataclass(frozen=True)
@@ -54,6 +93,9 @@ class LocalModelProfile:
     source: str | None = None
     measurement_ref: str | None = None
     priority: int = 1
+    observed_capabilities: frozenset[str] = frozenset()
+    thinking_controls: tuple[bool | str, ...] = ()
+    digest: str | None = None
 
 
 def _integer(value, low, high) -> int:

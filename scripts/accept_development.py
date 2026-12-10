@@ -156,7 +156,7 @@ def require(passed, code):
 
 @asynccontextmanager
 async def services(root, sandbox, *, broker_factory=Broker, model_settings=None, client_role='ADMIN',
-                   integration_transport=None):
+                   integration_transport=None, pinned_model=None):
     # Bind both listeners before starting the application. No ambient Relay settings,
     # image provisioning, provider credentials or model route enter these fixtures.
     path = root / "broker.sock"
@@ -167,7 +167,7 @@ async def services(root, sandbox, *, broker_factory=Broker, model_settings=None,
     config = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
     app = create_app({"MODEL_PROVIDER": "mock", **(model_settings or {}), **config, "DATA_DIR": str(root / "state"),
                       "RELAY_AUTOMATIONS_DISABLED": "1", "RELAY_EXECUTION_SOCKET": str(path)},
-                     integration_transport=integration_transport)
+                     integration_transport=integration_transport, pinned_model=pinned_model)
     try:
         with closing(socket.socket()) as listener:
             listener.bind(("127.0.0.1", 0))

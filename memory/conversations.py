@@ -341,7 +341,7 @@ class ConversationStore:
                 WHERE conversation=? AND role='user' ORDER BY id DESC LIMIT 2
             """, (conversation,)).fetchall()
             row = self._db.execute("""
-                SELECT CASE WHEN json_type(result,'$.delivery')='object' THEN 'engineering'
+                SELECT id AS run_id, CASE WHEN json_type(result,'$.delivery')='object' THEN 'engineering'
                             ELSE json_extract(plan,'$.strategy') END AS mode,
                        coalesce(json_extract(result,'$.delivery.revision'),
                                 json_extract(result,'$.application.candidate_revision'),
@@ -354,8 +354,10 @@ class ConversationStore:
                      OR json_type(result,'$.repository.adoption')='object')
                 ORDER BY sequence DESC LIMIT 1
             """, (conversation,)).fetchone()
+            artifact = dict(row) if row else None
+            artifact_is_latest = bool(artifact and artifact.pop("run_id") == head["id"])
             return {"head": head["id"] if head else None, "active": bool(head and head["status"] in ACTIVE),
-                    "artifact": dict(row) if row else None,
+                    "artifact": artifact, "artifact_is_latest": artifact_is_latest,
                     "recent": [item["content"] for item in reversed(recent)]}
 
     def previous_public_search(self, project, conversation):

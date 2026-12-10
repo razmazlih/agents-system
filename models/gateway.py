@@ -11,9 +11,10 @@ from decimal import Decimal
 from .budget import BudgetExceeded, ModelError, RunBudget, Usage
 from .hardware import Inventory, ModelDetails, OllamaInventory
 from .providers import ProviderUnavailable, chat_reply, mock_reply
-from .resources import ResourceManager, ResourceUnavailable
-from .routing import CAPABILITIES, MODEL_CATALOG_VERSION, LocalModelProfile, RouteRequest, load_builtin_profiles
-from .selection import AUTO_MODEL_SELECTION, read_model_selection, write_model_selection
+from .resources import ResourceManager, ResourceUnavailable, inference_probe
+from .route_evidence import RouteEvidence
+from .routing import (EFFORTS, LIGHTWEIGHT_ACTIONS, MODEL_CATALOG_VERSION, LocalModelProfile, RouteRequest,
+                      load_builtin_profiles)
 from .settings import Settings, _local_model
 from .tool_calls import ToolCall, prepare_tools
 
@@ -36,6 +37,11 @@ class Generation:
     routing: tuple[str, ...] = ()
     provider_ms: dict[str, int] | None = None
     tool_call: ToolCall | None = None
+    reasoning_requested: str | None = None
+    reasoning_applied: str | None = None
+    reasoning_observed: bool | None = None
+    output_limit: int | None = None
+    evidence_key: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -48,79 +54,78 @@ class Route:
 
 
 class Gateway:
-    def __init__(self, settings: Settings, *, transport=None, resources=None, ollama_context=None, selection_path=None):
+    def __init__(self, settings: Settings, *, transport=None, resources=None, ollama_context=None, pinned_model=None, workbench=False):
         self.settings = settings
         self._transport = transport
         self._ollama_context = ollama_context
-        self._selection_path = selection_path
-        self.native_selection = bool(selection_path is not None and settings.provider == "local"
-                                     and settings.hardware_policy and settings.hardware_policy.engine == "ollama"
-                                     and not (settings.local_models or settings.local_catalog))
-        self.model_selection_enabled = self.native_selection or settings.compose_ollama_selection
-        self._selected_model = read_model_selection(selection_path) if self.model_selection_enabled else None
-        if self.native_selection and not self._selected_model:
-            self._selected_model = settings.local_model or AUTO_MODEL_SELECTION
-        self._selection_saved = bool(self._selected_model or settings.compose_ollama_selection)
+        self._instance_pin = _local_model(pinned_model) if pinned_model is not None else None
         self._inferred_models: set[str] = set()
         self._ollama_details: dict[str, ModelDetails] = {}
-        self._ollama_digests: dict[str, str] = {}
+        self._inventory_keys: dict[str, tuple] = {}
+        self._details_attempted: dict[str, float] = {}
         self._inventory_client = None
-        self._compose_inventory = Inventory()
         self._unavailable_until: dict[str, float] = {}
+        self._evidence = RouteEvidence()
         policy = settings.hardware_policy
         self.resources = resources
-        self._catalog = settings.local_catalog
-        self._configured_models = frozenset(profile.name for profile in self._catalog)
-        if settings.compose_ollama_selection:
-            self._inventory_client = OllamaInventory(settings.local_url, transport)
+        self._catalog = {profile.name: profile for profile in settings.local_catalog}
+        self._configured_models = frozenset(self._catalog)
+        self.uses_ollama = bool(policy and policy.engine == "ollama")
+        self.native_selection = self.uses_ollama and (workbench or settings.inference_scope != "process_host")
+        # Compatibility for callers checking whether read-only Ollama status is supported.
+        self.model_selection_enabled = self.uses_ollama
         if policy is not None:
-            if policy.engine == "ollama":
+            if self.uses_ollama:
                 self._inventory_client = OllamaInventory(settings.local_url, transport)
             if self.resources is None:
                 self.resources = ResourceManager(
                     mode=policy.mode, profile=policy.profile, engine=policy.engine, endpoint=settings.local_url,
                     memory_limit_mib=settings.local_memory_mib, parallel_limit=policy.parallel_limit,
                     context_limit=policy.context_limit, loaded_limit=policy.loaded_limit,
-                    engine_parallel=policy.engine_parallel,
-                    inventory=self._inventory_client,
+                    engine_parallel=policy.engine_parallel, inventory=self._inventory_client,
+                    probe=inference_probe(settings.inference_scope, settings.inference_memory_mib,
+                                          settings.inference_execution),
                 )
-            if policy.engine == "ollama":
-                configured = {profile.name: profile for profile in self._catalog}
-                self._catalog += tuple(profile for profile in load_builtin_profiles(_local_model)
-                                       if profile.name not in configured)
+            if self.uses_ollama:
+                for profile in load_builtin_profiles(_local_model):
+                    self._catalog.setdefault(profile.name, profile)
 
     @classmethod
-    def from_env(cls, env=None, *, transport=None, resources=None, ollama_context=None, selection_path=None):
+    def from_env(cls, env=None, *, transport=None, resources=None, ollama_context=None, selection_path=None,
+                 pinned_model=None):
+        # The workbench/Compose endpoint owns the default policy. Its old selection
+        # file is intentionally ignored, including after process restart.
         settings = Settings.from_env(env, workbench=selection_path is not None)
         return cls(settings, transport=transport, resources=resources, ollama_context=ollama_context,
-                   selection_path=selection_path)
+                   pinned_model=pinned_model, workbench=selection_path is not None)
 
     async def refresh_hardware(self):
-        if self.resources is not None:
-            await self.resources.refresh()
-            if self._inventory_client is not None:
-                self._refresh_model_identities()
-            if self.native_selection:
-                if self.auto_selection:
-                    # Older Ollama versions expose completion capability only on /api/show.
-                    candidates = [name for name in self._installed_chat_models()
-                                  if self._model_capabilities(name) is None][:8]
-                    await asyncio.gather(*(self._discover_capabilities(name) for name in candidates))
-                else:
-                    await self._discover_capabilities(self._selected_model)
+        if self.resources is None:
+            return
+        await self.resources.refresh()
+        if self.uses_ollama:
+            self._refresh_model_identities()
+            now = time.monotonic()
+            candidates = [name for name in self._installed_chat_models()
+                          if name not in self._ollama_details and self._needs_show(name)
+                          and self._details_attempted.get(name, 0) <= now]
+            pin = self._pin()
+            if pin in candidates:
+                candidates.remove(pin)
+                candidates.insert(0, pin)
+            await asyncio.gather(*(self._discover_capabilities(name) for name in candidates[:8]))
 
     async def refresh_local_models(self):
-        if self.settings.compose_ollama_selection:
-            self._compose_inventory = await self._inventory_client()
-            self._refresh_model_identities()
-        else:
-            await self.refresh_hardware()
+        await self.refresh_hardware()
 
     def _model_inventory(self):
-        return self._compose_inventory if self.settings.compose_ollama_selection else self.resources.inventory
+        return self.resources.inventory if self.resources is not None else Inventory()
 
     def _installed_chat_models(self):
-        return tuple(name for name in self._model_inventory().chat_models()
+        if self._model_inventory().installed is None:
+            return ()
+        names = sorted(self._inventory_keys, key=lambda name: (self._inventory_keys[name][1] or 0, name))
+        return tuple(name for name in names
                      if (capabilities := self._model_capabilities(name)) is None or "completion" in capabilities)
 
     def _refresh_model_identities(self):
@@ -129,109 +134,112 @@ class Gateway:
             return
         new = dict(inventory.digests)
         installed = set(inventory.installed)
-        for name in self._inferred_models | self._ollama_details.keys() | self._unavailable_until.keys():
-            if name not in installed or self._ollama_digests.get(name) != new.get(name):
+        weights, quantizations = dict(inventory.weights), dict(inventory.quantizations)
+        contexts, features = dict(inventory.contexts), dict(inventory.capabilities)
+        keys = {name: (new.get(name), weights.get(name), quantizations.get(name), contexts.get(name), features.get(name))
+                for name in installed}
+        cached = self._inferred_models | self._ollama_details.keys() | self._unavailable_until.keys()
+        for name in cached | self._details_attempted.keys():
+            if name not in installed or self._inventory_keys.get(name) != keys[name]:
                 self._inferred_models.discard(name)
                 self._ollama_details.pop(name, None)
                 self._unavailable_until.pop(name, None)
-        self._ollama_digests = new
+                self._details_attempted.pop(name, None)
+        self._inventory_keys = keys
+
+    def _needs_show(self, name):
+        digest, _, _, _, capabilities = self._inventory_keys[name]
+        # Production inventory includes a digest. Look up its exact controls
+        # instead of depending on the name or assuming every think value works.
+        return capabilities is None or ("completion" in capabilities and digest is not None)
 
     async def _discover_capabilities(self, name):
         inventory = self._model_inventory()
         if (name in (inventory.installed or ()) and self._inventory_client is not None
-                and name not in self._ollama_details
-                and name not in dict(inventory.capabilities)):
-            digest = self._ollama_digests.get(name)
+                and name not in self._ollama_details and self._needs_show(name)
+                and self._details_attempted.get(name, 0) <= time.monotonic()):
+            self._details_attempted[name] = time.monotonic() + 15
+            identity = self._inventory_keys.get(name)
             details = await self._inventory_client.model_details(name)
-            if (details is not None and digest == self._ollama_digests.get(name)
+            if (details is not None and identity == self._inventory_keys.get(name)
                     and name in (self._model_inventory().installed or ())):
                 self._ollama_details[name] = details
 
     @property
     def selected_model(self):
-        return None if self.auto_selection else self._selected_model
+        return None if self.uses_ollama else self.settings.local_model or None
 
     @property
     def auto_selection(self):
-        return self.native_selection and self._selected_model == AUTO_MODEL_SELECTION
+        return self.uses_ollama
+
+    def _pin(self):
+        scoped = _runtime_pin.get()
+        return scoped[1] if scoped and scoped[0] is self else self._instance_pin
 
     def _local_choice(self, agent):
-        pin = _runtime_pin.get()
-        if pin and pin[0] is self:
-            return pin[1]
-        default = self.settings.local_model
-        if self.auto_selection and default == AUTO_MODEL_SELECTION:
-            default = ""
-        return self.settings.local_models.get(agent, self.selected_model or default)
-
-    async def select_model(self, name):
-        if not self.model_selection_enabled:
-            raise ValueError("Local Ollama model selection is inactive")
-        name = _local_model(name)
-        if self.native_selection and name == AUTO_MODEL_SELECTION:
-            write_model_selection(self._selection_path, name)
-            self._selected_model = name
-            self._selection_saved = True
-            await self.refresh_hardware()
-            return
-        await self.refresh_local_models()
-        if self._model_inventory().installed is None:
-            raise ProviderUnavailable("Ollama is unavailable. Start the local Ollama service, then retry.",
-                                      reason="ollama_offline")
-        await self._discover_capabilities(name)
-        if (name not in self._installed_chat_models()
-                or "completion" not in (self._model_capabilities(name) or ())):
-            raise ValueError("Select a chat model installed in local Ollama")
-        write_model_selection(self._selection_path, name)
-        self._selected_model = name
-        self._selection_saved = True
+        if pin := self._pin():
+            return pin
+        if self.uses_ollama:
+            return None
+        if self.settings.fixed_engine:
+            return self.settings.local_model or None
+        return self.settings.local_models.get(agent, self.settings.local_model)
 
     def ollama_status(self):
         inventory = self._model_inventory()
-        name = self._selected_model or self.settings.local_model
-        models = self._installed_chat_models()
-        confirmed = self._confirmed_chat_models() if self.auto_selection else ()
-        installed = bool(confirmed) if self.auto_selection else name in models
-        inferred = any(model in self._inferred_models for model in confirmed) if self.auto_selection else (
-            installed and name in self._inferred_models)
-        return {"service_ready": inventory.installed is not None, "selected_available": installed,
-                "selected_model": name or None, "inference_verified": inferred,
-                "automatic_selection": self.native_selection,
-                "selection_mode": "auto" if self.auto_selection else "manual",
-                "selection_saved": self._selection_saved, "installed": models}
+        models = self._confirmed_chat_models()
+        now = time.monotonic()
+        available = [name for name in models if (profile := self._installed_profile(name)) is not None
+                     and self._available(profile) and self._unavailable_until.get(name, 0) <= now
+                     and self.resources.fits(
+                         name, profile.memory_mib, min(512, self._context_window(profile)),
+                         profile.kv_mib_per_ktoken, execution=profile.execution)]
+        return {"service_ready": inventory.installed is not None, "selected_available": bool(available),
+                "inference_verified": any(model in self._inferred_models for model in models),
+                "automatic_selection": True, "selection_mode": "auto", "installed": models,
+                "available": available, "loaded": [name for name in models if self.resources.loaded(name)]}
 
     def _confirmed_chat_models(self):
         return tuple(name for name in self._installed_chat_models()
                      if "completion" in (self._model_capabilities(name) or ()))
 
     def _model_capabilities(self, name):
-        inventory = self._model_inventory()
-        result = dict(inventory.capabilities).get(name)
         details = self._ollama_details.get(name)
-        return details.capabilities if details is not None and result is None else result
+        identity = self._inventory_keys.get(name)
+        return details.capabilities if details is not None else identity[4] if identity else None
 
     def _installed_profile(self, name):
-        inventory, policy = self.resources.inventory, self.settings.hardware_policy
-        if name not in self._installed_chat_models():
+        policy = self.settings.hardware_policy
+        identity = self._inventory_keys.get(name)
+        if identity is None or "completion" not in (capabilities := self._model_capabilities(name) or ()):
             return None
-        observed_capabilities = self._model_capabilities(name)
-        profile = next((profile for profile in self._catalog if profile.name == name), None)
-        disk_weight = dict(inventory.weights).get(name)
+        digest, disk_weight, quantization, listed_context, _ = identity
+        observed = frozenset(capabilities)
+        profile = self._catalog.get(name)
         if disk_weight is None:
-            return profile
+            return None
         details = self._ollama_details.get(name)
-        context = dict(inventory.contexts).get(name) or (details.context_tokens if details else None)
+        context = (details.context_tokens if details else None) or listed_context
         if profile is None:
-            profile = LocalModelProfile(name, CAPABILITIES, context or policy.context_limit,
+            # Completion and constrained decoding are transport features, not
+            # evidence of language, reasoning, coding or analysis quality.
+            profile = LocalModelProfile(name, frozenset({"conversation", "structured"}), context or policy.context_limit,
                                         None, None, disk_weight, True, engine="ollama", evidence="estimate")
-        reasoning = profile.reasoning
-        if observed_capabilities is not None:
-            reasoning = ("default" if "thinking" not in observed_capabilities else
-                         reasoning if reasoning != "default" else "ollama_boolean")
+        controls = details.thinking_controls if details is not None else None
+        if controls is None:
+            controls = (False, True) if "thinking" in observed else ()
+        elif controls == (False,):
+            controls = ()
+        execution = profile.execution
+        if name not in self._configured_models:
+            # A built-in recommendation for a GPU is not a required device.
+            execution = self.settings.inference_execution
         return replace(profile, memory_mib=max(profile.memory_mib, disk_weight),
                        context_tokens=min(profile.context_tokens, context or profile.context_tokens),
-                       quantization=dict(inventory.quantizations).get(name, profile.quantization),
-                       reasoning=reasoning)
+                       quantization=quantization or profile.quantization,
+                       execution=execution, observed_capabilities=observed, thinking_controls=controls,
+                       digest=digest)
 
     @property
     def uses_injected_transport(self):
@@ -239,41 +247,29 @@ class Gateway:
 
     @property
     def supports_native_tools(self):
-        policy = self.settings.hardware_policy
-        return self.settings.provider == "local" and self.resources is not None and bool(
-            policy and policy.engine == "ollama")
+        return self.uses_ollama
 
-    async def verify_runtime_model(self):
-        """Resolve the host's model for one pinned study or explicitly requested policy."""
-        cfg = self.settings
-        policy = cfg.hardware_policy
-        if (cfg.provider != "local" or not cfg.require_local_response_model or policy is None
-                or policy.engine != "ollama" or self.resources is None):
+    async def verify_runtime_model(self, model=None):
+        """Choose or verify an installed chat identity for an explicitly pinned study."""
+        if not self.uses_ollama:
             return None
+        name = _local_model(model) if model is not None else self._pin()
         await self.refresh_hardware()
-        # The serving selection and explicit manager route take precedence. An unavailable
-        # configured model cannot silently substitute different weights for a studied policy.
-        choice = None if self.auto_selection else self.selected_model or cfg.local_models.get("manager") or cfg.local_model
-        if choice:
-            candidates = (choice,)
-        else:
-            configured = ({p.name for p in cfg.local_catalog if p.available} if cfg.local_catalog
-                          else set(cfg.local_models.values()))
-            candidates = [name for name in self._installed_chat_models()
-                          if not (cfg.local_catalog or cfg.local_models) or name in configured]
-        for name in candidates:
-            profile = self._installed_profile(name)
-            if profile is None or profile.engine not in {"any", policy.engine} or not self._available(profile):
-                continue
+        if name is not None:
             await self._discover_capabilities(name)
-            if "completion" in (self._model_capabilities(name) or ()):
-                context = self._context_window(profile)
-                return name, context
+            candidates = (self._installed_profile(name),)
+        else:
+            profiles = [self._installed_profile(name) for name in self._confirmed_chat_models()]
+            candidates = sorted((profile for profile in profiles if profile is not None),
+                                key=lambda profile: (not self.resources.loaded(profile.name), profile.memory_mib))
+        for profile in candidates:
+            if profile is not None and self._available(profile):
+                return profile.name, self._context_window(profile)
         return None
 
     @contextmanager
     def pin_runtime_model(self, model):
-        token = _runtime_pin.set((self, model))
+        token = _runtime_pin.set((self, _local_model(model)))
         try:
             yield
         finally:
@@ -282,13 +278,17 @@ class Gateway:
     def describe(self):
         cfg = self.settings
         hardware = self.resources.describe() if self.resources else None
+        if hardware is not None:
+            hardware["inference_scope"] = cfg.inference_scope
         tier = int(hardware["profile"][1:]) if hardware and hardware["profile"] else None
+        profiles = {**self._catalog, **{name: profile for name in self._confirmed_chat_models()
+                                     if (profile := self._installed_profile(name)) is not None}}
         return {
             "provider": cfg.provider,
-            "models": {"mock": "deterministic-v1", "local": self._selected_model or cfg.local_model},
+            "models": {"mock": "deterministic-v1", "local": self.selected_model},
             **({"ollama": self.ollama_status()} if self.model_selection_enabled else {}),
             "local_models": dict(cfg.local_models),
-            "local_catalog_version": MODEL_CATALOG_VERSION if self._catalog else None,
+            "local_catalog_version": MODEL_CATALOG_VERSION if profiles else None,
             "local_catalog": [
                 {"name": profile.name, "capabilities": sorted(profile.capabilities),
                  "context_tokens": profile.context_tokens, "quality": profile.quality,
@@ -296,13 +296,15 @@ class Gateway:
                  "available": self._available(profile),
                  "engine": profile.engine, "execution": profile.execution, "quantization": profile.quantization,
                  "version": profile.version, "evidence": profile.evidence, "source": profile.source,
+                 "engine_capabilities": sorted(profile.observed_capabilities),
+                 "thinking_controls": profile.thinking_controls,
                  "measurement_ref": profile.measurement_ref, "recommendation_tier": profile.recommendation_tier,
                  "within_reference_tier": profile.recommendation_tier <= tier
                  if tier is not None and profile.recommendation_tier is not None else None,
                  "kv_mib_per_ktoken": profile.kv_mib_per_ktoken,
                  "installed": self.resources.installed(profile.name) if self.resources else None,
                  "loaded": self.resources.loaded(profile.name) if hardware and hardware["loaded"] is not None else None}
-                for profile in self._catalog
+                for profile in profiles.values()
             ],
             "timeout_seconds": cfg.timeout,
             "hardware": hardware,
@@ -311,7 +313,9 @@ class Gateway:
     async def generate(self, *, agent: str, system: str, prompt: str, budget: RunBudget,
                        allow_external: bool = False, max_output_tokens: int = 256, min_output_tokens: int | None = None,
                        requirements: RouteRequest | None = None, json_object: bool = False, on_delta=None,
-                       strengthen_after: str | None = None, on_status=None, native_tools=()) -> Generation:
+                       strengthen_after: str | None = None, on_status=None, native_tools=(), on_route=None) -> Generation:
+        if requirements is not None and requirements.requires_structured and type(json_object) is bool:
+            json_object = True
         if (json_object or native_tools) and on_delta is not None:
             raise ModelError("Structured model output cannot be streamed to the user")
         if allow_external:
@@ -341,15 +345,14 @@ class Gateway:
             raise ModelError("Invalid model input encoding") from None
         if input_bytes > 256_000:
             raise ModelError("Model input exceeded the byte limit")
+        if requirements is not None and requirements.requires_tools and not tools:
+            raise ModelError("Required native tools need a validated tool schema")
+        if json_object:
+            requirements = replace(requirements, requires_structured=True)
         await self.refresh_local_models()
-        if self.settings.compose_ollama_selection:
-            model = self._local_choice(agent)
-            await self._discover_capabilities(model)
-            if model not in self._installed_chat_models() or "completion" not in (self._model_capabilities(model) or ()):
-                raise ProviderUnavailable("Selected chat model is not installed in local Ollama", reason="model_not_installed")
         return await self._generate_adaptive(
             agent, system, prompt, input_bytes, max_output_tokens, budget, requirements,
-            json_object, on_delta, strengthen_after, on_status, min_output_tokens, tools, tool_bytes,
+            json_object, on_delta, strengthen_after, on_status, min_output_tokens, tools, tool_bytes, on_route,
         )
 
     def _available(self, profile):
@@ -382,8 +385,25 @@ class Gateway:
             remaining = min(remaining, context_space)
         return max(0, min(maximum, remaining))
 
+    def _supports_request(self, profile, requirements):
+        if requirements is None:
+            return True
+        if requirements.requires_tools and "tools" not in profile.observed_capabilities:
+            return False
+        if requirements.requires_structured and "structured" not in profile.capabilities:
+            if not self.uses_ollama or "completion" not in profile.observed_capabilities:
+                return False
+        if self.uses_ollama and requirements.strength is not None:
+            # Ollama can serve likely domain matches and newly installed text
+            # models. A domain guess does not prove or disable a capability.
+            return True
+        return requirements.capability in profile.capabilities or (
+            self.uses_ollama and profile.name not in self._catalog
+            and requirements.capability not in {"reasoning", "hebrew"}
+        )
+
     def _adaptive_routes(self, agent, requirements, input_bytes, max_output, budget, strengthen_after=None,
-                         min_output=None):
+                         min_output=None, tool_bytes=0):
         cfg = self.settings
         floor = min(64, max_output) if min_output is None else min_output
         if cfg.provider == "mock":
@@ -392,8 +412,11 @@ class Gateway:
         now = time.monotonic()
         remaining_ms = (budget.deadline - now) * 1_000
         policy = cfg.hardware_policy
-        pin = _runtime_pin.get()
-        pinned_model = pin[1] if pin and pin[0] is self else None
+        pinned = self._pin()
+        if requirements and requirements.requires_tools:
+            if not self.uses_ollama or not tool_bytes:
+                return []
+            input_bytes += tool_bytes
         estimated_input = self._input_estimate("local", input_bytes)
 
         def allocation(profile):
@@ -406,99 +429,188 @@ class Gateway:
                 return 0
             return output
 
-        if self.native_selection and (not self.auto_selection or pinned_model):
-            name = pinned_model or self._selected_model
-            profile = self._installed_profile(name)
-            features_fit = profile and (requirements is None or requirements.capability in profile.capabilities)
-            if (features_fit and (profile.available or name not in self._configured_models)
-                    and profile.memory_mib <= cfg.local_memory_mib and (output := allocation(profile))):
-                return [Route("local", name, profile, output_limit=output, reason="selected_local_model")]
-            return []
         preferred = self._local_choice(agent)
-        if not self._catalog and self.resources is None:
+        if cfg.fixed_engine or (not self._catalog and self.resources is None):
+            if cfg.fixed_engine and pinned and pinned != cfg.local_model:
+                return []
             output = self._output_limit("local", input_bytes, max_output, budget)
-            return [Route("local", preferred, output_limit=output)] if preferred else []
-        # Explicit per-agent local model choices bind that role to its installed profile.
-        bound_model = pinned_model or cfg.local_models.get(agent)
-        profiles = self._catalog
-        if policy and policy.engine == "ollama":
-            names = self._confirmed_chat_models() if self.auto_selection else self._installed_chat_models()
-            profiles = [profile for name in names
+            return [Route("local", preferred, output_limit=output,
+                          reason="pinned_model" if pinned else "engine_single_model")] if preferred else []
+        bound_model = pinned or (None if self.uses_ollama else cfg.local_models.get(agent))
+        profiles = self._catalog.values()
+        if self.uses_ollama:
+            profiles = [profile for name in self._confirmed_chat_models()
                         if (profile := self._installed_profile(name)) is not None]
         eligible = {}
         for profile in profiles:
             if ((bound_model is None or profile.name == bound_model) and self._available(profile)
-                    and (requirements is None or requirements.capability in profile.capabilities)
+                    and self._supports_request(profile, requirements)
                     and profile.memory_mib <= cfg.local_memory_mib
                     and (profile.latency_ms is None or profile.latency_ms <= remaining_ms)
                     and (policy is None or profile.engine in {"any", policy.engine})
                     and self._unavailable_until.get(profile.name, 0) <= now
                     and (output := allocation(profile))):
                 eligible[profile] = output
+
         prefer_quality = requirements is None or requirements.prefer_quality
-        if policy is not None:
-            prefer_quality = (strengthen_after is not None or policy.mode == "maximum-intelligence"
-                              or prefer_quality and policy.mode != "eco")
-        prefer_thinking = bool(requirements and requirements.reasoning is True and max_output >= 768
-                               and policy and policy.mode != "eco")
+        if requirements and requirements.strength is not None:
+            routine = requirements.complexity == "routine" or requirements.action in LIGHTWEIGHT_ACTIONS
+            prefer_quality = requirements.strength not in {"instant", "weak"} and not routine or (
+                requirements.strength == "weak" and requirements.complexity == "complex" and not routine)
+        if strengthen_after is not None:
+            prefer_quality = True
+        elif policy is not None and (requirements is None or requirements.strength is None):
+            prefer_quality = policy.mode == "maximum-intelligence" or prefer_quality and policy.mode != "eco"
+
         candidates = []
-        for profile in self._rank(eligible, preferred, prefer_quality, strengthen_after, prefer_thinking)[:2]:
-            reason = "verification_retry" if strengthen_after and profile.name != strengthen_after else (
-                "quality_fit" if prefer_quality else "lightweight_fit")
+        for profile in self._rank(eligible, preferred, prefer_quality, strengthen_after, requirements)[:2]:
+            if pinned is not None:
+                reason = "pinned_model"
+            elif strengthen_after and profile.name != strengthen_after:
+                reason = "verification_retry"
+            elif self.resources and self.resources.loaded(profile.name) and requirements and requirements.strength:
+                reason = "warm_fit"
+            else:
+                reason = "quality_fit" if prefer_quality else "lightweight_fit"
             candidates.append(Route("local", profile.name, profile, output_limit=eligible[profile], reason=reason))
         return candidates
 
-    def _rank(self, eligible, preferred, prefer_quality, strengthen_after, prefer_thinking):
-        def quality(profile):
-            return (profile.quality or profile.priority)
+    def _attempt_effort(self, profile, requirements, output, *, disabled=False):
+        policy = self.settings.hardware_policy
+        requested = requirements.requested_effort(policy.mode if policy else None) if requirements else "none"
+        controls = profile.thinking_controls if profile is not None else ()
+        if not controls:
+            return requested, None, None, "reasoning_unsupported" if requested != "none" else None
+        applied = requested
+        limitation = None
+        if disabled or policy is not None and policy.mode == "eco":
+            if requested != "none":
+                limitation = "reasoning_budget"
+            applied = "none"
+        elif requested != "none":
+            # Count thinking inside the same output budget as the final answer.
+            limits = {"low": 512, "medium": 768, "high": 1280}
+            while applied != "none" and output < limits[applied]:
+                applied = EFFORTS[EFFORTS.index(applied) - 1]
+            if applied != requested:
+                limitation = "reasoning_budget"
+        named = [level for level in EFFORTS[1:] if level in controls]
+        if (applied != "none" and not named and requirements and requirements.strength
+                and (requirements.strength in {"weak", "medium"} or output < 1536)):
+            # On/off runners have no separate thinking allowance. Avoid letting
+            # a lightweight action spend its whole shared output on a trace.
+            applied, limitation = "none", "reasoning_boolean_budget"
+        if applied == "none" and False in controls:
+            return requested, "none", False, limitation
+        if named:
+            lower = [level for level in named if EFFORTS.index(level) <= EFFORTS.index(applied)]
+            wire = lower[-1] if lower else named[0]
+            return requested, wire, wire, limitation or ("reasoning_model_limit" if wire != requested else None)
+        if True in controls and applied != "none":
+            return requested, "on", True, limitation or "reasoning_boolean_only"
+        return requested, None, None, "reasoning_unsupported" if requested != "none" else None
 
-        def latency(profile):
-            return profile.latency_ms if profile.latency_ms is not None else float("inf")
+    def _evidence_key(self, profile, requirements, applied):
+        if profile is None or not profile.digest or requirements is None:
+            return None
+        return (profile.digest, profile.quantization, requirements.action, requirements.domain,
+                requirements.capability, requirements.language, requirements.complexity, requirements.strength, applied)
 
+    def record_verified_outcome(self, generation: Generation, *, passed: bool):
+        """Only call for trusted deterministic checks, never for model judgments."""
+        if type(passed) is not bool:
+            raise ValueError("Verified outcome must be boolean")
+        self._evidence.verify(generation.evidence_key, passed)
+
+    def _rank(self, eligible, preferred, prefer_quality, strengthen_after, requirements):
         def loaded(profile):
             return bool(self.resources and self.resources.loaded(profile.name))
 
-        if prefer_quality:
-            return sorted(eligible, key=lambda p: (
-                p.name == strengthen_after, prefer_thinking and p.reasoning == "default", -quality(p),
-                p.name != preferred, not loaded(p), latency(p), p.memory_mib,
-            ))
-        return sorted(eligible, key=lambda p: (latency(p), p.memory_mib, not loaded(p), p.name != preferred, -quality(p)))
+        if not requirements or requirements.strength is None:
+            prefer_thinking = bool(requirements and requirements.reasoning is True)
+            def legacy_key(profile):
+                quality = profile.quality or profile.priority
+                latency = profile.latency_ms if profile.latency_ms is not None else float("inf")
+                if prefer_quality:
+                    return (profile.name == strengthen_after, prefer_thinking and not profile.thinking_controls,
+                            -quality, profile.name != preferred, not loaded(profile), latency, profile.memory_mib)
+                return (latency, profile.memory_mib, not loaded(profile), profile.name != preferred, -quality)
+            return sorted(eligible, key=legacy_key)
+
+        costs, quality = {}, {}
+        for profile, output in eligible.items():
+            _, applied, _, _ = self._attempt_effort(profile, requirements, output)
+            key = self._evidence_key(profile, requirements, applied)
+            costs[profile] = self._evidence.cost(key, loaded(profile))
+            quality[profile] = self._evidence.quality(key)
+        compare_cost = all(value is not None for value in costs.values())
+        compare_quality = all(value is not None for value in quality.values())
+
+        def action_key(profile):
+            relevant = requirements.capability in profile.capabilities or (
+                requirements.requires_structured and "completion" in profile.observed_capabilities
+                and requirements.capability == "structured")
+            # Priority and language fit are catalog preferences. Neither field
+            # represents measured task quality.
+            language = requirements.language == "he" and "hebrew" in profile.capabilities
+            specialized = (requirements.action in {"plan", "implementation", "review", "repair", "debug"}
+                           and requirements.domain == "software" and "coding" in profile.capabilities)
+            requested, applied, _, _ = self._attempt_effort(profile, requirements, eligible[profile])
+            thinking_fit = requested == "none" or applied not in {None, "none"}
+            common = (profile.name == strengthen_after, not relevant, not specialized)
+            evidence = -quality[profile] if compare_quality else 0
+            cost = costs[profile] if compare_cost else 0
+            if prefer_quality:
+                measured_profile = profile.quality if profile.evidence in {"measured", "operator"} else None
+                priority = profile.priority + (4 if language else 0) + (5 if loaded(profile) else 0)
+                return (*common, evidence, not thinking_fit, -(measured_profile or priority),
+                        cost, not loaded(profile), profile.memory_mib, profile.name)
+            return (*common, evidence, not thinking_fit, cost, not loaded(profile), not language,
+                    profile.latency_ms or float("inf"), profile.memory_mib, profile.name)
+
+        return sorted(eligible, key=action_key)
 
     def local_route_available(self, agent, requirements, input_bytes, max_output, budget):
         return self.request_output_limit(agent, requirements, input_bytes, max_output, budget) > 0
 
-    def request_output_limit(self, agent, requirements, input_bytes, max_output, budget, *, minimum=None):
+    def request_output_limit(self, agent, requirements, input_bytes, max_output, budget, *, minimum=None, native_tools=()):
         """Preview the same output allocation used at dispatch, using observed inventory."""
         if input_bytes > 256_000:
             return 0
-        routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, min_output=minimum)
+        try:
+            _, tool_bytes = prepare_tools(native_tools) if native_tools else ((), 0)
+        except (TypeError, ValueError, RecursionError):
+            return 0
+        routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, min_output=minimum,
+                                       tool_bytes=tool_bytes)
         floor = min(64, max_output) if minimum is None else minimum
         return routes[0].output_limit if routes and routes[0].output_limit >= floor else 0
 
     async def _dispatch_route(self, route, agent, system, prompt, input_bytes, output, budget, requirements,
-                              json_object, on_delta, reasons, on_status, minimum, tools, tool_bytes):
-        effort = None
+                              json_object, on_delta, reasons, on_status, minimum, tools, tool_bytes,
+                              on_route, attempted):
         profile = route.profile
         policy = self.settings.hardware_policy
-        native = bool(self.resources is not None and profile and policy.engine == "ollama")
+        native = self.uses_ollama and profile is not None
         if native:
-            await self._discover_capabilities(route.model)
-            if "completion" not in (self._model_capabilities(route.model) or ()):
-                raise ProviderUnavailable("Ollama could not confirm a local chat model.", reason="model_not_installed")
-            profile = self._installed_profile(route.model) or profile
-            if self._input_estimate("local", input_bytes) + output > self._context_window(profile):
-                raise ProviderUnavailable("The prompt and output allowance exceed the local model context.",
-                                          reason="local_context")
-        if native and profile.reasoning in {"ollama_qwen", "ollama_boolean"}:
-            deep = requirements.reasoning if requirements and requirements.reasoning is not None else (
-                policy.mode == "maximum-intelligence" or (requirements and requirements.prefer_quality
-                and requirements.capability in {"analysis", "reasoning", "coding", "synthesis"}))
-            effort = "medium" if deep and policy.mode != "eco" and output >= 768 else "none"
-        if json_object and effort is not None and not (requirements and requirements.reasoning is True):
-            effort = "none"  # Keep the structured output allowance for the result unless the operation requests thought.
+            current = self._installed_profile(route.model)
+            if current is None or current.digest != profile.digest or not self._supports_request(current, requirements):
+                raise ProviderUnavailable("The Ollama model changed or was removed before dispatch.",
+                                          reason="model_not_installed")
+            profile = current
+        requested, applied, _, _ = self._attempt_effort(profile, requirements, output)
+        trace = {"model": route.model, "reason": route.reason, "strength": requirements.strength if requirements else None,
+                 "reasoning_requested": requested, "reasoning_applied": applied, "output_limit": output}
+        if len(reasons) > 1:
+            trace["fallback_reason"] = reasons[-2]
+
+        def stage(phase, **changes):
+            if on_route is not None:
+                on_route({**trace, **changes, "phase": phase})
+
+        stage("planned")
         tool_output = 0
-        if tools and native and "tools" in (self._model_capabilities(route.model) or ()):
+        if tools and native and "tools" in profile.observed_capabilities:
             estimate = self._input_estimate(route.provider, input_bytes + tool_bytes)
             extent = min(self._context_window(profile), budget.remaining_tokens)
             tool_output = max(0, min(output, extent - estimate))
@@ -506,130 +618,159 @@ class Gateway:
                     profile.name, profile.memory_mib, estimate + tool_output, profile.kv_mib_per_ktoken,
                     execution=profile.execution):
                 tool_output = 0
-        kwargs = dict(json_object=json_object, on_delta=on_delta,
-                      reasoning_effort=effort, reasons=reasons, on_status=on_status)
-        if tools and not tool_output:
-            kwargs["reasons"] = (*reasons, "structured_action")
-        if self.resources is not None and profile:
-            context = self._input_estimate(route.provider, input_bytes) + output
+        hard_tools = bool(requirements and requirements.requires_tools)
+        if hard_tools and tool_output < minimum:
+            raise ProviderUnavailable("No route can fit the required native tool schema.", reason="local_resources")
+
+        kwargs = dict(json_object=json_object, on_delta=on_delta, on_status=on_status)
+
+        async def attempt(allowance, reason_codes, *, use_tools=False, disable_thinking=False):
+            requested, applied, wire, limitation = self._attempt_effort(profile, requirements, allowance,
+                                                                      disabled=disable_thinking)
+            if limitation and requirements and requirements.strength:
+                reason_codes = (*reason_codes, limitation)
+            if not attempted():
+                raise BudgetExceeded("The model route attempt limit was reached")
+            call_bytes = input_bytes + (tool_bytes if use_tools else 0)
+            result = await self._attempt(
+                route.provider, agent, system, prompt, call_bytes, allowance, budget, route.model,
+                reasons=reason_codes, tools=tools if use_tools else (), ollama_think=wire,
+                reasoning_requested=requested, reasoning_applied=applied, require_tool_call=hard_tools,
+                on_dispatch=lambda: stage("dispatch", reasoning_applied=applied, output_limit=allowance), **kwargs,
+            )
+            if not self.uses_injected_transport and not self._pin():
+                key = self._evidence_key(profile, requirements, applied)
+                self._evidence.observe(key, result)
+                return replace(result, evidence_key=key)
+            return result
+
+        if self.resources is None or profile is None:
+            return await attempt(output, reasons)
+        context = self._input_estimate(route.provider, input_bytes) + output
+        if tool_output:
+            context = max(context, self._input_estimate(route.provider, input_bytes + tool_bytes) + tool_output)
+        if self._input_estimate(route.provider, input_bytes) + output > self._context_window(profile):
+            raise ProviderUnavailable("The prompt and output allowance exceed the local model context.",
+                                      reason="local_context")
+        if on_status is not None:
+            on_status("model_queued")
+        stage("queued")
+        async with self.resources.reserve(route.model, profile.memory_mib, context, profile.kv_mib_per_ktoken,
+                                          deadline=budget.deadline, execution=profile.execution):
+            if native:
+                kwargs["ollama_context"] = self._context_window(profile)
+                kwargs["ollama_keep_alive"] = "30s" if policy.mode == "eco" else "90s"
+                if not self.resources.loaded(route.model):
+                    if on_status is not None:
+                        on_status("model_loading")
+                    stage("loading")
+            disable_thinking = False
             if tool_output:
-                context = max(context, self._input_estimate(route.provider, input_bytes + tool_bytes) + tool_output)
-            if on_status is not None:
-                on_status("model_queued")
-            async with self.resources.reserve(route.model, profile.memory_mib, context, profile.kv_mib_per_ktoken,
-                                              deadline=budget.deadline, execution=profile.execution):
-                if native:
-                    kwargs["ollama_context"] = self._context_window(profile)
-                    if not self.resources.loaded(route.model):
-                        if on_status is not None:
-                            on_status("model_loading")
-                        kwargs["ollama_keep_alive"] = "30s" if policy.mode == "eco" else "90s"
-                    elif self.native_selection:
-                        kwargs["ollama_keep_alive"] = "90s"
-                if tool_output:
-                    native_kwargs = dict(kwargs, reasons=(*reasons, "native_tools"))
-                    try:
-                        return await self._attempt(
-                            route.provider, agent, system, prompt, input_bytes + tool_bytes, tool_output,
-                            budget, route.model, tools=tools, **native_kwargs,
-                        )
-                    except ProviderUnavailable as error:
-                        if error.reason not in {"native_tools_unsupported", "invalid_tool_call", "invalid_output",
-                                                "output_limit", "thinking_exhausted"}:
-                            raise
-                        output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
-                        if output < minimum:
-                            raise
-                        kwargs["reasons"] = (*reasons, "native_tool_fallback", error.reason)
-                        if error.reason == "thinking_exhausted":
-                            kwargs["reasoning_effort"] = "none"
                 try:
-                    return await self._attempt(route.provider, agent, system, prompt, input_bytes, output, budget,
-                                               route.model, **kwargs)
+                    return await attempt(tool_output, (*reasons, "native_tools"), use_tools=True)
                 except ProviderUnavailable as error:
-                    if not (not tool_output and self.native_selection and effort not in {None, "none"}
-                            and error.reason == "thinking_exhausted"):
+                    if hard_tools or error.reason not in {"native_tools_unsupported", "invalid_tool_call",
+                                                          "invalid_output", "output_limit", "thinking_exhausted"}:
                         raise
-                    # Retain the user's chosen model and finish with the unspent run budget.
-                    retry_output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
-                    if retry_output < minimum:
+                    output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
+                    if output < minimum:
                         raise
-                    kwargs.update(reasoning_effort="none", reasons=(*reasons, "thinking_exhausted"))
-                    return await self._attempt(route.provider, agent, system, prompt, input_bytes, retry_output,
-                                               budget, route.model, **kwargs)
-        return await self._attempt(route.provider, agent, system, prompt, input_bytes, output, budget, route.model,
-                                   **kwargs)
+                    reasons = (*reasons, "native_tool_fallback", error.reason)
+                    disable_thinking = error.reason == "thinking_exhausted"
+            elif tools:
+                reasons = (*reasons, "structured_action")
+            try:
+                return await attempt(output, reasons, disable_thinking=disable_thinking)
+            except ProviderUnavailable as error:
+                if (not native or tool_output or applied in {None, "none"} or False not in profile.thinking_controls
+                        or error.reason != "thinking_exhausted"):
+                    raise
+                retry_output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
+                if retry_output < minimum:
+                    raise
+                return await attempt(retry_output, (*reasons, "thinking_exhausted"), disable_thinking=True)
+
+    def _no_route(self, agent, requirements, input_bytes, fit_output):
+        if self.uses_ollama:
+            inventory = self._model_inventory()
+            if inventory.installed is None:
+                return ProviderUnavailable("Ollama is unavailable. Start the local Ollama service, then retry.",
+                                           reason="ollama_offline")
+            pin = self._pin()
+            names = self._confirmed_chat_models()
+            if not names or pin is not None and pin not in names:
+                return ProviderUnavailable("An installed Ollama chat model could not be confirmed.",
+                                           reason="model_not_installed")
+            profiles = [profile for name in names if (pin is None or name == pin)
+                        and (profile := self._installed_profile(name)) is not None and self._available(profile)
+                        and self._supports_request(profile, requirements)]
+            if profiles and self._input_estimate("local", input_bytes) + fit_output > max(
+                    self._context_window(profile) for profile in profiles):
+                return ProviderUnavailable("The available context cannot fit the required input and minimum output.",
+                                           reason="local_context")
+            if requirements and requirements.requires_tools and not profiles:
+                return ProviderUnavailable("No installed model supports the required native tools.",
+                                           reason="native_tools_unsupported")
+            return ProviderUnavailable("No installed Ollama model fits the operation and current resource limits.",
+                                       reason="local_resources")
+        if not self._catalog and not self._local_choice(agent):
+            return ProviderUnavailable("Set MODEL_LOCAL_NAME to the model served by the configured engine.",
+                                       reason="model_not_configured")
+        return ProviderUnavailable("No local model fits the requested capability and limits")
 
     async def _generate_adaptive(self, agent, system, prompt, input_bytes, max_output, budget,
                                  requirements, json_object, on_delta,
-                                 strengthen_after, on_status, min_output, tools, tool_bytes):
+                                 strengthen_after, on_status, min_output, tools, tool_bytes, on_route):
         floor = min(64, max_output) if min_output is None else min_output
-        if budget.remaining_tokens < self._input_estimate(self.settings.provider, input_bytes) + floor:
+        required_bytes = input_bytes + (tool_bytes if requirements and requirements.requires_tools else 0)
+        input_estimate = self._input_estimate(self.settings.provider, required_bytes)
+        if budget.remaining_tokens < input_estimate + floor:
             raise BudgetExceeded("Task model token limit cannot fit the input and minimum output")
-        routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after, min_output)
+        budget.check(Usage(input_estimate, floor, Decimal(0)))
+        routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
+                                       min_output, tool_bytes)
         if not routes:
-            if self.native_selection:
-                inventory = self.resources.inventory
-                pin = _runtime_pin.get()
-                name = pin[1] if pin and pin[0] is self else self.selected_model
-                if inventory.installed is None:
-                    raise ProviderUnavailable("Ollama is unavailable. Start the local Ollama service, then retry.",
-                                              reason="ollama_offline")
-                if self.auto_selection and not name:
-                    if not self._confirmed_chat_models():
-                        raise ProviderUnavailable("Ollama could not confirm an installed local chat model.",
-                                                  reason="model_not_installed")
-                    raise ProviderUnavailable("No installed Ollama model fits this request's capability and limits.",
-                                              reason="local_resources")
-                if not name:
-                    raise ProviderUnavailable("No Ollama chat model is selected. Choose an installed model in Settings.",
-                                              reason="model_not_installed")
-                if name not in self._installed_chat_models():
-                    raise ProviderUnavailable(
-                        f"Local chat model {name!r} is unavailable. Choose an installed model in Settings.",
-                        reason="model_not_installed")
-                profile = self._installed_profile(name)
-                if min_output is not None and profile is not None:
-                    size = self._input_estimate("local", input_bytes)
-                    window = self._context_window(profile)
-                    if size + floor > window:
-                        raise ProviderUnavailable(
-                            f"Estimated input {size} tokens plus minimum output {floor} exceeds the "
-                            f"{window}-token context. Shorten the required input or select a measured larger context.",
-                            reason="local_context")
-                raise ProviderUnavailable(
-                    "The selected Ollama model does not fit current resources or context. "
-                    "Try a shorter prompt or select a smaller installed model.", reason="local_resources")
-            if not self._catalog and not self._local_choice(agent):
-                raise ProviderUnavailable("Set MODEL_LOCAL_NAME to an installed local model.", reason="model_not_configured")
-            raise ProviderUnavailable("No local model fits the requested capability and limits")
+            raise self._no_route(agent, requirements, required_bytes, floor if min_output is not None else max_output)
         reasons = []
+        attempts = 0
+
+        def attempted():
+            nonlocal attempts
+            attempts += 1
+            return attempts <= 3
+
         for index, route in enumerate(routes):
-            output = min(route.output_limit, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
+            output = min(route.output_limit, budget.remaining_tokens - input_estimate)
             if output < floor:
-                if index < len(routes) - 1:
-                    continue
                 raise BudgetExceeded("Task model token limit reached")
             try:
-                return await self._dispatch_route(route, agent, system, prompt, input_bytes, output, budget,
-                                                  requirements, json_object, on_delta, (*reasons, route.reason),
-                                                  on_status, floor, tools if index == 0 else (), tool_bytes)
+                return await self._dispatch_route(
+                    route, agent, system, prompt, input_bytes, output, budget, requirements, json_object, on_delta,
+                    (*reasons, route.reason), on_status, floor,
+                    tools if index == 0 or requirements and requirements.requires_tools else (), tool_bytes, on_route,
+                    attempted,
+                )
             except ResourceUnavailable as error:
                 reasons.append("local_resources")
-                if index == len(routes) - 1:
+                if index == len(routes) - 1 or time.monotonic() >= budget.deadline:
                     raise ProviderUnavailable(str(error), reason="local_resources") from None
             except ProviderUnavailable as error:
                 reasons.append(error.reason)
-                # A malformed answer or output limit does not make a model
-                # unavailable. Shared Ollama failures also lack model attribution.
-                if route.profile and (
-                    not self.native_selection and error.reason in {
-                        "provider", "rate_limit", "timeout", "out_of_memory", "model_not_installed",
-                    }
-                    or self.auto_selection and error.reason in {"out_of_memory", "model_not_installed"}
-                ):
+                if route.profile and (error.reason in {"out_of_memory", "model_not_installed"}
+                                      or not self.uses_ollama and error.reason in {"provider", "rate_limit", "timeout"}):
                     self._unavailable_until[route.model] = time.monotonic() + (60 if error.reason == "out_of_memory" else 20)
-                if index == len(routes) - 1:
+                if index == len(routes) - 1 or attempts >= 3:
+                    raise
+                alternate = routes[index + 1]
+                if error.reason == "local_context" and route.profile and alternate.profile:
+                    if self._context_window(alternate.profile) > self._context_window(route.profile):
+                        continue
+                    raise
+                model_failures = {"out_of_memory", "model_not_installed", "invalid_output", "invalid_tool_call",
+                                  "native_tools_unsupported", "output_limit", "thinking_exhausted"}
+                if not self.uses_ollama:
+                    model_failures |= {"provider", "rate_limit", "timeout"}
+                if error.reason not in model_failures:
                     raise
         raise AssertionError("At least one model route is required")
 
@@ -646,7 +787,9 @@ class Gateway:
 
     async def _attempt(self, provider, agent, system, prompt, input_bytes, max_output, budget, model_name=None,
                        *, json_object=False, on_delta=None, reasoning_effort=None, reasons=(),
-                       ollama_context=None, ollama_keep_alive=None, on_status=None, tools=()):
+                       ollama_context=None, ollama_keep_alive=None, on_status=None, tools=(), ollama_think=None,
+                       reasoning_requested=None, reasoning_applied=None, require_tool_call=False,
+                       on_dispatch=None):
         cfg = self.settings
         if provider == "local" and self._ollama_context is not None:
             ollama_context = min(ollama_context or self._ollama_context, self._ollama_context)
@@ -663,6 +806,8 @@ class Gateway:
 
         started = time.monotonic()
         try:
+            if on_dispatch is not None:
+                on_dispatch()
             timeout = min(cfg.timeout, budget.deadline - started)
             async with asyncio.timeout(timeout):
                 if provider == "mock":
@@ -678,20 +823,23 @@ class Gateway:
                         input_estimate=input_estimate, max_output=max_output, timeout=timeout,
                         transport=self._transport, json_object=json_object,
                         on_delta=publish if on_delta is not None else None,
-                        require_response_model=cfg.require_local_response_model,
+                        require_response_model=cfg.require_local_response_model or self._pin() is not None,
                         reasoning_effort=reasoning_effort,
                         ollama_context=ollama_context, ollama_keep_alive=ollama_keep_alive, on_status=on_status,
-                        tools=tools,
+                        tools=tools, ollama_think=ollama_think,
                     )
             actual = Usage(reply.input_tokens, reply.output_tokens, Decimal(0))
             measured = provider == "local" and not reply.estimated
             provider_ms = reply.provider_ms
             if reply.input_tokens > input_estimate or reply.output_tokens > max_output:
                 raise BudgetExceeded("Model usage exceeded the reserved allowance")
+            if require_tool_call and reply.tool_call is None:
+                raise ProviderUnavailable("The model did not return the required native tool proposal.",
+                                          reason="invalid_tool_call")
             if tools and reply.truncated:
                 raise ProviderUnavailable("The model reached its output limit before finishing an action proposal",
                                           reason="output_limit")
-            if json_object and self.resources is not None and reply.tool_call is None:
+            if json_object and provider == "local" and reply.tool_call is None:
                 if reply.truncated:
                     raise ProviderUnavailable("The model reached its output limit before finishing structured output",
                                               reason="output_limit")
@@ -708,7 +856,8 @@ class Gateway:
             return Generation(reply.text, provider, model, reply.input_tokens, reply.output_tokens,
                               float(actual.cost), round((time.monotonic() - started) * 1_000),
                               provider == "mock", reply.estimated, reply.truncated, reasons, reply.provider_ms,
-                              reply.tool_call)
+                              reply.tool_call, reasoning_requested, reasoning_applied, reply.reasoning_observed,
+                              max_output)
         except ProviderUnavailable as error:
             if error.usage is not None:
                 actual = Usage(*error.usage, Decimal(0))

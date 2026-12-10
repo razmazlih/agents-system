@@ -67,14 +67,15 @@ def require(condition, reason):
 
 
 @asynccontextmanager
-async def repository_api(root, sandbox, config, *, broker_factory=Broker):
+async def repository_api(root, sandbox, config, *, broker_factory=Broker, pinned_model=None):
     """A private ASGI service and its normal socket client, broker and managed source tree."""
     socket = root / "broker.sock"
     endpoint = UnixBroker(broker_factory(root / "broker", sandbox, None))
     server = await asyncio.start_unix_server(endpoint.handle, str(socket), limit=FRAME_LIMIT)
     socket.chmod(0o600)
     try:
-        app = create_app({**config, "DATA_DIR": str(root / "state"), "RELAY_EXECUTION_SOCKET": str(socket)})
+        app = create_app({**config, "DATA_DIR": str(root / "state"), "RELAY_EXECUTION_SOCKET": str(socket)},
+                         pinned_model=pinned_model)
         async with app.router.lifespan_context(app), httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver",
             headers={"Authorization": "Bearer " + config["ADMIN_TOKEN"]}, trust_env=False,
@@ -266,7 +267,7 @@ async def exercise(root, sandbox, observations, profile, pin):
     config = {k + "_TOKEN": secrets.token_urlsafe(32) for k in ("ADMIN", "OPERATOR", "VIEWER")}
     config.update(**profile.settings(), TASK_TOKENS="56000", TASK_TIMEOUT_SECONDS="300",
                   RELAY_AUTOMATIONS_DISABLED="1")
-    async with repository_api(root, sandbox, config) as client:
+    async with repository_api(root, sandbox, config, pinned_model=profile.model) as client:
         chat = await seed(client)
         baseline = await action(client, "terminal.run", {"argv": list(CHECK)})
         require(baseline["exit_code"] == 1 and "Ran 2 tests" in baseline["stderr"] and

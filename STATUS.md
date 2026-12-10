@@ -2,6 +2,10 @@
 
 **Current deployment target.** Native Relay Single Machine on Apple Silicon with native Ollama. Earlier Ubuntu/NVIDIA blockers describe the historical or optional server profile. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
+## Automatic model policy · 2026-12-10
+
+Ollama workbenches route local inference automatically in Native and Compose. Conversation depth stays selectable. Model inventory is read-only and the run trace distinguishes admission, dispatch and completed inference. Controlled evaluation can still pin the required model through the Python runtime. Live Mac Compose chat and isolated website delivery were verified. The paired depth sample did not establish a quality or efficiency gain. [Validation](docs/validation/automatic-model-routing-2026-12-10.md) · [Resource policy](docs/ADAPTIVE_HARDWARE.md)
+
 ## Reliability diagnostics · 2026-12-09
 
 A paired Gemma check recovered two build tasks that previously failed during design. Durable private SQLite APIs require a fresh-container restart proof and acknowledge writes after checkpointing. An Auto-generated backend recovered its SQLite record after a forced stop. The frozen public cohort verified 15/20 with zero false successes. The fresh cohort verified 2/3 with one false success on a conditional output. Interactive dynamic frontends and cross-revision migration remain open. [Measured results](docs/validation/relay-reliability-2026-12-09.md)
@@ -12,7 +16,7 @@ Source construction, managed staging, retrieval, research and approved schedules
 
 ## Relay Next local integration · 2026-12-09
 
-Ordinary Auto chat can classify requests without a software keyword match and report project execution readiness. Native model Auto chooses among eligible installed models, while existing manual settings remain compatible. Engineering keeps a resumable correction cursor and exposes observed verification and model receipts. The active development workbench delivered a bill splitter with automatic model selection. Its exact downloaded bytes passed 18 independent browser assertions. The 18-of-20 and matched OpenHands gates are open. [Local validation](docs/validation/relay-next-local-2026-12-09.md) · [Evaluation protocol](docs/validation/relay-next-acceptance.md)
+Ordinary Auto chat gained semantic classification without a software keyword match and can report project execution readiness. Engineering keeps a resumable correction cursor and exposes observed verification and model receipts. The development workbench delivered a bill splitter with automatic model selection. Its exact downloaded bytes passed 18 independent browser assertions. The 18-of-20 and matched OpenHands gates are open. [Local validation](docs/validation/relay-next-local-2026-12-09.md) · [Evaluation protocol](docs/validation/relay-next-acceptance.md)
 
 ## Hebrew response verification · 2026-12-07
 

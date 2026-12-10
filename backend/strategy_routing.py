@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 
 from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget
-from models.routing import RouteRequest
+from orchestration.model_requirements import action_route, depth_receipt
 from orchestration.delivery_intent import (
     capability_question, delivery_intent, explicitly_read_only_check, likely_delivery_request,
 )
@@ -44,9 +44,9 @@ Research, calculations for an immediate answer, and ordinary conversation are ot
 
 _CLASSIFY_FAILURES = {
     "ollama_offline": "Start the local Ollama service and retry.",
-    "model_not_installed": "Select an installed local chat model and retry.",
-    "local_context": "The selected model has insufficient context for software intent detection.",
-    "local_resources": "The selected model has insufficient local resources for software intent detection.",
+    "model_not_installed": "No installed local chat model can classify this request.",
+    "local_context": "The available models have insufficient context for software intent detection.",
+    "local_resources": "There are insufficient local resources for software intent detection.",
 }
 
 
@@ -72,9 +72,9 @@ def parse_delivery_decision(text):
     return intent, target
 
 
-async def _classify(gateway, capacity, limits, model_call_limit, prompt, context):
+async def _classify(gateway, capacity, limits, model_call_limit, prompt, context, *, strength=None):
     if getattr(getattr(gateway, "settings", None), "provider", None) != "local":
-        return None, None, "Select a local model to classify the software request."
+        return None, None, "A local inference provider is required to classify the software request."
     # Reserve enough of the total task allowance for actual work after routing.
     tokens = min(3800, limits.max_tokens // 4)
     timeout = min(24, limits.timeout_seconds / 3)
@@ -99,11 +99,13 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
     capacity.require_space()
     capacity.admitted()
     try:
+        route = action_route("structured", prompt, strength=strength, action="intent", complexity="routine",
+                             domain="software", structured=True, reasoning=False)
         async with asyncio.timeout(timeout), capacity.slots:
             response = await gateway.generate(
                 agent="software_engineer", system=_CLASSIFY, prompt=serialized,
                 allow_external=False, budget=budget, json_object=True, max_output_tokens=96,
-                requirements=RouteRequest("structured", prefer_quality=False, reasoning=False),
+                requirements=route,
             )
         if response.provider != "local" or response.truncated or response.cost_usd != 0:
             raise InvalidReport("Incomplete or unapproved intent response")
@@ -112,7 +114,7 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
         selection = {"intent": intent, "target": target, "provider": response.provider, "model": response.model,
                      "transport": "injected" if injected else response.provider,
                      "simulated": response.simulated or injected, "routing": list(response.routing),
-                     "latency_ms": response.latency_ms}
+                     "latency_ms": response.latency_ms, **depth_receipt(response, route)}
         return (intent, target), dict(budget.snapshot(), selection=selection), None
     except ProviderUnavailable as error:
         detail = _CLASSIFY_FAILURES.get(error.reason, "The local model route is unavailable. Try again after it is ready.")
@@ -147,6 +149,8 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy("auto")
     if fast.discussion:
         return Strategy("auto")
+    if fast.reference_only and not context.get("artifact_is_latest"):
+        return Strategy("auto")
     if fast.follows_project_work and previous in EXECUTION_MODES and not fast.explicit_managed_edit:
         return Strategy(previous, "repair" if fast.repository_scope_needed else "edit")
     if fast.mode != "auto":
@@ -160,7 +164,8 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
     # A short-circuit above must be supported by a known intent. Every remaining local
     # Auto request can be classified, including work with no recognized software words.
     likely_work = likely_delivery_request(message.prompt, current_artifact=previous is not None)
-    decision, usage, detail = await _classify(gateway, capacity, limits, model_call_limit, message.prompt, context)
+    decision, usage, detail = await _classify(gateway, capacity, limits, model_call_limit, message.prompt, context,
+                                              strength=getattr(message, "strength", None))
     if decision is None:
         return Strategy("auto", blocker="intent_unavailable" if likely_work else None, model_usage=usage, detail=detail)
     intent, target = decision

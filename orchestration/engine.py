@@ -16,8 +16,9 @@ from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, Run
 from orchestration.adaptive import _PLANNER
 from orchestration.goals import PlanProposal
 from orchestration.capacity import EngineBusy, EngineUnavailable, JobCapacity
+from orchestration.model_requirements import action_route, depth_receipt, inferred_domain
 from orchestration.planning import EngineLimits, InvalidTask, Node, plan
-from orchestration.strength import Strength
+from orchestration.strength import DEPTH_GUIDANCE, Strength
 from orchestration.reports import Contribution, InvalidReport, Report, consolidated
 
 
@@ -114,7 +115,7 @@ class Engine:
         self.store.create_task(task_id, project, prompt, previous_task_id=history_task_id,
                                actor=actor, recipe_id=recipe_id)
         self._capacity.admitted()
-        run = asyncio.create_task(self._drive(task_id, project, prompt, graph, history), name=task_id)
+        run = asyncio.create_task(self._drive(task_id, project, prompt, graph, history, strength), name=task_id)
         self._jobs[task_id] = _Job(run)
         run.add_done_callback(self._finished)
         return task_id
@@ -179,7 +180,8 @@ class Engine:
         if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
             raise outcome
 
-    async def _drive(self, task_id: str, project: str, prompt: str, graph: tuple[Node, ...], history: dict | None):
+    async def _drive(self, task_id: str, project: str, prompt: str, graph: tuple[Node, ...], history: dict | None,
+                     strength: Strength | None = None):
         budget = None
         try:
             async with self._slots:
@@ -187,7 +189,7 @@ class Engine:
                 budget = RunBudget(max_tokens=self.limits.max_tokens, max_cost_usd=0,
                                    timeout_seconds=self.limits.timeout_seconds)
                 async with asyncio.timeout(self.limits.timeout_seconds):
-                    result = await _Run(self, task_id, project, prompt, budget, history).execute(graph)
+                    result = await _Run(self, task_id, project, prompt, budget, history, strength).execute(graph)
                 self.store.set_task(task_id, "completed", result=result, usage=budget.snapshot())
         except asyncio.CancelledError:
             if budget is not None:
@@ -202,13 +204,14 @@ class Engine:
 
 class _Run:
     def __init__(self, engine: Engine, task_id: str, project: str, prompt: str, budget: RunBudget,
-                 history: dict | None):
+                 history: dict | None, strength: Strength | None = None):
         self.engine = engine
         self.task_id = task_id
         self.project = project
         self.prompt = prompt
         self.budget = budget
         self.history = history
+        self.strength = strength
 
     def event(self, kind: str, node: Node, **fields):
         self.engine.store.add_event(self.task_id, kind, {**node.metadata(), **fields})
@@ -363,14 +366,23 @@ class _Run:
 
     async def generate(self, node: Node, system: str, prompt: str, attempt: int, limit: int, *, stage="report"):
         started = time.monotonic()
+        action = ("plan" if stage == "plan" else "synthesis" if node.agent.id == "manager" else "worker")
+        topic = self.history["previous_user_excerpt"] if self.history else None
+        route = action_route("structured", self.prompt, strength=self.strength, action=action, topic=topic,
+                             domain=inferred_domain(self.engine.registry, node.objective or self.prompt, node.agent.id),
+                             structured=True)
+        if self.strength:
+            system += "\n" + DEPTH_GUIDANCE[self.strength]
         generated = await self.engine.gateway.generate(
             agent=node.agent.model, system=system, prompt=prompt, budget=self.budget,
-            allow_external=False, max_output_tokens=limit,
+            allow_external=False, max_output_tokens=limit, requirements=route,
+            on_route=lambda detail: self.event("model.route", node, **detail),
         )
         self.event("model.call", node, provider=generated.provider, model=generated.model, stage=stage,
                    simulated=generated.simulated or getattr(self.engine.gateway, "uses_injected_transport", False) is True,
                    estimated=generated.estimated,
                    input_tokens=generated.input_tokens,
                    output_tokens=generated.output_tokens, cost_usd=float(generated.cost_usd),
-                   latency_ms=round((time.monotonic() - started) * 1000), attempt=attempt)
+                   latency_ms=round((time.monotonic() - started) * 1000), attempt=attempt,
+                   routing=list(generated.routing), **depth_receipt(generated, route))
         return generated

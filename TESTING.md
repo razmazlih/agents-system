@@ -69,9 +69,10 @@ In the ordinary Relay chat on the Mac, open the completed turn for **המשמר�
 ## Single Machine real chat
 
 The opt-in real gate starts the native launcher against disposable SQLite
-and opens the authenticated workbench in Chromium. It uses the exact installed
-Ollama tag and checks response attribution, text quality, cancellation, history,
-model recovery and paired timing. Install the locked browser dependencies with
+and opens the authenticated workbench in Chromium. The launcher routes each
+operation automatically. The supplied tag is the direct Ollama comparison.
+The gate checks response attribution, text quality, cancellation, history,
+automatic routing after restart and paired timing. Install the locked browser dependencies with
 `npm ci --prefix tests/browser`, then run:
 
 ```sh

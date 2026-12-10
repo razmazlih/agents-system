@@ -19,7 +19,9 @@
 
 
 - [x] Make the native single-machine launcher the default and keep the existing workbench state.
-- [x] Pin installed-model selection, expose inference state, and retain one durable run per message retry.
+- [x] Discover installed chat models, expose observed per-run inference state, and retain one durable run per message retry.
+- [x] Route native and Compose Ollama calls automatically while preserving explicit evaluation pins.
+- [ ] Compare automatic routing quality on a larger matched, bilingual real-model suite. Qualify managed Compose CPU/GPU and vLLM with their target hardware and weights.
 - [ ] Verify the existing shared database with its authorized runtime credential and qualify real-model learning under foreground load. [Single Machine](docs/SINGLE_MACHINE.md)
 
 - [x] Expose scoped execution and experiment evidence, decision simulators and safe structured visual replies. [Visual Intelligence](docs/VISUAL_INTELLIGENCE.md)

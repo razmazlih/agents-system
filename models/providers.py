@@ -41,6 +41,7 @@ class Reply:
     truncated: bool = False
     provider_ms: dict[str, int] | None = None
     tool_call: ToolCall | None = None
+    reasoning_observed: bool | None = None
 
 
 def _trim_utf8(text: str, size: int):
@@ -94,9 +95,6 @@ def chat_payload(model, system, prompt, max_output, *, json_object=False, stream
     }
     if reasoning_effort is not None:
         payload["reasoning_effort"] = reasoning_effort
-    elif model == "qwen3.6:27b":
-        # Keep Relay's bounded output allowance available for the final response.
-        payload["reasoning_effort"] = "none"
     if stream:
         payload["stream_options"] = {"include_usage": True}
     if json_object:
@@ -212,8 +210,9 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
                 raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output",
                                           usage=counts, provider_ms=times)
             if counts is None:
-                return Reply(text, input_estimate, max_output, True, finish == "length", times, proposal)
-            return Reply(text, *counts, truncated=finish == "length", provider_ms=times, tool_call=proposal)
+                return Reply(text, input_estimate, max_output, True, finish == "length", times, proposal, saw_thinking)
+            return Reply(text, *counts, truncated=finish == "length", provider_ms=times, tool_call=proposal,
+                         reasoning_observed=saw_thinking)
     raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output")
 
 
@@ -261,7 +260,7 @@ async def _stream_reply(response, model, require_response_model, max_output, inp
 async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
                      timeout, transport, json_object=False, require_response_model=False, on_delta=None,
                      reasoning_effort=None, ollama_context=None, ollama_keep_alive=None,
-                     on_status=None, tools=()):
+                     on_status=None, tools=(), ollama_think=None):
     headers = {"Accept-Encoding": "identity"}
     target = url + "/chat/completions"
     if ollama_context is None:
@@ -281,8 +280,8 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
         elif json_object:
             payload["format"] = "json"
             payload["options"]["temperature"] = 0.1
-        if reasoning_effort is not None:
-            payload["think"] = reasoning_effort != "none"
+        if ollama_think is not None:
+            payload["think"] = ollama_think
         if ollama_keep_alive is not None:
             payload["keep_alive"] = ollama_keep_alive
     try:
@@ -291,12 +290,13 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
             async with client.stream("POST", target, headers=headers, json=payload) as response:
                 if response.status_code != 200:
                     status = response.status_code
-                    reason = {408: "timeout", 429: "rate_limit", 504: "timeout", 507: "out_of_memory"}.get(
+                    reason = {401: "provider_authorization", 403: "provider_authorization", 408: "timeout",
+                              429: "rate_limit", 504: "timeout", 507: "out_of_memory"}.get(
                         status, "provider"
                     )
                     if status == 404 and ollama_context is not None:
                         raise ProviderUnavailable(
-                            f"Local chat model {model!r} is unavailable. Choose an installed model in Settings.",
+                            f"Local chat model {model!r} is no longer available in Ollama.",
                             reason="model_not_installed")
                     if ollama_context is not None and status == 413:
                         reason = "local_context"

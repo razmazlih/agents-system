@@ -14,9 +14,9 @@ From the checkout run `./scripts/setup` once, then choose **one** profile:
 
 | Profile | One-time configuration | Runtime |
 | --- | --- | --- |
-| CPU | `.venv/bin/python -m scripts.compose_setup cpu --model YOUR_INSTALLED_MODEL` | App and Ollama CPU |
-| NVIDIA GPU | `.venv/bin/python -m scripts.compose_setup gpu --model YOUR_INSTALLED_MODEL` | App and Ollama GPU |
-| Mac with native Ollama | `.venv/bin/python -m scripts.compose_setup mac --model YOUR_INSTALLED_MODEL` | App joins your existing Ollama through Docker Desktop; it does not start or stop Ollama |
+| CPU | `.venv/bin/python -m scripts.compose_setup cpu` | App and Ollama CPU |
+| NVIDIA GPU | `.venv/bin/python -m scripts.compose_setup gpu` | App and Ollama GPU |
+| Mac with native Ollama | `.venv/bin/python -m scripts.compose_setup mac` | App uses the existing Ollama on the Mac through Docker Desktop |
 | vLLM | Set `VLLM_MODEL_DIR` in the private `.env` to the path of an existing snapshot, then run `.venv/bin/python -m scripts.compose_setup vllm --model YOUR_SERVED_NAME` | App and vLLM with the mounted snapshot |
 
 On Mac, check `ollama list` on the host first. As Docker Desktop networking varies by
@@ -28,7 +28,9 @@ startup never pulls model weights. See [server setup](../SERVER_SETUP.md) for
 model preparation and hardware prerequisites. The app image and model service
 images are not model weights.
 
-The selected profile and model persist in the checkout's ignored private `.env`.
+The inference service profile persists in the checkout's ignored private `.env`.
+Relay discovers the configured Ollama service's installed chat models and routes each call automatically.
+For vLLM, the served alias identifies the single mounted model.
 Use the same directory and existing Compose project name to retain the current
 state and weights volumes. Do not run the native and Compose workbenches on the same port;
 native SQLite state is separate. If changing profiles, run `docker compose down`
@@ -60,14 +62,21 @@ Use the same startup command for updates so the app is rebuilt and the configure
 profile starts with its persistent volumes. On Apple Silicon, start native Ollama
 and the configured private broker on the Mac before starting Compose.
 
-`docker compose ps` reports process health, not model readiness. In **Workspace**,
-the selected model has its own status: listed, missing, unavailable, or simulated.
+`docker compose ps` reports process health. In **Settings**, local inference status
+reports the available model count or the served alias for a single-model engine.
 The authenticated `/api/readiness?components=true` endpoint also probes the
 configured broker. A broker marked available answered the capability probe.
 Listed models and advertised broker capabilities still need runtime checks.
-An unavailable selection is not replaced by a demo or cloud model. To check
-real local inference explicitly:
+If no local model can serve the call, Relay reports the blocker. To check
+real local inference explicitly, run
 `docker compose exec -T app python -m scripts.check_server --inference`.
+
+The resource policy uses `OLLAMA_MEMORY_LIMIT` for the managed Ollama service,
+along with the configured context and parallelism. Docker Desktop cannot observe
+the native Mac's memory pressure from the app container, so the Mac profile
+uses a conservative declared budget. Set `COMPOSE_OLLAMA_HOST_MEMORY_MIB` only
+to an amount reserved for Ollama on the host. Requests still pass context and
+model residency admission. See [resource policy](ADAPTIVE_HARDWARE.md).
 
 ### Website building on Mac
 
@@ -98,6 +107,6 @@ and a downloadable project archive.
 
 - Isolated fresh and upgrade runs: verify role keys and a seeded synthetic project
   across `down` / `up` from a fresh shell, reject a wrong key, verify the
-  selected and missing model states and one authentic inference.
+  available and missing inventory states and one authentic inference.
 - On native Mac verify a model listed through Docker Desktop; `down` must leave
   it running. With a managed profile, verify the app and managed model stop.

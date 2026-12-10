@@ -198,7 +198,8 @@ async def attempt(root, sandbox, *, model=MODEL, endpoint=URL, broker_factory=No
         **(model_settings or {}),
     }
     kwargs = {"broker_factory": broker_factory} if broker_factory else {}
-    async with services(root, sandbox, model_settings=settings, client_role="OPERATOR", **kwargs) as (relay, delivery):
+    async with services(root, sandbox, model_settings=settings, client_role="OPERATOR",
+                        pinned_model=model, **kwargs) as (relay, delivery):
         (await relay.get("/api/readiness")).raise_for_status()
         (await relay.post("/api/projects", json={"id": "field-journal", "title": "Field Journal"})).raise_for_status()
         base = "/api/projects/field-journal/conversations"

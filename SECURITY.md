@@ -109,7 +109,7 @@ Untrusted documents and prior replies can still influence factual answers. Alway
 
 Trust only locally controlled model services. For Ollama set OLLAMA_NO_CLOUD=1, select locally installed weights, and keep the inference port private. A loopback proxy administered by someone else can forward traffic. The optional container model service uses an internal network. The app's console bridge permits host access to its loopback-published port. Native and container privacy controls depend on trusted application code; use host egress policy when network isolation is required.
 
-Adaptive Ollama routes require an installed non-remote tag and check returned model identity. The trusted local daemon reports those observations. Relay leases apply within one process and use conservative memory estimates. [Adaptive inference controls](docs/ADAPTIVE_HARDWARE.md)
+Adaptive Ollama routes require an installed non-remote tag and check returned model identity. The trusted local daemon reports those observations. Relay leases apply within one process and use conservative memory estimates. The read-only inventory endpoint cannot pin a model. Registered evaluation and runtime policy pins use trusted application inputs and fail if the required identity is unavailable. Routing receipts contain model and policy metadata and bounded usage figures. Prompts, thinking text and tool arguments stay outside inference receipts. [Adaptive inference controls](docs/ADAPTIVE_HARDWARE.md)
 
 ## Engineering execution boundary
 

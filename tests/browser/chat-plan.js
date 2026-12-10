@@ -34,7 +34,7 @@ async (page) => {
   ]}}};
   const assignment = {reason: "Recover a missing observation independently.",
     success: "Identify the time attached to the fallback observation.", max_output_tokens: 240};
-  const dynamic = {id: "d".repeat(32), status: "completed", mode: "dynamic",
+  const dynamic = {id: "d".repeat(32), status: "completed", mode: "dynamic", strength: "strong",
     steps: {
       "step-1": {attempts: 2, checkpoint: {workflow_outcome: "failed"}},
       "repair-1": {attempts: 1, checkpoint: {}},
@@ -85,7 +85,9 @@ async (page) => {
       {id: 2, kind: "node.started", created_at:"2026-12-01T10:00:00.001Z", detail: {node_id: "repair-1", attempt: 1}},
       {id: 3, kind: "node.started", created_at:"2026-12-01T10:00:00.040Z", detail: {node_id: "step-2", attempt: 1}},
       {id: 4, kind: "model.call", detail: {node_id: "repair-1", model: "fixture-model", provider: "mock",
-        simulated:true, latency_ms:0, input_tokens: 40, output_tokens: 32}},
+        simulated:true, latency_ms:0, input_tokens: 40, output_tokens: 32,
+        reasoning_requested:"high", reasoning_applied:"on", reasoning_observed:true,
+        routing:["warm_fit"], fallback_reason:"invalid_output"}},
       {id: 5, kind: "tool.receipt", detail: {node_id: "repair-1", tool: "memory.search", status: "ok"}},
       {id: 6, kind: "node.completed", created_at:"2026-12-01T10:00:00.590Z", detail: {node_id: "step-2"}},
       {id: 7, kind: "node.completed", created_at:"2026-12-01T10:00:00.610Z", detail: {node_id: "repair-1"}},
@@ -268,6 +270,8 @@ async (page) => {
   const dynamicPlan = panelFor(dynamic).locator(".chat-run-details");
   await keyboardOpen(dynamicPlan, dynamicPlan.locator(":scope > summary"));
   await dynamicPlan.getByText("Adaptive workflow", {exact: true}).waitFor();
+  await dynamicPlan.getByText("Requested depth · High", {exact: true}).waitFor();
+  await dynamicPlan.locator("[data-used-models]").getByText("fixture-model", {exact: true}).waitFor();
   const dynamicMetadata = dynamicPlan.locator("details.plan-run-metadata");
   await keyboardOpen(dynamicMetadata, dynamicMetadata.locator("summary"));
   await dynamicMetadata.getByText("Revision 2 · A required contribution failed.", {exact: true}).waitFor();
@@ -288,6 +292,7 @@ async (page) => {
   await keyboardOpen(repairTrace, repairTrace.locator("summary"));
   await repairTrace.getByText("Simulated (Mock)", {exact:true}).waitFor();
   await repairTrace.getByText(/fixture-model.*0 ms.*72 tokens/).waitFor();
+  await repairTrace.getByText(/Already loaded.*Thinking setting.*On.*Thinking requested.*High.*Thinking observed.*Invalid output/).waitFor();
   await repairTrace.getByText("Tool receipt", {exact:true}).waitFor();
   const overlap = dynamicPlan.locator('details[data-plan-section="parallel"]');
   await keyboardOpen(overlap, overlap.locator("summary"));

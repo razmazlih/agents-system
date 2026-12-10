@@ -15,7 +15,7 @@ const { values: args } = parseArgs({ options: {
   chrome: { type: "string" },
   context: { type: "string", default: "4096" },
 } });
-assert.match(args.model || "", /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/, "Supply --model with an installed Ollama name");
+assert.match(args.model || "", /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/, "Supply --model for the direct Ollama comparison");
 assert.match(args.context, /^(4096|8192|16384)$/);
 const root = path.resolve(__dirname, "../..");
 const key = randomBytes(32).toString("hex");
@@ -95,8 +95,10 @@ let thinkingModel = false;
 async function main() {
   const inventory = await fetch(ollama + "/api/tags", { signal: AbortSignal.timeout(3000) });
   assert(inventory.ok, "Ollama inventory unavailable");
-  const found = (await inventory.json()).models.find(item => item.name === args.model && !item.remote_host);
-  assert(found, "Selected model is absent from local inventory");
+  const installed = (await inventory.json()).models.filter(item => !item.remote_host);
+  const installedNames = new Set(installed.map(item => item.name));
+  const found = installed.find(item => item.name === args.model);
+  assert(found, "The direct comparison model is absent from local inventory");
   thinkingModel = found.capabilities?.includes("thinking") ?? false;
   const engine = await (await fetch(ollama + "/api/version", { signal: AbortSignal.timeout(3000) })).json();
   note("runtime", { model: args.model, digest: found.digest, ollama: engine.version, context: Number(args.context) });
@@ -177,6 +179,7 @@ async function main() {
       } while (performance.now() < limit);
       assert.equal(run.status, expected, JSON.stringify(run.error));
       const kinds = [], stages = [], calls = [];
+      const usedModels = new Set();
       let first, cursor = 0;
       for (;;) {
         const batch = await api(turn.run + "/events?after=" + cursor);
@@ -185,6 +188,8 @@ async function main() {
           if (event.kind === "run.stage") stages.push(event.detail.stage);
           if (event.kind === "answer_delta") first ??= Date.parse(event.created_at);
           if (event.kind === "model.call") calls.push(event.detail);
+          if (["model.call", "intent.classified"].includes(event.kind) && event.detail.model)
+            usedModels.add(event.detail.model);
           cursor = event.id;
         }
         if (batch.length < 100) break;
@@ -193,13 +198,21 @@ async function main() {
         assert(run.result.answer.trim());
         assert.equal(run.result.simulated, false);
         if (modelExpected) {
-          assert(calls.length && calls.every(call => call.model === args.model && call.provider === "local" &&
+          assert(calls.length && calls.every(call => installedNames.has(call.model) && call.provider === "local" &&
             call.simulated === false && call.cost_usd === 0), "Missing or incorrect real-model attribution");
         } else {
           assert.equal(calls.length, 0, "Expected the app to ask about the explicit missing details without inference");
         }
         const message = answerFor(turn);
         await message.waitFor({ timeout: 10000 });
+        if (usedModels.size) {
+          const panel = page.locator(`[data-run-id="${turn.id}"]`);
+          const details = panel.locator(".chat-run-details");
+          if (!await details.evaluate(node => node.open)) await details.locator(":scope > summary").click();
+          const models = details.locator("[data-used-models] bdi");
+          await models.waitFor();
+          assert.equal(await models.innerText(), [...usedModels].join(", "), "Browser put a different model on the run");
+        }
       }
       return { run, kinds, stages, calls, first };
     }
@@ -221,6 +234,7 @@ async function main() {
         browserObservedMs: Math.round(performance.now() - turn.start),
         ttftMs: result.first == null ? null : result.first - Date.parse(result.run.created_at),
         mode: result.run.plan.mode, correct, thinking: result.stages.includes("model_thinking"),
+        models: [...new Set(result.calls.map(call => call.model))],
       };
       if (compare) {
         const benchmark = await direct(prompt);
@@ -233,7 +247,8 @@ async function main() {
     await page.goto(origin);
     await login();
     const initial = await api("/api/readiness?components=true");
-    assert.equal(initial.models.selected_model, args.model);
+    assert.equal(initial.models.selection_mode, "auto");
+    assert((initial.models.available ?? []).length > 0);
     assert.equal(initial.models.inference_verified, false);
     assert.equal(initial.shared_database.state, "disabled");
     const { features } = await api("/api/session");
@@ -287,32 +302,15 @@ async function main() {
     await shell.conversation("מה עיר הבירה של צרפת?");
     assert.equal((await api(anchor.chat)).messages.length, transcript.messages.length);
     assert.match(await final.last().innerText(), /Pacific/i);
-    assert.equal((await api("/api/readiness?components=true")).models.selected_available, false);
-    note("server_restart_history");
-    const missing = await send("What shape has three sides?");
-    const unavailable = await finish(missing, "failed");
-    assert.equal(unavailable.run.error.code, "model_not_installed");
-    await page.getByText("המודל שנבחר חסר.", { exact: false }).waitFor({ timeout: 10000 });
-    const report = page.getByRole("dialog", {name: "דוח שגיאה לקודקס"});
-    if (await report.isVisible()) await report.getByRole("button", {name: "סגירה"}).click();
-    const modelPicker = page.locator(".conversation-composer").getByRole("combobox", {
-      name: "מודל Ollama מקומי", exact: true,
-    });
-    const [selected] = await Promise.all([
-      page.waitForResponse(response => response.url().endsWith("/api/local-models") &&
-        response.request().method() === "PUT", { timeout: 10000 }),
-      modelPicker.selectOption(args.model, { timeout: 9000 }),
-    ]);
-    assert.equal(selected.status(), 200);
-    await page.waitForFunction(model =>
-      document.querySelector(".conversation-composer select").value === model &&
-      document.querySelector("#settings-menu .local-models-control select").value === model, args.model);
-    await checked("missing_model_recovery", "What shape has three sides? Answer in one word.", text => /triangle/i.test(text));
-    await stop(server);
-    server = boot("relay-test-missing-model:latest");
-    await waitForServer(server, origin);
-    assert.equal((await api("/api/local-models")).selected_model, args.model);
-    note("model_selection_persisted");
+    const reloaded = await api("/api/local-models");
+    assert.equal(reloaded.selection_mode, "auto");
+    assert((reloaded.available ?? []).length > 0);
+    assert(!reloaded.available.includes("relay-test-missing-model:latest"));
+    assert.equal(await page.locator('.chat-model-picker, select[aria-label="מודל Ollama מקומי"]').count(), 0);
+    const putSelection = await page.request.put(origin + "/api/local-models", {headers, data:{model:args.model}});
+    assert.equal(putSelection.status(), 405, "The legacy write must be rejected");
+    note("server_restart_keeps_automatic_routing");
+    await checked("obsolete_model_setting_ignored", "What shape has three sides? Answer in one word.", text => /triangle/i.test(text));
     assert.equal(qualityFailures, 0, "One or more Relay answers failed the predeclared quality check");
   } finally {
     closing = true;

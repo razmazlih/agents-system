@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 import time
 from contextlib import asynccontextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 from .budget import ModelError
-from .hardware import Hardware, Inventory, NativeHardwareProbe, OllamaInventory
+from .hardware import GPU, Hardware, Inventory, NativeHardwareProbe, OllamaInventory
 
 
 GIB_MIB = 1024
@@ -69,6 +69,31 @@ def choose_profile(hardware, engine):
     if (hardware.available_cores or hardware.logical_cores or 1) < 4:
         total = min(total, PROFILES["T1"].reference_mib)
     return next(name for name, profile in reversed(PROFILES.items()) if total >= profile.reference_mib)
+
+
+def inference_probe(scope, memory_mib, execution):
+    if scope == "process_host":
+        return NativeHardwareProbe()
+    if scope == "desktop_host":
+        # Docker Desktop Linux telemetry belongs to its VM. Ollama has no host
+        # headroom endpoint, so use a declared, deliberately narrow envelope.
+        return lambda: Hardware("Darwin", "unknown", ram_total_mib=memory_mib, ram_available_mib=memory_mib,
+                                memory_limit_mib=memory_mib, unified_memory=True,
+                                pressure_source="configured_inference_envelope")
+    native = NativeHardwareProbe(ignore_process_limits=True)
+
+    def probe():
+        hardware = native()
+        gpus = hardware.gpus
+        if execution == "gpu" and not gpus:
+            # Compose attaches the accelerator to Ollama, not to the backend.
+            gpus = (GPU("Configured inference device", "cuda", memory_mib, memory_mib),)
+        elif execution == "cpu":
+            gpus = ()
+        return replace(hardware, gpus=gpus, memory_limit_mib=memory_mib,
+                       pressure_source="vm_headroom_and_configured_inference_envelope")
+
+    return probe
 
 
 class ResourceUnavailable(ModelError):
@@ -206,7 +231,7 @@ class ResourceManager:
         if self._inventory is None:
             # Compatible engines without an inventory API use operator-supplied names.
             return True
-        return self.installed(model) is True or self.loaded(model)
+        return self.installed(model) is True
 
     def _pool(self, execution):
         hardware = self._hardware

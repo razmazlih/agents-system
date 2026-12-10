@@ -34,9 +34,9 @@ from strategy_contract import DynamicStrategy
 logger = logging.getLogger(__name__)
 _LOCAL_UNAVAILABLE = {
     "ollama_offline": "Ollama is unavailable. Start the local Ollama service and retry.",
-    "model_not_installed": "The selected model is missing. Select an installed model and retry.",
+    "model_not_installed": "No compatible local chat model is installed in the configured inference engine.",
     "local_context": "",
-    "local_resources": "The selected model cannot run with the current context or available memory.",
+    "local_resources": "The available models cannot run with the current context or available memory.",
 }
 # Transient local conditions that a bounded retry can recover from. They keep
 # the actionable model_unavailable code but receive a specific operator message
@@ -139,7 +139,7 @@ def _failure(error):
         (WorkflowStalled, "workflow_stalled", "The adaptive workflow could not resolve a required dependency", False),
         (InvalidTask, "invalid_plan", "The saved plan is incompatible with current execution policy", False),
         (PermissionError, "denied", "Run capability denied", False),
-        (ModelError, "model_error", "The selected model could not complete the request", False),
+        (ModelError, "model_error", "The local model route could not complete the request", False),
     )
     for error_type, code, message, retryable in failures:
         if isinstance(error, error_type):
@@ -250,7 +250,7 @@ class ConversationRuns:
                 raise EngineUnavailable("Scheduler unavailable")
             query = await select_research_query(self.store, self.integrations.gateway, self.capacity,
                                                 project, conversation, prompt,
-                                                allow_model_classifier=not self.native_selection)
+                                                strength=strength, allow_model_classifier=not self.native_selection)
             if query:
                 return await submit_research(self.store, self.integrations, project, conversation, prompt,
                                              self.limits.max_tokens, actor, query=query, strength=strength,
@@ -448,6 +448,7 @@ class ConversationRuns:
                 record["project"], goal, budget, lambda kind, detail: self.store.event(run_id, kind, detail),
                 lambda cursor: self.store.save_engineering_progress(run_id, "application", cursor, budget.snapshot()),
                 record["steps"].get("application", {}).get("checkpoint"), **reference,
+                **({"strength": record["strength"]} if record.get("strength") else {}),
                 **({"delivery": delivery} if delivery else {}))
         if record.get("strategy") == "repository":
             plan = record["plan"]
@@ -465,7 +466,7 @@ class ConversationRuns:
             ]
             return await self.repository.run(
                 project=record["project"], goal=goal, scope=scope, budget=budget, state=state, **reference,
-                user_context=user_context,
+                user_context=user_context, **({"strength": record["strength"]} if record.get("strength") else {}),
                 emit=lambda kind, detail: self.store.event(run_id, kind, detail),
                 persist=lambda cursor: self.store.save_engineering_progress(run_id, "repository", cursor, budget.snapshot()))
         engineering = record.get("strategy") == "engineering"
@@ -546,12 +547,6 @@ class ConversationRuns:
         if previous and (not assignment or previous["id"] != assignment["id"]):
             raise InvalidTask("The saved runtime policy is no longer active or compatible")
         model = assignment["scope"]["model"] if assignment else None
-        if not assignment and exact is None and not read_only:
-            if self.native_selection:
-                await runner.gateway.refresh_hardware()
-                model = runner.gateway.selected_model
-            elif getattr(getattr(runner, "gateway", None), "model_selection_enabled", False):
-                model = runner.gateway.selected_model
         with runner.gateway.pin_runtime_model(model) if model else nullcontext():
             if record["plan"] is None:
                 emit("run.stage", {"stage": "plan"})
@@ -718,10 +713,11 @@ class ConversationRuns:
                         retrieved["repair_state"] = self.store.engineering_progress(run_id, "engineering")
                         retrieved["persist_repair"] = lambda state: self.store.save_engineering_progress(
                             run_id, "engineering", state, budget.snapshot())
-                    if runner is self.orchestrator and step.id == plan.nodes[-1].id:
-                        retrieved["on_delta"] = publish
+                    if runner is self.orchestrator:
                         if record.get("strength"):
                             retrieved["strength"] = record["strength"]
+                        if step.id == plan.nodes[-1].id:
+                            retrieved["on_delta"] = publish
                     if exact is None:
                         result = await runner.execute_step(
                             step, plan=plan, goal=goal, context=context, prior=prior, budget=budget,

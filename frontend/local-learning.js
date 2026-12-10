@@ -12,7 +12,7 @@ const states = {
   proposed: ["Proposed", "הוצע"], validated: ["Validated", "אומת"], approved: ["Approved", "אושר"],
   foreground: ["Waiting for foreground work to finish", "ממתינה לסיום העבודה השוטפת"],
   finishing_unit: ["Finishing the current checkpoint", "משלימה את יחידת הלמידה הנוכחית"],
-  verified_local_model_required: ["Select an available local model", "בחרו מודל מקומי זמין"],
+  verified_local_model_required: ["Waiting for verified local inference", "ממתין לאימות הסקה מקומית"],
   daily_budget: ["Daily token limit reached", "מגבלת הטוקנים היומית הושגה"],
   research_cooldown: ["Waiting for the next experiment", "ממתינה לניסוי הבא"],
   resource_pressure: ["Waiting for free compute and memory", "ממתינה למשאבי מחשוב וזיכרון פנויים"],

@@ -97,7 +97,8 @@ def grade(sandbox, files, checks):
 async def attempt(root, sandbox, model_settings, model, observation, *, provenance, run_seconds):
     """Exercise the same conversation twice, retaining evidence even when a turn fails."""
     observation["turns"] = turns = []
-    async with services(root, sandbox, model_settings=model_settings, client_role="OPERATOR") as (api, delivery):
+    async with services(root, sandbox, model_settings=model_settings, client_role="OPERATOR",
+                        pinned_model=model) as (api, delivery):
         (await api.get("/api/readiness")).raise_for_status()
         project = "expenses-acceptance"
         (await api.post("/api/projects", json={"id": project, "title": "Expenses acceptance"})).raise_for_status()

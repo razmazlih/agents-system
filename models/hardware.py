@@ -66,6 +66,7 @@ class ResidentModel:
 class ModelDetails:
     capabilities: tuple[str, ...]
     context_tokens: int | None = None
+    thinking_controls: tuple[bool | str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -343,8 +344,9 @@ def _linux_pressure(total, available, limit):
 class NativeHardwareProbe:
     """Platform adapter callable. Unknown fields are None, serialized as JSON null."""
 
-    def __init__(self, data_path="."):
+    def __init__(self, data_path=".", *, ignore_process_limits=False):
         self.data_path = data_path
+        self.ignore_process_limits = ignore_process_limits
         self._mac_displays: tuple[GPU, ...] | None = None
 
     def __call__(self):
@@ -368,7 +370,7 @@ class NativeHardwareProbe:
                             thermal=_mac_thermal(), power=power, battery_percent=battery)
         if system == "Linux":
             total, available = _linux_meminfo(_read("/proc/meminfo"))
-            limit, available = _linux_cgroup(total, available)
+            limit, available = (None, available) if self.ignore_process_limits else _linux_cgroup(total, available)
             cpu, physical_cores = _linux_cpu(_read("/proc/cpuinfo"))
             power, battery = _linux_power()
             pressure, pressure_source = _linux_pressure(total, available, limit)
@@ -446,8 +448,14 @@ class OllamaInventory:
             context = None
             if isinstance(info, dict) and isinstance(arch := info.get("general.architecture"), str):
                 context = _context_tokens(info.get(f"{arch}.context_length"))
+            thinking = data.get("thinking")
+            values = thinking.get("values") if isinstance(thinking, dict) else None
+            controls = None
+            if isinstance(values, list) and 0 < len(values) <= 16:
+                controls = tuple(value for value in values if type(value) is bool
+                                 or isinstance(value, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", value))
             return ModelDetails(tuple(value for value in capabilities
-                                      if isinstance(value, str) and len(value) <= 32), context)
+                                      if isinstance(value, str) and len(value) <= 32), context, controls)
         return None
 
     async def __call__(self):

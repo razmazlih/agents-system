@@ -424,9 +424,19 @@ class IntegrationService:
             private = variants(secret)
             async with asyncio.timeout(capability.timeout) as deadline:
                 if capability.name == "research.run":
+                    chat = self.state.chat_research_run(project, key)
+                    limits = self.research_limits
+                    if chat is not None:
+                        remaining = min(limits.model_tokens, chat["remaining_tokens"])
+                        limits = replace(limits, model_tokens=max(1, remaining),
+                                         model_calls=limits.model_calls if remaining > 0 else 0)
+
                     def activity(stage, host=None):
-                        if host is None or redact(host, private) == host:
+                        if chat is not None and (host is None or redact(host, private) == host):
                             self.state.research_activity(project, key, stage, host)
+
+                    def model_event(kind, detail):
+                        self.state.research_event(project, key, kind, redact(detail, private))
 
                     provider.document_reader = research_document_reader(self.broker, project)
                     with self.capacity.foreground_activity():
@@ -434,8 +444,9 @@ class IntegrationService:
                             result, chat_answer = await research.run(
                                 provider, item["arguments"], credential=secret, transport=self.transport,
                                 private=private, gateway=self.gateway, activity=activity,
-                                approved_destinations=item["destinations"], limits=self.research_limits,
-                                chat_request=self.state.is_chat_research(project, key),
+                                approved_destinations=item["destinations"], limits=limits,
+                                chat_request=chat is not None, strength=chat["strength"] if chat else None,
+                                emit=model_event if chat else None,
                                 source_cache=self.source_cache, expires_at=deadline.when(),
                                 cache_scope=(project, profile["id"], profile["epoch"], profile["revision"]),
                             )

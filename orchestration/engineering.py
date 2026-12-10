@@ -1,6 +1,6 @@
 """The software engineering strategy. Models propose source, the broker produces evidence."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from html.parser import HTMLParser
 import json
@@ -15,12 +15,12 @@ from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, di
 from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
-from models.routing import RouteRequest
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
+from orchestration.model_requirements import action_route, depth_receipt, route_event
 from orchestration.planning import InvalidTask
 from orchestration.source_actions import construct_source, source_signature, standalone_manifest
-from orchestration.strength import STRENGTH_CAPS
+from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS
 from orchestration.repository_agent import development_summary
 from orchestration.reports import InvalidReport
 
@@ -224,6 +224,8 @@ class EngineeringStep:
     objective: str
     dependencies: tuple
     capabilities: tuple
+    strength: str | None = None
+    route_goal: str = ""
 
     def data(self):
         return {"id": self.id, "agent": self.agent, "objective": self.objective, "kind": "engineering",
@@ -240,6 +242,7 @@ class EngineeringPlan:
         if strength is not None and strength not in STRENGTH_CAPS:
             raise InvalidTask("Invalid execution strength")
         self.test_only = test_only
+        self.strength = strength
         self.version = 3 if test_only else 1 if strength is None else 2
         if test_only:
             self.criteria = (Criterion("sandbox", "The broker verifies the existing revision in isolation."),)
@@ -438,11 +441,12 @@ class EngineeringRun:
 
     async def _generate(self, step, system, payload, maximum, minimum, budget, emit, attempt, *, structured,
                         strengthen_after=None, native_tools=()):
+        route = self._route(step, structured)
         try:
             reply = await self.gateway.generate(
-                agent=self.registry[step.agent].model, system=system, prompt=payload, budget=budget,
+                agent=self.registry[step.agent].model, system=system + self._depth_notes(step), prompt=payload, budget=budget,
                 allow_external=False, max_output_tokens=maximum, min_output_tokens=minimum,
-                requirements=self._route(step, structured),
+                requirements=route, on_route=route_event(emit, step.id, step.agent),
                 json_object=structured,
                 **({"strengthen_after": strengthen_after} if strengthen_after else {}),
                 **({"native_tools": native_tools} if native_tools else {}),
@@ -458,7 +462,7 @@ class EngineeringRun:
                             "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
                             "cost_usd": reply.cost_usd, "latency_ms": reply.latency_ms,
                             "routing": list(getattr(reply, "routing", ())),
-                            "usage_estimated": getattr(reply, "estimated", True),
+                            "usage_estimated": getattr(reply, "estimated", True), **depth_receipt(reply, route),
                             "truncated": getattr(reply, "truncated", False)})
         if reply.simulated or reply.provider != "local" or reply.cost_usd != 0:
             raise ExecutionError("real_model_required", "Engineering runs require a configured local model")
@@ -468,11 +472,16 @@ class EngineeringRun:
 
     @staticmethod
     def _route(step, structured):
-        # Design and evidence-driven correction may benefit from the model's
-        # own reasoning policy. Keep a straight source write within its output budget.
-        return RouteRequest("structured" if structured else "analysis",
-                            reasoning=True if step.id == "verification" else
-                            False if step.id == "implementation" else None)
+        action = {"design": "plan", "implementation": "implementation", "verification": "repair"}.get(step.id, "review")
+        return action_route("structured" if structured else "coding", step.route_goal, strength=step.strength,
+                            action=action, domain="software", structured=structured,
+                            complexity="standard" if action == "implementation" else "complex")
+
+    @staticmethod
+    def _depth_notes(step):
+        if step.strength and step.id in {"design", "verification"}:
+            return "\n" + DEPTH_GUIDANCE[step.strength]
+        return ""
 
     @staticmethod
     def _compact_payload(data):
@@ -545,7 +554,7 @@ class EngineeringRun:
                 except (InvalidReport, ValidationError, ExecutionError) as error:
                     # Give the same model concrete validation feedback first.
                     # A second malformed proposal can justify another eligible
-                    # route. The gateway still enforces manual selection and fit.
+                    # route that still satisfies the same model requirements.
                     if invalid_model == reply.model:
                         alternate = reply.model
                     invalid_model = reply.model
@@ -908,7 +917,7 @@ class EngineeringRun:
         return {"action": "write", **proposal["edits"][0]}
 
     def _fits(self, step, system, data, maximum, minimum, budget, *, structured=True):
-        notes = self._system_notes(data)
+        notes = self._system_notes(data) + self._depth_notes(step)
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         if isinstance(self.gateway, Gateway):
             return self.gateway.request_output_limit(
@@ -1027,6 +1036,7 @@ class EngineeringRun:
     async def execute_step(self, step, *, plan, goal, context, prior, budget, project, run_id, emit, memory=None,
                            replies=None, conversation=None, revision=None, intent=None,
                            repair_state=None, persist_repair=None, construction_state=None, persist_construction=None):
+        step = replace(step, strength=plan.strength, route_goal=goal)
         scope = {"conversation": conversation} if conversation else {}
         if revision:
             scope["revision"] = revision

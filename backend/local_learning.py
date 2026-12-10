@@ -270,7 +270,7 @@ class LocalLearning:
                 self.solver_task = None
         # A provider switch, checkout change or restart cannot produce an eligible receipt.
         if (
-            await self.gateway.verify_runtime_model() != (exp["model"], limits["context_tokens"])
+            await self.gateway.verify_runtime_model(exp["model"]) != (exp["model"], limits["context_tokens"])
             or host.hardware_scope(self.gateway.resources) != exp["plan"]["scope"]["hardware"]
             or await asyncio.to_thread(host.model_digest, self.gateway, exp["model"]) != exp["model_digest"]
             or await asyncio.to_thread(host.clean_revision, self.root) != exp["revision"]

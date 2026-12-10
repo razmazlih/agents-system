@@ -42,7 +42,7 @@ Measure graph admission, fallback, final correctness, sample coverage and resour
 
 ## Adaptive inference acceptance
 
-Measure bilingual quality, first-token latency and memory at each candidate context on the target hardware. Qualify GPU placement, installed engine and configured concurrency on the target host. [Profiles and validation procedure](docs/ADAPTIVE_HARDWARE.md)
+Extend the matched automatic-routing comparison to a representative bilingual holdout and longer contexts. Qualify memory, GPU placement and concurrency on target inference hosts. Validate separate Compose CPU/GPU and vLLM engines with approved installed weights. [Profiles and validation procedure](docs/ADAPTIVE_HARDWARE.md)
 
 ## Personal coding workflow qualification
 

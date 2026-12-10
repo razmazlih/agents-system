@@ -23,7 +23,7 @@ async def verify(env):
         "MODEL_LOCAL_URL", "MODEL_CONTEXT_TOKENS", "MODEL_HARDWARE_PROFILE", "MODEL_LOCAL_MAX_MEMORY_MIB",
     ) if env.get(k)}
     settings.update(MODEL_PROVIDER="local", MODEL_LOCAL_ENGINE="ollama", MODEL_HARDWARE_MODE="auto",
-                    MODEL_LOCAL_REQUIRE_RESPONSE_MODEL="1", MODEL_LOCAL_NAME=model, TASK_ACTIVE="1",
+                    MODEL_LOCAL_REQUIRE_RESPONSE_MODEL="1", TASK_ACTIVE="1",
                     MODEL_TIMEOUT_SECONDS="90", TASK_TIMEOUT_SECONDS="100", TASK_TOKENS="4096",
                     RELAY_AUTOMATIONS_DISABLED="1")
     settings.update({role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")})
@@ -31,7 +31,7 @@ async def verify(env):
     prompts = [f"Remember the parcel reference {reference}. Reply with just the reference.",
                "מה היה קוד החבילה בהודעה הקודמת? השב רק בקוד."]
     with TemporaryDirectory(prefix="relay-local-verify-") as directory:
-        app = create_app({**settings, "DATA_DIR": directory})
+        app = create_app({**settings, "DATA_DIR": directory}, pinned_model=model)
         async with app.router.lifespan_context(app), httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver", trust_env=False
         ) as client:
