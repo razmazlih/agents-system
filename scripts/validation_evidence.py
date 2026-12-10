@@ -239,6 +239,14 @@ def browser_failure_metadata(data):
                 details = re.findall(rb"RELAY_CHAT_MARKDOWN_FAILURE ([a-z_]+) (timeout|assert_or_runtime)\b", data)
                 if len(details) == 1 and details[0][0] in phases:
                     failure["checkpoint"], failure["kind"] = (value.decode("ascii") for value in details[0])
+            if failure == {"stage": "scenario", "scenario": "chat-shell.js"}:
+                # Fixture-owned enum only; do not publish browser errors or page content.
+                phases = {b"startup", b"desktop_tools", b"mobile_layout", b"drawer_motion",
+                          b"first_send", b"scroll_stream", b"locale_layout", b"localized_errors",
+                          b"response_recovery", b"conversation_recovery", b"saved_failure", b"model_picker"}
+                details = re.findall(rb"^Error: RELAY_CHAT_SHELL_FAILURE ([a-z_]+) (assert|timeout|runtime)$", data, re.M)
+                if len(details) == 1 and details[0][0] in phases:
+                    failure["checkpoint"], failure["kind"] = (value.decode("ascii") for value in details[0])
             result["browser_failure"] = failure
             break  # A cleanup error must not replace the original failed stage.
     return result

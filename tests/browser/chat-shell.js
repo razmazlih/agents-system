@@ -1,8 +1,11 @@
 async (page) => {
+  let checkpoint = "startup";
+  class ChatShellAssertion extends Error {}
+  try {
   const shell = (BROWSER_SHELL)(page);
   const button = name => page.getByRole("button", {name, exact: true});
   const message = page.getByRole("textbox", {name: "הודעה ל־Relay", exact: true});
-  const ensure = (ok, detail) => { if (!ok) throw Error(detail); };
+  const ensure = (ok, detail) => { if (!ok) throw new ChatShellAssertion(detail); };
   const posts = [];
   const errors = [];
   const modes = [];
@@ -141,6 +144,7 @@ async (page) => {
   const toolsLauncher = page.locator(".top .tool-launch");
   const toolsDirectory = page.getByRole("dialog", {name: "כלי עבודה", exact: true});
   const closeTools = toolsDirectory.getByRole("button", {name: "סגירת כלי העבודה", exact: true});
+  checkpoint = "desktop_tools";
   const railTools = page.locator("#relay-sidebar").getByRole("button", {name: "עיון בכלי העבודה", exact: true});
   await railTools.waitFor();
   ensure(await railTools.getAttribute("aria-controls") === "work-tools",
@@ -207,6 +211,7 @@ async (page) => {
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
   await button("הגדרות").click();
 
+  checkpoint = "mobile_layout";
   await page.setViewportSize({width: 320, height: 568});
   await page.emulateMedia({reducedMotion: "reduce"});
   await button("אפשרויות שיחה").click();
@@ -240,6 +245,7 @@ async (page) => {
     return node.getBoundingClientRect().width <= 140 && project.scrollWidth <= project.clientWidth &&
       options.getBoundingClientRect().width >= 44 && !options.textContent.trim() && seam <= 1;
   }), "The composer settings lost their compact layout or their touch target");
+  checkpoint = "drawer_motion";
   // Observe motion in both directions. The visual state changes before keyboard focus is handed back.
   await page.evaluate(() => {
     window.drawerMotions = [];
@@ -296,6 +302,7 @@ async (page) => {
   ensure(await page.evaluate(() => window.drawerMotions.length === 2), "Reduced motion animated the drawer closing");
   await page.emulateMedia({reducedMotion: "no-preference"});
 
+  checkpoint = "locale_layout";
   await shell.account("English");
   const options = button("Chat options");
   await options.focus();
@@ -355,6 +362,7 @@ async (page) => {
     if (route.request().method() === "POST") await holdCreation;
     await route.continue();
   });
+  checkpoint = "first_send";
   const creating = page.waitForRequest(request => request.method() === "POST" && request.url().endsWith("/conversations"));
   await message.press("Enter");
   await creating;
@@ -414,6 +422,7 @@ async (page) => {
   ensure(await transcript.evaluate(node => node.scrollHeight > node.clientHeight &&
     node.scrollHeight - node.clientHeight - node.scrollTop <= 80), "Transcript did not follow the latest reply");
 
+  checkpoint = "scroll_stream";
   // While a reader is inspecting older messages, an arriving reply must not jump to the bottom.
   await shell.mode("auto");
   await message.fill("סכם בקצרה.");
@@ -468,6 +477,7 @@ async (page) => {
     return ["timeout", "out_of_memory", "invalid_output", "output_limit", "thinking_exhausted", "future_reason",
       undefined].map(reason => chatError({code: "model_unavailable", reason, message: "private diagnostic sentinel"}));
   });
+  checkpoint = "localized_errors";
   const englishModelErrors = await modelErrors();
   ensure(englishModelErrors[0].includes("did not answer in time") && englishModelErrors[1].includes("ran out of memory"),
     "English chat did not distinguish timeout from memory limits");
@@ -481,6 +491,7 @@ async (page) => {
   await page.locator('.chat-run').nth(2).locator('.run-status[data-active="false"]').waitFor({state:"attached"});
   // The server accepts the message but its response and the first transcript check are lost.
   // Retrying must recover the accepted turn without a second POST.
+  checkpoint = "response_recovery";
   const recoveryPrompt = "סיכום לאחר ניתוק";
   const sendCount = () => posts.filter(path => path.endsWith("/messages")).length;
   const beforeRecovery = sendCount();
@@ -522,6 +533,7 @@ async (page) => {
   await page.waitForFunction(() => !document.querySelector(".conversation-composer textarea").value);
   ensure(sendCount() === beforeRecovery + 1, "Retry sent an already accepted message twice");
 
+  checkpoint = "conversation_recovery";
   // Lose the committed conversation response while opening a new chat. The message
   // may only go to the conversation confirmed by its creation request ID.
   await button("פתיחת שיחה חדשה").click();
@@ -583,6 +595,7 @@ async (page) => {
     url.pathname === savedURL.pathname + "/runs/" + failedRun;
   const injectFailure = run => ({...run, status:"failed", result:null, resumable:true,
     error:{code:"model_unavailable", reason:"timeout", message:"private diagnostic sentinel"}});
+  checkpoint = "saved_failure";
   // Supply a saved failure via HTTP and verify what the conversation actually renders.
   // The real API persistence and resume are tested separately by test_api.py.
   await page.route(savedRoute, async route => {
@@ -645,6 +658,7 @@ async (page) => {
   await page.waitForFunction(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
   ensure(!await dialog.isVisible(), "Expected cancellation opened an error report");
 
+  checkpoint = "model_picker";
   const models = {
     service_ready:true, selected_available:true, selection_saved:true,
     selected_model:"fixture-model-a:latest",
@@ -700,4 +714,8 @@ async (page) => {
   await accessKey.waitFor();
   await page.unroute("**/api/local-models");
   return "RELAY_CHAT_SHELL_PASS";
+  } catch (error) {
+    const kind = error instanceof ChatShellAssertion ? "assert" : error?.name === "TimeoutError" ? "timeout" : "runtime";
+    throw new Error("RELAY_CHAT_SHELL_FAILURE " + checkpoint + " " + kind);
+  }
 }

@@ -142,6 +142,26 @@ class ValidationEvidenceTests(unittest.TestCase):
                                 "private_stage", "private-detail"):
                     self.assertNotIn(private, published)
 
+    def test_chat_shell_receipt_reports_only_a_single_allowlisted_failure_marker(self):
+        prefix = b"RELAY_BROWSER_SCENARIO chat-shell.js\nRELAY_BROWSER_FAILURE scenario chat-shell.js\n"
+        marker = b"Error: RELAY_CHAT_SHELL_FAILURE localized_errors assert\n"
+        data = prefix + marker + b"user prompt, fixture credential and raw error must stay private\n"
+        self.assertEqual(evidence.browser_failure_metadata(data), {
+            "last_scenario": "chat-shell.js",
+            "browser_failure": {"stage": "scenario", "scenario": "chat-shell.js",
+                                "checkpoint": "localized_errors", "kind": "assert"},
+        })
+        for invalid in (marker + marker,
+                        b"Error: RELAY_CHAT_SHELL_FAILURE unregistered timeout\n",
+                        b"Error: RELAY_CHAT_SHELL_FAILURE startup other\n",
+                        b"Error: RELAY_CHAT_SHELL_FAILURE startup runtime sensitive\n",
+                        b"raw data Error: RELAY_CHAT_SHELL_FAILURE startup runtime\n"):
+            with self.subTest(invalid=invalid):
+                actual = evidence.browser_failure_metadata(prefix + invalid)
+                self.assertEqual(actual["browser_failure"], {"stage": "scenario", "scenario": "chat-shell.js"})
+        foreign = prefix.replace(b"chat-shell", b"chat-history") + marker
+        self.assertNotIn("checkpoint", evidence.browser_failure_metadata(foreign)["browser_failure"])
+
     def test_chat_markdown_receipt_contains_only_fixed_failure_checkpoint(self):
         prefix = (b"Error: RELAY_CHAT_MARKDOWN_FAILURE "
                   b"visual_replies timeout TOKEN_CANARY\n")
