@@ -829,6 +829,9 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         for goal in ('Build a light panel with a "Brighten" button and a "Dim" button.',
                      'Build a light panel with a Brighten button and a Dim button.',
                      'Build a light panel with "Brighten" and "Dim" buttons.',
+                     'Build a light panel. Click Brighten and click Dim.',
+                     'Build a light panel. Press "Brighten", then tap "Dim".',
+                     'בנה לוח תאורה. לחצו על ״Brighten״ ואז לחצו על ״Dim״.',
                      'בנה לוח תאורה עם כפתור ״Brighten״ וכפתור ״Dim״.'):
             for actions in ([expect("#action1", "Brighten"), low, bright, high],
                             [expect("#action1", "Brighten"), low, bright, high, other, low],

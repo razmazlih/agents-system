@@ -153,7 +153,13 @@ _PIXEL_WIDTH = re.compile(r"([0-9]{3,4})(?:\s*px)?", re.I)
 _QUOTED_LABEL = r"""["“״‘]([^"“”״‘’\r\n]{1,64})["”״’]"""
 _CONTROL_NOUN = r"(?:button|toggle|control)"
 _LABEL_NOUN = rf"(?<!\w)(?:{_CONTROL_NOUN}|[וה]?(?:כפתור|לחצן))(?!\w)"
+_CLICK_VERB = r"(?:clicks?|taps?|press(?:es)?)"
+_TITLE_LABEL = r"([A-Z][a-z0-9-]{1,23}(?: [A-Z][a-z0-9-]{1,23}){0,2})"
 _NAMED_CONTROL_LABELS = (
+    re.compile(rf"(?<!\w)(?:{_CLICK_VERB}(?:\s+on)?|(?:יש )?ללחוץ על|לחצ(?:ו|י) על|לחץ על|בלחיצה על)"
+               rf"\s+(?:the\s+)?{_QUOTED_LABEL}", re.I),
+    re.compile(rf"(?i:\b{_CLICK_VERB}(?:\s+on)?\s+(?:the\s+)?){_TITLE_LABEL}"
+               r"(?=\s*(?:[,.;!?]|$)|(?i:\s+(?:and|then|to)\b))"),
     re.compile(rf"{_LABEL_NOUN}\s+(?:(?:named|called|labelled|labeled|בשם|עם הכיתוב)\s+)?{_QUOTED_LABEL}", re.I),
     re.compile(rf"{_QUOTED_LABEL}\s+{_LABEL_NOUN}", re.I),
     re.compile(rf"{_QUOTED_LABEL}\s*(?:and|,|ו)\s*{_QUOTED_LABEL}\s+{_CONTROL_NOUN}s\b", re.I),
