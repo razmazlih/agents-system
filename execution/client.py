@@ -34,12 +34,19 @@ class BrokerClient:
         return await asyncio.open_connection("host.docker.internal", port, ssl=context,
                                              ssl_handshake_timeout=3, limit=FRAME_LIMIT)
 
+    async def probe(self, project):
+        """Bound the control exchange independently of long-running execution requests."""
+        try:
+            async with asyncio.timeout(2):
+                return await self.call(project, "probe")
+        except TimeoutError as error:
+            raise ExecutionError("broker_unavailable", "The local execution broker did not respond") from error
+
     async def strategies(self, project="default"):
         """Discover supported engines without hanging the console on a busy or absent broker."""
         try:
-            async with asyncio.timeout(2):
-                probe = await self.call(project, "probe")
-        except (ExecutionError, TimeoutError):
+            probe = await self.probe(project)
+        except ExecutionError:
             return set()
         if probe == {"version": VERSION}:  # A pre-managed-app broker.
             return {"engineering", "repository"}
@@ -48,16 +55,19 @@ class BrokerClient:
             return set()
         return {name for name in ("engineering", "repository", "application") if name in supported}
 
+    async def require_scoped_engineering(self, project):
+        probe = await self.probe(project)
+        if probe.get("scoped_engineering") != SCOPED_ENGINEERING:
+            raise ExecutionError(
+                "broker_upgrade_required",
+                "Restart the local execution broker from the same Relay checkout as the backend.",
+            )
+
     async def call(self, project, operation, arguments=None):
         if operation == "engineering.inspect" and arguments and arguments.keys() & {
             "conversation", "revision", "fresh", "preflight",
         }:
-            probe = await self.call(project, "probe")
-            if probe.get("scoped_engineering") != SCOPED_ENGINEERING:
-                raise ExecutionError(
-                    "broker_upgrade_required",
-                    "Restart the local execution broker from the same Relay checkout as the backend.",
-                )
+            await self.require_scoped_engineering(project)
         request = Envelope(version=VERSION, project=project, operation=operation, arguments=arguments or {})
         writer = None
         try:

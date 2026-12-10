@@ -21,6 +21,7 @@
 - [x] Make the native single-machine launcher the default and keep the existing workbench state.
 - [x] Discover installed chat models, expose observed per-run inference state, and retain one durable run per message retry.
 - [x] Route native and Compose Ollama calls automatically while preserving explicit evaluation pins.
+- [x] Verify cause-specific model recovery, the scoped broker handshake and measured versus estimated run metrics in offline regressions. [Local validation](docs/validation/adaptive-recovery-2026-12-10.md)
 - [ ] Compare automatic routing quality on a larger matched, bilingual real-model suite. Qualify managed Compose CPU/GPU and vLLM with their target hardware and weights.
 - [ ] Verify the existing shared database with its authorized runtime credential and qualify real-model learning under foreground load. [Single Machine](docs/SINGLE_MACHINE.md)
 

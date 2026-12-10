@@ -358,10 +358,11 @@ async def measure(args, cases, profile, report, checkpoint):
                 if case.needs_broker:
                     role = "ADMIN" if case.source else "OPERATOR"
                     async with services(root, sandbox, client_role=role, model_settings=settings,
+                                        pinned_model=profile.model,
                                         integration_transport=httpx.MockTransport(deny_integration)) as (api, delivery):
                         count = await exercise(api, sandbox, delivery, case, profile, row, args.seed)
                 else:
-                    async with local.chat_api(root / "state", settings) as api:
+                    async with local.chat_api(root / "state", settings, model=profile.model) as api:
                         count = await exercise(api, None, None, case, profile, row, args.seed)
                 require(profile.inventory() == (pin, "installed"), "local_model_identity_changed")
                 row.update(status="VERIFIED", independent_checks=count)

@@ -3,14 +3,14 @@
 import asyncio
 import json
 import time
-from contextlib import contextmanager
+from contextlib import AsyncExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from .budget import BudgetExceeded, ModelError, RunBudget, Usage
 from .hardware import Inventory, ModelDetails, OllamaInventory
-from .providers import ProviderUnavailable, chat_reply, mock_reply
+from .providers import ProviderIdentityError, ProviderUnavailable, chat_reply, mock_reply
 from .resources import ResourceManager, ResourceUnavailable, inference_probe
 from .route_evidence import RouteEvidence
 from .routing import (EFFORTS, LIGHTWEIGHT_ACTIONS, MODEL_CATALOG_VERSION, LocalModelProfile, RouteRequest,
@@ -158,9 +158,14 @@ class Gateway:
         if (name in (inventory.installed or ()) and self._inventory_client is not None
                 and name not in self._ollama_details and self._needs_show(name)
                 and self._details_attempted.get(name, 0) <= time.monotonic()):
-            self._details_attempted[name] = time.monotonic() + 15
+            retry_at = self._details_attempted[name] = time.monotonic() + 15
             identity = self._inventory_keys.get(name)
-            details = await self._inventory_client.model_details(name)
+            try:
+                details = await self._inventory_client.model_details(name)
+            except asyncio.CancelledError:
+                if self._details_attempted.get(name) == retry_at:
+                    self._details_attempted.pop(name)
+                raise
             if (details is not None and identity == self._inventory_keys.get(name)
                     and name in (self._model_inventory().installed or ())):
                 self._ollama_details[name] = details
@@ -349,7 +354,12 @@ class Gateway:
             raise ModelError("Required native tools need a validated tool schema")
         if json_object:
             requirements = replace(requirements, requires_structured=True)
-        await self.refresh_local_models()
+        budget.check(Usage(0, 0, Decimal(0)))
+        try:
+            async with asyncio.timeout(budget.deadline - time.monotonic()):
+                await self.refresh_local_models()
+        except TimeoutError:
+            raise BudgetExceeded("Task model deadline reached during local model discovery") from None
         return await self._generate_adaptive(
             agent, system, prompt, input_bytes, max_output_tokens, budget, requirements,
             json_object, on_delta, strengthen_after, on_status, min_output_tokens, tools, tool_bytes, on_route,
@@ -463,7 +473,7 @@ class Gateway:
             prefer_quality = policy.mode == "maximum-intelligence" or prefer_quality and policy.mode != "eco"
 
         candidates = []
-        for profile in self._rank(eligible, preferred, prefer_quality, strengthen_after, requirements)[:2]:
+        for profile in self._rank(eligible, preferred, prefer_quality, strengthen_after, requirements):
             if pinned is not None:
                 reason = "pinned_model"
             elif strengthen_after and profile.name != strengthen_after:
@@ -592,14 +602,11 @@ class Gateway:
         profile = route.profile
         policy = self.settings.hardware_policy
         native = self.uses_ollama and profile is not None
-        if native:
-            current = self._installed_profile(route.model)
-            if current is None or current.digest != profile.digest or not self._supports_request(current, requirements):
-                raise ProviderUnavailable("The Ollama model changed or was removed before dispatch.",
-                                          reason="model_not_installed")
-            profile = current
         requested, applied, _, _ = self._attempt_effort(profile, requirements, output)
-        trace = {"model": route.model, "reason": route.reason, "strength": requirements.strength if requirements else None,
+        trace = {"model": route.model, "provider": route.provider, "reason": route.reason,
+                 "simulated": route.provider == "mock" or self.uses_injected_transport,
+                 "action": requirements.action if requirements else None,
+                 "strength": requirements.strength if requirements else None,
                  "reasoning_requested": requested, "reasoning_applied": applied, "output_limit": output}
         if len(reasons) > 1:
             trace["fallback_reason"] = reasons[-2]
@@ -607,6 +614,19 @@ class Gateway:
         def stage(phase, **changes):
             if on_route is not None:
                 on_route({**trace, **changes, "phase": phase})
+
+        def reject(message, reason):
+            stage("failed", failure_reason=reason, dispatched=False)
+            raise ProviderUnavailable(message, reason=reason)
+
+        def verify_identity():
+            # Admission may refresh inventory while this request is queued.
+            # Never run a replaced tag using the previous model's profile.
+            if self._model_inventory().installed is None:
+                reject("Ollama became unavailable before dispatch.", "ollama_offline")
+            self._refresh_model_identities()
+            if self._installed_profile(route.model) != profile:
+                reject("The Ollama model changed or was removed before dispatch.", "model_not_installed")
 
         stage("planned")
         tool_output = 0
@@ -620,11 +640,11 @@ class Gateway:
                 tool_output = 0
         hard_tools = bool(requirements and requirements.requires_tools)
         if hard_tools and tool_output < minimum:
-            raise ProviderUnavailable("No route can fit the required native tool schema.", reason="local_resources")
+            reject("No route can fit the required native tool schema.", "local_resources")
 
         kwargs = dict(json_object=json_object, on_delta=on_delta, on_status=on_status)
 
-        async def attempt(allowance, reason_codes, *, use_tools=False, disable_thinking=False):
+        async def attempt(allowance, reason_codes, *, use_tools=False, disable_thinking=False, fallback_reason=None):
             requested, applied, wire, limitation = self._attempt_effort(profile, requirements, allowance,
                                                                       disabled=disable_thinking)
             if limitation and requirements and requirements.strength:
@@ -632,11 +652,15 @@ class Gateway:
             if not attempted():
                 raise BudgetExceeded("The model route attempt limit was reached")
             call_bytes = input_bytes + (tool_bytes if use_tools else 0)
+            attempt_trace = {"reasoning_applied": applied, "output_limit": allowance}
+            if fallback_reason is not None:
+                attempt_trace["fallback_reason"] = fallback_reason
             result = await self._attempt(
                 route.provider, agent, system, prompt, call_bytes, allowance, budget, route.model,
                 reasons=reason_codes, tools=tools if use_tools else (), ollama_think=wire,
                 reasoning_requested=requested, reasoning_applied=applied, require_tool_call=hard_tools,
-                on_dispatch=lambda: stage("dispatch", reasoning_applied=applied, output_limit=allowance), **kwargs,
+                on_dispatch=lambda: stage("dispatch", **attempt_trace),
+                on_failure=lambda **receipt: stage("failed", **attempt_trace, **receipt), **kwargs,
             )
             if not self.uses_injected_transport and not self._pin():
                 key = self._evidence_key(profile, requirements, applied)
@@ -650,14 +674,25 @@ class Gateway:
         if tool_output:
             context = max(context, self._input_estimate(route.provider, input_bytes + tool_bytes) + tool_output)
         if self._input_estimate(route.provider, input_bytes) + output > self._context_window(profile):
-            raise ProviderUnavailable("The prompt and output allowance exceed the local model context.",
-                                      reason="local_context")
+            reject("The prompt and output allowance exceed the local model context.", "local_context")
         if on_status is not None:
             on_status("model_queued")
         stage("queued")
-        async with self.resources.reserve(route.model, profile.memory_mib, context, profile.kv_mib_per_ktoken,
-                                          deadline=budget.deadline, execution=profile.execution):
+        async with AsyncExitStack() as stack:
+            try:
+                await stack.enter_async_context(self.resources.reserve(
+                    route.model, profile.memory_mib, context, profile.kv_mib_per_ktoken,
+                    deadline=budget.deadline, execution=profile.execution))
+            except ResourceUnavailable:
+                if time.monotonic() >= budget.deadline:
+                    stage("failed", failure_reason="budget_exceeded", dispatched=False)
+                    raise BudgetExceeded("Task model deadline reached in the resource queue") from None
+                if native:
+                    verify_identity()
+                stage("failed", failure_reason="local_resources", dispatched=False)
+                raise
             if native:
+                verify_identity()
                 kwargs["ollama_context"] = self._context_window(profile)
                 kwargs["ollama_keep_alive"] = "30s" if policy.mode == "eco" else "90s"
                 if not self.resources.loaded(route.model):
@@ -665,6 +700,7 @@ class Gateway:
                         on_status("model_loading")
                     stage("loading")
             disable_thinking = False
+            fallback_reason = None
             if tool_output:
                 try:
                     return await attempt(tool_output, (*reasons, "native_tools"), use_tools=True)
@@ -676,11 +712,12 @@ class Gateway:
                     if output < minimum:
                         raise
                     reasons = (*reasons, "native_tool_fallback", error.reason)
+                    fallback_reason = error.reason
                     disable_thinking = error.reason == "thinking_exhausted"
             elif tools:
                 reasons = (*reasons, "structured_action")
             try:
-                return await attempt(output, reasons, disable_thinking=disable_thinking)
+                return await attempt(output, reasons, disable_thinking=disable_thinking, fallback_reason=fallback_reason)
             except ProviderUnavailable as error:
                 if (not native or tool_output or applied in {None, "none"} or False not in profile.thinking_controls
                         or error.reason != "thinking_exhausted"):
@@ -688,7 +725,8 @@ class Gateway:
                 retry_output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
                 if retry_output < minimum:
                     raise
-                return await attempt(retry_output, (*reasons, "thinking_exhausted"), disable_thinking=True)
+                return await attempt(retry_output, (*reasons, "thinking_exhausted"), disable_thinking=True,
+                                     fallback_reason="thinking_exhausted")
 
     def _no_route(self, agent, requirements, input_bytes, fit_output):
         if self.uses_ollama:
@@ -739,7 +777,8 @@ class Gateway:
             attempts += 1
             return attempts <= 3
 
-        for index, route in enumerate(routes):
+        route, *alternates = routes
+        for index in range(2):
             output = min(route.output_limit, budget.remaining_tokens - input_estimate)
             if output < floor:
                 raise BudgetExceeded("Task model token limit reached")
@@ -752,26 +791,33 @@ class Gateway:
                 )
             except ResourceUnavailable as error:
                 reasons.append("local_resources")
-                if index == len(routes) - 1 or time.monotonic() >= budget.deadline:
+                if index or not alternates or time.monotonic() >= budget.deadline:
                     raise ProviderUnavailable(str(error), reason="local_resources") from None
             except ProviderUnavailable as error:
                 reasons.append(error.reason)
-                if route.profile and (error.reason in {"out_of_memory", "model_not_installed"}
-                                      or not self.uses_ollama and error.reason in {"provider", "rate_limit", "timeout"}):
+                missing_at_dispatch = (error.reason == "model_not_installed" and
+                                       self._installed_profile(route.model) == route.profile)
+                if route.profile and (missing_at_dispatch or error.reason == "out_of_memory" or
+                                      not self.uses_ollama and error.reason in {"provider", "rate_limit", "timeout"}):
                     self._unavailable_until[route.model] = time.monotonic() + (60 if error.reason == "out_of_memory" else 20)
-                if index == len(routes) - 1 or attempts >= 3:
-                    raise
-                alternate = routes[index + 1]
-                if error.reason == "local_context" and route.profile and alternate.profile:
-                    if self._context_window(alternate.profile) > self._context_window(route.profile):
-                        continue
+                if index or not alternates or attempts >= 3:
                     raise
                 model_failures = {"out_of_memory", "model_not_installed", "invalid_output", "invalid_tool_call",
-                                  "native_tools_unsupported", "output_limit", "thinking_exhausted"}
+                                  "native_tools_unsupported", "output_limit", "thinking_exhausted", "local_context"}
                 if not self.uses_ollama:
                     model_failures |= {"provider", "rate_limit", "timeout"}
                 if error.reason not in model_failures:
                     raise
+                if error.reason == "local_context":
+                    alternates = [candidate for candidate in alternates if route.profile and candidate.profile and
+                                  self._context_window(candidate.profile) > self._context_window(route.profile)]
+                elif error.reason == "output_limit":
+                    available_output = budget.remaining_tokens - input_estimate
+                    alternates = [candidate for candidate in alternates
+                                  if min(candidate.output_limit, available_output) > output]
+                if not alternates:
+                    raise
+            route = alternates[0]
         raise AssertionError("At least one model route is required")
 
     @staticmethod
@@ -789,7 +835,7 @@ class Gateway:
                        *, json_object=False, on_delta=None, reasoning_effort=None, reasons=(),
                        ollama_context=None, ollama_keep_alive=None, on_status=None, tools=(), ollama_think=None,
                        reasoning_requested=None, reasoning_applied=None, require_tool_call=False,
-                       on_dispatch=None):
+                       on_dispatch=None, on_failure=None):
         cfg = self.settings
         if provider == "local" and self._ollama_context is not None:
             ollama_context = min(ollama_context or self._ollama_context, self._ollama_context)
@@ -798,6 +844,7 @@ class Gateway:
         budget.reserve(estimate)
         actual = provider_ms = None
         measured = published = False
+        failure = None
 
         async def publish(text):
             nonlocal published
@@ -833,6 +880,10 @@ class Gateway:
             provider_ms = reply.provider_ms
             if reply.input_tokens > input_estimate or reply.output_tokens > max_output:
                 raise BudgetExceeded("Model usage exceeded the reserved allowance")
+            if (reply.truncated and reply.reasoning_observed and ollama_think not in {None, False}
+                    and not published):
+                raise ProviderUnavailable("The model did not finish its answer within the shared thinking allowance",
+                                          reason="thinking_exhausted")
             if require_tool_call and reply.tool_call is None:
                 raise ProviderUnavailable("The model did not return the required native tool proposal.",
                                           reason="invalid_tool_call")
@@ -859,21 +910,39 @@ class Gateway:
                               reply.tool_call, reasoning_requested, reasoning_applied, reply.reasoning_observed,
                               max_output)
         except ProviderUnavailable as error:
+            failure = error.reason
             if error.usage is not None:
                 actual = Usage(*error.usage, Decimal(0))
                 measured = provider == "local"
             if error.provider_ms is not None:
                 provider_ms = error.provider_ms
             if actual is not None and (actual.input_tokens > input_estimate or actual.output_tokens > max_output):
+                failure = "budget_exceeded"
                 raise BudgetExceeded("Model usage exceeded the reserved allowance") from None
             if published:
                 raise ModelError("Model answer was interrupted") from None
             raise
         except TimeoutError:
+            failure = "timeout"
             if published:
                 raise ModelError("Model answer was interrupted") from None
             if time.monotonic() >= budget.deadline:
+                failure = "budget_exceeded"
                 raise BudgetExceeded("Task model deadline reached") from None
             raise ProviderUnavailable("Model provider timed out", reason="timeout") from None
+        except BudgetExceeded:
+            failure = "budget_exceeded"
+            raise
+        except ProviderIdentityError:
+            failure = "provider_identity"
+            raise
+        except asyncio.CancelledError:
+            failure = "cancelled"
+            raise
         finally:
             budget.settle(estimate, actual, measured=measured, provider_ms=provider_ms)
+            if failure is not None and on_failure is not None:
+                charged = actual or estimate
+                on_failure(failure_reason=failure, dispatched=True, estimated=not measured,
+                           input_tokens=charged.input_tokens, output_tokens=charged.output_tokens,
+                           latency_ms=round((time.monotonic() - started) * 1_000), provider_ms=provider_ms)

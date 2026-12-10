@@ -24,6 +24,7 @@ from orchestration.adaptive import DYNAMIC_MODEL_CALLS
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
 from orchestration.exact_checks import arithmetic_result
 from orchestration.goals import GoalPlan, build_plan
+from orchestration.model_requirements import SHARED_MODEL_FAILURES
 from orchestration.strength import STRENGTH_CAPS
 from orchestration.planning import InvalidTask
 from orchestration.reports import AnswerLanguageError, InvalidReport
@@ -35,6 +36,8 @@ logger = logging.getLogger(__name__)
 _LOCAL_UNAVAILABLE = {
     "ollama_offline": "Ollama is unavailable. Start the local Ollama service and retry.",
     "model_not_installed": "No compatible local chat model is installed in the configured inference engine.",
+    "model_not_configured": "Configure the model served by the local inference engine.",
+    "provider_authorization": "The local inference engine rejected Relay's credentials.",
     "local_context": "",
     "local_resources": "The available models cannot run with the current context or available memory.",
 }
@@ -119,7 +122,8 @@ def _failure(error):
                                               "dependency_approval_required"}}
     if isinstance(error, ProviderUnavailable):
         if error.reason in _LOCAL_UNAVAILABLE:
-            return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason] or str(error), "retryable": True}
+            return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason] or str(error),
+                    "retryable": error.reason not in {"provider_authorization", "model_not_configured"}}
         if error.reason in _TRANSIENT_UNAVAILABLE:
             # Never leak provider diagnostics; every reason here is retryable.
             return {"code": "model_unavailable", "reason": error.reason,
@@ -364,21 +368,17 @@ class ConversationRuns:
                 self.store.start(run_id)
                 job.running = True
                 timeout = job.timeout_seconds or self.limits.timeout_seconds
-                if record.get("strategy") in {"repository", "application"}:
-                    lifetime = min(record["plan"]["timeout_seconds"], self.limits.timeout_seconds)
+                strategy = record.get("strategy")
+                lifetime = self.limits.timeout_seconds
+                if strategy in {"repository", "application"}:
+                    lifetime = min(lifetime, record["plan"]["timeout_seconds"])
+                dynamic = record["mode"] == "dynamic" or (record.get("plan") or {}).get("mode") == "dynamic"
+                # The initial dispatch inherits intent-routing time. Execution and
+                # dynamic graphs also retain their cumulative deadline on resume.
+                if record["dispatches"] == 1 or strategy in {"repository", "application", "engineering"} or dynamic:
                     remaining = lifetime - record["usage"].get("elapsed_ms", 0) / 1000
                     if remaining <= 0:
-                        raise BudgetExceeded("The engineering run used its cumulative execution time")
-                    timeout = min(timeout, remaining)
-                elif record.get("strategy") == "engineering":
-                    remaining = self.limits.timeout_seconds - record["usage"].get("elapsed_ms", 0) / 1000
-                    if remaining <= 0:
-                        raise BudgetExceeded("The engineering run used its cumulative execution time")
-                    timeout = min(timeout, remaining)
-                elif record["mode"] == "dynamic" or (record.get("plan") or {}).get("mode") == "dynamic":
-                    remaining = self.limits.timeout_seconds - record["usage"].get("elapsed_ms", 0) / 1000
-                    if remaining <= 0:
-                        raise BudgetExceeded("The adaptive workflow used its cumulative execution time")
+                        raise BudgetExceeded("The run used its cumulative execution time")
                     timeout = min(timeout, remaining)
                 # Give the scheduler priority when the shared time limit expires,
                 # even if a provider call also uses the remaining budget as its timeout.
@@ -639,8 +639,9 @@ class ConversationRuns:
         async def run_step(step, active_plan):
             try:
                 await execute(step, active_plan)
-            except (AttemptLimit, ProviderUnavailable, InvalidReport):
-                if step.kind != "specialist":
+            except (AttemptLimit, ProviderUnavailable, InvalidReport) as error:
+                shared_failure = isinstance(error, ProviderUnavailable) and error.reason in SHARED_MODEL_FAILURES
+                if step.kind != "specialist" or shared_failure:
                     raise
                 marker = terminal_checkpoint("failed")
                 self.store.checkpoint(run_id, step.id, step.agent, marker, event=None)

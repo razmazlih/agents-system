@@ -1026,10 +1026,7 @@ export function conversationsPage(
         ...(submitted.length ? {replies:submitted} : {}),
         ...(!resend && executionMode === "repository" && editablePaths.length ? { editable_paths: editablePaths } : {}),
       };
-      receipt.payload = JSON.stringify(payload);
       const previousReceipt = draftState.receipt;
-      receipt.requestId = previousReceipt?.payload === receipt.payload ? previousReceipt.requestId
-        : writeRequestId();
       async function submit() {
         if (draftState.receipt) {
           // Reconnect first when both a POST response and the subsequent transcript read were lost.
@@ -1041,9 +1038,12 @@ export function conversationsPage(
         }
         if (resend && ["repository", "engineering", "application"].includes(payload.mode)) {
           const original = await read(url + "/runs/" + route(resend.run.id), request.signal);
-          if (original.delivery_route?.explicit === false) payload.mode = "auto";
-          if (original.plan?.scope?.editable_paths) payload.editable_paths = original.plan.scope.editable_paths;
+          const savedPaths = original.plan?.scope?.editable_paths;
+          if (payload.mode === "repository" && savedPaths?.length) payload.editable_paths = savedPaths;
+          else if (original.delivery_route?.explicit === false) payload.mode = "auto";
         }
+        receipt.payload = JSON.stringify(payload);
+        receipt.requestId = previousReceipt?.payload === receipt.payload ? previousReceipt.requestId : writeRequestId();
         payload.request_id = receipt.requestId;
         const result = await postMessage(payload, receipt);
         if (result) {

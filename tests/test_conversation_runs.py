@@ -413,6 +413,17 @@ os._exit(0)
         self.assertFalse(outcome["resumable"])
         self.assertEqual(outcome["usage"]["total_tokens"], 20)
 
+    async def test_initial_chat_deadline_includes_intent_routing_time(self):
+        fixture = _Fixture(_no_wait)
+        service = await self.service(fixture, EngineLimits(timeout_seconds=1))
+        run = await service.submit(*self.key, "A routed request", actor="operator", mode="auto",
+                                   routing_usage={"elapsed_ms": 1_000, "calls": 1})
+        outcome = await self.wait(service, run["id"])
+        self.assertEqual(outcome["status"], "failed")
+        self.assertEqual(outcome["error"]["code"], "budget_exhausted")
+        self.assertEqual(outcome["usage"]["elapsed_ms"], 1_000)
+        self.assertEqual(fixture.executed, [])
+
     async def test_retries_are_bounded_and_failed_turn_can_have_a_followup(self):
         async def failing(step):
             raise ProviderUnavailable("provider diagnostics are private")

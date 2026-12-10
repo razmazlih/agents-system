@@ -460,6 +460,8 @@ class ConversationStore:
             encoded_replies = packed(replies, maximum=98_304)
         if mode not in MODES:
             raise ValueError("Unknown execution mode")
+        initial_usage = dict(routing_usage or {})
+        intent_events = initial_usage.pop("intent_events", ())
         run_id, timestamp = submission[0] if submission else uuid.uuid4().hex, now()
         with self._store._write():
             self._conversation(project, conversation)
@@ -474,7 +476,7 @@ class ConversationStore:
             self._db.execute("""
                 INSERT INTO conversation_runs(id,conversation,mode,status,usage,max_tokens,dispatches,
                     created_at,updated_at,plan,strength,dynamic_requested) VALUES(?,?,?,'queued',?,?,1,?,?,?,?,?)
-            """, (run_id, conversation, "workflow" if mode == "dynamic" else mode, packed(routing_usage or {}),
+            """, (run_id, conversation, "workflow" if mode == "dynamic" else mode, packed(initial_usage),
                   max_tokens, timestamp,
                   timestamp, packed(plan) if plan else None, strength, int(mode == "dynamic")))
             if engineering:
@@ -494,7 +496,9 @@ class ConversationStore:
                 self._db.execute("DELETE FROM conversation_compactions WHERE conversation=?", (conversation,))
             self._touch(conversation, timestamp)
             self._event(run_id, "run.status", {"status": "queued"})
-            if selection := (routing_usage or {}).get("selection"):
+            for kind, detail in intent_events:
+                self._event(run_id, kind, detail)
+            if selection := initial_usage.get("selection"):
                 self._event(run_id, "intent.classified", selection)
             if delivery_route:
                 self._event(run_id, "delivery.route", delivery_route)

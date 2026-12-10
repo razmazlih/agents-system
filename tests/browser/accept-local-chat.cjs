@@ -164,8 +164,9 @@ async function main() {
           response.url().endsWith("/messages"), { timeout: 10000 }),
         sendButton.click({ timeout: 9000 }),
       ]);
-      assert.equal(accepted.status(), 202);
       const run = await accepted.json();
+      const code = typeof run.code === "string" && /^[a-z_]{1,64}$/.test(run.code) ? run.code : "unclassified";
+      assert.equal(accepted.status(), 202, "Relay rejected the message (" + code + ")");
       const chat = new URL(accepted.url()).pathname.replace(/\/messages$/, "");
       return { chat, run: chat + "/runs/" + run.id, start, id: run.id };
     }
@@ -178,7 +179,7 @@ async function main() {
         await sleep(750);
       } while (performance.now() < limit);
       assert.equal(run.status, expected, JSON.stringify(run.error));
-      const kinds = [], stages = [], calls = [];
+      const kinds = [], stages = [], calls = [], intent = [];
       const usedModels = new Set();
       let first, cursor = 0;
       for (;;) {
@@ -188,6 +189,7 @@ async function main() {
           if (event.kind === "run.stage") stages.push(event.detail.stage);
           if (event.kind === "answer_delta") first ??= Date.parse(event.created_at);
           if (event.kind === "model.call") calls.push(event.detail);
+          if (event.kind === "intent.classified") intent.push(event.detail.model);
           if (["model.call", "intent.classified"].includes(event.kind) && event.detail.model)
             usedModels.add(event.detail.model);
           cursor = event.id;
@@ -214,7 +216,7 @@ async function main() {
           assert.equal(await models.innerText(), [...usedModels].join(", "), "Browser put a different model on the run");
         }
       }
-      return { run, kinds, stages, calls, first };
+      return { run, kinds, stages, calls, intent, first };
     }
     async function checked(name, prompt, judge, { compare = false, mode, modelExpected = true } = {}) {
       if (mode) await shell.mode(mode);
@@ -235,6 +237,8 @@ async function main() {
         ttftMs: result.first == null ? null : result.first - Date.parse(result.run.created_at),
         mode: result.run.plan.mode, correct, thinking: result.stages.includes("model_thinking"),
         models: [...new Set(result.calls.map(call => call.model))],
+        actions: result.calls.map(call => call.action), intentModels: result.intent,
+        providerUsage: result.run.usage.provider_usage,
       };
       if (compare) {
         const benchmark = await direct(prompt);

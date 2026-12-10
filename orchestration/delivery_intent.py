@@ -146,6 +146,25 @@ _WORK_REQUEST = re.compile(
     r"(?:אני (?:רוצה|צריך|צריכה|מחפש|מחפשת)|צרי(?:ך|כה)|בוא(?:י)?|אשמח|אפשר|"
     r"ת?(?:בנה|בני|יצור|צרי|צור|פתח|כין|כתוב|תקן|וסיף|ריץ|בדוק|בדקי|שנה|סדר|עשה|עשי))\b)", re.I,
 )
+_FACT_QUESTION = re.compile(
+    r"(?:what|which|who|when|where|מה|מהו|מהי|מהם|מהן|מי|מתי|איפה|היכן)\s+[^?!\r\n.;:]{2,100}\?", re.I,
+)
+_FACT_REPLY = re.compile(
+    r"(?:answer|reply)(?:\s+only)?(?:\s+in (?:one (?:word|sentence)|(?:hebrew|english))){1,2}"
+    r"|(?:ענה|עני|השב|השיבי)(?:\s+רק)?(?:\s+(?:במשפט אחד|במילה אחת|בעברית|באנגלית)){1,2}", re.I,
+)
+_FACT_ACTION = re.compile(
+    r"\b(?:can|could|would|should|need|want|build|create|deliver|change|fix|run|test|find|send|"
+    r"אתה|צריך|צריכה|רוצה|יכול|יכולה|אפשר|תוכל|תוכלי|נדרש|לבנות|ליצור|לתקן|להריץ|לבדוק|לשלוח)\b", re.I,
+)
+_TEXT_REFERENCE = re.compile(
+    r"(?:give|tell|show|return) (?:me )?(?:the )?"
+    r"(?:(?:original|previous|full|entire|first|last|second|same) )+"
+    r"(?:name|words?|text|sentence|phrase|title|answer)\b[^.?!;:\r\n]{0,90}"
+    r"|(?:תן|תני|החזר|החזירי|תגיד|תגידי)(?: לי)? (?:את )?"
+    r"(?:השם|המילה|הטקסט|המשפט|הכותרת|התשובה) (?:המקורי[ת]?|הקודמ[ת]?|הראשונ[הת]|המלא[ה]?)"
+    r"\b[^.?!;:\r\n]{0,90}", re.I,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +230,20 @@ def explicitly_read_only_check(prompt: str) -> bool:
     text = _QUOTES.sub("", prompt.lstrip().replace("’", "'"))
     directive, _ = _directive(text)
     return bool(_CHECK_REQUEST.match(directive) and _NO_MUTATION.search(text))
+
+
+def short_factual_question(prompt: str) -> bool:
+    """Skip software classification for a single bounded fact question and answer format."""
+    question, marker, suffix = prompt.strip().partition("?")
+    return bool(marker and _FACT_QUESTION.fullmatch(question + marker)
+                and (not suffix.strip() or _FACT_REPLY.fullmatch(suffix.strip().removesuffix(".")))
+                and not (_SOFTWARE_SURFACE.search(question) or _FACT_ACTION.search(question)))
+
+
+def conversation_text_reference(prompt: str) -> bool:
+    """Recognize an explicit reference to a previous textual answer or value."""
+    text = _REQUEST.sub("", prompt.strip()).rstrip(".!?")
+    return bool(_TEXT_REFERENCE.fullmatch(text) and not (_SOFTWARE_SURFACE.search(text) or _FACT_ACTION.search(text)))
 
 
 def likely_delivery_request(prompt: str, *, current_artifact: bool) -> bool:

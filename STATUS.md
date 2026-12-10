@@ -2,6 +2,10 @@
 
 **Current deployment target.** Native Relay Single Machine on Apple Silicon with native Ollama. Earlier Ubuntu/NVIDIA blockers describe the historical or optional server profile. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
+## Adaptive recovery follow-up · 2026-12-10
+
+The ordinary Auto chat distinguishes brief factual turns and conversational text references from software delivery. The gateway records failed inference attempts and picks a larger context or output allowance when it addresses the actual failure. The trace distinguishes measured usage from estimates. The isolated acceptance runner passes its explicit test pin through both application transports. The release gate still requires the full cohort and zero false successes. [Local validation](docs/validation/adaptive-recovery-2026-12-10.md)
+
 ## Automatic model policy · 2026-12-10
 
 Ollama workbenches route local inference automatically in Native and Compose. Conversation depth stays selectable. Model inventory is read-only and the run trace distinguishes admission, dispatch and completed inference. Controlled evaluation can still pin the required model through the Python runtime. Live Mac Compose chat and isolated website delivery were verified. The paired depth sample did not establish a quality or efficiency gain. [Validation](docs/validation/automatic-model-routing-2026-12-10.md) · [Resource policy](docs/ADAPTIVE_HARDWARE.md)

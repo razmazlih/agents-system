@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { concurrentPairs, groupTrace, observedInterval } from "../frontend/execution-trace.js";
+import { concurrentPairs, groupTrace, observedInterval, updateModelRoutes } from "../frontend/execution-trace.js";
 
 function event(kind, node, at) {
   return {kind, detail:{node_id:node}, created_at:at == null ? null : new Date(at).toISOString()};
@@ -29,4 +29,18 @@ test("overlap requires positive measured intersection for an eligible pair", () 
   assert.equal(groups.get("d").length, 1);
   assert.deepEqual(concurrentPairs(groups, ["a", "b", "c", "d"]), [["a", "b"]]);
   assert.deepEqual(concurrentPairs(groups, ["a", "b", "c", "d"], () => false), []);
+});
+
+test("a failed dispatch clears only its live model and a later retry becomes active", () => {
+  const pending = new Map();
+  const update = (kind, detail) => updateModelRoutes(pending, {kind, detail});
+  update("model.route", {node_id:"a", phase:"dispatch", model:"first"});
+  update("model.route", {node_id:"b", phase:"queued", model:"other"});
+  update("model.route", {node_id:"a", phase:"failed", model:"first"});
+  assert.deepEqual([...pending.keys()], ["b"]);
+
+  update("model.route", {node_id:"a", phase:"dispatch", model:"retry", fallback_reason:"timeout"});
+  assert.equal(pending.get("a").model, "retry");
+  update("model.call", {node_id:"a", model:"retry"});
+  assert.deepEqual([...pending.keys()], ["b"]);
 });

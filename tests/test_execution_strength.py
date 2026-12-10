@@ -145,6 +145,30 @@ class ExecutionStrengthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(context["artifact"]["revision"], "fixture")
             self.assertEqual((await strategy("Continue", context)).mode, "auto")
 
+    async def test_short_fact_skips_software_intent_but_following_work_request_keeps_it(self):
+        async def strategy(text):
+            return await select_strategy(
+                ConversationMessage(prompt=text, strength="strong"), {"artifact": None, "recent": []},
+                gateway=None, capacity=None, limits=self.limits,
+            )
+
+        with patch("backend.strategy_routing._classify", return_value=(("build", "source"), None, None)) as classify:
+            for question in ("מה הגובה של הר האוורסט? ענה במשפט אחד.", "Which planet has the shortest year?"):
+                self.assertEqual((await strategy(question)).mode, "auto")
+            classify.assert_not_awaited()
+            self.assertEqual((await strategy("מה חסר ברשימה? תכין כלי שעוקב אחרי הציוד.")).mode, "engineering")
+            classify.assert_awaited_once()
+
+    async def test_reference_to_previous_text_bypasses_classifier_without_claiming_an_artifact(self):
+        context = {"artifact": None, "recent": ["The project name for this quiz is Glass Harbor."]}
+        with patch("backend.strategy_routing._classify", return_value=(("build", "source"), None, None)) as classify:
+            for prompt, mode in (("Give me the original name in uppercase.", "auto"),
+                                 ("Give me the previous title. Create a website around it.", "engineering")):
+                chosen = await select_strategy(ConversationMessage(prompt=prompt), context, gateway=None,
+                                               capacity=None, limits=self.limits)
+                self.assertEqual(chosen.mode, mode)
+            classify.assert_awaited_once()
+
     async def test_followup_keeps_software_domain_and_current_language_at_dispatch(self):
         goal = "תמשיך"
         earlier = "Compare the software architectures for a Python application and evaluate their trade-offs."

@@ -13,8 +13,11 @@ import httpx
 
 
 DEPTHS = ("instant", "weak", "medium", "deep", "strong")
+DEFAULT_CASES = ("simple", "complex")
 CASES = {
     "simple": ("Reply with just the single English word READY in uppercase.", "READY"),
+    "arithmetic": ("Calculate 17 * 28.", "476"),
+    "hebrew": ("מה עיר הבירה של יפן? ענה במילה אחת בעברית.", "טוקיו"),
     "complex": (
         "A team buys 17 units at $8 each and 9 units at $12 each. "
         "Apply a 25% discount only to the 17-unit line, then 10% tax to the subtotal, "
@@ -47,13 +50,19 @@ async def events_after(client, run):
         cursor = batch[-1]["id"]
 
 
-async def measure(client, case, strength):
+async def measure(client, case, strength, mode):
     prompt, expected = CASES[case]
     base = "/api/projects/default/conversations"
     conversation = await post(client, base, {"title": "Synthetic model routing evaluation"})
     path = f"{base}/{conversation['id']}"
     started = monotonic()
-    job = await post(client, path + "/messages", {"mode": "direct", "prompt": prompt, "strength": strength})
+    response = await client.post(path + "/messages", json={"mode": mode, "prompt": prompt, "strength": strength})
+    job = response.json()
+    if response.status_code != 202:
+        return {"case": case, "strength_requested": strength, "mode_requested": mode,
+                "status": "rejected", "http_status": response.status_code, "error_code": job.get("code"),
+                "strategy": job.get("execution_route"), "independent_check_passed": False,
+                "elapsed_s": round(monotonic() - started, 3)}
     run = f"{path}/runs/{job['id']}"
     (await client.get(run + "/stream")).raise_for_status()
     async with asyncio.timeout(70):
@@ -67,6 +76,7 @@ async def measure(client, case, strength):
     readiness = await read(client, "/api/readiness", components="true")
     hardware = readiness.get("hardware") or {}
     result = row.get("result") or {}
+    plan_mode = (row.get("plan") or {}).get("mode")
     answer = result.get("answer") or ""
     if isinstance(expected, dict):
         try:
@@ -78,15 +88,24 @@ async def measure(client, case, strength):
     correct = row["status"] == "completed" and answer == expected
     calls = [event["detail"] for event in events if event["kind"] == "model.call"]
     return {
-        "case": case, "strength_requested": strength, "strategy": (row.get("plan") or {}).get("mode"),
+        "case": case, "strength_requested": strength, "mode_requested": mode, "run_id": row["id"],
+        "strategy": row.get("strategy") or plan_mode,
+        "execution_engine": (result.get("execution") or {}).get("engine"),
         "status": row["status"], "verification": (result.get("verification") or {}).get("status"),
         "error_code": (row.get("error") or {}).get("code"),
         "independent_check_passed": correct, "incorrect_completion": row["status"] == "completed" and not correct,
         "elapsed_s": elapsed, "usage": row.get("usage"),
+        "intent_inference": [
+            {k: v for k, v in event["detail"].items() if k in {
+                "model", "provider", "transport", "simulated", "latency_ms", "routing", "requested_depth",
+            }}
+            for event in events if event["kind"] == "intent.classified"
+        ],
         "calls": [{k: call[k] for k in RECEIPT_FIELDS if k in call} for call in calls],
         "attempts": [
             {k: v for k, v in event["detail"].items() if k in {
                 "phase", "agent", "model", "reason", "reasoning_requested", "reasoning_applied",
+                "failure_reason", "fallback_reason", "dispatched", "estimated",
             }}
             for event in events if event["kind"] == "model.route"
         ],
@@ -98,7 +117,7 @@ async def measure(client, case, strength):
     }
 
 
-async def compare(checkout, memory, cases, depths):
+async def compare(checkout, memory, cases, depths, mode):
     sys.path.insert(0, str(checkout.resolve()))
     from backend.app import create_app
 
@@ -119,7 +138,7 @@ async def compare(checkout, memory, cases, depths):
                               "configured_budget_tokens": 6000, "model_cap_mib": memory}), flush=True)
             for case in cases:
                 for depth in depths:
-                    print(json.dumps(await measure(client, case, depth)), flush=True)
+                    print(json.dumps(await measure(client, case, depth, mode)), flush=True)
 
 
 def main():
@@ -128,8 +147,9 @@ def main():
     parser.add_argument("--memory", type=int, default=12288, choices=(8192, 12288))
     parser.add_argument("--case", choices=CASES, action="append")
     parser.add_argument("--depth", choices=DEPTHS, action="append")
+    parser.add_argument("--mode", choices=("direct", "auto"), default="direct")
     args = parser.parse_args()
-    asyncio.run(compare(args.checkout, args.memory, args.case or CASES, args.depth or DEPTHS))
+    asyncio.run(compare(args.checkout, args.memory, args.case or DEFAULT_CASES, args.depth or DEPTHS, args.mode))
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ from zipfile import ZipFile
 
 import httpx
 
+from execution.broker import Broker
 from execution.protocol import digest, fingerprint
 from models import Gateway
 from scripts.accept_development import services
@@ -86,6 +87,56 @@ class CliSandbox:
 
 
 class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_invalid_intent_response_has_a_separate_inference_receipt(self):
+        candidates = iter(["{}", "The fictional task stays in chat."])
+
+        def send(request):
+            text = next(candidates)
+            if json.loads(request.content).get("stream"):
+                chunk = {"model": "fixture:local", "choices": [{"delta": {"content": text}, "finish_reason": "stop"}],
+                         "usage": {"prompt_tokens": 110, "completion_tokens": 8}}
+                return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                      text="data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n")
+            return httpx.Response(200, json={"model": "fixture:local", "choices": [{"message": {"content": text},
+                                  "finish_reason": "stop"}], "usage": {"prompt_tokens": 110, "completion_tokens": 8}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(send))
+        with TemporaryDirectory() as root, patch("backend.app.Gateway.from_env", return_value=gateway):
+            settings = {"MODEL_PROVIDER": "local", "TASK_TOKENS": "16000", "RELAY_AUTOMATIONS_DISABLED": "1"}
+            async with chat_api(root, settings) as api:
+                chat, accepted = await self.submit(api, "For this rehearsal, my chosen color is amber.")
+                self.assertEqual(accepted.status_code, 202, accepted.text)
+                row, events = await observe_run(api, f"{chat}/runs/{accepted.json()['id']}", timeout=10)
+                self.assertEqual(row["status"], "completed", row["error"])
+                self.assertEqual(row["usage"]["calls"], 2)
+                self.assertEqual([(event["detail"]["action"], event["detail"]["model"])
+                                  for event in events if event["kind"] == "model.call"],
+                                 [("intent", "fixture:local"), ("answer", "fixture:local")])
+                self.assertFalse(any(event["kind"] == "intent.classified" for event in events))
+
+    async def test_capability_report_distinguishes_legacy_scoped_broker(self):
+        class LegacyBroker(Broker):
+            def dispatch(self, project, operation, arguments, *, cancel=None):
+                result = super().dispatch(project, operation, arguments, cancel=cancel)
+                if operation == "probe":
+                    result.pop("scoped_engineering", None)
+                return result
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "mock"})
+        for broker, engineering in ((LegacyBroker, "broker_upgrade_required"), (Broker, "simulated")):
+            with self.subTest(broker=broker.__name__), TemporaryDirectory(dir="/tmp") as root:
+                with patch("backend.app.Gateway.from_env", return_value=gateway):
+                    async with services(Path(root), None, broker_factory=broker, client_role="OPERATOR") as (api, _):
+                        chat, response = await self.submit(api, "האם אתה יכול לבנות מערכות?")
+                        self.assertEqual(response.status_code, 202, response.text)
+                        row, _ = await observe_run(api, f"{chat}/runs/{response.json()['id']}", timeout=5)
+                        self.assertEqual(row["status"], "completed")
+                        self.assertEqual(row["usage"]["calls"], 0)
+                        states = {item["id"]: item["status"] for item in row["result"]["capabilities"]["execution"]}
+                        self.assertEqual(states, {"engineering": engineering, "repository": "simulated",
+                                                  "application": "simulated"})
+
     async def test_capability_report_uses_observed_broker_state_without_inference(self):
         mock = Gateway.from_env({"MODEL_PROVIDER": "mock"})
         with TemporaryDirectory() as root, patch("backend.app.Gateway.from_env", return_value=mock):

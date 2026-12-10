@@ -111,6 +111,8 @@ Trust only locally controlled model services. For Ollama set OLLAMA_NO_CLOUD=1, 
 
 Adaptive Ollama routes require an installed non-remote tag and check returned model identity. The trusted local daemon reports those observations. Relay leases apply within one process and use conservative memory estimates. The read-only inventory endpoint cannot pin a model. Registered evaluation and runtime policy pins use trusted application inputs and fail if the required identity is unavailable. Routing receipts contain model and policy metadata and bounded usage figures. Prompts, thinking text and tool arguments stay outside inference receipts. [Adaptive inference controls](docs/ADAPTIVE_HARDWARE.md)
 
+Queued adaptive calls revalidate the model profile observed after resource admission. An incompatible scoped-engineering broker is reported by the capability check and rejects scoped inspection before dispatch. Neither a fallback model nor a repaired graph gains access to additional tools or broker operations.
+
 ## Engineering execution boundary
 
 The shared action loop persists pending candidate work and read-only operations. Authorization comes from the adapter on every dispatch, including resume. Native model tool outputs are proposals under closed operator-owned schemas. The automation scheduler retains its own effect journal and resolves uncertain dispatches through the existing policy.

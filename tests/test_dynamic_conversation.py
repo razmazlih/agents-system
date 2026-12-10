@@ -121,6 +121,25 @@ class DynamicConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(item["node_id"] == "replanner" for item in calls), 1)
         self.assertEqual(run["steps"]["repair-1"]["attempts"], 1)
 
+    async def test_shared_provider_denial_stops_graph_without_replanning(self):
+        requests = []
+
+        async def handler(system, data, payload):
+            requests.append(system)
+            if "Return a JSON object {rationale, work}" in system:
+                return graph(AUDIO, REVIEW | {"depends_on": ["audio"]})
+            return httpx.Response(403)
+
+        record, calls = await self.detached(handler)
+        self.assertEqual(record["status"], "failed")
+        self.assertEqual(record["error"]["code"], "provider_authorization")
+        self.assertFalse(record["resumable"])
+        self.assertEqual(record["steps"]["step-1"]["attempts"], 1)
+        self.assertIsNone(record["steps"]["step-1"]["checkpoint"])
+        self.assertEqual(record["plan"]["revision"], 0)
+        self.assertEqual([item["node_id"] for item in calls], ["planner"])
+        self.assertEqual(len(requests), 2)
+
     async def test_small_goal_and_invalid_graph_keep_bounded_paths(self):
         async def one(system, data, payload):
             if "Return a JSON object {rationale, work}" in system:

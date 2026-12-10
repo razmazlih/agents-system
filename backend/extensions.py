@@ -26,6 +26,8 @@ _CAPABILITY_NAMES = {
 _CAPABILITY_STATUS = {
     "not_configured": ("Configure the local execution broker.", "יש להגדיר את סביבת הביצוע המקומית."),
     "broker_unavailable": ("The local execution broker did not respond.", "סביבת הביצוע המקומית אינה מגיבה."),
+    "broker_upgrade_required": ("Restart the broker from the same Relay checkout as the server.",
+                                "יש להפעיל מחדש את סביבת הביצוע מאותה גרסת קוד של שרת Relay."),
     "unsupported": ("This broker profile does not offer this route.", "פרופיל סביבת הביצוע אינו תומך במסלול הזה."),
     "not_local": ("Software work requires local inference.", "משימות פיתוח דורשות היסק מקומי."),
     "simulated": ("Software work requires real local inference.", "משימות פיתוח דורשות היסק מקומי אמיתי."),
@@ -55,6 +57,13 @@ async def execution_capabilities(tools, broker, gateway, project, goal):
     else:
         model = await model_status(gateway.settings, selected_model=gateway.selected_model)
     strategies = await broker.strategies(project) if broker else set()
+    engineering_failure = None
+    if "engineering" in strategies:
+        try:
+            await broker.require_scoped_engineering(project)
+        except ExecutionError as error:
+            engineering_failure = ("broker_upgrade_required" if error.code == "broker_upgrade_required"
+                                   else "broker_unavailable")
     workspace = False
     workspace_failure = False
     if "repository" in strategies:
@@ -70,6 +79,8 @@ async def execution_capabilities(tools, broker, gateway, project, goal):
             status = "broker_unavailable"
         elif route not in strategies:
             status = "unsupported"
+        elif route == "engineering" and engineering_failure:
+            status = engineering_failure
         elif model["status"] != "listed":
             status = model["status"]
         elif route == "repository" and not workspace:

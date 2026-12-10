@@ -116,6 +116,22 @@ class RelayNextAcceptanceTests(unittest.TestCase):
 
 
 class RelayNextAcceptanceRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_both_acceptance_transports_pin_the_model_before_scoring(self):
+        fixtures = [case("short-followup"), case("reading-time")]
+        report = {"model": {}, "sandbox": {}, "cases": [gate.public_row(fixture) for fixture in fixtures]}
+        args = SimpleNamespace(image="sha256:" + "a" * 64, engine="docker", socket=None, run_local_model=True,
+                               context=8192, seed=241029)
+        profile = AcceptanceProfile(model="fixture:12b")
+        with (patch.object(AcceptanceProfile, "inventory", return_value=("sha256:" + "b" * 64, "installed")),
+              patch.object(gate, "ContainerSandbox"), patch.object(gate.local, "ready_model", return_value={}),
+              patch.object(gate.local, "chat_api") as chat_api, patch.object(gate, "services") as services,
+              patch.object(gate, "exercise", return_value=1)):
+            services.return_value.__aenter__.return_value = (None, None)
+            await gate.measure(args, fixtures, profile, report, lambda: None)
+        self.assertEqual(chat_api.call_args.kwargs["model"], profile.model)
+        self.assertEqual(services.call_args.kwargs["pinned_model"], profile.model)
+        self.assertTrue(all(row["status"] == "VERIFIED" for row in report["cases"]))
+
     async def test_authenticated_auto_transport_accepts_deterministic_math_and_reports_blocked_build(self):
         profile = AcceptanceProfile()
         settings = {"MODEL_PROVIDER": "mock", "RELAY_AUTOMATIONS_DISABLED": "1"}

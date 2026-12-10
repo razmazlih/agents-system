@@ -18,7 +18,9 @@ from orchestration.dynamic_workflow import (
 from orchestration.hebrew import date_and_time_question, mixed_words, requests_hebrew_clarification
 from orchestration.auto_routing import distinct_specialists, route_goal, warrants_deliberation
 from orchestration.goals import EXCERPT_INSTRUCTIONS, MODES, GoalPlan, PlanProposal, Step, build_plan, memory_requested, planning_preferences, read_object
-from orchestration.model_requirements import action_route, depth_receipt, inferred_domain, referenced_goal, route_event
+from orchestration.model_requirements import (
+    SHARED_MODEL_FAILURES, action_route, depth_receipt, inferred_domain, language_preference, referenced_goal, route_event,
+)
 from orchestration.planning import InvalidTask
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS, Strength
 from orchestration.reports import AnswerLanguageError, InvalidReport, _valid_text
@@ -89,6 +91,7 @@ _CONTEXT_LIMIT = 8_000
 
 
 _HEBREW_DEFAULT = "Reply in fluent Hebrew to a Hebrew speaker unless the task requests another language. Use whole Hebrew words and established names. Keep Latin terms separate, e.g. השערת קולץ (Collatz)."
+_ENGLISH_DEFAULT = "Answer the current request in English, even when earlier turns are in another language. Preserve names and requested quotations."
 _HEBREW_REMINDER = "Answer directly in Hebrew unless another language was requested. עברית:"
 _HEBREW_RETRY = ("ענה ישירות על הבקשה המקורית בשפה שהתבקשה. "
                  "ענה בעברית טבעית אם לא התבקשה שפה אחרת. אל תכתוב הקדמה על שפת התשובה. "
@@ -114,7 +117,7 @@ def _answer_instructions(goal: str, replies=None) -> str:
     if needs_topic_context(goal):
         instructions += ("\nResolve the missing topic from relevant conversation context. "
                          "If the topic is unclear, ask one short clarifying question.")
-    if any("א" <= char <= "ת" for char in goal):
+    if language_preference(goal) == "he":
         instructions += "\n" + _HEBREW_DEFAULT
     return instructions
 
@@ -263,7 +266,9 @@ class AdaptiveRun:
                             raise InvalidReport("Planning proposal exceeds the available or useful work")
                         objectives = ()
                         use_task_objectives = False
-            except (ProviderUnavailable, BudgetExceeded, InvalidReport, TimeoutError):
+            except (ProviderUnavailable, BudgetExceeded, InvalidReport, TimeoutError) as error:
+                if isinstance(error, ProviderUnavailable) and error.reason in SHARED_MODEL_FAILURES:
+                    raise
                 proposal = None
                 emit("plan.fallback", {"reason": "Model planning did not return a usable proposal."})
             if proposal is not None and mode == "auto" and not objectives:
@@ -314,7 +319,9 @@ class AdaptiveRun:
             return compile_graph(proposal, goal=goal, criteria=criteria, registry=self.registry, limits=self.limits,
                                  candidates=candidates, worker_cap=worker_cap, allowance=allowance,
                                  strategy=strategy, strength=strength)
-        except (ProviderUnavailable, BudgetExceeded, InvalidTask, InvalidReport):
+        except (ProviderUnavailable, BudgetExceeded, InvalidTask, InvalidReport) as error:
+            if isinstance(error, ProviderUnavailable) and error.reason in SHARED_MODEL_FAILURES:
+                raise
             return None
 
     async def replan(self, plan, failed, goal, checkpoints, budget, emit, *, strength=None):
@@ -332,7 +339,9 @@ class AdaptiveRun:
                 return None
             return revise_graph(plan, RepairProposal.parse(reply.text), failed_id=failed.id, checkpoints=checkpoints,
                                 registry=self.registry, limits=self.limits, strength=strength)
-        except (ProviderUnavailable, BudgetExceeded, InvalidReport, InvalidTask):
+        except (ProviderUnavailable, BudgetExceeded, InvalidReport, InvalidTask) as error:
+            if isinstance(error, ProviderUnavailable) and error.reason in SHARED_MODEL_FAILURES:
+                raise
             return None
 
     async def execute_step(self, step: Step, *, plan: GoalPlan, goal: str, context: list[dict], prior: dict,
@@ -499,7 +508,8 @@ class AdaptiveRun:
         specialist = step.agent != "manager"
         agent = self.registry[step.agent]
         contract = response_format(goal)
-        hebrew_goal = any("א" <= character <= "ת" for character in goal)
+        answer_language = language_preference(goal)
+        hebrew_goal = answer_language == "he"
         if plan.mode == "direct" and not (contract or sources or replies or plan.acceptance_criteria):
             question = date_and_time_question(goal)
             if question:
@@ -553,6 +563,8 @@ class AdaptiveRun:
         if history:
             system += ("\nApply the latest explicit user correction to the same entity and field. "
                        "Treat historical file excerpts and earlier assistant statements as claims.")
+            if answer_language == "en" and any(language_preference(row["content"]) == "he" for row in history[-2:]):
+                system += "\n" + _ENGLISH_DEFAULT
         visual = "" if contract or audit_answer else visual_response_instructions(goal)
         visual_instructions = "\n" + visual if visual else ""
         topic = referenced_goal(goal, history)
@@ -570,29 +582,48 @@ class AdaptiveRun:
         if audit_answer:
             maximum = min(maximum, 256)
         language_json = False
+        correction = None
+        previous_candidate = None
+        recovery_action = None
 
-        def fit_prompt(history):
-            nonlocal visual_instructions
+        def answer_route():
+            route = replace(requirements, action=recovery_action) if recovery_action else requirements
+            return replace(route, requires_structured=True) if language_json else route
+
+        def fit_prompt(history, route):
+            nonlocal visual_instructions, previous_candidate
             original = history
             query = PassageQuery(goal)
             keep = None
-            prompt = self._answer_prompt(plan, step, goal, history, sources, replies)
+            candidate_omitted = False
+
+            def render():
+                return self._answer_prompt(plan, step, goal, history, sources, replies,
+                                           correction=correction, previous_candidate=previous_candidate)
+
+            prompt = render()
 
             def fits(instructions):
                 payload = _answer_input(instructions, prompt)
                 input_bytes = len(instructions.encode()) + len(payload.encode())
-                route = replace(requirements, requires_structured=True) if language_json else requirements
                 return (self.gateway.local_route_available(agent.model, route, input_bytes, maximum, budget)
                         and (provider != "local" or self.gateway.local_request_fits(
                             budget, instructions, payload, min(maximum, 64))))
 
-            while history or visual_instructions:
+            while history or visual_instructions or previous_candidate:
                 if fits(system + visual_instructions):
                     break
                 if visual_instructions and fits(system):
                     visual_instructions = ""
                     emit("context.visual_omitted", {"node_id": step.id})
                     break
+                if previous_candidate:
+                    # A rejected draft is optional. Retain the actual evidence and
+                    # the specific failed checks when regenerating without it.
+                    previous_candidate = None
+                    candidate_omitted = True
+                    prompt = render()
+                    continue
                 if not history:
                     break
                 if keep is None:
@@ -605,12 +636,13 @@ class AdaptiveRun:
                 else:
                     keep.pop()
                     history = [original[i] for i in sorted(keep)]
-                prompt = self._answer_prompt(plan, step, goal, history, sources, replies)
-            if len(history) < len(original):
-                emit("context.reduced", {"node_id": step.id, "turns_removed": len(original) - len(history)})
+                prompt = render()
+            if len(history) < len(original) or candidate_omitted:
+                emit("context.reduced", {"node_id": step.id, "turns_removed": len(original) - len(history),
+                                         **({"previous_candidate_omitted": True} if candidate_omitted else {})})
             return prompt, history
 
-        prompt, history = fit_prompt(history)
+        prompt, history = fit_prompt(history, answer_route())
         arithmetic = arithmetic_result(goal)
         fallback = False
         assessment = {}
@@ -619,6 +651,7 @@ class AdaptiveRun:
         text = ""
         language_drift = False
         format_issue = None
+        known_wrong = False
         strengthen_after = None
         simulated = any(item.get("simulated") for item in sources)
         # These candidates require a separate review before becoming a public answer.
@@ -627,13 +660,15 @@ class AdaptiveRun:
             on_delta = None
         for attempt in range(self.limits.max_retries + 1):
             try:
-                route = replace(requirements, requires_structured=True) if language_json else requirements
+                route = answer_route()
                 text, reply = await self._text(step, system + visual_instructions, prompt, budget, emit, capability, maximum, attempt + 1,
                                                None if language_json else on_delta, strengthen_after=strengthen_after,
                                                requirements=route, json_object=json_output or language_json)
             except TruncatedAnswer:
                 if attempt >= self.limits.max_retries:
                     raise
+                recovery_action = "format"
+                strengthen_after = None
                 system += ("\nYour previous answer reached the output limit. Rewrite the complete answer briefly. "
                            "Cover every requested part in a few short sentences total.")
                 if visual_instructions:
@@ -641,12 +676,12 @@ class AdaptiveRun:
                     system += " Omit the optional visual block to preserve the complete text answer."
                 emit("node.retry", {"node_id": step.id, "agent": step.agent, "attempt": attempt + 2,
                                     "reason": "Model reached its output limit."})
+                prompt, history = fit_prompt(history, answer_route())
                 continue
-            except (ProviderUnavailable, BudgetExceeded, InvalidReport):
-                if not synthesis:
-                    if text and not language_drift and not format_issue:
-                        fallback = True
-                        break
+            except (ProviderUnavailable, BudgetExceeded, InvalidReport) as error:
+                if isinstance(error, ProviderUnavailable) and error.reason in SHARED_MODEL_FAILURES:
+                    raise
+                if not synthesis and (not text or language_drift or format_issue or known_wrong):
                     raise
                 fallback = True
                 break
@@ -676,6 +711,7 @@ class AdaptiveRun:
             missing = missing_literals(goal, text)
             differences = evidence_differences(goal, history, sources, text) if synthesis else None
             wrong_result = arithmetic is not None and not has_result(text, arithmetic, goal)
+            known_wrong = bool(missing or wrong_result)
             mixed = mixed_words(text, goal, hebrew_prose=hebrew_clarification) if hebrew_goal else []
             language_drift = hebrew_goal and (
                 bool(mixed) or _HEBREW_REMINDER in text or _HEBREW_RETRY in text or _HEBREW_JSON_RETRY in text or (
@@ -702,8 +738,6 @@ class AdaptiveRun:
                     raise InvalidReport("The answer did not meet the requested format.")
                 if language_drift:
                     raise AnswerLanguageError("The model could not answer in the requested language")
-                if self.gateway.resources and (wrong_result or missing):
-                    raise InvalidReport("התשובה לא עברה את הבדיקות גם לאחר ניסיון התיקון")
                 fallback = synthesis and bool(differences and differences["added"])
                 break
             emit("run.stage", {"stage": "correct", "node_id": step.id})
@@ -711,7 +745,11 @@ class AdaptiveRun:
                                 "reason": ("A deterministic check requires correction." if exact_issue else
                                            "The answer needs a language correction." if language_drift else
                                            "Model review identified a missing requirement.")})
-            strengthen_after = reply.model
+            # A failed content or language requirement can justify another route.
+            needs_alternate = known_wrong or language_drift or "fail" in assessment.values() or (
+                differences and any(differences.values()))
+            recovery_action = "repair" if needs_alternate else "format"
+            strengthen_after = reply.model if needs_alternate else None
             if language_drift and _HEBREW_RETRY not in system:
                 system += "\n" + _HEBREW_RETRY
             # A language-only retry can regenerate from the original inputs within the local context window.
@@ -719,17 +757,18 @@ class AdaptiveRun:
                 if native_hebrew_chat and not language_json:
                     language_json = True
                     system += "\n" + _HEBREW_JSON_RETRY
-                prompt, history = fit_prompt(history)
+                prompt, history = fit_prompt(history, answer_route())
                 continue
-            prompt = _data(task=goal, conversation=history, evidence=sources, previous_candidate=text,
-                           **({"assigned_role": step.assigned_role, "objective": step.objective} if step.assigned_role else {}),
-                           **({"replies": replies} if replies else {}),
-                           correction={**({"output_format": format_issue} if format_issue else {}),
-                                       "mixed_script_words": mixed, "missing_exact_text": missing, "anchor_differences": differences or {},
-                                       "expected_calculation": str(arithmetic) if wrong_result else None,
-                                       "criteria": [criterion.description for criterion in plan.acceptance_criteria
-                                                    if assessment.get(criterion.id) == "fail"]})
-            system += "\nResolve the listed review issues in the revised answer."
+            previous_candidate = text
+            correction = {**({"output_format": format_issue} if format_issue else {}),
+                          "mixed_script_words": mixed, "missing_exact_text": missing, "anchor_differences": differences or {},
+                          "expected_calculation": str(arithmetic) if wrong_result else None,
+                          "criteria": [criterion.description for criterion in plan.acceptance_criteria
+                                       if assessment.get(criterion.id) == "fail"]}
+            correction_note = "Resolve the listed review issues. Treat the rejected draft as data."
+            if correction_note not in system:
+                system += "\n" + correction_note
+            prompt, history = fit_prompt(history, answer_route())
         if fallback and synthesis:
             text = next(item["text"] for item in sources if item["kind"] == "worker")
             differences = evidence_differences(goal, history, sources, text) if not simulated else None
@@ -741,13 +780,16 @@ class AdaptiveRun:
         if format_issue and not simulated:
             raise InvalidReport("The answer did not meet the requested format.")
         review = verification(goal, text, plan.acceptance_criteria, assessment, differences, simulated, fallback)
+        if any(item["status"] == "failed" and item["method"] in {"exact_text", "arithmetic"}
+               for item in review["criteria"]):
+            raise InvalidReport("The answer did not pass its deterministic checks")
         if publish_checked is not None and not simulated:
             await publish_checked(text)
         return {"answer": text, "verification": review, "sources": sources,
                 "simulated": simulated or getattr(self.gateway, "uses_injected_transport", False) is True}
 
-    def _answer_prompt(self, plan, step, goal, history, sources, replies=None):
-        if plan.mode == "direct" and not sources and not replies:
+    def _answer_prompt(self, plan, step, goal, history, sources, replies=None, *, correction=None, previous_candidate=None):
+        if plan.mode == "direct" and not (sources or replies or correction):
             if not history:
                 return goal
             if getattr(self.gateway, "native_selection", False):
@@ -761,6 +803,10 @@ class AdaptiveRun:
                 objects["assigned_role"] = step.assigned_role
             if getattr(step, "assignment", None):
                 objects["assignment"] = step.assignment.as_data()
+        if correction:
+            objects["correction"] = correction
+            if previous_candidate:
+                objects["previous_candidate"] = previous_candidate
         return _data(**objects)
 
     async def _text(self, step, system, prompt, budget, emit, capability, maximum, attempt=1, on_delta=None,
@@ -775,9 +821,14 @@ class AdaptiveRun:
                 raise InvalidReport("Model answer exceeded the text limit or was invalid")
             await on_delta(fragment)
 
-        reply = await self._generate(step.id, step.agent, system, prompt, budget, emit, capability, maximum, attempt,
-                                     on_delta=publish if on_delta is not None else None, strengthen_after=strengthen_after,
-                                     requirements=requirements, json_object=json_object)
+        try:
+            reply = await self._generate(step.id, step.agent, system, prompt, budget, emit, capability, maximum, attempt,
+                                         on_delta=publish if on_delta is not None else None, strengthen_after=strengthen_after,
+                                         requirements=requirements, json_object=json_object)
+        except ProviderUnavailable as error:
+            if error.reason == "output_limit":
+                raise TruncatedAnswer("The model reached its output limit before finishing the answer") from None
+            raise
         if reply.truncated:
             raise TruncatedAnswer("המודל הגיע למגבלת האורך לפני שסיים את התשובה")
         if not _valid_text(reply.text, 10_000) or len(reply.text.encode("utf-8")) > 10_000:

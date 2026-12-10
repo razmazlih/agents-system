@@ -20,6 +20,8 @@ For the December 7 change, the offline Linux suite with disposable PostgreSQL pa
 
 `python -m unittest tests.test_engineering.ScopedEngineeringProtocolTests` checks the version-1 broker exchange for a fresh conversation build. The legacy response must stop before dispatching the incompatible inspection. A current broker must receive the unchanged conversation scope. Unscoped inspections remain compatible. The historical broker at `57a2297` reproduced `invalid_arguments` with the message “Invalid workspace inspection request” against a temporary workspace. The observation report did not contain the production server commit.
 
+`tests.test_auto_delivery_acceptance.AutoDeliveryAcceptanceTests` verifies the legacy and current capability reports through local HTTP and the Unix-socket broker. `scripts/measure_model_routing.py --mode auto` measures selected chat cases without a model pin. The public cohort runner tests the requested installed digest through its explicit internal pin. [Adaptive recovery results](docs/validation/adaptive-recovery-2026-12-10.md)
+
 ## Website delivery through ordinary chat
 
 Install the locked JavaScript dependencies with `npm ci --prefix tests/browser`. Then run the three reviewed website fixtures with the installed Chromium executable.

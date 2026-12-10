@@ -59,7 +59,8 @@ async (page) => {
         {id: "synthesis", agent: "manager", objective: "Synthesize the supported workflow evidence.",
           capabilities: [], dependencies: ["step-1", "repair-1", "step-2", "step-3"]},
       ]},
-    usage: {calls: 4, total_tokens: 1350},
+    usage: {calls: 4, total_tokens: 1350, elapsed_ms: 1530,
+      provider_usage: {measured_calls: 3, input_tokens: 710, output_tokens: 190, unmeasured_calls: 1}},
   };
   const messages = [
     {id: 1, role: "user", run_id: completed.id, content: title},
@@ -84,13 +85,18 @@ async (page) => {
       {id: 1, kind: "run.replanned", detail: {revision: 1, node_id: "step-1", reason: "A required contribution failed."}},
       {id: 2, kind: "node.started", created_at:"2026-12-01T10:00:00.001Z", detail: {node_id: "repair-1", attempt: 1}},
       {id: 3, kind: "node.started", created_at:"2026-12-01T10:00:00.040Z", detail: {node_id: "step-2", attempt: 1}},
-      {id: 4, kind: "model.call", detail: {node_id: "repair-1", model: "fixture-model", provider: "mock",
+      {id: 4, kind: "model.route", detail: {node_id: "repair-1", phase: "failed", action: "repair",
+        model: "attempted-fixture", failure_reason:"timeout", dispatched:true,
+        latency_ms:120, input_tokens:220, output_tokens:230, estimated:true}},
+      {id: 5, kind: "model.route", detail: {node_id: "repair-1", phase: "dispatch", action: "repair",
+        model: "fixture-model", reason:"quality_fit", fallback_reason:"timeout"}},
+      {id: 6, kind: "model.call", detail: {node_id: "repair-1", model: "fixture-model", provider: "mock",
         simulated:true, latency_ms:0, input_tokens: 40, output_tokens: 32,
         reasoning_requested:"high", reasoning_applied:"on", reasoning_observed:true,
         routing:["warm_fit"], fallback_reason:"invalid_output"}},
-      {id: 5, kind: "tool.receipt", detail: {node_id: "repair-1", tool: "memory.search", status: "ok"}},
-      {id: 6, kind: "node.completed", created_at:"2026-12-01T10:00:00.590Z", detail: {node_id: "step-2"}},
-      {id: 7, kind: "node.completed", created_at:"2026-12-01T10:00:00.610Z", detail: {node_id: "repair-1"}},
+      {id: 7, kind: "tool.receipt", detail: {node_id: "repair-1", tool: "memory.search", status: "ok"}},
+      {id: 8, kind: "node.completed", created_at:"2026-12-01T10:00:00.590Z", detail: {node_id: "step-2"}},
+      {id: 9, kind: "node.completed", created_at:"2026-12-01T10:00:00.610Z", detail: {node_id: "repair-1"}},
     ] : [event];
     await page.route(runPath + "/stream?*", async route => {
       if (run === completed) await holdStream;
@@ -271,12 +277,17 @@ async (page) => {
   await keyboardOpen(dynamicPlan, dynamicPlan.locator(":scope > summary"));
   await dynamicPlan.getByText("Adaptive workflow", {exact: true}).waitFor();
   await dynamicPlan.getByText("Requested depth · High", {exact: true}).waitFor();
-  await dynamicPlan.locator("[data-used-models]").getByText("fixture-model", {exact: true}).waitFor();
+  const usedModels = dynamicPlan.locator("[data-used-models]");
+  await usedModels.getByText("fixture-model", {exact: true}).waitFor();
+  ensure(!await usedModels.getByText("attempted-fixture", {exact:false}).count(),
+    "The timed-out dispatch was listed as a confirmed model receipt");
   const dynamicMetadata = dynamicPlan.locator("details.plan-run-metadata");
   await keyboardOpen(dynamicMetadata, dynamicMetadata.locator("summary"));
   await dynamicMetadata.getByText("Revision 2 · A required contribution failed.", {exact: true}).waitFor();
   await dynamicMetadata.getByText("Parallel limit 2", {exact: true}).waitFor();
-  await dynamicMetadata.getByText("Model calls 4 · Tokens 1350", {exact: true}).waitFor();
+  await dynamicMetadata.getByText(
+    "Model calls 4 · Measured tokens 900 · Estimated tokens 450 · Execution time 1.5 s", {exact:true},
+  ).waitFor();
   const dynamicNodes = dynamicPlan.locator(".plan-steps > li");
   await dynamicNodes.nth(0).getByText("Failed", {exact: true}).waitFor();
   await dynamicNodes.nth(3).getByText("Skipped", {exact: true}).waitFor();
@@ -290,6 +301,10 @@ async (page) => {
   const repairTrace = dynamicNodes.nth(1).locator("details.execution-trace");
   ensure(!await isOpen(repairTrace), "Recorded activity should start collapsed");
   await keyboardOpen(repairTrace, repairTrace.locator("summary"));
+  await repairTrace.getByText("Model attempt failed", {exact:true}).waitFor();
+  await repairTrace.getByText(/attempted-fixture.*Correction.*Model timed out.*120 ms.*≈ 450 tokens/).waitFor();
+  await repairTrace.getByText("Inference retried", {exact:true}).waitFor();
+  await repairTrace.getByText(/fixture-model.*Correction.*Quality fit.*Model timed out/).waitFor();
   await repairTrace.getByText("Simulated (Mock)", {exact:true}).waitFor();
   await repairTrace.getByText(/fixture-model.*0 ms.*72 tokens/).waitFor();
   await repairTrace.getByText(/Already loaded.*Thinking setting.*On.*Thinking requested.*High.*Thinking observed.*Invalid output/).waitFor();

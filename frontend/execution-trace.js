@@ -5,7 +5,7 @@ const terminalKinds = new Set(["node.completed", "node.failed", "node.cancelled"
 const stepKinds = new Set(["node.started", "node.retry", "node.skipped", ...terminalKinds]);
 const visibleKinds = new Set([
   ...stepKinds, "task.route", "plan.route", "plan.fallback", "run.planned", "run.replanned", "run.stalled", "intent.classified",
-  "model.call", "model.route", "tool.receipt", "report.validation", "context.visual_omitted", "engineering.checked",
+  "model.call", "model.route", "tool.receipt", "report.validation", "context.reduced", "context.visual_omitted", "engineering.checked",
   "execution.action",
 ]);
 const limit = 24;
@@ -42,6 +42,15 @@ function routingReason(t, reason) {
     reasoning_boolean_only: ["This model supports thinking on or off", "המודל תומך בהפעלה או בכיבוי של חשיבה"],
     output_limit: ["Output limit reached", "התשובה הגיעה למגבלת האורך"],
     invalid_output: ["Invalid output", "פלט לא תקין"],
+    invalid_tool_call: ["Invalid tool call", "קריאה לא תקינה לכלי"],
+    native_tool_fallback: ["Retried without native tool calling", "ניסיון חוזר ללא קריאה מובנית לכלי"],
+    native_tools_unsupported: ["Native tool calling unavailable", "המודל אינו תומך בקריאה מובנית לכלי"],
+    ollama_offline: ["Ollama unavailable", "Ollama אינו זמין"],
+    budget_exceeded: ["Run budget exhausted", "תקציב ההרצה מוצה"],
+    provider_identity: ["Model identity unconfirmed", "זהות המודל לא אומתה"],
+    cancelled: ["Cancelled", "בוטל"],
+    model_not_configured: ["Model route unconfigured", "נתיב המודל אינו מוגדר"],
+    provider_authorization: ["Provider refused access", "ספק ההסקה דחה את ההרשאה"],
     timeout: ["Model timed out", "תם זמן ההמתנה למודל"],
   };
   return Object.hasOwn(labels, reason) ? t(...labels[reason]) : "";
@@ -66,6 +75,8 @@ function actionLabel(t, action) {
     implementation: ["Implementation", "מימוש"],
     worker: ["Specialist contribution", "עבודת מומחה"],
     tool_selection: ["Tool selection", "בחירת כלי"],
+    extraction: ["Extracting information", "חילוץ מידע"],
+    lookup: ["Looking up information", "איתור מידע"],
     answer: ["Answer", "תשובה"],
     format: ["Formatting", "עיצוב הפלט"],
     synthesis: ["Synthesis", "סינתזה"],
@@ -77,7 +88,9 @@ function actionLabel(t, action) {
 
 export function updateModelRoutes(pending, {kind, detail}) {
   const key = detail.node_id || null;
-  if (kind === "model.route" && detail.model) pending.set(key, detail);
+  if (kind === "model.route" && detail.phase === "failed") pending.delete(key);
+  else if (kind === "model.route" && detail.model && ["planned", "queued", "loading", "dispatch"].includes(detail.phase))
+    pending.set(key, detail);
   else if (kind === "model.call" || terminalKinds.has(kind)) pending.delete(key);
   else if (kind === "run.status" && detail.status === "queued") pending.clear();
 }
@@ -91,18 +104,52 @@ export function liveModelRoutes(routes, t) {
   ];
 }
 
+const totalTokens = detail => count(detail.input_tokens) != null && count(detail.output_tokens) != null
+  ? detail.input_tokens + detail.output_tokens : null;
+const estimatedUsage = detail => (detail.usage_estimated ?? detail.estimated) === true;
+const receivedModel = ({kind, detail}) => (kind === "model.call" || kind === "intent.classified") && detail.model;
+const dispatchedFailure = ({kind, detail}) => kind === "model.route" && detail.phase === "failed" && detail.dispatched === true;
+const simulatedCall = ({detail}) => detail.simulated === true || detail.provider === "mock";
+
+export function runUsage(run, events, t) {
+  const receipts = events.filter(event => receivedModel(event) || dispatchedFailure(event));
+  const usage = run.usage ?? {};
+  const calls = Math.max(count(usage.calls) ?? 0, receipts.length);
+  const receiptTokens = receipts.map(({detail}) => totalTokens(detail)).filter(value => value != null);
+  const charged = count(usage.total_tokens) ?? (receiptTokens.length ? receiptTokens.reduce((a, b) => a + b, 0) : null);
+  const providerUsage = usage.provider_usage;
+  const measured = providerUsage?.measured_calls > 0 ? totalTokens(providerUsage) : null;
+  const hasEstimates = providerUsage?.unmeasured_calls > 0 || usage.uncertain_calls > 0
+    || receipts.some(({detail}) => estimatedUsage(detail));
+  const elapsed = count(usage.elapsed_ms);
+  const exact = events.some(event => event.kind === "plan.route" && event.detail.method === "arithmetic");
+  if (!calls && !charged && !exact && !elapsed) return null;
+  return el("p", {class:"plan-team"},
+    exact && [t("Exact calculation", "חישוב מדויק"), " · "],
+    t("Model calls", "קריאות למודל"), " ", String(calls),
+    measured != null && [" · ", t("Measured tokens", "טוקנים שנמדדו"), " ", String(measured)],
+    hasEstimates && charged != null && [" · ", t("Estimated tokens", "טוקנים משוערים"), " ",
+      String(Math.max(0, charged - (measured ?? 0)))],
+    !hasEstimates && measured == null && charged != null &&
+      [" · ", calls ? t("Tokens charged to run", "טוקנים שנזקפו להרצה") : t("Tokens", "טוקנים"), " ", String(charged)],
+    elapsed > 0 && [" · ", t("Execution time", "זמן ביצוע"), " ",
+      el("bdi", {}, elapsed < 1000 ? t(`${elapsed} ms`, `${elapsed} מילישניות`)
+        : t(`${(elapsed / 1000).toFixed(1)} s`, `${(elapsed / 1000).toFixed(1)} שניות`))]);
+}
+
 export function modelActivitySummary(run, events, t, includeTrace) {
   const depth = depthLabel(t, run.strength);
-  const modelEvents = events.filter(({kind}) => ["model.call", "model.route", "intent.classified"].includes(kind));
-  const calls = modelEvents.filter(({kind, detail}) => kind !== "model.route" && detail.model);
+  const calls = events.filter(receivedModel);
   const models = [...new Set(calls.map(({detail}) => detail.model))];
-  const simulated = calls.every(({detail}) => detail.simulated === true || detail.provider === "mock");
+  const simulated = calls.every(simulatedCall) ? t("Simulated", "הדמיה")
+    : calls.some(simulatedCall) ? t("Includes simulated calls", "כולל קריאות מדומות") : null;
   return [
     depth && el("p", {class:"plan-team"}, t("Requested depth", "רמת העמקה מבוקשת"), " · ", depth),
     models.length > 0 && el("p", {class:"plan-team", "data-used-models":""},
       t("Models used", "מודלים שהופעלו"), " · ", el("bdi", {}, models.join(", ")),
-      simulated ? [" · ", el("span", {class:"muted"}, t("Simulated", "הדמיה"))] : null),
-    includeTrace ? recordedActivity(modelEvents, t, "models") : null,
+      simulated && [" · ", el("span", {class:"muted"}, simulated)]),
+    includeTrace && runUsage(run, events, t),
+    includeTrace && recordedActivity(events.filter(({kind}) => visibleKinds.has(kind)), t, "models"),
   ];
 }
 
@@ -174,6 +221,9 @@ function describe(event, t) {
   const attempt = count(d.attempt);
   const latency = count(d.latency_ms);
   const timing = latency == null ? "" : t(`${latency} ms`, `${latency} מילישניות`);
+  const usage = totalTokens(d);
+  const tokens = usage == null ? "" : estimatedUsage(d)
+    ? t(`≈ ${usage} tokens`, `כ־${usage} טוקנים`) : t(`${usage} tokens`, `${usage} טוקנים`);
   const attemptText = attempt == null ? "" : t(`Attempt ${attempt}`, `ניסיון ${attempt}`);
   const reason = text(d.reason) || text(d.error?.message);
   const detail = (...parts) => parts.filter(Boolean).map(part => `\u2068${part}\u2069`).join(" · ");
@@ -200,7 +250,7 @@ function describe(event, t) {
     case "intent.classified": {
       const routing = Array.isArray(d.routing) ? d.routing.map(reason => routingReason(t, reason)).filter(Boolean).join(", ") : "";
       return {label:t("Software intent classified", "כוונת הפיתוח זוהתה"),
-        status:d.simulated ? t("Simulated transport", "תעבורה מדומה") : received,
+        status:simulatedCall(event) ? t("Simulated transport", "תעבורה מדומה") : received,
         detail:detail(d.intent, d.target, d.model, timing, routing, ...reasoningReceipt(t, d))};
     }
     case "run.planned":
@@ -211,18 +261,29 @@ function describe(event, t) {
       return {label:t("Planning fallback", "מסלול גיבוי לתכנון"), detail:reason};
     case "run.stalled":
       return {label:t("Execution stalled", "הביצוע נתקע"), detail:reason};
+    case "context.reduced": {
+      const removed = count(d.turns_removed);
+      return {label:t("Conversation context shortened", "הקשר השיחה צומצם"),
+        detail:detail(removed ? t(`Earlier turns omitted: ${removed}`, `הודעות קודמות שהושמטו – ${removed}`) : "",
+          d.previous_candidate_omitted ? t("The rejected draft was omitted.", "הטיוטה שנדחתה הושמטה.") : "")};
+    }
     case "context.visual_omitted":
       return {label:t("Optional visual omitted", "המחשה אופציונלית הושמטה"),
         detail:t("The answer needed the available context.", "המקום בחלון ההקשר נשמר עבור התשובה.")};
-    case "model.route":
-      return {label:routePhase(t, d.phase) || t("Model routing", "ניתוב מודל"),
-        detail:detail(d.model, routingReason(t, d.reason), routingReason(t, d.fallback_reason))};
+    case "model.route": {
+      const action = actionLabel(t, d.action);
+      if (d.phase === "failed")
+        return {label:d.dispatched ? t("Model attempt failed", "ניסיון ההסקה נכשל") : t("Route blocked", "נתיב המודל נחסם"),
+          status:simulatedCall(event) ? t("Simulated transport", "תעבורה מדומה") : null,
+          detail:detail(d.model, action, routingReason(t, d.failure_reason), timing, tokens,
+            ...reasoningReceipt(t, d))};
+      const retry = d.phase === "dispatch" && d.fallback_reason;
+      return {label:retry ? t("Inference retried", "נשלח ניסיון הסקה חוזר")
+        : routePhase(t, d.phase) || t("Model routing", "ניתוב מודל"),
+        detail:detail(d.model, action, routingReason(t, d.reason), routingReason(t, d.fallback_reason))};
+    }
     case "model.call": {
-      const usage = count(d.input_tokens) != null && count(d.output_tokens) != null
-        ? d.input_tokens + d.output_tokens : null;
-      const tokens = usage == null ? "" : (d.usage_estimated ?? d.estimated)
-        ? t(`≈ ${usage} tokens`, `כ־${usage} טוקנים`) : t(`${usage} tokens`, `${usage} טוקנים`);
-      const source = d.simulated === true || d.provider === "mock" ? t("Simulated (Mock)", "מדומה (Mock)") : received;
+      const source = simulatedCall(event) ? t("Simulated (Mock)", "מדומה (Mock)") : received;
       const routing = Array.isArray(d.routing) ? d.routing.map(reason => routingReason(t, reason)).filter(Boolean).join(", ") : "";
       return {label:d.stage === "plan" ? t("Planning model call", "קריאת מודל לתכנון") : t("Model call", "קריאה למודל"),
         status:source, detail:detail(d.model, d.provider, actionLabel(t, d.action), timing, tokens, attemptText, routing, ...reasoningReceipt(t, d),

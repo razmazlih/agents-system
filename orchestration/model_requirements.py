@@ -14,6 +14,11 @@ _LANGUAGE = re.compile(
     r"|(?:ענה|עני|כתוב|כתבי|הסבר|הסבירי)[^.!?\n]{0,48}?(בעברית|באנגלית)", re.I,
 )
 _DOMAINS = {"software_engineer": "software", "research": "research", "data_analyst": "data_analysis"}
+# The gateway already tried eligible routes. Revising an agent's assignment
+# cannot repair these shared service, host admission or configuration failures.
+SHARED_MODEL_FAILURES = frozenset({
+    "ollama_offline", "model_not_installed", "model_not_configured", "local_resources", "provider_authorization",
+})
 
 
 def referenced_goal(goal, history):

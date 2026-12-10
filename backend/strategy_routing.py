@@ -5,9 +5,10 @@ from dataclasses import dataclass
 import json
 
 from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget
-from orchestration.model_requirements import action_route, depth_receipt
+from orchestration.model_requirements import action_route, depth_receipt, emit_model_call, route_event
 from orchestration.delivery_intent import (
-    capability_question, delivery_intent, explicitly_read_only_check, likely_delivery_request,
+    capability_question, conversation_text_reference, delivery_intent, explicitly_read_only_check,
+    likely_delivery_request, short_factual_question,
 )
 from orchestration.exact_checks import arithmetic_result
 from orchestration.goals import read_object
@@ -98,6 +99,12 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
             return None, None, "The task token budget cannot fit software intent detection."
     capacity.require_space()
     capacity.admitted()
+    route_events = []
+
+    def emit(kind, event):
+        route_events.append((kind, event))
+
+    response = None
     try:
         route = action_route("structured", prompt, strength=strength, action="intent", complexity="routine",
                              domain="software", structured=True, reasoning=False)
@@ -105,7 +112,7 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
             response = await gateway.generate(
                 agent="software_engineer", system=_CLASSIFY, prompt=serialized,
                 allow_external=False, budget=budget, json_object=True, max_output_tokens=96,
-                requirements=route,
+                requirements=route, on_route=route_event(emit, "intent", "software_engineer"),
             )
         if response.provider != "local" or response.truncated or response.cost_usd != 0:
             raise InvalidReport("Incomplete or unapproved intent response")
@@ -115,7 +122,7 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
                      "transport": "injected" if injected else response.provider,
                      "simulated": response.simulated or injected, "routing": list(response.routing),
                      "latency_ms": response.latency_ms, **depth_receipt(response, route)}
-        return (intent, target), dict(budget.snapshot(), selection=selection), None
+        return (intent, target), dict(budget.snapshot(), selection=selection, intent_events=route_events), None
     except ProviderUnavailable as error:
         detail = _CLASSIFY_FAILURES.get(error.reason, "The local model route is unavailable. Try again after it is ready.")
     except BudgetExceeded:
@@ -126,7 +133,11 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
         detail = "The local model returned no valid software intent. Retry or select the applicable execution mode."
     finally:
         capacity.finished()
-    return None, budget.snapshot(), detail
+    if response is not None:
+        # A provider response was received and charged even when its intent
+        # proposal failed validation. Keep its attribution without the payload.
+        emit_model_call(emit, "intent", "software_engineer", gateway, response, route)
+    return None, dict(budget.snapshot(), intent_events=route_events), detail
 
 
 async def select_strategy(message, context, *, gateway, capacity, limits, model_call_limit=None):
@@ -161,6 +172,10 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy("repository", "repair", "workspace_required")
     if message.editable_paths:
         return Strategy("repository", "edit")
+    if short_factual_question(message.prompt):
+        return Strategy("auto")
+    if previous is None and context["recent"] and conversation_text_reference(message.prompt):
+        return Strategy("auto")
     # A short-circuit above must be supported by a known intent. Every remaining local
     # Auto request can be classified, including work with no recognized software words.
     likely_work = likely_delivery_request(message.prompt, current_artifact=previous is not None)

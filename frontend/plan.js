@@ -2,7 +2,7 @@ import { plannedTeam } from "./strength.js";
 import { el } from "./dom.js";
 import { t } from "./app.js";
 import { agentName } from "./activity.js";
-import { concurrentPairs, groupTrace, observedParallel, recordedActivity } from "./execution-trace.js";
+import { concurrentPairs, groupTrace, observedParallel, recordedActivity, runUsage } from "./execution-trace.js";
 import { engineeringDelivery, engineeringFailure } from "./engineering.js";
 
 // These strings are emitted by the planner and verifier. Free-form text remains verbatim.
@@ -341,25 +341,6 @@ function workflowActivity(run, events) {
   return additions;
 }
 
-function runUsage(run, events) {
-  const calls = events.filter(event => event.kind === "model.call");
-  const tokens = calls.reduce((sum, { detail }) =>
-    sum + (detail.input_tokens || 0) + (detail.output_tokens || 0), 0);
-  const totalCalls = Math.max(run.usage?.calls ?? 0, calls.length);
-  const totalTokens = Math.max(run.usage?.total_tokens ?? 0, tokens);
-  const estimated = run.usage?.uncertain_calls > 0 || calls.some(event => event.detail.estimated === true);
-  const elapsed = run.usage?.elapsed_ms;
-  const exact = events.some(event => event.kind === "plan.route" && event.detail.method === "arithmetic");
-  if (!totalCalls && !totalTokens && !exact && !elapsed) return null;
-  return el("p", { class: "plan-team" },
-    exact ? [t("Exact calculation", "חישוב מדויק"), " · "] : null,
-    t("Model calls", "קריאות למודל"), " ", String(totalCalls),
-    " · ", estimated ? t("Estimated tokens", "טוקנים משוערים") : t("Tokens", "טוקנים"), " ", String(totalTokens),
-    elapsed > 0 ? [" · ", t("Execution time", "זמן ביצוע"), " ",
-      el("bdi", {}, elapsed < 1000 ? t(`${elapsed} ms`, `${elapsed} מילישניות`)
-        : t(`${(elapsed / 1000).toFixed(1)} s`, `${(elapsed / 1000).toFixed(1)} שניות`))] : null);
-}
-
 function workflowAssignment(node, run, events, named) {
   if (!node.assignment) return null;
   const kind = {
@@ -415,7 +396,7 @@ export function executionPlan(run, events, agents, caps, {compact = false} = {})
     applied && el("p", {class:"plan-rationale"}, t("Approved strategy used", "הופעלה אסטרטגיה מאושרת"), " · ",
       el("bdi", {class:"break"}, applied.id)),
     dynamic ? workflowActivity(run, events) : plannedTeam(t, run, caps),
-    runUsage(run, events),
+    runUsage(run, events, t),
     fallback ? el("p", { class: "plan-rationale" }, localizeBuiltIn(fallback)) : null,
     plan.rationale ? el("p", { class: "plan-rationale", dir: "auto" }, rationaleText(plan.rationale)) : null,
   ];

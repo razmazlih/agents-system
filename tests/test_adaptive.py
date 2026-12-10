@@ -66,6 +66,18 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payloads)
         self.assertTrue(all(payload["stream"] is False for payload in payloads))
 
+    async def test_english_turn_after_hebrew_keeps_context_and_states_the_current_language(self):
+        history = [{"role": "user", "content": "שם ההר בסיפור הוא סלע הלילה."}]
+
+        def handler(request):
+            messages = json.loads(request.content)["messages"]
+            self.assertIn("current request in English", messages[0]["content"])
+            self.assertIn("סלע הלילה", messages[-1]["content"])
+            return response("The mountain is named Night Rock.")
+
+        _, result = await self.run_plan(self.runtime(handler), "What is the mountain called in the story?", "direct", history)
+        self.assertEqual(result["answer"]["answer"], "The mountain is named Night Rock.")
+
     async def test_value_only_request_publishes_the_checked_value(self):
         fragments = []
 
@@ -196,6 +208,53 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("name", requests[1]["messages"][-1]["content"])
         self.assertEqual(json.loads(result["answer"]["answer"]), {"name": "רות"})
         self.assertEqual(fragments, ['{"name":"רות"}'])
+        self.assertEqual([detail["action"] for kind, detail in self.events if kind == "model.call"],
+                         ["answer", "format"])
+
+    async def test_format_repair_refits_context_and_preserves_relevant_turn(self):
+        prompts = []
+        fact = "Use FERN-27 as the admission label."
+        prior = [{"role": "user", "content": fact}, {"role": "assistant", "content": "Noted."}]
+
+        def handler(request):
+            payload = json.loads(request.content)
+            prompt = json.loads(payload["messages"][-1]["content"])
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                return response(json.dumps({"wrong_field": "Invalid draft " * 100}))
+            self.assertEqual(prompt["task"], goal)
+            self.assertTrue(prompt["correction"]["output_format"])
+            self.assertIn(fact, [turn["content"] for turn in prompt["conversation"]])
+            self.assertNotIn("previous_candidate", prompt)
+            return response('{"label":"FERN-27"}')
+
+        goal = "What admission label did I give you? Return only JSON with the key label."
+        profile = {"name": "bounded", "capabilities": ["conversation", "structured"], "context_tokens": 3600,
+                   "quality": 80, "latency_ms": 100, "memory_mib": 100, "available": True}
+        env = {"MODEL_PROVIDER": "local", "MODEL_LOCAL_CATALOG": json.dumps({"version": 1, "models": [profile]})}
+        _, result = await self.run_plan(self.runtime(handler, env), goal, "direct", history=prior)
+        self.assertEqual(json.loads(result["answer"]["answer"]), {"label": "FERN-27"})
+        self.assertEqual(len(prompts), 2)
+        self.assertTrue(any(kind == "context.reduced" and detail.get("previous_candidate_omitted")
+                            for kind, detail in self.events))
+
+    async def test_independent_check_failure_cannot_be_returned_after_repair_transport_failure(self):
+        calls = []
+        fragments = []
+
+        def handler(request):
+            calls.append(request)
+            if len(calls) == 1:
+                return response("12")
+            return httpx.Response(503)
+
+        async def publish(fragment):
+            fragments.append(fragment)
+
+        with self.assertRaises(ProviderUnavailable):
+            await self.run_plan(self.runtime(handler), "Calculate 5 + 6", "direct", on_delta=publish)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(fragments, [])
 
     async def test_a_repeated_format_failure_does_not_publish_a_candidate(self):
         fragments = []
@@ -267,6 +326,31 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("משחקים.", done["answer"]["answer"])
         self.assertEqual(len(requests), 2)
 
+    async def test_structured_output_limit_rewrites_briefly_without_publishing_a_partial_object(self):
+        requests = []
+        fragments = []
+
+        def handler(request):
+            payload = json.loads(request.content)
+            requests.append(payload)
+            if len(requests) == 1:
+                return httpx.Response(200, json={
+                    "choices": [{"finish_reason": "length", "message": {"content": '{"label":"FERN-'}}],
+                    "usage": {"prompt_tokens": 8, "completion_tokens": 7},
+                })
+            self.assertIn("Cover every requested part", payload["messages"][0]["content"])
+            self.assertEqual(payload["response_format"]["type"], "json_object")
+            return response('{"label":"FERN-27"}')
+
+        async def publish(fragment):
+            fragments.append(fragment)
+
+        _, result = await self.run_plan(self.runtime(handler), "Label the record FERN-27. Return JSON only with the key label.",
+                                        "direct", on_delta=publish)
+        self.assertEqual(json.loads(result["answer"]["answer"]), {"label": "FERN-27"})
+        self.assertEqual(fragments, ['{"label":"FERN-27"}'])
+        self.assertEqual(len(requests), 2)
+
     async def test_direct_rejects_repeated_truncation(self):
         def handler(req):
             return httpx.Response(200, json={"choices": [{"finish_reason": "length",
@@ -316,6 +400,8 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item.id for item in plan.acceptance_criteria], ["arithmetic"])
         self.assertEqual(requests[0]["conversation"][0]["role"], "user")
         self.assertEqual(requests[1]["correction"]["expected_calculation"], "42")
+        self.assertEqual([detail["action"] for kind, detail in self.events if kind == "model.call"],
+                         ["answer", "repair"])
         self.assertEqual(done["answer"]["verification"]["status"], "passed")
         self.assertTrue(any(kind == "node.retry" for kind, _ in self.events))
 

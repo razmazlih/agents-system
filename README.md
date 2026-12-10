@@ -30,7 +30,7 @@ cd agents-system
 
 ל־Docker Compose באותו מחשב יש הגדרה חד־פעמית ואחסון מתמשך משלו. [Compose מקומי](docs/LOCAL_COMPOSE.md) · [בדיקות קבלה ל־Mac](docs/MAC_ACCEPTANCE.md) · [מסלול Ubuntu אופציונלי](SERVER_SETUP.md)
 
-דרישות ההיסק לפי שלב מוגדרות ב־`orchestration/model_requirements.py`. גילוי המלאי, דירוג והקצאה נמצאים ב־`models/gateway.py` וב־`models/resources.py`. [מדידת חמש רמות ההעמקה](docs/validation/automatic-model-routing-2026-12-10.md)
+דרישות ההיסק לפי שלב מוגדרות ב־`orchestration/model_requirements.py`. גילוי המלאי, דירוג והקצאה נמצאים ב־`models/gateway.py` וב־`models/resources.py`. הלוח **תהליך החשיבה** מציג אסטרטגיה, מודלים שהשיבו בפועל, סיבת ניסיון חוזר וטוקנים מדודים או מוערכים. [מדידת חמש רמות ההעמקה](docs/validation/automatic-model-routing-2026-12-10.md) · [אימות ההתאוששות ב־Relay Next](docs/validation/adaptive-recovery-2026-12-10.md)
 
 <a id="examples"></a><a id="what-you-can-do"></a><a id="engineering"></a><a id="models"></a><a id="api"></a>
 
