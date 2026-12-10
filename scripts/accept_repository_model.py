@@ -138,6 +138,7 @@ async def observe_run(client, url, *, timeout, receipt=None):
             kind, detail = event["kind"], event["detail"]
             if (kind in {"node.failed", "node.retry", "engineering.proposal_rejected"}
                     or kind == "repository.stage" and detail.get("action") == "failed"
+                    or kind == "repository.observation" and detail.get("policy_category") == "edit_scope"
                     or kind == "model.route" and detail.get("phase") == "failed"
                     or kind == "engineering.checked" and detail.get("ok") is False
                     or kind == "repository.receipt" and (detail.get("check_status") == "failed"

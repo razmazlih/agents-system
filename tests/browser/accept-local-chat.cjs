@@ -139,6 +139,7 @@ async function main() {
     const browserEvent = kind => { if (!closing) note(kind, { checkpoint }); };
     browser.on("disconnected", () => browserEvent("chrome_disconnected"));
     page = await browser.newPage({ viewport: { width: 1280, height: 880 } });
+    page.context().on("close", () => browserEvent("chrome_context_closed"));
     page.on("crash", () => browserEvent("chrome_page_crashed"));
     page.on("close", () => browserEvent("chrome_page_closed"));
     const shell = eval(fs.readFileSync(path.join(__dirname, "shell.js"), "utf8").trim())(page);
@@ -177,7 +178,7 @@ async function main() {
       const chat = new URL(accepted.url()).pathname.replace(/\/messages$/, "");
       return { chat, run: chat + "/runs/" + run.id, start, id: run.id };
     }
-    async function finish(turn, expected = "completed", modelExpected = true, checkRendered = true) {
+    async function finish(turn, expected = "completed", modelExpected = true) {
       const limit = performance.now() + 180000;
       let run;
       do {
@@ -212,7 +213,6 @@ async function main() {
         } else {
           assert.equal(calls.length, 0, "Expected the app to ask about the explicit missing details without inference");
         }
-        if (checkRendered) await rendered(turn, usedModels);
       }
       return { run, kinds, stages, calls, intent, first, usedModels };
     }
@@ -230,8 +230,12 @@ async function main() {
     }
     async function checked(name, prompt, judge, { compare = false, mode, modelExpected = true } = {}) {
       if (mode) await shell.mode(mode);
+      checkpoint = name + "_submit";
       const turn = await send(prompt);
+      checkpoint = name + "_api";
       const result = await finish(turn, "completed", modelExpected);
+      checkpoint = name + "_dom";
+      await rendered(turn, result.usedModels);
       const answer = result.run.result.answer;
       const browserAnswer = await answerFor(turn).innerText();
       assert(browserAnswer.trim(), "Browser shows the final answer");
@@ -290,7 +294,7 @@ async function main() {
     reached("reload_login_completed");
     await shell.conversation("מה עיר הבירה של צרפת?");
     reached("conversation_reopened");
-    const streamed = await finish(long, "completed", true, false);
+    const streamed = await finish(long);
     reached("long_run_api_completed");
     const longMessages = (await api(long.chat)).messages.filter(message =>
       message.role === "assistant" && message.run_id === long.id);

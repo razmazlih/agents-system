@@ -248,6 +248,20 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.model.calls), 2)
             self.assertNotIn('action_format', self.copies[-1])
 
+    async def test_out_of_scope_test_edit_can_be_omitted_before_any_dispatch(self):
+        read = '{"action":"read","path":"a.py"}'
+        forbidden = '{"action":"patch","edits":[{"path":"tests/test_report.py","search":"", "replacement":"x"}]}'
+        plan = '{"plan":["Fix the report without touching checks"]}'
+        with self.assertRaisesRegex(ExecutionError, "stopped before"):
+            await self.run_agent([plan, forbidden, read, '{"action":"stop"}'])
+        self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore"])
+        correction = json.loads(self.model.calls[2]["prompt"])["action_format"]
+        self.assertEqual(correction["code"], "edit_scope")
+        self.assertNotIn("test_report.py", str(correction))
+        with self.assertRaisesRegex(ExecutionError, "Omit test edits"):
+            await self.run_agent([plan, forbidden, forbidden])
+        self.assertEqual(self.broker.ops.count("repository.explore"), 1)
+
     async def test_lost_broker_reply_does_not_retry_an_action_automatically(self):
         original = self.broker.call
 

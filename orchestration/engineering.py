@@ -201,6 +201,25 @@ def _operator_browser_actions(goal):
     return actions
 
 
+def _design_actions(actions):
+    """Expand compact model proposals before applying the same strict browser schema."""
+    if not isinstance(actions, list):
+        return actions
+    fields = {
+        "click": ("selector",), "navigate": ("path",), "fill": ("selector", "text"),
+        "expect_text": ("selector", "text"), "expect_text_exact": ("selector", "text"),
+    }
+    expanded = []
+    for action in actions:
+        if isinstance(action, list):
+            names = fields.get(action[0]) if action and isinstance(action[0], str) else None
+            if names is None or len(action) != len(names) + 1:
+                raise _BrowserBehavior("Use action arrays with the expected operation and arguments")
+            action = dict(zip(("type", *names), action, strict=True))
+        expanded.append(action)
+    return expanded
+
+
 def _has_operator_sequence(actions, expected):
     """Do not let another planned action intervene between literal operator steps."""
     def matches(actual, required):
@@ -680,19 +699,26 @@ class EngineeringRun:
         return "".join("\n" + note for note in notes)
 
     async def _model(self, step, system, data, schema, maximum, budget, emit, *, validate,
-                     single_path=None, split_on_truncation=False, minimum=_SOURCE_MIN_OUTPUT):
+                     single_path=None, split_on_truncation=False, minimum=_SOURCE_MIN_OUTPUT, attempts=3):
         system += self._system_notes(data)
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         invalid_model = None
         alternate = None
-        for attempt in range(1, 4):
+        for attempt in range(1, attempts + 1):
             try:
                 reply = await self._generate(step, system, payload, maximum, minimum, budget, emit, attempt,
                                              structured=single_path is None, strengthen_after=alternate)
             except _ProposalTruncated as error:
-                if split_on_truncation or attempt == 3:
+                if split_on_truncation or attempt == attempts:
                     raise
-                maximum = min(7200, maximum * 3 // 2)
+                if schema is Design:
+                    if attempt == 1:
+                        system += ("\nThe design exceeded output. Omit summary and steps. Keep all required checks. "
+                                   'Use compact action arrays such as ["click","#save"], '
+                                   '["fill","#input","draft"], ["navigate","/"], and '
+                                   '["expect_text_exact","#status","ready"].')
+                else:
+                    maximum = min(7200, maximum * 3 // 2)
                 if schema is _FocusedPatch and attempt == 1:
                     system += "\nPrevious patch exceeded output. Use shorter anchors and minimal insertions."
                 emit("run.stage", {"stage": "correct", "node_id": step.id, "reason": str(error)})
@@ -705,7 +731,7 @@ class EngineeringRun:
                     if reason not in {None, "local_context"}:
                         raise
                     compact = json.dumps(self._compact_payload(data), ensure_ascii=False, separators=(",", ":"))
-                    if attempt == 3 or len(compact) >= len(payload):
+                    if attempt == attempts or len(compact) >= len(payload):
                         if reason == "local_context":
                             raise ProviderUnavailable(f"{step.id}: {error}", reason=reason) from None
                         raise
@@ -732,7 +758,7 @@ class EngineeringRun:
                         category = ("browser_behavior" if isinstance(error, _BrowserBehavior)
                                     else "proposal_schema" if isinstance(error, ValidationError) else "invalid_design")
                         emit("engineering.proposal_rejected", {"node_id": step.id, "category": category})
-            if attempt == 3:
+            if attempt == attempts:
                 raise InvalidReport("The engineering model did not return a valid proposal") from None
             syntax = "Return valid JSON." if single_path is None else "Return the complete entry source."
             system += f"\nCorrect the previous proposal: {reason}. {syntax}"
@@ -745,6 +771,8 @@ class EngineeringRun:
         # Prefer the operator's bounded sequence to missing model coverage,
         # but retain model-proposed checks alongside a complete sequence.
         operator_actions = _operator_browser_actions(goal)
+        if raw is not None and "actions" in raw:
+            raw["actions"] = _design_actions(raw["actions"])
         if operator_actions and raw is not None:
             proposed = raw.get("actions")
             if not isinstance(proposed, list) or not _has_operator_sequence(proposed, operator_actions):
@@ -895,7 +923,16 @@ class EngineeringRun:
             # cannot prevent even a small correction from being proposed.
             if isinstance(self.gateway, Gateway):
                 await self.gateway.refresh_local_models()
-            if not self._fits(step, system, data, 3600, _SOURCE_MIN_OUTPUT, budget, structured=not single_path):
+            focused_fallback = bool(browser and not single_path and len(data["candidate_files"]) > 1)
+            if self._fits(step, system, data, 3600, _SOURCE_MIN_OUTPUT, budget, structured=not single_path):
+                try:
+                    return await self._model(step, system, data, Implementation, 3600, budget, emit,
+                                             validate=validate, single_path=single_path,
+                                             attempts=1 if focused_fallback else 3)
+                except InvalidReport:
+                    if not focused_fallback:
+                        raise
+            if data["candidate_files"]:
                 def priority(row):
                     path = row["path"]
                     return (path not in (failure or ""), path != entry,

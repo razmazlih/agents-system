@@ -28,7 +28,7 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
-from orchestration.engineering import EngineeringRun, Implementation, _one_source_proposal, _repair_evidence
+from orchestration.engineering import Design, EngineeringRun, Implementation, _one_source_proposal, _repair_evidence
 from orchestration.reports import InvalidReport
 
 
@@ -784,6 +784,71 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         design["browser"]["actions"] = [*actions[:4], unexpected, *actions[4:]]
         actual = EngineeringRun._check_design(design, goal)["browser"]["actions"]
         self.assertNotIn(unexpected, actual)
+
+    async def test_truncated_design_keeps_budget_and_can_use_compact_actions(self):
+        actions = [["expect_text_exact", "#slot", "Open"], ["click", "#reserve"],
+                   ["expect_text_exact", "#slot", "Reserved"]]
+        calls = []
+
+        async def generate(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise ProviderUnavailable("Truncated design", reason="output_limit")
+            self.assertEqual(kwargs["max_output_tokens"], calls[0]["max_output_tokens"])
+            self.assertIn("Keep all required checks", kwargs["system"])
+            return SimpleNamespace(text=json.dumps({"design": "Reserve one slot",
+                "browser": dict(BROWSER, actions=actions)}), provider="local", model="fixture",
+                simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        goal = "Build an interactive scheduler. Visitors click #reserve."
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        result = await adapter._model(plan.nodes[0], "Design the scheduler", {}, Design, 1800, budget, emit,
+                                      validate=lambda design: adapter._check_design(design, goal))
+        self.assertEqual([a["type"] for a in result["browser"]["actions"]],
+                         ["expect_text_exact", "click", "expect_text_exact"])
+        raw = {"browser": dict(BROWSER, actions=[actions[0], actions[1], actions[0]]),
+               "single_file": False, "build_outputs": []}
+        with self.assertRaisesRegex(InvalidReport, "observable"):
+            adapter._check_design(raw, goal)
+
+    async def test_truncated_browser_repair_can_use_an_exact_edit_to_a_failed_file(self):
+        previous = [HTML, {"path": "main.js", "content": 'const label = "Pending";',
+                           "expected_sha256": None}]
+        calls = []
+        truncated = True
+
+        async def generate(**kwargs):
+            prompt = json.loads(kwargs["prompt"])
+            calls.append(prompt)
+            if len(calls) == 1:
+                self.assertNotIn("target_file", prompt)
+                if truncated:
+                    raise ProviderUnavailable("Truncated source rewrite", reason="output_limit")
+                return SimpleNamespace(text='{"edits":[]}', provider="local", model="fixture",
+                                       simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+            self.assertEqual(prompt["target_file"], "main.js")
+            self.assertIn("exact text", prompt["failure_evidence"])
+            return SimpleNamespace(text=json.dumps({"replacements": [{"old": '"Pending"', "new": '"Ready"'}]}),
+                                   provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await adapter.prepare("Fix the status card", [], "engineering", budget, emit)
+        design = {"browser": BROWSER, "source_files": ["index.html", "main.js"], "single_file": False}
+        for truncated in (True, False):
+            with self.subTest(truncated=truncated):
+                calls.clear()
+                repairs = await adapter._implementation(plan.nodes[2], "Fix the status card", design,
+                                                        {"files": [], "wheels": []}, budget, emit, previous=previous,
+                                                        failure="main.js: expected exact text Ready")
+                self.assertEqual(repairs[0], HTML)
+                self.assertEqual(repairs[1]["content"], 'const label = "Ready";')
+                self.assertEqual(len(calls), 2)
 
     def test_exact_empty_result_is_observable_before_a_named_action(self):
         goal = 'Build an interactive display. Click "Stage".'

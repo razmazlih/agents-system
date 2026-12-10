@@ -8,7 +8,7 @@ import re
 import time
 
 from execution.protocol import ExecutionError, source_path
-from execution.repository_edits import AMBIGUOUS_EDIT
+from execution.repository_edits import AMBIGUOUS_EDIT, is_public_test_path, node_test_path
 from models import BudgetExceeded, ModelError, ProviderUnavailable, ToolSpec
 from orchestration.auto_routing import warrants_deliberation
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
@@ -56,7 +56,8 @@ ACT = POLICY + (
     'If baseline checks are requested and verification is null, choose verify before editing. '
     'After inspecting the relevant source, choose patch when you have enough evidence. Patches apply in order '
     'to the current candidate. For an authorized new file use an empty search. Check and repair actual failures. '
-    'A patch automatically runs the fixed checks. Original tests, policies, dependencies and operator scope are immutable. New, explicitly scoped regression files may add assertions. '
+    'A patch automatically runs the frozen checks. Patch entries must use editable_paths. '
+    'Omit test edits unless the exact new test path is in editable_paths. Original tests, policies and dependencies are immutable. '
     'If development.authorization_request is present, {"action":"request_dependencies"} records a request '
     'for the operator to review the exact lock. You cannot fetch, install, or approve packages.'
 )
@@ -142,6 +143,10 @@ class _ActionFormat(InvalidReport):
         self.code = code
 
 
+class _ProtectedTestEdit(ExecutionError):
+    """A proposed test edit failed scope admission before any broker call."""
+
+
 def valid_plan(value):
     if (type(value) is not list or not 1 <= len(value) <= 6 or
             not all(isinstance(item, str) and item.strip() and len(item) <= 240 for item in value)):
@@ -196,8 +201,12 @@ def parse_action(value, editable):
                 raise _ActionFormat("invalid_edit_fields", 'Each edit needs "path", "search", and "replacement".')
             if not all(isinstance(edit[k], str) for k in ("search", "replacement")):
                 raise _ActionFormat("invalid_edit_text", 'Use strings for "search" and "replacement".')
-            if source_path(edit["path"]) not in editable:
-                raise ExecutionError("denied", "The proposed edit is outside the operator's path scope")
+            path = source_path(edit["path"])
+            if path not in editable:
+                if is_public_test_path(path) or node_test_path(path):
+                    raise _ProtectedTestEdit("denied", "Omit test edits outside editable_paths; the original checks run automatically.",
+                                             category="edit_scope")
+                raise ExecutionError("denied", "The proposed edit is outside the operator's path scope", category="edit_scope")
         try:
             size = len(packed(edits).encode())
         except UnicodeError:
@@ -405,8 +414,10 @@ class RepositoryAgent:
                 reason = "invalid_report"
             elif reason not in MODEL_FAILURE_REASONS:
                 reason = None
+            category = error.category if isinstance(error, ExecutionError) else None
             iteration.event("repository.stage", "interrupted" if isinstance(error, asyncio.CancelledError) else "failed",
-                            **({"failure_reason": reason} if reason else {}))
+                            **({"failure_reason": reason} if reason else {}),
+                            **({"policy_category": category} if category else {}))
             raise
 
 
@@ -787,6 +798,7 @@ class _Iteration:
                 # A plan supplies context, while the checked action protocol
                 # determines what can run. Recover with a generic next step.
                 plan = ["Inspect the relevant source for the operator's request"]
+                s["inflight_at"] = None
                 self.event("repository.observation", "plan_fallback", diagnostic="invalid_model_plan")
             s.update(plan=plan, remaining_tasks=plan, stage="act")
         elif stage == "review":
@@ -800,7 +812,7 @@ class _Iteration:
             except (InvalidReport, ProviderUnavailable) as error:
                 if correction or isinstance(error, ProviderUnavailable) and error.reason not in MODEL_OUTPUT_FAILURES:
                     raise
-                s["review_format"] = True
+                s.update(review_format=True, inflight_at=None)
                 self.event("repository.observation", "review_format", diagnostic="invalid_model_review")
                 self.save()
                 return
@@ -815,7 +827,7 @@ class _Iteration:
                 proposal = await self.model("software_engineer", ACT)
                 action = parse_action(proposal, s["editable_paths"])
                 plan = valid_plan(proposal["plan"]) if "plan" in proposal else None
-            except (InvalidReport, ProviderUnavailable) as error:
+            except (InvalidReport, ProviderUnavailable, _ProtectedTestEdit) as error:
                 if isinstance(error, ProviderUnavailable) and error.reason not in {
                     "invalid_output", "invalid_tool_call", "output_limit", "thinking_exhausted",
                 }:
@@ -824,11 +836,14 @@ class _Iteration:
                     raise
                 if isinstance(error, _ActionFormat):
                     code, message = error.code, str(error)
+                elif isinstance(error, _ProtectedTestEdit):
+                    code, message = error.category, str(error)
                 else:
                     code, message = "invalid_json", 'Return exactly one JSON object using an action defined above.'
-                s["action_format"] = {"code": code, "message": message}
+                s.update(action_format={"code": code, "message": message}, inflight_at=None)
                 self.save()
-                self.event("repository.observation", "action_format", diagnostic=code)
+                self.event("repository.observation", "action_format", diagnostic=code,
+                           **({"policy_category": error.category} if isinstance(error, _ProtectedTestEdit) else {}))
                 return
             s.pop("action_format", None)
             if plan is not None:
