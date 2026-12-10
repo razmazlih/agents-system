@@ -16,7 +16,7 @@ A paired Gemma check recovered two build tasks that previously failed during des
 
 ## Relay Next execution recovery · 2026-12-10
 
-The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. An isolated feature branch addresses static planning, browser feedback, preservation of candidate progress and repository correction. The fixed cohort and independent release gates remain in force. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
+The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
 
 ## Relay Next shared execution follow-up · 2026-12-09
 

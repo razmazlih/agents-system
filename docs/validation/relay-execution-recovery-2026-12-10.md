@@ -26,6 +26,26 @@ The intermediate diagnostics observed a successful conversion click whose output
 
 The affected OCI suite passed nine checks using the installed image. The Chrome delivery replay on the working tree passed the shifts and converter fixtures. The private journal browser fixture failed on both the baseline and working tree. The first native offline run exposed the same 11 failures and 13 errors when replayed on the baseline. The supported Linux integration gate and hosted CI remain open.
 
+## Committed candidate
+
+Runtime `60f0ca184e67be56bdcf37e3332888d72a22ad53` was tested from a clean checkout on the Apple Silicon Mac. The original 20-case run scored nine passes and five failures before six cases were denied resource admission. The full rerun waited for nominal thermal state, AC power and normal memory pressure before entering each case. It used the same grader, OCI image, Gemma pin, context, seed and per-turn limits.
+
+| Measurement | Integration baseline | Committed runtime with between-case cooldown |
+| --- | ---: | ---: |
+| Verified | 13/20 | 15/20 |
+| Failed / blocked / false successes | 7 / 0 / 0 | 5 / 0 / 0 |
+| Model calls | 111 | 92 |
+| Accounting tokens | 120,564 | 88,228 |
+| Summed case-seconds | 390.747 | 506.605, including approximately 162.8 seconds of cooldown |
+
+`reading-time`, `shipping-rounding` and `time-label` passed the cooled frozen run after failing on the baseline. `split-total`, `queue-board`, `temperature-card` and `packing-count` failed. The first two terminated in planning without broker checks. `temperature-card` reached an exact-text failure. `packing-count` passed the initial committed run and failed the cooled run after a design correction and broker checks.
+
+The previously passing `allow-empty` continuation failed in the cooled run and the targeted retest of the initially blocked cases. Both observations stop at the repository action output boundary. An additional diagnostic replay on the same SHA passed after producing a scoped exact replacement, so the result still varies across attempts. `slots-order` failed in the initial warm run and passed both after cooldown and in the cooled cohort. Across the retest of the six initially blocked cases plus `slots-order` and `shipping-rounding`, seven of eight passed.
+
+The separate Qwen 3.6 27B comparison used digest `sha256:fb512b7f3368cd3078cc3a0fcf6c31386f7db2c98e3d2b3a020f8a29b45974ec`. It failed `queue-board` during design and passed `shipping-rounding`, matching Gemma's two results in the cooled cohort. Both remained within the same caps. This small comparison does not establish a routing advantage.
+
+The exact runtime revision passed 378 unit tests and nine OCI checks. The complete native offline pass attempted 1,316 tests and reported 11 failures, 13 errors and six skips. The 24 failures and errors match those reproduced on the integration baseline. Separate source review verified the checkpoint bound and preservation of checks and approvals. This review is distinct from an evaluator-held workload. The 18 of 20 merge gate, independent held-out evaluation and hosted checks on the feature revision remain open. PR #39 stays in draft.
+
 ## Reproduce
 
 Use `scripts.accept_relay_next --case` for diagnosed cases and omit selectors for the frozen full cohort. Retain the receipt outside Git. The baseline pinned digest was `sha256:c7597fc90b86aff6965317f37dd5465402284e26382d9b4bf2dfe3ef1491f4b6`. Its preinstalled OCI image was `sha256:2159f9f1b69f156b1961bc42bd92d03969c393b099bcf004aa6ead80fbcf019b`. Provide the real operator-state path to prevent concurrent workbench inference. The 18 of 20 gate also requires zero false successes and independent verification on the final candidate. [Protocol](relay-next-acceptance.md)

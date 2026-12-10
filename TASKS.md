@@ -68,7 +68,8 @@ Open research acceptance work includes grading fresh answers against contemporan
 ## Relay Next execution recovery
 
 - [x] Diagnose the seven observed misses and retain sanitized evidence from the pinned integration baseline.
-- [ ] Compare the seven misses and run the fixed cohort on the committed candidate with the same pinned model and OCI image.
+- [x] Compare the seven misses and run the fixed cohort on the committed candidate with the same pinned model and OCI image.
+- [ ] Address the remaining static design and browser failures, and qualify the inconsistent repository continuation.
 - [ ] Qualify the final revision in hosted CI and run the independently held cohort before considering merge.
 
 ## Model evidence and next engineering gate
