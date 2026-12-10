@@ -1,6 +1,6 @@
 # Local model compatibility and operation
 
-The primary deployment uses installed models through native Ollama on Apple Silicon. Use native Metal placement and unified-memory measurements when choosing model, context and concurrency. Linux CPU, NVIDIA and vLLM settings below apply to optional profiles. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+Relay uses installed models through native Ollama on an Apple Silicon MacBook. Use Metal placement and unified-memory measurements when choosing model, context and concurrency. The Linux CPU, NVIDIA and vLLM settings below document legacy managed services and their test fixtures. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 The optional adaptive gateway uses the [versioned model catalog and hardware profiles](docs/ADAPTIVE_HARDWARE.md). Serving profiles below still configure the container engine and its hard resource limits.
 

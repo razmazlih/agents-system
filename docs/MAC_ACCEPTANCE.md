@@ -1,6 +1,6 @@
 # Apple Silicon deployment acceptance
 
-The primary Relay deployment is native Single Machine on macOS ARM64. Run the app and native Ollama on the same Mac with already installed model weights. The reference machine is the owner's M3 Max with 64 GiB unified memory. Qualify limits on each deployment's actual hardware and workload. [Startup and upgrades](SINGLE_MACHINE.md) · [Hardware sizing](../HARDWARE_REQUIREMENTS.md)
+Relay runs on an Apple Silicon MacBook with native Ollama and installed model weights. The reference machine is the owner's M3 Max with 64 GiB unified memory. Qualify limits on the actual hardware and workload. [Startup and upgrades](SINGLE_MACHINE.md) · [Hardware sizing](../HARDWARE_REQUIREMENTS.md)
 
 | Gate | Evidence to capture on the release revision |
 | --- | --- |
@@ -11,4 +11,4 @@ The primary Relay deployment is native Single Machine on macOS ARM64. Run the ap
 | Mobile client | On a physical handset, check the software keyboard, composer, scrolling and touch navigation, using the authorized access path. |
 | Isolated execution | Qualify OCI jobs in the actual enforcing Linux environment, including Docker Desktop's Linux guest if selected and verified. Test runnable jobs and denied paths, network and privileges with effective CPU, memory and PID limits. Record this evidence separately from native macOS inference. [Execution prerequisites](ENGINEERING.md) |
 
-Linux CI covers deterministic regression lanes. Chromium automation covers scripted browser flows. Native model acceptance requires receipts from the installed model and Mac release under test. The optional [Ubuntu server profile](SERVER_ACCEPTANCE.md) has separate deployment evidence.
+Linux CI covers deterministic regression lanes. Chromium automation covers scripted browser flows. Native model acceptance requires receipts from the installed model and Mac release under test.

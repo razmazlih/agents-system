@@ -1,6 +1,6 @@
 # Architecture
 
-The primary deployment runs the native Single Machine workbench and native Ollama on Apple Silicon. Linux CI and OCI execution retain separate runtime and isolation requirements. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
+Relay runs the Single Machine workbench and native Ollama on an Apple Silicon MacBook. Linux CI and OCI execution have separate runtime and isolation requirements. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 ## Single Machine
 

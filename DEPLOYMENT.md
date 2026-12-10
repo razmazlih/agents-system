@@ -2,48 +2,32 @@
 
 Commands below run from the release checkout. Record its Git commit and keep a private copy of the matching configuration. A native installation and a Compose installation can exchange the same archive.
 
+<a id="primary-deployment-on-apple-silicon"></a>
 
-## Primary deployment on Apple Silicon
+## Install on an Apple Silicon MacBook
 
-Use the [Single Machine startup and upgrade procedure](docs/SINGLE_MACHINE.md) with native Ollama. Preserve the private configuration and data directory during cutover. Use the [Mac acceptance checklist](docs/MAC_ACCEPTANCE.md) and [backup and restore commands](BACKUP_AND_RECOVERY.md).
+Follow the [Single Machine startup and upgrade procedure](docs/SINGLE_MACHINE.md) with native Ollama. Docker Desktop can run the workbench on the same MacBook while Ollama runs on the host. Preserve the private configuration and data directory during cutover. [Local Compose](docs/LOCAL_COMPOSE.md) · [Mac acceptance](docs/MAC_ACCEPTANCE.md) · [Backup and restore](BACKUP_AND_RECOVERY.md)
 
-## Optional physical Ubuntu deployment
+<a id="choose-an-installation"></a>
 
-For a new dedicated host, follow the [day-one Ubuntu installer](SERVER_SETUP.md). It installs the systemd service from a reviewed root-owned checkout. Use the [migration and rollback sequence](MIGRATION_GUIDE.md), [backup and restore commands](BACKUP_AND_RECOVERY.md), and [disaster recovery checklist](DISASTER_RECOVERY.md) when transferring production state.
+### Offline dependencies
 
-The managed profiles are cpu, gpu and vllm. Keep one active per installation. From the host, authenticated readiness reports the database read check and current running/queued counts. To check actual inference, the operator can submit a synthetic task that requires local model-call events. This prints the resulting summary for separate quality review. Commands run from /opt/relay.
-
-```sh
-sudo /opt/relay-admin-venv/bin/python -B -m scripts.check_server
-# On a running local-only profile with installed weights:
-sudo /opt/relay-admin-venv/bin/python -B -m scripts.check_server --inference
-```
-
-Set TASK_ACTIVE and TASK_QUEUED in the private configuration to bound admission. A saturated queue rejects submissions with HTTP 429. If the scheduler cannot persist a terminal state, readiness and new submissions return HTTP 503. Check logs and storage, then restart to mark unfinished tasks as interrupted. Compose health uses authenticated scheduler readiness. `/healthz` remains a process-liveness probe. Also set per-model concurrency, context and residency within measured RAM/VRAM. The execution deadline starts when the scheduler admits a queued job to a running slot. Keep the single scheduler per data volume. [Model staging and switching](MODEL_COMPATIBILITY.md) · [Load, telemetry and quality](BENCHMARK_GUIDE.md)
-
-Clean Ubuntu Server 24.04.5 on ARM64 passed the installer, local-only HTTP checks and a complete VM power cycle with persisted task verification. Physical power restoration, NVIDIA drivers, Tailscale device policy and the selected production model require separate acceptance if this Ubuntu profile is deployed. [Evidence](STATUS.md)
-
-## Choose an installation
-
-| Mode | Installation and application lifecycle | Persistent state and model |
-| --- | --- | --- |
-| Native Single Machine, primary on Apple Silicon | Run `./scripts/setup` once, then `./scripts/start`. Use `./scripts/start status`, `./scripts/start stop` or `./scripts/start restart`. | Preserve the private `.env` and `DATA_DIR`. Ollama uses existing local weights. Shared project knowledge can read the existing PostgreSQL database. [Native setup](docs/SINGLE_MACHINE.md) |
-| Optional managed private Ubuntu 24.04 host | From the reviewed root-owned release at `/opt/relay`, run `./scripts/server-install --dry-run --profile cpu`. An authorized administrator applies the reviewed plan and operates the systemd unit. | `COMPOSE_PROJECT_NAME` selects the state and Ollama weights volumes. The app binds the host loopback port. Select Ollama `cpu` or `gpu`, or `vllm`. |
-
-For repeatable native setup without an index, stage the exact locked wheels for the operating system, architecture and CPython version in an owner-managed directory. Include the pip wheel from `infrastructure/pip-bootstrap.txt`. Both lock files enable pip hash checking. In a new checkout run the following with the absolute path to the wheel directory.
+For native setup without a package index, stage the locked wheels for macOS ARM64 and your CPython version in an owner-managed directory. Include the pip wheel from `infrastructure/pip-bootstrap.txt`. Both lock files enable pip hash checking. In a new checkout run the following with the absolute path to the wheel directory.
 
 ```sh
 PIP_NO_INDEX=1 PIP_FIND_LINKS="$wheelhouse" ./scripts/setup
 .venv/bin/python -m pip check
 ```
 
-Use a dedicated unprivileged account and independent state for a native execution broker. The standard Compose systemd unit starts the app and its selected model service. Managed application editing, sandbox execution, lab workers and deliveries each require their documented private runtime and storage. See the commissioning matrix for the conditions under which those capabilities can be enabled. [Host topology](docs/SERVER_ACCEPTANCE.md) · [Execution setup](docs/ENGINEERING.md)
+Use a dedicated unprivileged account and independent state for an execution broker. Managed application editing, sandbox execution, lab workers and deliveries each require their documented private runtime and storage. [Execution setup](docs/ENGINEERING.md)
 
-The managed systemd unit allows 150 seconds for shutdown. The native launcher and local Compose stop allow 120 seconds for draining active work. When an older installed systemd unit differs from the reviewed version, the installer requires the host administrator to inspect and replace it before the upgrade.
+The native launcher and local Compose stop allow 120 seconds to drain active work.
 
-## Operate a managed host
+<a id="optional-physical-ubuntu-deployment"></a><a id="operate-a-managed-host"></a>
 
-Run from `/opt/relay`. The first command checks the rendered profile and the running containers for the configured project. It reports the configured console port, allowlisted health states, additional running containers and unexpected published ports. It exits unsuccessfully for an absent, unhealthy or mismatched deployment. Authenticated readiness checks access to the database and the work queues. [Server installation](SERVER_SETUP.md)
+## Maintain a legacy Ubuntu host
+
+For an existing managed installation, run from `/opt/relay`. The first command checks the rendered profile and the running containers for the configured project. It reports the configured console port, allowlisted health states, additional running containers and unexpected published ports. Authenticated readiness checks access to the database and the work queues. [Legacy server runbook](SERVER_SETUP.md)
 
 ```sh
 sudo /usr/bin/python3 -B -m scripts.server_host status
@@ -59,23 +43,13 @@ sudo /opt/relay-admin-venv/bin/python -B -m scripts.check_server --port 8780
 
 For a native app plus broker, stop both processes and use the combined recovery bundle to preserve installed application schemas, records and repository workspaces in the same recovery point. Back up credentials separately. Restore into a fresh generation and point the app at its `data` and the broker at its `broker` directory. [Combined recovery procedure](BACKUP_AND_RECOVERY.md)
 
-If deploying the optional Ubuntu profile, qualify its physical host before accepting sustained operation. Record the target's software versions, loopback and second-device access results, real-model identity, GPU placement and peak resources, non-mock workload score and p95 against owner-selected limits, time to readiness after reboot, and the restored task/file fingerprints from independent media. The Cloud install and Mock checks establish their measured scopes. The [primary Mac release](docs/MAC_ACCEPTANCE.md) and live external credentials require their own observations. [Qualification steps](docs/SERVER_ACCEPTANCE.md)
+For physical-host maintenance and recovery checks, use the [legacy server acceptance runbook](docs/SERVER_ACCEPTANCE.md).
 
-## First boot
+<a id="first-boot"></a>
 
-On Ubuntu Server 24.04 LTS install Python 3.12 with its venv module. For containers, install Docker Engine and its Compose plugin from Docker's Ubuntu repository. Give Docker administration to the deployment owner. Disk encryption and an encrypted backup destination protect the local SQLite database, workspace and role keys. [Ubuntu installation](https://ubuntu.com/server/docs/how-to/installation/) · [Docker Engine on Ubuntu](https://docs.docker.com/engine/install/ubuntu/) · [Moby engine license](https://github.com/moby/moby/blob/master/LICENSE)
+## Runtime checks
 
-```sh
-./scripts/setup
-.venv/bin/python -m unittest discover -s tests -q
-```
-
-Pip verifies the release's SHA-256 hashes when downloading distributions. To refresh a dependency, review its release and advisories, replace its pinned version and hashes from PyPI, then test a clean installation. Setup creates independent random role tokens in the owner's mode-0600 `.env`. Retrieve the appropriate token from that file locally. Keep one running service for each data directory. The native runtime checks the loopback Ollama inventory on startup.
-
-| Deployment | Start | Stop | State |
-| --- | --- | --- | --- |
-| Native | `./scripts/start` | Ctrl-C in its terminal | `DATA_DIR` from `.env`, initially `.data` |
-| Compose | `docker compose up --build -d --wait app` | `docker compose stop app` | Project's `state` volume mounted at `/data` |
+Setup verifies the pinned Python package hashes and creates independent role tokens in the owner's mode-0600 `.env`. Keep one running service for each data directory. The native runtime checks the loopback Ollama inventory on startup.
 
 The image pins the Python base by digest. A fresh build selects current signed Bookworm candidates for PAM, libzstd and zlib, then verifies the previously reviewed minimum versions. Run `docker compose build --no-cache app` to refresh the package layer and record the resulting image ID and installed versions for acceptance. Keep the old image for byte-for-byte rollback. Application reachability and optional inference image assessment remain open. [PAM update](https://security-tracker.debian.org/tracker/DLA-4941-1) · [libzstd update](https://security-tracker.debian.org/tracker/DLA-4946-1) · [zlib update](https://security-tracker.debian.org/tracker/DLA-4951-1) · [Debian tracker](https://security-tracker.debian.org/tracker/)
 
@@ -90,6 +64,8 @@ The application exposes only administrator-installed project profiles. Deploy wi
 ## Provision local weights
 
 Set `MODEL_PROVIDER=local` in the private configuration. Native runs use `MODEL_LOCAL_URL=http://127.0.0.1:11434/v1` with a loopback Ollama service and `OLLAMA_NO_CLOUD=1`. Provision an approved chat model before the first task. Relay routes among installed Ollama models automatically. For vLLM, set the local URL and the alias served by that deployment. Ollama's runtime uses MIT, and vLLM uses Apache-2.0. Check the specific weights' license and disk requirements when selecting a tag. [Ollama local-only mode](https://docs.ollama.com/faq) · [Ollama license](https://github.com/ollama/ollama/blob/main/LICENSE) · [vLLM serving](https://docs.vllm.ai/en/stable/serving/online_serving/) · [vLLM license](https://github.com/vllm-project/vllm/blob/main/LICENSE) · [Qwen 7B model](https://ollama.com/library/qwen2.5:7b) · [Qwen 7B license](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/blob/main/LICENSE)
+
+### Legacy managed model services
 
 The two Ollama Compose profiles share a `weights` volume at `/root/.ollama` and the private service alias `ollama`. vLLM mounts a separate staged snapshot. Activate one profile at a time. Stop any previously running model service before provisioning. The following examples use the default project. Supply the same `-p` project name throughout when running a migrated instance.
 
@@ -167,7 +143,7 @@ docker rm -v "$holder"
 
 ## Restore and cut over
 
-Transfer the snapshot to the same release on the new server. Run `./scripts/setup` there, restore the chosen model/routing settings locally, and verify the archive. A restored task that had been running when its service stopped is marked interrupted during recovery.
+Transfer the snapshot to the same release on the destination MacBook. Run `./scripts/setup` there, restore the local configuration, and verify the archive. A restored task that had been running when its service stopped is marked interrupted during recovery.
 
 **Native destination.** The destination directory must be absent. After restoration set `DATA_DIR` in `.env` to its absolute path, then start normally.
 
@@ -189,7 +165,7 @@ RELAY_AUTOMATIONS_DISABLED=1 docker compose -p "$target" up -d --no-build --pull
 curl --fail http://127.0.0.1:8780/healthz
 ```
 
-Build the target app from the release you intend to run. The importer runs in that image as the service UID. It locks the target volume, verifies the staged copy and leaves an interruption marker if publication fails. App startup refuses a marked volume. Preserve it for diagnosis and retry into a new, empty project. Keep workflows held until one authorized copy is selected and an administrator reviews missed and uncertain runs. On rollback, stop the destination and start the original release with its original configuration and data. Retain the verified archive until the new deployment has passed history, document, recipe, cancellation and model checks. [Target acceptance steps](docs/SERVER_ACCEPTANCE.md)
+Build the target app from the release you intend to run. The importer runs in that image as the service UID. It locks the target volume, verifies the staged copy and leaves an interruption marker if publication fails. App startup refuses a marked volume. Preserve it for diagnosis and retry into a new, empty project. Keep workflows held until one authorized copy is selected and an administrator reviews missed and uncertain runs. On rollback, stop the destination and start the original release with its original configuration and data. Retain the verified archive until the new deployment has passed history, document, recipe, cancellation and model checks. [Mac acceptance](docs/MAC_ACCEPTANCE.md) · [Compose acceptance](docs/LOCAL_COMPOSE.md#local-acceptance-checks)
 
 A Docker Desktop rehearsal exported and restored a completed task and a workspace file between two independent named volumes. The receiving app reopened the saved result and contents as UID/GID 10001, with mode 0700 on the state directory and 0600 on the database and file. A second import into the populated destination was refused. Physical Ubuntu, CUDA, model-volume provisioning and tailnet connectivity require checks on the target host.
 

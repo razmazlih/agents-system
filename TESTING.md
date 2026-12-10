@@ -1,6 +1,10 @@
 # Verification
 
-Qualify the primary native Apple Silicon deployment with the [Mac checklist](docs/MAC_ACCEPTANCE.md). Run the full offline suite in Linux and qualify enforcing OCI separately. Scripted provider, browser and real native-model results provide different evidence.
+Qualify Relay on an Apple Silicon MacBook with the [Mac checklist](docs/MAC_ACCEPTANCE.md). The native shell launcher requires macOS ARM64. Linux CI runs the full offline suite and qualifies enforcing OCI separately. Scripted provider, browser and real native-model results provide different evidence.
+
+The macOS-only launcher change passed offline setup with an existing locked virtual environment, native `start`, `status`, `verify`, `stop`, and the development reload entry point on an Apple Silicon MacBook. Chrome opened the disposable native workbench and passed the scripted chat lane. The native verification recalled a reference across two turns through installed Ollama `gemma3:4b`. The Mac Compose configuration rendered successfully with disposable settings.
+
+All 1,267 unit and integration tests passed in a local Linux ARM64 container with disposable PostgreSQL and external networking disabled.
 
 The [native intelligence comparison](docs/INTELLIGENCE_EVALUATION.md) evaluates three arms on a pinned installed Ollama model. Unit and transport fixtures cover routing, context and verification behavior separately.
 
@@ -118,7 +122,7 @@ Use the locked Playwright CLI with Chromium. The Intelligence flow uses local HT
 
 ## Learning, storage and inference
 
-Install the hashed test dependencies with `./scripts/setup --with-postgres`. Run the unit and integration lanes against isolated state. Use a temporary PostgreSQL instance for the optional reader and shared-archive tests. These targeted gates exercise administrator review, foreground admission, restart and policy selection, including denied paths.
+Install the hashed test dependencies with `./scripts/setup --with-postgres` on the Mac or `RELAY_LINUX_VALIDATION=1 ./scripts/setup --with-postgres` in Linux validation. Run the unit and integration lanes against isolated state. Use a temporary PostgreSQL instance for the optional reader and shared-archive tests. These targeted gates exercise administrator review, foreground admission, restart and policy selection, including denied paths.
 
 ```sh
 .venv/bin/python -m unittest -v tests.test_single_host tests.test_local_learning tests.test_runtime_policy
@@ -315,7 +319,7 @@ From the checkout, run `./scripts/test_offline_linux IMAGE` with the tag or ID o
 
 ## Phase 8 Cloud validation
 
-Use a fresh feature checkout in the remote Codex Cloud environment. With Python 3.12 available, `./scripts/setup` installs the hashed dependencies and initializes disposable settings. A provisioned checkout can reuse its matching venv. Run from the repository root. The offline baseline requires Git, Unix sockets, the Compose CLI, `sha256sum` and Poppler's `pdftotext` for the integration cases that exercise those tools.
+Use a fresh feature checkout in the remote Codex Cloud environment. With Python 3.12 available, `RELAY_LINUX_VALIDATION=1 ./scripts/setup` installs the hashed dependencies and initializes disposable settings. A provisioned checkout can reuse its matching venv. Run from the repository root. The offline baseline requires Git, Unix sockets, the Compose CLI, `sha256sum` and Poppler's `pdftotext` for the integration cases that exercise those tools.
 
 ```sh
 .venv/bin/python -m pip check
@@ -439,7 +443,7 @@ The offline tests use sandbox, browser or model transport fixtures for deny case
 
 ### Per-commit checks
 
-`./scripts/setup` installs repository-local `post-commit` and `post-merge` hooks. To enable them in an already configured checkout, run `.venv/bin/python -m scripts.commit_checks --install`. With an existing hook or a custom hooks directory, add `.venv/bin/python -m scripts.commit_checks` to the existing post-commit hook and to post-merge for non-squash merges. Run setup in each worktree that needs a Python environment.
+`./scripts/setup` on macOS and `RELAY_LINUX_VALIDATION=1 ./scripts/setup` for Linux validation install repository-local `post-commit` and `post-merge` hooks. To enable them in an already configured checkout, run `.venv/bin/python -m scripts.commit_checks --install`. With an existing hook or a custom hooks directory, add `.venv/bin/python -m scripts.commit_checks` to the existing post-commit hook and to post-merge for non-squash merges. Run setup in each worktree that needs a Python environment.
 
 The hook uses the checkout's Python dependencies and tests the recorded SHA in a temporary clone, including after a partial commit. It runs unit and integration checks on Linux and the unit lane on macOS. The terminal reports each lane, commit and test count. A failure leaves the commit available for inspection. To reproduce it, check out the reported SHA and run `.venv/bin/python -m scripts.test_offline unit` or `.venv/bin/python -m scripts.test_offline integration`. Updating the dependency lock requires running setup again.
 

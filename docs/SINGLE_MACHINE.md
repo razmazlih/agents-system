@@ -1,9 +1,8 @@
 # Relay Single Machine
 
-The primary deployment runs on one Apple Silicon Mac with native Ollama. The native launcher also supports Linux for development. [Mac acceptance](MAC_ACCEPTANCE.md)
+Relay runs on one Apple Silicon MacBook with native Ollama. The launcher requires macOS ARM64. Linux runs the full CI suite and enforcing OCI jobs. [Mac acceptance](MAC_ACCEPTANCE.md)
 Python 3.12 with `venv`, a browser and at least one installed Ollama chat model
-are required. On Apple Silicon, use native Ollama. The launcher reuses the
-running service and, on Mac, attempts to open the installed Ollama application
+are required. The launcher reuses the running native Ollama service and attempts to open the installed Ollama application
 if the default endpoint is unavailable. It does not download weights.
 
 ## Installation and daily use

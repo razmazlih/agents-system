@@ -24,6 +24,11 @@ from scripts.config import ROOT
 from scripts.local_runtime import control_home, runtime_environment
 
 
+# Exercise the public launcher on the supported host and its lifecycle module in Linux CI.
+LAUNCHER = ([str(ROOT / "scripts/start")] if sys.platform == "darwin"
+            else [sys.executable, "-m", "scripts.local_runtime"])
+
+
 class OllamaFixture(BaseHTTPRequestHandler):
     def do_GET(self):
         payload = {
@@ -154,7 +159,7 @@ class RuntimeLifecycleTests(unittest.TestCase):
             thread = Thread(target=fixture.serve_forever, daemon=True)
             thread.start()
             try:
-                result = subprocess.run([str(ROOT / "scripts/start"), "verify"], cwd=ROOT,
+                result = subprocess.run([*LAUNCHER, "verify"], cwd=ROOT,
                                         env={"PATH": os.environ["PATH"], "RELAY_PYTHON": sys.executable,
                                              "RELAY_ENV_FILE": str(config)}, capture_output=True, text=True, timeout=40)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -168,7 +173,7 @@ class RuntimeLifecycleTests(unittest.TestCase):
     def test_foreground_launcher_owns_shutdown_restart_and_port(self):
         with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), OllamaFixture) as ollama:
             state = Path(folder) / "state"
-            args = [str(ROOT / "scripts/start")]
+            args = LAUNCHER
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]

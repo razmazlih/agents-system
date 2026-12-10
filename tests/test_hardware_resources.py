@@ -42,7 +42,7 @@ class ProfileFixtures(unittest.TestCase):
         self.assertEqual(choose_profile(mac(available_cores=2), "ollama"), "T1")
 
     def test_missing_sensors_and_probe_parsing(self):
-        self.assertEqual(choose_profile(Hardware("Windows", "AMD64"), "compatible"), "T0")
+        self.assertEqual(choose_profile(Hardware("Darwin", "arm64"), "ollama"), "T0")
         self.assertEqual(_linux_meminfo("MemTotal: 16384 kB\nMemAvailable: 8192 kB\n"), (16, 8))
         self.assertEqual(_linux_meminfo("MemTotal: 16384 kB\n"), (16, None))
         self.assertEqual(_mac_available("unexpected output"), None)

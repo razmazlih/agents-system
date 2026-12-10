@@ -1,5 +1,9 @@
 #!/bin/sh
 set -eu
+if [ "$(uname -sm)" != 'Darwin arm64' ]; then
+    echo 'Relay requires macOS on Apple Silicon.' >&2
+    exit 1
+fi
 cd "$(dirname "$0")/.."
 umask 077
 exec .venv/bin/python -m scripts.dev_server
