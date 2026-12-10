@@ -849,7 +849,11 @@ class _Iteration:
                 self.setback(review["reason"])
         elif stage == "act":
             try:
-                proposal = await self.model("software_engineer", ACT)
+                # The existing format retry uses the same closed action schema as
+                # native proposals, without asking Ollama to dispatch a tool.
+                schema = (action_tool(s).parameters if s.get("action_format")
+                          and getattr(self.runner.gateway, "uses_ollama", False) is True else None)
+                proposal = await self.model("software_engineer", ACT, response_schema=schema)
                 action = parse_action(proposal, s["editable_paths"])
                 plan = valid_plan(proposal["plan"]) if "plan" in proposal else None
             except (InvalidReport, ProviderUnavailable, _ProtectedTestEdit) as error:

@@ -873,6 +873,85 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                          ["4", "4", "6"])
         self.assertEqual([step["type"] for step in checked[:3]], ["fill", "click", "expect_text_exact"])
 
+    def test_static_transitions_validate_together_without_inventing_initial_output(self):
+        goal = "Clicking #assign updates the roster. Clicking #release clears it."
+        steps = [
+            ["fill", "#name", "Morgan"],
+            ["click_expect_change", "#assign", "#active", "Morgan"],
+            ["click_expect_change", "#release", "#active", ""],
+        ]
+        raw = Design(design="Check roster changes", browser={"actions": steps}).model_dump()
+        checked = EngineeringRun._check_design(raw, goal, manifest=("index.html",), entry=".")
+        self.assertEqual(checked["browser"]["actions"][-1], {
+            "type": "click_expect_change", "selector": "#release", "result_selector": "#active", "text": "",
+        })
+        raw["browser"]["actions"].append(["expect_text_exact", "#active", "Morgan"])
+        with self.assertRaisesRegex(InvalidReport, "Checks 3 and 4 disagree"):
+            EngineeringRun._check_design(raw, goal, manifest=("index.html",), entry=".")
+
+    def test_static_transition_rejects_duplicate_click_and_misdirected_numeric_check(self):
+        goal = "Clicking #send appends an entry. #total displays the number of entries as an integer."
+        cases = (
+            ([["click", "#send"], ["click_expect_change", "#send", "#total", "1"]], "both click"),
+            ([["click_expect_change", "#send", "#entries", "1"],
+              ["expect_text_exact", "#total", "1"]], "named numeric display"),
+        )
+        for actions, message in cases:
+            with self.subTest(actions=actions), self.assertRaisesRegex(InvalidReport, message):
+                design = Design(design="Verify entry is added", browser={"actions": actions}).model_dump()
+                EngineeringRun._check_design(design, goal, manifest=("index.html",), entry=".")
+
+    def test_fixed_step_plan_keeps_user_inputs_and_rejects_invented_operand(self):
+        raw = Design(design="Verify selection", browser={"actions": [
+            ["fill", "#quantity", "1"], ["click_expect_change", "#add", "#selected", "1"],
+        ]}).model_dump()
+        goal = "#add adds one to #selected."
+        with self.assertRaisesRegex(InvalidReport, "unspecified input"):
+            EngineeringRun._check_design(raw, goal, manifest=("index.html",), entry=".")
+        checked = EngineeringRun._check_design(raw, goal + " Enter the batch in the quantity field.",
+                                               manifest=("index.html",), entry=".")
+        self.assertEqual(checked["browser"]["actions"][0]["selector"], "#quantity")
+
+    def test_short_transition_binds_the_unique_requested_numeric_display(self):
+        raw = Design(design="Verify articles", browser={"actions": [
+            ["click_expect_change", "#add", "1"],
+            ["expect_text_exact", "#articles article", "Draft"],
+        ]}).model_dump()
+        goal = "Clicking #add appends an article. #total displays the collection size as a number."
+        checked = EngineeringRun._check_design(raw, goal, manifest=("index.html",), entry=".")
+        self.assertEqual(checked["browser"]["actions"][0]["result_selector"], "#total")
+        with self.assertRaisesRegex(InvalidReport, "declared numeric output"):
+            EngineeringRun._check_design(raw, goal + " #sum shows a value as an integer.",
+                                         manifest=("index.html",), entry=".")
+
+    def test_static_plan_keeps_explicit_repeated_clicks(self):
+        goal = "Click #unlock twice to display Ready."
+        design = Design(design="Verify repeated click", browser={"actions": [
+            ["click", "#unlock"], ["click_expect_change", "#unlock", "#state", "Ready"],
+        ]}).model_dump()
+        checked = EngineeringRun._check_design(design, goal, manifest=("index.html",), entry=".")
+        self.assertEqual([action["type"] for action in checked["browser"]["actions"]],
+                         ["click", "click_expect_change"])
+
+    def test_static_plan_preserves_requested_async_state_progression(self):
+        goal = "Clicking #publish shows Sending before it automatically becomes Sent."
+        raw = Design(design="Verify async response", browser={"actions": [
+            ["click_expect_change", "#publish", "#status", "Sending"],
+            ["expect_text_exact", "#status", "Sent"],
+        ]}).model_dump()
+        checked = EngineeringRun._check_design(raw, goal, manifest=("index.html",), entry=".")
+        self.assertEqual([action["text"] for action in checked["browser"]["actions"]], ["Sending", "Sent"])
+
+    def test_generated_exact_check_rejects_requested_element_markup_as_text(self):
+        goal = "Clicking #include adds the title as an article in #panel."
+        transition = ["click_expect_change", "#include", "#panel", "<article>Memo</article>"]
+        raw = Design(design="Verify new article", browser={"actions": [transition]}).model_dump()
+        with self.assertRaisesRegex(InvalidReport, "expects HTML markup"):
+            EngineeringRun._check_design(raw, goal, manifest=("index.html",), entry=".")
+        literal = goal + " The visible literal text is <article>Memo</article>."
+        self.assertEqual(EngineeringRun._check_design(raw, literal, manifest=("index.html",), entry=".")
+                         ["browser"]["actions"][0]["text"], transition[-1])
+
     def test_change_from_last_requires_a_known_result_after_the_last_click(self):
         raw = Design(design="Verify output", browser={"actions": [
             ["expect_text_exact", "#result", "4"],
@@ -1152,6 +1231,16 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                     _one_source_proposal(raw, "index.html")
                 self.assertEqual(_one_source_proposal(raw, "data.json")["edits"][0]["content"], raw + "\n")
 
+    def test_textual_source_actions_recover_only_the_selected_file(self):
+        matching = {"action": "write_source", "path": "index.html", "content": "<p>Ready</p>"}
+        sibling = {"action": "write_source", "path": "app.js", "content": "const ready = true;"}
+        text = json.dumps({"actions": [sibling, matching]})
+        self.assertEqual(_one_source_proposal(text, "index.html"),
+                         {"edits": [{"path": "index.html", "content": "<p>Ready</p>"}]})
+        for actions in ([sibling], [matching, matching], [matching, {"action": "read_source", "path": "other"}]):
+            with self.subTest(actions=actions), self.assertRaises(InvalidReport):
+                _one_source_proposal(json.dumps({"actions": actions}), "index.html")
+
     async def test_one_file_generation_retries_a_filename_placeholder(self):
         responses = iter(("`app.js`", "document.addEventListener('click', render);"))
         instructions = []
@@ -1369,6 +1458,47 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edits[0]["content"], "const saved = true;")
         self.assertEqual(edits[1], entry)
         self.assertEqual(design["browser"], BROWSER)
+
+    async def test_rendering_channel_failure_repairs_markup_within_existing_budget(self):
+        source = '<input id="estimate" readonly>'
+        restored = '<output id="estimate"></output>'
+        markup = {"path": "index.html", "content": source, "expected_sha256": None}
+        script = {"path": "app.js", "content": "estimate.value = response;", "expected_sha256": None}
+        design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js", "index.html"]}
+        failure = json.dumps({
+            "browser": {"error": "browser_assertion_failed"},
+            "commands": [{"argv": ["node", "--check", "app.js"], "exit_code": 0}],
+            "failed_actions": [{"action": {"type": "expect_text_exact", "selector": "#estimate"},
+                                "expected_in_control_value": True}],
+        })
+        for batch_fits in (True, False):
+            with self.subTest(batch_fits=batch_fits):
+                requests = []
+
+                async def generate(**kwargs):
+                    prompt = json.loads(kwargs["prompt"])
+                    requests.append(prompt)
+                    if batch_fits:
+                        self.assertNotIn("target_file", prompt)
+                        self.assertEqual([item["path"] for item in prompt["candidate_files"]],
+                                         ["app.js", "index.html"])
+                        proposal = {"edits": [{"path": "index.html", "content": restored}]}
+                    else:
+                        self.assertEqual(prompt["target_file"], "index.html")
+                        proposal = {"replacements": [{"old": source, "new": restored}]}
+                    return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture",
+                                           simulated=False, input_tokens=1, output_tokens=1,
+                                           cost_usd=0, latency_ms=1)
+
+                adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+                adapter._fits = lambda _step, _system, data, *_args, **_kwargs: batch_fits or "target_file" in data
+                plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+                edits = await adapter._implementation(
+                    plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+                    lambda *_: None, previous=[script, markup], failure=failure,
+                )
+                self.assertEqual(len(requests), 1)
+                self.assertEqual(edits, [script, dict(markup, content=restored)])
 
     async def test_broken_new_script_can_be_regenerated_when_the_source_will_not_fit(self):
         design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js", "index.html"]}
@@ -1627,6 +1757,21 @@ class EngineeringApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post(api + "/actions", headers=writer, json=status)).json(),
                                  {"available": False, "checkout": None})
             await endpoint.shutdown()
+
+    def test_control_value_diagnostic_exposes_rendering_channel_to_repair(self):
+        action = {"type": "click_expect_change", "selector": "#calculate",
+                  "result_selector": "#estimate", "text": "ready"}
+        result = {"browser": {"error": "browser_assertion_failed", "viewports": [{
+            "width": 390, "status": 200, "document_width": 390,
+            "checks": [{"type": "http_status", "passed": True},
+                       {"type": "click_expect_change", "passed": False, "failure_reason": "text_unchanged",
+                        "observed_text": "", "expected_in_control_value": True}],
+        }]}}
+        evidence = json.loads(_repair_evidence(result, [action]))
+        self.assertIn("value, but not in DOM text", evidence["repair_hint"])
+        self.assertEqual(evidence["failed_actions"][0]["action"], action)
+        self.assertTrue(evidence["failed_actions"][0]["expected_in_control_value"])
+        self.assertEqual(evidence["failed_actions"][0]["observed_text"], "")
 
     def test_v2_conversation_rows_upgrade_without_reclassifying_legacy_work(self):
         with TemporaryDirectory() as tmp:

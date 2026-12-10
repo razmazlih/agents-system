@@ -234,6 +234,43 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('REJECTED_REPLY_SENTINEL', str(self.copies))
         self.assertEqual(self.broker.ops, ['repository.inspect', 'repository.inspect'])
 
+    async def test_ollama_constrains_recovery_from_invalid_post_read_output(self):
+        original = self.broker.call
+        source = b"def value():\n    return 1\n"
+        proposed = {"action": "patch", "edits": [
+            {"path": "a.py", "search": "return 1", "replacement": "return 2"},
+        ]}
+
+        async def broker(project, operation, arguments):
+            if operation == "repository.explore" and arguments["kind"] == "diff":
+                resolved = prepare_repository_edits({"a.py": source}, arguments["edits"], {"a.py"})
+                self.assertEqual(resolved["a.py"], b"def value():\n    return 2\n")
+                raise asyncio.CancelledError()
+            return await original(project, operation, arguments)
+
+        with (patch.object(Decisions, "uses_ollama", True, create=True),
+              patch.object(self.broker, "call", broker),
+              self.assertRaises(asyncio.CancelledError)):
+            await self.run_agent([
+                '{"plan":["Inspect source"]}', '{"action":"read","path":"a.py"}',
+                'INVALID_MODEL_ACTION', json.dumps(proposed),
+            ], user_context=["Keep all existing callers working."])
+
+        first, recovered = self.model.calls[2:]
+        self.assertNotIn("response_schema", first)
+        self.assertNotIn("native_tools", recovered)
+        schema = recovered["response_schema"]
+        self.assertFalse(schema["additionalProperties"])
+        self.assertIn("action", schema["required"])
+        self.assertIn("patch", schema["properties"]["action"]["enum"])
+        self.assertNotIn("adopt", schema["properties"]["action"]["enum"])
+        prompt = json.loads(recovered["prompt"])
+        self.assertEqual(prompt["action_format"]["code"], "invalid_json")
+        self.assertEqual(prompt["earlier_user_context"], ["Keep all existing callers working."])
+        self.assertIn("return 1", recovered["prompt"])
+        self.assertNotIn("INVALID_MODEL_ACTION", recovered["prompt"])
+        self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore"])
+
     async def test_native_invalid_output_can_recover_but_model_and_tool_denials_never_retry(self):
         failed = ProviderUnavailable('REJECTED_REPLY_SENTINEL', reason='invalid_output')
         read = '{"action":"read","path":"a.py"}'

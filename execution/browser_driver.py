@@ -1,7 +1,12 @@
 """Trusted stdlib Chromium driver executed only inside a disposable sandbox."""
 
 
-BROWSER_DRIVER = r'''
+from .delivery import preview_content_policy
+
+
+_STATIC_ORIGIN = "http://127.0.0.1:4173"
+_STATIC_POLICY = preview_content_policy(_STATIC_ORIGIN + "/", _STATIC_ORIGIN)
+BROWSER_DRIVER = f"STATIC_PREVIEW_POLICY = {_STATIC_POLICY!r}\n" + r'''
 import base64
 import ctypes
 import fcntl
@@ -34,7 +39,15 @@ class Server(HTTPServer):
         connection.settimeout(1.5)
         return connection, address
 
-handler = partial(SimpleHTTPRequestHandler, directory=sys.argv[1])
+class PreviewHandler(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        self.send_header("Content-Security-Policy", sys.argv[2])
+        self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+        self.send_header("Access-Control-Allow-Origin", "null")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
+
+handler = partial(PreviewHandler, directory=sys.argv[1])
 with Server(('127.0.0.1', 4173), handler) as server:
     server.serve_forever()
 """
@@ -194,6 +207,8 @@ class Chrome:
     def action(self, step):
         if step["type"] == "navigate":
             return True if 200 <= self.navigate(step["path"]) < 400 else "http_status"
+        if step["type"] == "click_expect_change":
+            return self.click_expect_change(step)
         script = """(() => {
             if (location.origin !== ORIGIN) return 'wrong_document';
             let element;
@@ -237,9 +252,72 @@ class Chrome:
             time.sleep(.05)
         return observed if isinstance(observed, str) else "page_unavailable"
 
+    def click_expect_change(self, step):
+        """Sample live state, click once, then poll the exact postcondition."""
+        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step) + "; "
+        click = """(() => {
+            if (location.origin !== ORIGIN) return 'wrong_document';
+            try {
+                const control = document.querySelector(ACTION.selector);
+                if (!control) return 'selector_missing';
+                if (control.disabled) return 'control_disabled';
+                if (!control.getClientRects().length) return 'control_hidden';
+                const before = document.querySelector(ACTION.result_selector)?.textContent.trim().slice(0, ACTION.text.length + 1) ?? null;
+                control.click();
+                return [before];
+            } catch (error) {
+                if (error.name === 'SyntaxError') return 'selector_invalid';
+                throw error;
+            }
+        })()"""
+        end = min(self.deadline, time.monotonic() + 1.5)
+        before = self.evaluate(prefix + click)
+        while isinstance(before, str) and before in {"selector_missing", "control_disabled", "control_hidden"}:
+            if time.monotonic() >= end:
+                return before
+            time.sleep(.05)
+            before = self.evaluate(prefix + click)
+        if not isinstance(before, list) or len(before) != 1:
+            return before if isinstance(before, str) else "page_unavailable"
+        observe = """(() => {
+            if (location.origin !== ORIGIN) return 'wrong_document';
+            return [document.querySelector(ACTION.result_selector)?.textContent.trim().slice(0, ACTION.text.length + 1) ?? null];
+        })()"""
+        outcome = "page_unavailable"
+        while time.monotonic() < end:
+            after = self.evaluate(prefix + observe)
+            if isinstance(after, list) and len(after) == 1:
+                if after[0] is None:
+                    outcome = "selector_missing"
+                elif after == before and len(after[0]) <= len(step["text"].encode("utf-16-le")) // 2:
+                    outcome = "text_unchanged"
+                elif after[0] == step["text"]:
+                    return True
+                else:
+                    outcome = "text_mismatch"
+            elif after == "wrong_document":
+                outcome = after
+            time.sleep(.05)
+        return outcome
+
     def observed_text(self, selector):
         return self.evaluate("document.querySelector(" + json.dumps(selector, ensure_ascii=True)
                              + ")?.textContent?.trim().slice(0, 160) ?? null")
+
+    def expected_in_control_value(self, step):
+        # Report only that the existing predicate matches a different DOM
+        # channel. Never return a form value as diagnostic content.
+        args = {"selector": step.get("result_selector", step["selector"]), "text": step["text"],
+                "substring": step["type"] == "expect_text"}
+        script = """((origin, probe) => {
+            if (location.origin !== origin) return false;
+            const element = document.querySelector(probe.selector);
+            if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement)
+                || !element.readOnly || ['password', 'hidden'].includes(element.type)) return false;
+            return probe.substring ? element.value.includes(probe.text)
+                                   : element.value.trim() === probe.text;
+        })"""
+        return self.evaluate(script + "(" + json.dumps(ORIGIN) + ", " + json.dumps(args) + ")") is True
 
     def screenshot(self):
         result = self.call("Page.captureScreenshot", {"format": "png", "fromSurface": True})
@@ -255,7 +333,7 @@ def static_server(spec):
     entry = str(Path("/workspace") / spec["entry"])
     if not Path(entry).is_dir():
         raise BrowserError("server_entry_missing")
-    argv = [sys.executable, "-I", "-B", "-c", STATIC_SERVER, entry]
+    argv = [sys.executable, "-I", "-B", "-c", STATIC_SERVER, entry, STATIC_PREVIEW_POLICY]
     return subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL, cwd="/workspace", start_new_session=True)
 
@@ -288,10 +366,12 @@ def run_actions(chrome, actions, *, ready=True):
             check = {"type": step["type"], "passed": ready}
             if not ready:
                 check["failure_reason"] = outcome
-                if outcome == "text_mismatch":
-                    observed = chrome.observed_text(step["selector"])
+                if outcome in {"text_mismatch", "text_unchanged"}:
+                    observed = chrome.observed_text(step.get("result_selector", step["selector"]))
                     if isinstance(observed, str):
                         check["observed_text"] = observed
+                    if chrome.expected_in_control_value(step) is True:
+                        check["expected_in_control_value"] = True
             checks.append(check)
         else:
             checks.append({"type": step["type"], "passed": False, "skipped": True})

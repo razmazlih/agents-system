@@ -2,17 +2,19 @@ from email.message import Message
 from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import TestCase, skipUnless
 from unittest.mock import Mock, call, patch
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 import json
+import os
 
 from pydantic import ValidationError
 
 from execution import delivery
 from execution.browser import MAX_BROWSER_ACTIONS, BrowserCheck, check_browser
 from execution.browser_driver import BROWSER_DRIVER
+from execution.sandbox import ContainerSandbox
 
 
 class DeliveryTests(TestCase):
@@ -199,6 +201,26 @@ class BrowserProtocolTests(TestCase):
                          ["Page.navigate", "Page.getFrameTree", "Page.getFrameTree"])
         chrome.evaluate.assert_called_once()
 
+    def test_live_change_requires_new_exact_text_and_clicks_once(self):
+        step = {"type": "click_expect_change", "selector": "#action",
+                "result_selector": "#selection", "text": "ready"}
+        self.assertEqual(BrowserCheck(actions=[step]).actions[0].result_selector, "#selection")
+        for before, after, expected in (("waiting", "ready", True),
+                                        ("ready", "ready", "text_unchanged"),
+                                        ("waiting", "other", "text_mismatch")):
+            with self.subTest(before=before, after=after):
+                namespace = {"__name__": "browser_driver_fixture"}
+                exec(BROWSER_DRIVER, namespace)
+                chrome = object.__new__(namespace["Chrome"])
+                chrome.deadline = float("inf")
+                chrome.evaluate = Mock(side_effect=[[before], [after]])
+                namespace["time"] = Mock()
+                namespace["time"].monotonic.side_effect = [0, 0.1, 2]
+                self.assertEqual(chrome.action(step), expected)
+                self.assertEqual(chrome.evaluate.call_count, 2)
+                self.assertIn("control.click()", chrome.evaluate.call_args_list[0].args[0])
+                self.assertNotIn(".click()", chrome.evaluate.call_args_list[1].args[0])
+
     def test_browser_reaps_adopted_children_between_viewports(self):
         namespace = {"__name__": "browser_driver_fixture"}
         exec(BROWSER_DRIVER, namespace)
@@ -239,6 +261,24 @@ class BrowserProtocolTests(TestCase):
         chrome.action.side_effect = [True, True, True]
         self.assertTrue(all(item["passed"] for item in run_actions(chrome, actions)))
         self.assertEqual(chrome.action.call_count, 3)
+
+    def test_readonly_control_value_is_diagnostic_only_for_an_unchanged_result(self):
+        namespace = {"__name__": "browser_driver_fixture"}
+        exec(BROWSER_DRIVER, namespace)
+        chrome = Mock()
+        chrome.action.side_effect = ["text_unchanged", AssertionError("do not run dependent actions")]
+        chrome.observed_text.return_value = ""
+        chrome.expected_in_control_value.return_value = True
+        action = {"type": "click_expect_change", "selector": "#calculate",
+                  "result_selector": "#estimate", "text": "ready"}
+
+        self.assertEqual(namespace["run_actions"](chrome, [action, {"type": "click"}]), [
+            {"type": "click_expect_change", "passed": False, "failure_reason": "text_unchanged",
+             "observed_text": "", "expected_in_control_value": True},
+            {"type": "click", "passed": False, "skipped": True},
+        ])
+        chrome.observed_text.assert_called_once_with("#estimate")
+        chrome.expected_in_control_value.assert_called_once_with(action)
 
     def test_browser_denies_external_navigation_and_untyped_actions(self):
         for record in (
@@ -304,6 +344,31 @@ class BrowserProtocolTests(TestCase):
         self.assertEqual(receipt["error"], "chromium_unavailable")
         self.assertIsNone(screenshot)
 
+    def test_broker_accepts_control_value_diagnostic_only_for_failed_text(self):
+        check = BrowserCheck(viewports=[390], require_responsive=False, actions=[
+            {"type": "expect_text_exact", "selector": "#estimate", "text": "ready"},
+        ])
+        row = {"type": "expect_text_exact", "passed": False, "failure_reason": "text_mismatch",
+               "expected_in_control_value": True}
+        report = {"passed": False, "error": "browser_assertion_failed", "screenshot": False,
+                  "isolated_backend": False, "viewports": [{
+                      "width": 390, "height": 800, "document_width": 390, "status": 200,
+                      "checks": [{"type": "http_status", "passed": True}, row],
+                  }]}
+        sandbox = Mock()
+        outcome = SimpleNamespace(exit_code=0, duration_ms=1, artifacts={}, stdout=json.dumps(report))
+        sandbox.run.return_value = outcome
+
+        receipt, _ = check_browser(sandbox, {}, check)
+        self.assertFalse(receipt["passed"])
+        self.assertTrue(receipt["viewports"][0]["checks"][1]["expected_in_control_value"])
+        for fields in ({"passed": True}, {"failure_reason": "selector_missing"}, {"skipped": True}):
+            with self.subTest(fields=fields):
+                report["viewports"][0]["checks"][1] = dict(row, **fields)
+                outcome.stdout = json.dumps(report)
+                receipt, _ = check_browser(sandbox, {}, check)
+                self.assertEqual(receipt["error"], "invalid_browser_receipt")
+
     def test_dynamic_browser_requires_attested_backend_split(self):
         check = BrowserCheck(server="python", entry="app.py", viewports=[390])
         bitmap = b"\x89PNG\r\n\x1a\nfixture"
@@ -328,3 +393,27 @@ class BrowserProtocolTests(TestCase):
         self.assertEqual(sandbox.run.call_args.kwargs["wheels"], {"example.whl": b"trusted fixture"})
         with self.assertRaises(ValueError):
             check_browser(sandbox, {}, BrowserCheck(), wheels={"example.whl": b"trusted fixture"})
+
+
+_PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
+
+
+@skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
+class PreviewBrowserOCITests(TestCase):
+    def test_preview_denies_storage_while_guarded_module_updates_once(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        markup = (b'<button id="record">Record</button><output id="total">0</output>'
+                  b'<script type="module" src="app.js"></script>')
+        behavior = (b'let count = 0; document.querySelector("#record").onclick = () => '
+                    b'{ document.querySelector("#total").textContent = ++count; };')
+        check = BrowserCheck(viewports=[390], actions=[{
+            "type": "click_expect_change", "selector": "#record", "result_selector": "#total", "text": "1",
+        }])
+        for storage, passed in ((b'localStorage.getItem("demo");', False),
+                                (b'try { localStorage.getItem("demo"); } catch (error) {}', True)):
+            with self.subTest(passed=passed):
+                report, _ = check_browser(sandbox, {"index.html": markup, "app.js": storage + behavior}, check)
+                self.assertIs(report["passed"], passed, report)
+                if not passed:
+                    self.assertEqual(report["viewports"][0]["checks"][1]["failure_reason"], "text_unchanged")

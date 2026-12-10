@@ -433,7 +433,7 @@ class Broker:
         browser = BrowserCheck.model_validate(raw_browser) if raw_browser is not None else None
         if (browser and cli or not test_only and not (browser or cli)
                 or browser and not browser.api_checks
-                and not any(action.type in {"expect_text", "expect_text_exact"} for action in browser.actions)):
+                and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"} for action in browser.actions)):
             raise ExecutionError("checks_unavailable", "A behavioral browser or CLI verification plan is required")
         files = dict(sources)
         outputs = tuple(source_path(path) for path in build_outputs)

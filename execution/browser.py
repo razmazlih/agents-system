@@ -42,15 +42,16 @@ def _page_path(path):
     return path
 
 
+def _valid_selector(value):
+    if not value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("Invalid browser selector")
+    return value
+
+
 class _SelectorAction(Strict):
     selector: Annotated[str, Field(min_length=1, max_length=160)]
 
-    @field_validator("selector")
-    @classmethod
-    def valid_selector(cls, value):
-        if not value.strip() or any(ord(char) < 32 or ord(char) == 127 for char in value):
-            raise ValueError("Invalid browser selector")
-        return value
+    _valid_selector = field_validator("selector")(_valid_selector)
 
 
 class _Click(_SelectorAction):
@@ -72,9 +73,16 @@ class _Text(_SelectorAction):
     @model_validator(mode="after")
     def check_assertion(self):
         if not self.text.strip() and (self.type == "expect_text" or
-                                      self.type == "expect_text_exact" and self.text != ""):
+                                      self.type in {"expect_text_exact", "click_expect_change"} and self.text != ""):
             raise ValueError("Use nonempty assertion text or an exact empty string")
         return self
+
+
+class _ClickExpectChange(_Text):
+    type: Literal["click_expect_change"]
+    result_selector: Annotated[str, Field(min_length=1, max_length=160)]
+
+    _valid_result = field_validator("result_selector")(_valid_selector)
 
 
 class _Navigate(Strict):
@@ -84,7 +92,7 @@ class _Navigate(Strict):
     _local_path = field_validator("path")(_page_path)
 
 
-Action = Annotated[_Click | _Text | _Navigate, Field(discriminator="type")]
+Action = Annotated[_Click | _Text | _ClickExpectChange | _Navigate, Field(discriminator="type")]
 
 
 class _ApiCheck(Strict):
@@ -174,15 +182,17 @@ class BrowserCheck(Strict):
 
 
 class _BrowserAssertion(Strict):
-    type: Literal["http_status", "click", "fill", "expect_text", "expect_text_exact", "navigate", "responsive"]
+    type: Literal["http_status", "click", "click_expect_change", "fill", "expect_text", "expect_text_exact", "navigate", "responsive"]
     passed: bool
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
     observed_text: Annotated[str | None, Field(max_length=160, exclude_if=lambda value: value is None)] = None
 
+    expected_in_control_value: bool = Field(default=False, exclude_if=lambda value: not value)
+
     failure_reason: Annotated[
         Literal["http_status", "wrong_document", "selector_invalid", "selector_missing", "text_mismatch",
                 "control_disabled", "control_hidden", "control_not_fillable", "value_rejected",
-                "page_unavailable"] | None,
+                "page_unavailable", "text_unchanged"] | None,
         Field(exclude_if=lambda value: value is None),
     ] = None
 
@@ -192,6 +202,9 @@ class _BrowserAssertion(Strict):
             raise ValueError("A skipped action cannot pass")
         if self.failure_reason is not None and (self.passed or self.skipped):
             raise ValueError("A failure reason requires a failed action that ran")
+        if self.expected_in_control_value and (self.type not in {"expect_text", "expect_text_exact", "click_expect_change"}
+                or self.failure_reason not in {"text_mismatch", "text_unchanged"}):
+            raise ValueError("A control-value observation requires a failed DOM text check")
         return self
 
 

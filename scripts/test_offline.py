@@ -76,7 +76,7 @@ SELECTORS = {
         "test_dynamic_artifacts.DynamicArtifactTests.test_real_loopback_observer_and_candidate_uid",
         "test_dynamic_artifacts.DynamicArtifactTests.test_real_app_browser_and_persistence",
         "test_dynamic_artifacts.DynamicArtifactTests.test_real_isolated_repair_rejects_unfixed_starter",
-        "test_private_service.PrivateServiceOCITests",
+        "test_private_service.PrivateServiceOCITests", "test_execution_delivery.PreviewBrowserOCITests",
     },
 }
 

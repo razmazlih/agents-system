@@ -20,6 +20,13 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 from .private_service import REQUEST_LIMIT, PrivateService, local_target, validate_json
 
 
+def preview_content_policy(allowed, frame_origin):
+    return ("default-src 'none'; sandbox allow-scripts; "
+            f"script-src 'unsafe-inline' {allowed}; style-src 'unsafe-inline' {allowed}; "
+            f"img-src {allowed} data:; font-src {allowed}; frame-ancestors {frame_origin}; "
+            "base-uri 'none'; form-action 'none'; connect-src 'none'")
+
+
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024
 MAX_SNAPSHOT_FILES = 256
 MAX_FILE_BYTES = 256 * 1024
@@ -359,10 +366,7 @@ class DeliveryService:
         # The outer iframe owns top-level navigation. This policy independently restricts
         # generated assets and keeps access to this origin opaque even inside that frame.
         headers = {"Content-Type": kind, "Cross-Origin-Resource-Policy": "cross-origin",
-                   "Content-Security-Policy": ("default-src 'none'; sandbox allow-scripts; "
-                       f"script-src 'unsafe-inline' {allowed}; style-src 'unsafe-inline' {allowed}; "
-                       f"img-src {allowed} data:; font-src {allowed}; frame-ancestors {origin}; "
-                       "base-uri 'none'; form-action 'none'; connect-src 'none'")}
+                   "Content-Security-Policy": preview_content_policy(allowed, origin)}
         if not kind.startswith("text/html"):
             # ES modules and fonts in the opaque frame use its serialized null origin.
             headers["Access-Control-Allow-Origin"] = "null"
