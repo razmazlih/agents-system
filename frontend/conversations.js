@@ -15,7 +15,7 @@ import { renderChatAnswer } from "./chat-sources.js";
 import { forgetHistoryEntry, historyEntries, historyRow } from "./chat-history.js";
 import { quotedPassage, replyCards, selectionReply } from "./chat-quotes.js";
 import { chatError, researchPlan, updateWebReview, webActivity } from "./chat-research.js";
-import { localModelsControl } from "./local-models.js";
+import { liveModelRoutes, modelActivitySummary, updateModelRoutes } from "./execution-trace.js";
 
 function projectRunLabel(mode, projectName) {
   if (!["application", "engineering", "repository"].includes(mode)) return null;
@@ -858,21 +858,14 @@ export function conversationsPage(
       if (follow && arrived && !nearEnd) jump.hidden = false;
     }
 
-    const models = session.models?.ollama
-      ? localModelsControl(t, session.models.ollama,
-        (method, body, signal) => api("local-models", method, body, signal, {localErrors:true}),
-        request.signal, {compact:true, onChange: error => error ? notify(error) : updateControls()})
-      : null;
-
     function updateControls() {
       strategy.sync(canChooseStrategy());
       const latest = conversation.runs.at(-1);
       const panel = runPanels.get(latest?.id);
       const busy = active(panel?.record ?? latest);
       const completeReplies = replies.length > 0 && replies.every(reply => reply.comment.trim());
-      send.disabled = pending || busy || models?.saving() || !deliveryChoices.hidden ||
+      send.disabled = pending || busy || !deliveryChoices.hidden ||
         (!draft.value.trim() && !completeReplies);
-      models?.setLocked(pending || busy);
       retrySend.disabled = pending || (!reloadNeeded && !draftState.receipt && (failedSubmission ? busy : send.disabled));
       send.hidden = busy;
       for (const choice of modeChoices.querySelectorAll("input")) choice.disabled = pending || busy;
@@ -997,7 +990,7 @@ export function conversationsPage(
     }
 
     async function submitMessage(resend = null) {
-      if (pending || models?.saving() || !deliveryChoices.hidden ||
+      if (pending || !deliveryChoices.hidden ||
           active(runPanels.get(conversation.runs.at(-1)?.id)?.record)) return;
       if (!resend && send.disabled) return;
       const typedText = resend ? resend.message.content : draft.value;
@@ -1134,7 +1127,7 @@ export function conversationsPage(
       el("div", { class: "chat-compose-controls" },
         el("div", {class:"chat-compose-settings", role:"group",
           "aria-label":t("Composer settings", "הגדרות כתיבה")},
-          currentProject, optionsGroup, models?.element), sendingStatus, send, stop),
+          currentProject, optionsGroup), sendingStatus, send, stop),
       options,
       session.features?.repository ? repositoryOptions : null,
     );
@@ -1290,6 +1283,7 @@ export function conversationsPage(
         streamIssue.replaceChildren();
         updateControls();
         const events = [];
+        const pendingRoutes = new Map();
         let cursor = 0;
         let initial = true;
         runDetails.addEventListener("toggle", () => {
@@ -1315,12 +1309,15 @@ export function conversationsPage(
           const stage = executing ? currentStage(events) : null;
           const activity = executing && runRecord.plan?.approval?.status === "executing" ? lastWebActivity : null;
           const waiting = executing && runRecord.plan?.approval?.status === "pending";
-          const summary = [runRecord.status, waiting, stage, activity?.stage, activity?.host].join("|");
+          const routes = executing && !waiting ? [...pendingRoutes.values()] : [];
+          const summary = JSON.stringify([runRecord.status, waiting, stage, activity?.stage, activity?.host,
+            routes.map(({model, phase}) => [model, phase])]);
           if (progress.dataset.summary !== summary) {
             progress.dataset.summary = summary;
             progress.replaceChildren(waiting ? t("Waiting for approval", "ממתין לאישור")
               : activity ? webActivity(activity) : badge(runRecord.status));
             if (stage && !activity && !waiting) progress.append(el("span", {}, stage));
+            if (routes.length) progress.append(...liveModelRoutes(routes, t).filter(Boolean));
           }
           if (latest() && runRecord.error?.code !== "research_search_unavailable")
             reportFailedRun("Conversation run failed", runRecord, path);
@@ -1388,8 +1385,11 @@ export function conversationsPage(
             ? focused.parentElement.dataset.planSection : null;
           const focusedLink = plan.contains(focused) && focused.matches("a[href]") ? focused.href : null;
           const scrollTop = planBody.scrollTop;
-          plan.replaceChildren(researchPlan(runRecord, strengthPolicy?.caps) ??
-            executionPlan(runRecord, events, agents, strengthPolicy?.caps, {compact: true}));
+          const research = researchPlan(runRecord, strengthPolicy?.caps);
+          plan.replaceChildren(
+            ...modelActivitySummary(runRecord, events, t, Boolean(research || !runRecord.plan)).filter(Boolean),
+            research ?? executionPlan(runRecord, events, agents, strengthPolicy?.caps, {compact: true}),
+          );
           if (runRecord.mode === "repository" || runRecord.strategy === "repository") {
             const details = repositoryProgress(runRecord, events);
             if (details) plan.append(details);
@@ -1467,6 +1467,7 @@ export function conversationsPage(
                   return;
                 }
                 events.push(event);
+                updateModelRoutes(pendingRoutes, event);
                 if (event.kind === "research.activity") lastWebActivity = event.detail;
                 if (
                   event.kind === "run.status" &&

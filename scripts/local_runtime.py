@@ -18,7 +18,6 @@ import uvicorn
 from backend.runtime import InstanceLock, SHUTDOWN_GRACE_SECONDS
 from lab.state import private_directory
 from models.hardware import OllamaInventory
-from models.selection import AUTO_MODEL_SELECTION, read_model_selection
 from models.settings import Settings
 from scripts.config import ROOT, read_env
 from security.credentials import Access
@@ -60,9 +59,6 @@ def runtime_environment(*, environ=None, root=ROOT):
 
 async def model_preflight(env, *, start_ollama=False):
     settings = Settings.from_env(env)
-    requested = read_model_selection(env["DATA_DIR"]) or settings.local_model or AUTO_MODEL_SELECTION
-    automatic = requested == AUTO_MODEL_SELECTION
-    selection_mode = "auto" if automatic else "manual"
     inventory = OllamaInventory(settings.local_url)
 
     async def query():
@@ -83,14 +79,13 @@ async def model_preflight(env, *, start_ollama=False):
     except TimeoutError:
         found = None
     if found is None or found.installed is None:
-        return {"service": "unreachable", "model": None if automatic else requested,
-                "selection_mode": selection_mode, "model_state": "unknown", "installed": []}
+        return {"service": "unreachable", "model": None,
+                "selection_mode": "auto", "model_state": "unknown", "installed": []}
     installed = found.chat_models()
     # The verification commands pin one specific model for repeatable proof.
-    if automatic:
-        requested = next(iter(installed), None)
+    requested = next(iter(installed), None)
     return {"service": "available", "model": requested,
-            "selection_mode": selection_mode, "model_state": "installed" if requested in installed else "missing",
+            "selection_mode": "auto", "model_state": "installed" if requested else "missing",
             "installed": list(installed)}
 
 
@@ -111,13 +106,12 @@ def print_catalog(result):
 def print_models(result, inference="not verified"):
     print(f'Ollama: {result["service"]}')
     print("Installed chat models: " + (", ".join(result["installed"]) or "none detected"))
-    selection = "Automatic" if result.get("selection_mode") == "auto" else result["model"] or "none"
-    print(f'Selected model: {selection} ({result["model_state"]})')
+    print(f'Routing: automatic ({result["model_state"]})')
     print(f"Inference: {inference}")
     if result["service"] != "available":
         print("Open the installed Ollama application or start its native service and check MODEL_LOCAL_URL.")
     elif result["model_state"] != "installed":
-        print("Choose an installed model in Relay settings or correct MODEL_LOCAL_NAME on first launch.")
+        print("Ollama has no available chat model. Check its installed model inventory.")
 
 
 def control_home(data):
@@ -261,9 +255,9 @@ def status(env, home):
         print("SQLite and schedulers: ready")
         print_shared(result.get("shared_database"))
         models = result.get("models", {})
-        if "service_ready" in models:
+        if models.get("selection_mode") == "auto":
             available = models["service_ready"]
-            selected = models["selected_available"]
+            selected = bool(models["available"])
             print_models({
                 "service": "available" if available else "unreachable",
                 "model": models.get("selected_model"),

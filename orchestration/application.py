@@ -4,10 +4,11 @@ import json
 
 from execution.app_schema import AppError, compatible, revision, validate_spec
 from execution.protocol import ExecutionError
-from models.routing import RouteRequest
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
 from orchestration.action_engine import run_actions
+from orchestration.model_requirements import action_route, depth_receipt, route_event
 from orchestration.reports import InvalidReport
+from orchestration.strength import DEPTH_GUIDANCE
 
 
 GUIDE = """Design the structured application requested by the operator. Return one JSON object only.
@@ -34,7 +35,7 @@ class ApplicationEngineer:
     def __init__(self, broker, gateway, registry):
         self.broker, self.gateway, self.registry = broker, gateway, registry
 
-    async def run(self, project, goal, budget, emit, persist, state=None, *, replies=None, delivery=None):
+    async def run(self, project, goal, budget, emit, persist, state=None, *, replies=None, delivery=None, strength=None):
         current = await self.broker.call(project, "application.inspect")
         route = delivery or {}
         bound = route.get("base") or {}
@@ -78,13 +79,19 @@ class ApplicationEngineer:
             state["decisions"] += 1
             persist(state)
             emit("application.stage", {"stage": "design", "attempt": state["decisions"]})
+            requirements = action_route("structured", goal, strength=strength,
+                                        action="repair" if state["correction"] else "plan",
+                                        domain="software", complexity="complex", structured=True)
+            system = GUIDE + ("\n" + EXCERPT_INSTRUCTIONS if replies else "")
+            if strength:
+                system += "\n" + DEPTH_GUIDANCE[strength]
             reply = await self.gateway.generate(
                 agent=self.registry["software_engineer"].model,
-                system=GUIDE + ("\n" + EXCERPT_INSTRUCTIONS if replies else ""),
+                system=system,
                 prompt=json.dumps({"operator_request": goal, "approved_application": reference,
                                    **({"replies": replies} if replies else {}),
                                    "validation_error": state["correction"]}, ensure_ascii=False),
-                budget=budget, requirements=RouteRequest("structured", prefer_quality=True),
+                budget=budget, requirements=requirements, on_route=route_event(emit, "application", "software_engineer"),
                 allow_external=False, max_output_tokens=4096, json_object=True)
             if reply.provider not in {"mock", "local"} or reply.cost_usd != 0:
                 raise ExecutionError("denied", "Application design requires an approved local or simulated route")
@@ -95,7 +102,8 @@ class ApplicationEngineer:
             emit("model.call", dict(source, node_id="application", agent="software_engineer",
                                     input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
                                     usage_estimated=reply.estimated, truncated=reply.truncated,
-                                    cost_usd=reply.cost_usd, latency_ms=reply.latency_ms))
+                                    cost_usd=reply.cost_usd, latency_ms=reply.latency_ms, routing=list(reply.routing),
+                                    **depth_receipt(reply, requirements)))
             try:
                 if reply.truncated:
                     raise InvalidReport("Application descriptor was truncated")

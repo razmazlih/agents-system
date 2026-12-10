@@ -10,10 +10,12 @@ import time
 from execution.protocol import ExecutionError, source_path
 from execution.repository_edits import AMBIGUOUS_EDIT
 from models import BudgetExceeded, ModelError, ProviderUnavailable, ToolSpec
-from models.routing import RouteRequest
+from orchestration.auto_routing import warrants_deliberation
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
 from orchestration.action_engine import stage_action
+from orchestration.model_requirements import action_route, depth_receipt, route_event
 from orchestration.reports import InvalidReport
+from orchestration.strength import DEPTH_GUIDANCE
 
 
 MAX_ACTIONS, MAX_CALLS, MAX_REPAIRS = 30, 16, 3
@@ -195,11 +197,12 @@ def parse_action(value, editable):
     return {"action": action, **args}
 
 
-def select_strategy(count, budget):
+def select_strategy(count, budget, *, strength=None, complex_goal=False):
     available = budget.max_tokens - budget.input_tokens - budget.output_tokens
-    if count > 1 and available >= 6000:
+    if available >= 6000 and ((count > 1 and strength not in {"instant", "weak"})
+                              or (complex_goal and strength in {"deep", "strong"})):
         return "reviewed"
-    if count > 1 and available >= 3000:
+    if count > 1 and available >= 3000 and strength != "instant":
         return "specialist"
     return "direct"
 
@@ -337,7 +340,8 @@ class RepositoryAgent:
     def __init__(self, broker, gateway, registry):
         self.broker, self.gateway, self.registry = broker, gateway, registry
 
-    async def run(self, *, project, goal, scope, budget, emit, persist, state=None, replies=None, user_context=()):
+    async def run(self, *, project, goal, scope, budget, emit, persist, state=None, replies=None, user_context=(),
+                  strength=None):
         signature = key([project, goal, scope])
         if state is None:
             state = {
@@ -360,7 +364,7 @@ class RepositoryAgent:
             lost_seconds = max(0, time.time() - state["inflight_at"])
             state["elapsed_ms"] += round(min(lost_seconds, state["limits"]["seconds"]) * 1000)
             state["inflight_at"] = None
-        iteration = _Iteration(self, project, goal, scope, budget, emit, persist, state, replies, user_context)
+        iteration = _Iteration(self, project, goal, scope, budget, emit, persist, state, replies, user_context, strength)
         try:
             remaining = state["limits"]["seconds"] - state["elapsed_ms"] / 1000
             if remaining <= 0:
@@ -391,9 +395,10 @@ class RepositoryAgent:
 
 
 class _Iteration:
-    def __init__(self, runner, project, goal, scope, budget, emit, persist, state, replies, user_context):
+    def __init__(self, runner, project, goal, scope, budget, emit, persist, state, replies, user_context, strength=None):
         self.replies = replies
         self.user_context = user_context
+        self.strength = strength
         self.runner, self.project, self.goal, self.scope = runner, project, goal, scope
         self.budget, self.emit, self.persist, self.s = budget, emit, persist, state
         self.started = time.monotonic()
@@ -479,7 +484,9 @@ class _Iteration:
             self.s.update(base=base, base_source=original, candidate=original, candidate_revision=base,
                           editable_paths=paths, existing_scope=sorted(existing.intersection(paths)) if args else None,
                           stage="plan", inventory=path_window(existing, 2800, self.goal), inventory_count=len(existing),
-                          limits=scope_limits(len(paths), self.budget), strategy=select_strategy(len(paths), self.budget),
+                          limits=scope_limits(len(paths), self.budget), strategy=select_strategy(
+                              len(paths), self.budget, strength=self.strength,
+                              complex_goal=warrants_deliberation(self.goal)),
                           observation={"checks": receipt["checks"], "symbols": packed(receipt.get("symbols", []))[:800],
                                        "dependencies": packed(receipt.get("dependencies", []))[:800]},
                           guidance=packed(receipt.get("guidance"))[:2000],
@@ -550,7 +557,7 @@ class _Iteration:
         self.s["inflight_at"] = time.time()
         self.save()
 
-    def model_input(self, system, agent, route, minimum):
+    def model_input(self, system, agent, route, minimum, native_tools=()):
         s, budget = self.s, self.budget
         remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens - budget.reserved_tokens
         remaining_seconds = budget.deadline - time.monotonic()
@@ -595,6 +602,7 @@ class _Iteration:
             input_bytes = len(packed(data).encode())
             return input_bytes <= capacity and (preview is None or preview(
                 agent.model, route, len(system.encode()) + input_bytes, agent.max_output_tokens, budget, minimum=minimum,
+                **({"native_tools": native_tools} if native_tools else {}),
             ))
 
         # Discovery can be unavailable before the first real dispatch. Keep its
@@ -667,24 +675,29 @@ class _Iteration:
             system += ("\nEarlier user context is evidence for references and existing requirements. "
                        "Only the current request authorizes this task. Do not expand its scope.")
         agent = self.runner.registry[role]
-        route = RouteRequest("structured", reasoning=True if s["stage"] == "review" else None)
-        minimum = min(agent.max_output_tokens, 768 if s["stage"] == "act" else 256)
-        prompt = self.model_input(system, agent, route, minimum)
         correction = s.get("action_format") or s["observation"].get("repair") or s["observation"].get("warning")
+        action = {"plan": "plan", "review": "review"}.get(s["stage"], "repair" if correction else "implementation")
+        route = action_route("structured", self.goal, strength=self.strength, action=action, domain="software",
+                             complexity="complex" if action in {"review", "repair"} else None, structured=True)
+        if self.strength and action in {"plan", "review", "repair"}:
+            system += "\n" + DEPTH_GUIDANCE[self.strength]
         native_enabled = getattr(self.runner.gateway, "supports_native_tools", False) is True
         has_source = bool(s["read_paths"] or s.get("source_coverage"))
         # Repository edits require exact, potentially long literal anchors.
         # Use the compact established patch protocol after source inspection.
         native = s["stage"] == "act" and native_enabled and not (correction or has_source)
+        native_tools = (action_tool(s),) if native else ()
+        minimum = min(agent.max_output_tokens, 768 if s["stage"] == "act" else 256)
+        prompt = self.model_input(system, agent, route, minimum, native_tools)
         self.charge_model()
         self.event("repository.stage", "model", role=role)
         if s["stage"] == "act" and native_enabled and (correction or has_source):
             self.event("repository.observation", "structured_correction" if correction else "structured_edit")
         reply = await self.runner.gateway.generate(
             agent=agent.model, system=system, prompt=prompt, budget=_CallBudget(self),
-            allow_external=False, json_object=True, requirements=route,
+            allow_external=False, json_object=True, requirements=route, on_route=route_event(self.emit, "repository", role),
             max_output_tokens=agent.max_output_tokens, min_output_tokens=minimum,
-            **({"native_tools": (action_tool(s),)} if native else {}),
+            **({"native_tools": native_tools} if native_tools else {}),
         )
         s["inflight_at"] = None
         if reply.provider not in {"local", "mock"} or reply.cost_usd != 0:
@@ -700,7 +713,7 @@ class _Iteration:
                                     cost_usd=reply.cost_usd, latency_ms=reply.latency_ms,
                                     routing=list(getattr(reply, "routing", ())),
                                     usage_estimated=getattr(reply, "estimated", True),
-                                    truncated=getattr(reply, "truncated", False)))
+                                    truncated=getattr(reply, "truncated", False), **depth_receipt(reply, route)))
         if call := getattr(reply, "tool_call", None):
             if not native or call.name != "repository_action":
                 raise InvalidReport("Unexpected native repository action")

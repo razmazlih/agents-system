@@ -1,6 +1,6 @@
 # Adaptive inference in Relay
 
-For native macOS or Linux, set `MODEL_HARDWARE_MODE` in the private Relay environment to enable adaptive admission on the local gateway. A single Relay process shares the controller across its agents. Model selection can respond to workload, available RAM or GPU memory, installed and loaded models, context, capability and the existing task budget. Relay uses the largest applicable device capacity when checking accelerators and leaves device placement to the inference engine. Compose uses its existing per-service limits. The web app container's memory and device visibility cannot establish the available capacity of the separate inference container.
+Native and Compose Ollama workbenches enable adaptive admission by default. A single Relay process shares the controller across its agents. Model selection responds to workload, memory, installed and loaded models, context, capabilities and task budget. Relay leaves device placement to the inference engine. Managed Compose Ollama uses the inference service limits. Docker Desktop uses a declared or conservative inferred budget for native Ollama on the Mac. The Backend container limit describes the Backend process.
 
 ## Native macOS setup
 
@@ -11,7 +11,6 @@ For an initialized local Relay checkout with Ollama already running, apply these
 ```dotenv
 MODEL_PROVIDER=local
 MODEL_LOCAL_URL=http://127.0.0.1:11434/v1
-MODEL_LOCAL_NAME=qwen2.5:7b
 MODEL_LOCAL_ENGINE=ollama
 MODEL_HARDWARE_MODE=balanced
 MODEL_CONTEXT_TOKENS=4096
@@ -19,7 +18,7 @@ MODEL_LOCAL_MAX_PARALLEL=1
 MODEL_ENGINE_PARALLEL=1
 ```
 
-Keep existing model and role mappings that still apply. Relay passes the context cap to native Ollama on each request and sets a short idle retention on cold loads. `MODEL_ENGINE_PARALLEL` declares the engine's available slots for KV accounting. Review the actual engine setting before increasing it or `MODEL_LOCAL_MAX_DISTINCT_MODELS`. For other compatible engines, configure the runtime context limit separately. This setup can use the installed 7B model for routine requests and consider either installed 27B/31B model for suitable heavier work. [Ollama chat API](https://docs.ollama.com/api/chat) · [Ollama concurrency](https://docs.ollama.com/faq#how-does-ollama-handle-concurrent-requests)
+Relay passes the context cap to Ollama on each request and sets a short idle retention on cold loads. `MODEL_ENGINE_PARALLEL` declares the engine's available slots for KV accounting. Review the actual engine setting before increasing it or `MODEL_LOCAL_MAX_DISTINCT_MODELS`. For other compatible engines, configure the runtime context limit separately. [Ollama chat API](https://docs.ollama.com/api/chat) · [Ollama concurrency](https://docs.ollama.com/faq#how-does-ollama-handle-concurrent-requests)
 
 Run `.venv/bin/python -m scripts.hardware` to inspect local inference status. The authenticated `GET /api/session` model status exposes the hardware snapshot, policy, model inventory and active resource limits. Unknown values reflect unreadable or unsupported sensors or inventory. A successful inventory probe establishes installed and loaded state at that moment. It takes an inference run to establish that a model answers correctly with the current engine. Take a copy of the private configuration before changing it. To restore the previous behavior, restore that copy, return to the previous committed feature revision, and restart Relay with the same data directory.
 

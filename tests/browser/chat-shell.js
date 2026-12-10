@@ -129,7 +129,10 @@ async (page) => {
     if (screenshot) await page.screenshot({path: screenshot, animations: "disabled"});
     if (mobileHomeScreenshot) {
       await page.setViewportSize({width: 390, height: 844});
+      await button("אפשרויות שיחה").click();
+      await hebrewDepth.waitFor();
       await page.screenshot({path: mobileHomeScreenshot, animations: "disabled"});
+      await hebrewDepth.press("Escape");
       await page.setViewportSize({width: 1440, height: 900});
     }
   }
@@ -660,9 +663,9 @@ async (page) => {
 
   checkpoint = "model_picker";
   const models = {
-    service_ready:true, selected_available:true, selection_saved:true,
-    selected_model:"fixture-model-a:latest",
+    service_ready:true, selection_mode:"auto",
     installed:["fixture-model-a:latest", "fixture-model-b-with-a-long-name:latest"],
+    available:["fixture-model-a:latest"],
   };
   await page.route("**/api/session", async route => {
     const response = await route.fetch();
@@ -670,46 +673,43 @@ async (page) => {
     session.models.ollama = models;
     await route.fulfill({response, json:session});
   }, {times:1});
-  let acceptSelection;
-  const savedSelection = new Promise(resolve => { acceptSelection = resolve; });
-  let captureSelection;
-  const requestedSelection = new Promise(resolve => { captureSelection = resolve; });
+  const requests = [];
+  let current = {...models, available:models.installed};
   await page.route("**/api/local-models", async route => {
-    if (route.request().method() === "PUT") {
-      const requestedModel = route.request().postDataJSON().model;
-      if (requestedModel === models.installed[0]) {
-        await route.fulfill({status:503, json:{detail:"Fixture could not save the selection"}});
-        return;
-      }
-      captureSelection(requestedModel);
-      await savedSelection;
-      models.selected_model = requestedModel;
-    }
-    await route.fulfill({json:models});
+    requests.push(route.request().method());
+    await route.fulfill({json:current});
   });
   await accessKey.fill(FIXTURE_ROLE_KEY);
   await button("כניסה לסביבת העבודה").click();
   await page.setViewportSize({width:320, height:568});
-  const picker = page.locator(".conversation-composer").getByRole("combobox", {name:"מודל Ollama מקומי"});
   await message.fill("Keep this draft");
   const sendButton = button("שליחת הודעה");
-  await picker.selectOption(models.installed[1]);
-  ensure(await requestedSelection === models.installed[1], "Composer requested the wrong model");
-  ensure(await sendButton.isDisabled(), "Chat could send before saving its model choice");
-  acceptSelection();
-  await page.waitForFunction(() => !document.querySelector(".chat-send").disabled);
-  const setting = page.locator("#settings-menu .local-models-control select");
-  ensure(await setting.inputValue() === models.installed[1], "Settings did not mirror composer selection");
-  const layout = await picker.evaluate(select => {
-    const send = document.querySelector(".chat-send").getBoundingClientRect();
-    const model = select.getBoundingClientRect();
-    return send.left >= 0 && model.left >= send.right && model.right <= window.innerWidth;
+  const composer = page.locator(".conversation-composer");
+  ensure(!await composer.locator('.chat-model-picker, select[aria-label="מודל Ollama מקומי"]').count(),
+    "The composer exposed a manual model picker");
+  const layout = await composer.evaluate(node => {
+    const send = node.querySelector(".chat-send").getBoundingClientRect();
+    const controls = node.querySelector(".chat-compose-settings").getBoundingClientRect();
+    return send.left >= 0 && controls.left >= send.right && controls.right <= window.innerWidth;
   });
-  ensure(layout, "The model picker and Send overlap or overflow on a 320px screen");
-  await picker.selectOption(models.installed[0]);
-  await page.getByText("שמירת המודל נכשלה. בדקו את Ollama ונסו שוב.", {exact:true}).waitFor();
-  ensure(await picker.inputValue() === models.installed[1], "A failed choice replaced the saved model");
-  ensure(await message.inputValue() === "Keep this draft", "Model selection changed the chat draft");
+  ensure(layout && !await sendButton.isDisabled(), "The mobile composer overflowed or blocked an ordinary send");
+
+  await shell.openRail();
+  const settingsButton = button("הגדרות");
+  await settingsButton.click();
+  const setting = page.locator("#settings-menu .local-models-status");
+  await setting.getByText("בחירת מודל אוטומטית פעילה", {exact:true}).waitFor();
+  await setting.getByText("מודלים זמינים · 2", {exact:true}).waitFor();
+  ensure(!await setting.locator("select, button, input").count(), "Model status allowed local writes");
+  current = {...models, selection_mode:"single", selected_model:models.installed[1], available:[models.installed[1]]};
+  await settingsButton.click();
+  await settingsButton.click();
+  await setting.getByText("מנוע שתומך במודל יחיד", {exact:true}).waitFor();
+  await setting.getByText(current.selected_model, {exact:true}).waitFor();
+  await setting.getByText("מודלים זמינים · 1", {exact:true}).waitFor();
+  ensure(await setting.evaluate(node => node.scrollWidth <= node.clientWidth), "The model status overflowed the phone sidebar");
+  ensure(requests.join(",") === "GET,GET", "Opening model status should only refresh inventory");
+  ensure(await message.inputValue() === "Keep this draft", "Refreshing model status changed the chat draft");
   await shell.account("יציאה");
   await accessKey.waitFor();
   await page.unroute("**/api/local-models");

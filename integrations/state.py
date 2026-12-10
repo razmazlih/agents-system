@@ -391,17 +391,22 @@ class IntegrationState:
             review_changed(self.store.conversations, item)
             return item, destination, secret
 
-    def is_chat_research(self, project, approval_id):
+    def chat_research_run(self, project, approval_id):
         with self.store._lock:
-            return self.db.execute("""SELECT 1 FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
+            return self.db.execute("""SELECT r.strength, r.max_tokens-COALESCE(json_extract(r.usage,'$.total_tokens'),0)
+                AS remaining_tokens FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
                 WHERE r.id=? AND c.project=? AND json_extract(r.plan,'$.strategy')='research'""",
-                (approval_id, project)).fetchone() is not None
+                (approval_id, project)).fetchone()
 
     def research_activity(self, project, approval_id, stage, host=None):
+        detail = {"stage": stage}
+        if host:
+            detail["host"] = host
+        self.research_event(project, approval_id, "research.activity", detail)
+
+    def research_event(self, project, approval_id, kind, detail):
         # Manual Research requests have no linked turn. An already approved request can
         # finish after a chat cancellation; only a still-active turn gets live events.
-        if not self.is_chat_research(project, approval_id):
-            return
         with self.store._write():
             running = self.db.execute("""SELECT 1 FROM conversation_runs r
                 JOIN conversations c ON c.id=r.conversation JOIN integration_approvals a ON a.id=r.id
@@ -409,10 +414,7 @@ class IntegrationState:
                 AND r.status='running' AND json_extract(r.plan,'$.strategy')='research'""",
                 (approval_id, project)).fetchone()
             if running:
-                detail = {"stage": stage}
-                if host:
-                    detail["host"] = host
-                self.store.conversations._event(approval_id, "research.activity", detail)
+                self.store.conversations._event(approval_id, kind, detail)
 
     def finish(self, item, actor, *, result=None, error=None, note=None, uncertain=False, chat_answer=None):
         project, key = item["project"], item["id"]

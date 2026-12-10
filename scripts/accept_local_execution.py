@@ -101,7 +101,7 @@ async def ready_model(profile, context, pin, state):
         except RuntimeError:
             raise Blocked("host_resource_guard") from None
         gateway = Gateway.from_env(settings(profile, context, "chat"), selection_path=state)
-        selected = await gateway.verify_runtime_model()
+        selected = await gateway.verify_runtime_model(profile.model)
         if not selected or selected[0] != profile.model:
             raise Blocked("unverified_effective_model_context")
         return {"effective_context_tokens": selected[1], "residency": "warm" if warm else "cold",
@@ -130,9 +130,10 @@ def provenance(run, events, model):
 
 
 @asynccontextmanager
-async def chat_api(root, model_settings):
+async def chat_api(root, model_settings, *, model=None):
     roles = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
-    app = create_app({**model_settings, **roles, "DATA_DIR": str(root)}, integration_transport=httpx.MockTransport(deny_integration))
+    app = create_app({**model_settings, **roles, "DATA_DIR": str(root)}, pinned_model=model,
+                     integration_transport=httpx.MockTransport(deny_integration))
     async with app.router.lifespan_context(app), httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver", trust_env=False,
             headers={"Authorization": "Bearer " + roles["OPERATOR_TOKEN"]}) as client:
@@ -140,7 +141,7 @@ async def chat_api(root, model_settings):
 
 
 async def brief_chat(root, model_settings, model, observation):
-    async with chat_api(root, model_settings) as api:
+    async with chat_api(root, model_settings, model=model) as api:
         (await api.get("/api/readiness")).raise_for_status()
         base = "/api/projects/default/conversations"
         chat = (await api.post(base, json={"title": "Local execution smoke"})).raise_for_status().json()["id"]
@@ -158,7 +159,7 @@ async def brief_chat(root, model_settings, model, observation):
 
 async def small_repair(root, sandbox, model_settings, model, observation):
     roles = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
-    async with repository.repository_api(root, sandbox, {**model_settings, **roles}) as api:
+    async with repository.repository_api(root, sandbox, {**model_settings, **roles}, pinned_model=model) as api:
         (await api.get("/api/readiness")).raise_for_status()
         url = await repository.seed(api)
         original = await repository.action(api, "terminal.run", {"argv": list(repository.CHECK)})
@@ -201,7 +202,7 @@ async def run_lane(root, lane, sandbox, profile, context, observation):
 
 
 async def detect_profile(runtime, endpoint, expected_digest):
-    """Read the native selection and local inventory without loading weights."""
+    """Pick a verification candidate from local inventory without loading weights."""
     AcceptanceProfile(endpoint=endpoint, expected_digest=expected_digest)
     result = await model_preflight({**runtime, "MODEL_LOCAL_URL": endpoint})
     if result["model_state"] == "installed":

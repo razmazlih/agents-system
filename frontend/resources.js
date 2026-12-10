@@ -258,6 +258,7 @@ export async function operationsPage(view, { project, session, redraw, sectionTa
   const schedulerReady = ready?.scheduler?.ready;
   const hardware = ready?.hardware;
   const host = hardware?.hardware;
+  const declaredHostBudget = host?.pressure_source === "configured_inference_envelope";
   const memory = mib => Number.isFinite(mib) ? mib.toLocaleString(document.documentElement.lang) + " MiB" : "—";
   const inventory = ready?.models;
   const cfg = session.models;
@@ -282,7 +283,10 @@ export async function operationsPage(view, { project, session, redraw, sectionTa
         [t("Logical CPUs", "מעבדים לוגיים"), metric.cpu_count],
         [t("1-minute load", "עומס בדקה"), metric.load_1m],
       ]),
-      host && facts([
+      declaredHostBudget ? facts([
+        [t("Configured inference memory", "תקציב זיכרון מוגדר להסקה"), memory(host.memory_limit_mib)],
+        [t("Host RAM available", "זיכרון RAM פנוי במארח"), t("Unavailable from Docker Desktop", "לא זמין מתוך Docker Desktop")],
+      ]) : host && facts([
         [t("Available RAM", "זיכרון RAM פנוי"), memory(host.ram_available_mib)],
         [t("Total RAM", "סך זיכרון RAM"), memory(host.ram_total_mib)],
         ...host.gpus.map(gpu => [gpu.name, host.unified_memory
@@ -299,14 +303,17 @@ export async function operationsPage(view, { project, session, redraw, sectionTa
       t("Model configuration", "תצורת מודלים"),
       facts([
         [t("Inference", "הסקה"), cfg.provider === "mock" ? t("Simulated", "הדמיה") : hardware?.engine || cfg.provider],
-        [t("Selected model", "מודל נבחר"), inventory?.selected_model || inventory?.name || cfg.models[cfg.provider]],
+        ...(inventory?.selection_mode === "auto" ? [] : [
+          [t("Engine model", "מודל המנוע"), inventory?.selected_model || inventory?.name || cfg.models[cfg.provider]],
+        ]),
         ...(inventory ? [
           [t("Model service", "שירות המודל"), modelStatusLabel(t, inventory)],
           ...(Array.isArray(inventory.installed) ? [[t("Installed models", "מודלים מותקנים"), inventory.installed.join(" · ") || "—"]] : []),
+          ...(Array.isArray(inventory.available) ? [[t("Available models", "מודלים זמינים"), inventory.available.length]] : []),
         ] : []),
       ]),
       toolOptions(t("Model routing and limits", "ניתוב מודלים ומגבלות"), facts([
-        ...Object.entries(cfg.local_models || {}).map(([role, model]) => [role, model]),
+        ...(inventory?.selection_mode === "auto" ? [] : Object.entries(cfg.local_models || {}).map(([role, model]) => [role, model])),
         ...(hardware ? [
           [t("Context limit", "מגבלת הקשר"), hardware.context_limit],
           [t("Concurrent model calls", "קריאות מודל מקביליות"), hardware.parallelism],
@@ -323,8 +330,8 @@ export async function operationsPage(view, { project, session, redraw, sectionTa
         "p",
         { class: "muted" },
         t(
-          "Edit .env on the host and restart to apply model settings.",
-          "הגדרות המודל נקבעות בקובץ ‎.env ונכנסות לתוקף בהפעלה מחדש.",
+          "Inference engine and resource limits are configured on the host.",
+          "מנוע ההסקה ומגבלות המשאבים מוגדרים במחשב המארח.",
         ),
       )),
     ),

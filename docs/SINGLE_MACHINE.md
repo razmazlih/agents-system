@@ -34,18 +34,16 @@ installations use separate state. [Archive and restore](../BACKUP_AND_RECOVERY.m
 
 ## Ollama and chat
 
-In **Settings → Local Ollama model**, select an installed model. The selection
-is saved in the workbench state directory. With no saved model, a configured
-`MODEL_LOCAL_NAME` is required if present. With neither setting, Relay selects
-from its local chat inventory on first use. For an unavailable model, choose
-another installed model explicitly. A missing or invalid model fails the turn
-with an actionable error.
+Choose the depth in the composer. Relay discovers the chat models installed in
+Ollama and selects a model per operation. **Settings → Local inference** shows
+the inventory status, while each run shows its own model receipts. Existing
+model preference files and `MODEL_LOCAL_NAME` have no effect on Ollama routing.
 
-Startup and `status` distinguish a reachable Ollama service, the presence of the
-selected model, and successful inference in this server process. The third
+Startup and `status` distinguish a reachable Ollama service, available models,
+and successful inference in this server process. The third
 state is earned by a completed real provider response. Neither the inventory
-nor an HTTP health check runs the model. Inference uses local-only HTTPS or
-HTTP loopback and the exact selected model. Knowledge and model output arrive
+nor an HTTP health check runs the model. Native inference uses the configured
+loopback service and checks the model identity returned by Ollama. Knowledge and model output arrive
 as data and cannot grant execution permissions.
 
 Relay shares its resource admission across local calls. It bounds active and
@@ -82,7 +80,7 @@ A separate optional allowlist, `RELAY_SHARED_LEARNING_PROJECTS`, enables adminis
 
 ## Verify a release
 
-With Ollama running and a chat model already installed, run `./scripts/start verify` from the checkout. The command uses an isolated workbench and two short authenticated turns with the selected local model. Keep the installed model name and the resulting attribution alongside the result. An unavailable engine or missing model leaves inference unverified.
+With Ollama running and a chat model already installed, run `./scripts/start verify` from the checkout. The command uses an isolated workbench and pins one installed model for two short authenticated verification turns. Keep the installed model name and the resulting attribution alongside the result. An unavailable engine or missing model leaves inference unverified.
 
 The opt-in browser gate starts, stops and restarts a disposable workbench using
 the native launcher. It checks real Ollama attribution and grades short

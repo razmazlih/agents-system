@@ -61,6 +61,16 @@ def _local_model(value: str):
     return value
 
 
+def _compose_memory_mib(value: str) -> int:
+    # The backend does not share the inference container's cgroup. Read the
+    # same operator-owned envelope Compose applies to the Ollama service.
+    match = re.fullmatch(r"([0-9]{1,12})([bkmgt]?)(?:i?b)?", value.lower())
+    if match is None:
+        raise ValueError("Invalid Ollama container memory limit")
+    units = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "t": 1024**4}
+    return _integer(int(match[1]) * units[match[2]] // (1024**2), 1, 1_000_000)
+
+
 @dataclass(frozen=True)
 class Settings:
     provider: str
@@ -73,7 +83,10 @@ class Settings:
     local_memory_mib: int = 1_000_000
     require_local_response_model: bool = False
     hardware_policy: HardwarePolicy | None = None
-    compose_ollama_selection: bool = False
+    inference_scope: str = "process_host"
+    inference_memory_mib: int | None = None
+    inference_execution: str = "auto"
+    fixed_engine: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, *, workbench=False):
@@ -85,15 +98,41 @@ class Settings:
         compose = env.get("RELAY_COMPOSE") == "1"
         local_url = _endpoint(env.get("MODEL_LOCAL_URL") or "http://127.0.0.1:11434/v1",
                               service=env.get("MODEL_LOCAL_SERVICE", "") if compose else "")
-        native = (workbench and provider == "local" and not compose
-                  and (env.get("MODEL_LOCAL_ENGINE") or ("ollama" if urlsplit(local_url).port == 11434 else "")) == "ollama")
-        if native:
-            env = {**env, "MODEL_HARDWARE_MODE": env.get("MODEL_HARDWARE_MODE") or "auto",
+        endpoint = urlsplit(local_url)
+        compose_ollama = compose and endpoint.hostname in {"ollama", "host.docker.internal"}
+        local_engine = env.get("MODEL_LOCAL_ENGINE") or ("ollama" if endpoint.port == 11434 else "")
+        adaptive_ollama = local_engine == "ollama" and (
+            workbench or bool(env.get("MODEL_HARDWARE_MODE")) or env.get("MODEL_LOCAL_ENGINE") == "ollama"
+        )
+        managed_ollama = provider == "local" and (compose_ollama or adaptive_ollama)
+        fixed = not managed_ollama and provider == "local" and (endpoint.hostname == "vllm" or local_engine == "vllm")
+        scope, inference_memory, execution = "process_host", None, "auto"
+        if managed_ollama:
+            env = {**env, "MODEL_LOCAL_ENGINE": "ollama",
+                   "MODEL_HARDWARE_MODE": env.get("MODEL_HARDWARE_MODE") or "auto",
                    "MODEL_CONTEXT_TOKENS": env.get("MODEL_CONTEXT_TOKENS") or "8192",
                    "MODEL_LOCAL_REQUIRE_RESPONSE_MODEL": "1"}
-        name = env.get("MODEL_LOCAL_NAME")
+            if compose_ollama:
+                sidecar = endpoint.hostname == "ollama"
+                scope = "ollama_container" if sidecar else "desktop_host"
+                profiles = {profile.strip() for profile in env.get("COMPOSE_PROFILES", "").split(",")}
+                default_execution = "gpu" if "gpu" in profiles or env.get("RELAY_PROFILE") == "gpu" else "cpu"
+                execution = (env.get("COMPOSE_OLLAMA_EXECUTION") or default_execution) if sidecar else "gpu"
+                if execution not in {"cpu", "gpu"}:
+                    raise ValueError("Invalid Ollama execution form")
+                inference_memory = (_compose_memory_mib(env.get("OLLAMA_MEMORY_LIMIT") or "8g") if sidecar else
+                                    _integer(int(env.get("COMPOSE_OLLAMA_HOST_MEMORY_MIB") or 8192), 1024, 1_000_000))
+                context = env.get("OLLAMA_CONTEXT_LENGTH") or "4096"
+                env["MODEL_CONTEXT_TOKENS"] = str(min(int(env["MODEL_CONTEXT_TOKENS"]), int(context))) if sidecar else (
+                    env["MODEL_CONTEXT_TOKENS"] if inference_memory > 8192 else str(min(int(env["MODEL_CONTEXT_TOKENS"]), 4096)))
+                # One desktop request at a time because no host load probe is exposed.
+                engine_parallel = int(env.get("OLLAMA_NUM_PARALLEL") or 1) if sidecar else 1
+                env["MODEL_ENGINE_PARALLEL"] = str(min(engine_parallel, int(env.get("MODEL_ENGINE_PARALLEL") or engine_parallel)))
+                loaded = int(env.get("OLLAMA_MAX_LOADED_MODELS") or 1) if sidecar else 1
+                env["MODEL_LOCAL_MAX_DISTINCT_MODELS"] = str(min(loaded, int(env.get("MODEL_LOCAL_MAX_DISTINCT_MODELS") or loaded)))
+        name = None if managed_ollama else env.get("MODEL_LOCAL_NAME")
         local_model = _local_model(name) if name else ""
-        local_overrides = json.loads(env.get("MODEL_LOCAL_MODELS") or "{}")
+        local_overrides = {} if managed_ollama or fixed else json.loads(env.get("MODEL_LOCAL_MODELS") or "{}")
         if (not isinstance(local_overrides, dict) or len(local_overrides) > 128
                 or any(not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", key) for key in local_overrides)):
             raise ValueError("Invalid agent-to-local-model mapping")
@@ -105,13 +144,8 @@ class Settings:
         strict_identity = env.get("MODEL_LOCAL_REQUIRE_RESPONSE_MODEL", "0")
         if strict_identity not in {"0", "1"}:
             raise ValueError("MODEL_LOCAL_REQUIRE_RESPONSE_MODEL expects 0 or 1")
-        hardware_policy = HardwarePolicy.from_env(env, local_url) if provider == "local" else None
-        compose_ollama_selection = (
-            compose
-            and local_url in {"http://ollama:11434/v1", "http://host.docker.internal:11434/v1"}
-            and provider == "local"
-            and hardware_policy is None and not catalog
-        )
+        hardware_policy = HardwarePolicy.from_env(env, local_url) if provider == "local" and not fixed else None
         return cls(provider, local_url, local_model, timeout, delay, local_models=local_models,
                    local_catalog=catalog, local_memory_mib=memory, require_local_response_model=strict_identity == "1",
-                   hardware_policy=hardware_policy, compose_ollama_selection=compose_ollama_selection)
+                   hardware_policy=hardware_policy, inference_scope=scope, inference_memory_mib=inference_memory,
+                   inference_execution=execution, fixed_engine=fixed)

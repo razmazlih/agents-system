@@ -64,6 +64,14 @@ _UNSCOPED_REPAIR = re.compile(
     r"^(?:fix|repair) (?:a |the )?(?:bug|regression|defect|failing test)\b|"
     r"^(?:תקן|תקני|תתקן|תתקני) (?:את )?(?:ה?באג|ה?תקלה|הבדיקה שנכשלה)\b", re.I,
 )
+_REFERENCES_DELIVERY = re.compile(
+    r"(?:continue(?: (?:the work|working on it))?|(?:fix|repair|update|polish) (?:it|this|that)|"
+    r"(?:make|render) (?:it|this|that) (?:more professional|clearer|better)|"
+    r"(?:ת?משיך|תמשיכי|המשך|המשיכי)(?: (?:בעבודה|עם זה))?|"
+    r"(?:ת?תקן|ת?תקני|שפר|שפרי|תשפר|תשפרי) את זה|"
+    r"(?:תעשה|תעשי|הפוך|הפכי) (?:אותו|אותה|את זה) (?:יותר מקצועי(?:ת)?|למקצועי(?:ת)? יותר))",
+    re.I,
+)
 _ADVICE = re.compile(
     r"\b(?:(?:do not|don't|never) (?:build|implement|modify|edit)|"
     r"(?:plan|explanation|advice|example) only|without (?:building|changing|editing|writing|creating)|"
@@ -147,6 +155,7 @@ class DeliveryIntent:
     repository_scope_needed: bool = False
     follows_project_work: bool = False
     explicit_managed_edit: bool = False
+    reference_only: bool = False
 
 
 def _directive(prompt):
@@ -182,8 +191,11 @@ def delivery_intent(prompt):
         if _CODE_BLOCK_REPLY.search(explicit) and not _CODE_DELIVERY_SCOPE.search(directive):
             return DeliveryIntent(discussion=True)
     needs_scope = bool(_UNSCOPED_REPAIR.match(line))
+    references_delivery = bool(_REFERENCES_DELIVERY.fullmatch(directive.strip().rstrip(".!?")))
     return DeliveryIntent(repository_scope_needed=needs_scope,
-                          follows_project_work=bool(_EDIT.match(line) and (_PROJECT_TARGET.search(line) or needs_scope)))
+                          reference_only=references_delivery,
+                          follows_project_work=bool(references_delivery or
+                                                    _EDIT.match(line) and (_PROJECT_TARGET.search(line) or needs_scope)))
 
 
 def delivery_mode(mode, prompt):

@@ -21,10 +21,10 @@ from automation.state import AutomationError, AutomationStore, utc_now
 from automation.webhooks import router as automation_webhooks
 from backend.automations import controls as automation_controls, router as automation_api
 from backend.build_info import source_checkout
-from backend.compose_readiness import model_status
 from backend.conversation_runs import ConversationRuns
 from backend.conversations import router as conversations
 from backend.learning_cases import router as case_api
+from backend.local_models import local_model_status, router as local_models
 from lab.learning.contracts import LearningError
 from backend.local_learning import LocalLearning, router as learning_api
 from backend.runtime_policy import router as policy_api, strategies as strategy_api
@@ -65,7 +65,8 @@ from strategy_contract import DynamicStrategy
 from tools.registry import ToolRegistry
 
 
-def create_app(env=None, *, integration_transport=None, integration_providers=None, mac_login_path=None, local_port=None):
+def create_app(env=None, *, integration_transport=None, integration_providers=None, mac_login_path=None,
+               local_port=None, pinned_model=None):
     if env is None:
         if mac_login_path is None and sys.platform == "darwin":
             mac_login_path = ROOT / ".env.mac-login.sqlite3"
@@ -88,7 +89,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
                 raise ValueError("Invalid RELAY_COMPOSE_PORT")
             compose_local_access = True
     data = Path(env.get("DATA_DIR", ".data")).resolve()
-    gateway = Gateway.from_env(env, selection_path=data)
+    gateway = Gateway.from_env(env, selection_path=data, pinned_model=pinned_model)
     shared_knowledge = SharedKnowledge.from_env(env)
     socket_path = env.get("RELAY_EXECUTION_SOCKET")
     compose_broker_tls = env.get("RELAY_COMPOSE_BROKER_TLS_DIR")
@@ -206,11 +207,8 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     app.add_middleware(Ingress, access=access, mac_login_path=mac_login_path,
                        local_port=local_port,
                        compose_local_access=compose_local_access)
-    if gateway.model_selection_enabled:
-        from backend.local_models import router as local_models
-
-        app.state.model_gateway = gateway
-        app.include_router(local_models)
+    app.state.model_gateway = gateway
+    app.include_router(local_models)
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, exc):
         return JSONResponse(
@@ -421,8 +419,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         result = {"database": "readable", "scheduler": queue}
         if components:
             await gateway.refresh_hardware()
-            result["models"] = (gateway.ollama_status() if gateway.model_selection_enabled else
-                                await model_status(gateway.settings, selected_model=gateway.selected_model))
+            result["models"] = await local_model_status(gateway)
             result["hardware"] = gateway.resources.describe() if gateway.resources else None
             result["shared_database"] = await run_in_threadpool(shared_knowledge.status)
         if components and env.get("RELAY_COMPOSE") == "1":
@@ -430,8 +427,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
             if broker:
                 execution = "available" if await broker.strategies() else "unavailable"
             result["compose"] = {
-                "model": (await model_status(gateway.settings, selected_model=gateway.selected_model)
-                          if gateway.model_selection_enabled else result["models"]),
+                "model": result["models"],
                 "isolated_execution": execution,
             }
         return result

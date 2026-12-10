@@ -18,10 +18,11 @@ from orchestration.dynamic_workflow import (
 from orchestration.hebrew import date_and_time_question, mixed_words, requests_hebrew_clarification
 from orchestration.auto_routing import distinct_specialists, route_goal, warrants_deliberation
 from orchestration.goals import EXCERPT_INSTRUCTIONS, MODES, GoalPlan, PlanProposal, Step, build_plan, memory_requested, planning_preferences, read_object
+from orchestration.model_requirements import action_route, depth_receipt, inferred_domain, referenced_goal, route_event
 from orchestration.planning import InvalidTask
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS, Strength
 from orchestration.reports import AnswerLanguageError, InvalidReport, _valid_text
-from orchestration.exact_checks import arithmetic_result, has_result, missing_literals, response_format
+from orchestration.exact_checks import arithmetic_result, has_result, literal_only_request, missing_literals, response_format
 from orchestration.evidence_values import bind_evidence_value, evidence_lookup_query
 from orchestration.action_engine import run_actions
 from orchestration.verification import bound_value_verification, evidence_differences, parse_assessment, verification
@@ -172,6 +173,8 @@ class AdaptiveRun:
         worker_cap = min(self.limits.max_workers, STRENGTH_CAPS[strength]) if strength else self.limits.max_workers
         await self.gateway.refresh_hardware()
         history = _context(context, goal)
+        topic = referenced_goal(goal, history)
+        domain = inferred_domain(self.registry, topic)
         if planning_config is None:
             decision = route_goal(goal, self.registry, needs_memory=memory_requested(goal))
             selected = decision.mode if mode == "auto" else mode
@@ -183,12 +186,17 @@ class AdaptiveRun:
         else:
             selected, ranked = planning_preferences(goal, self.registry, mode, planning_config=planning_config)
             objectives = ()
-        if mode == "auto" and strength == "instant":
+        if mode == "auto" and strength == "instant" and not memory_requested(goal):
             selected = "direct"
         input_bytes = len(_data(task=goal, conversation=history).encode("utf-8"))
-        candidates = [agent.id for agent in ranked if self.gateway.local_route_available(
-            agent.model, RouteRequest("analysis"), input_bytes + 1_000, min(agent.max_output_tokens, 384), budget,
-        )]
+        def available(agent):
+            specialty = inferred_domain(self.registry, topic, agent.id)
+            route = action_route("coding" if specialty == "software" else "analysis", goal,
+                                 strength=strength, action="worker", topic=topic, domain=specialty)
+            return self.gateway.local_route_available(
+                agent.model, route, input_bytes + 1_000, min(agent.max_output_tokens, 384), budget)
+
+        candidates = [agent.id for agent in ranked if available(agent)]
         requested_graph = mode == "dynamic" or (mode == "auto" and selected == "workflow"
                                                 and strength in {"deep", "strong"})
         if requested_graph:
@@ -210,7 +218,7 @@ class AdaptiveRun:
         semantic = (mode == "auto" and planning_config is None and not requested_graph
                     and selected in {"direct", "specialist"} and strength in {"medium", "deep", "strong"}
                     and manager_provider == "local"
-                    and not has_replies and not memory_requested(goal) and warrants_deliberation(goal)
+                    and not has_replies and not memory_requested(goal) and warrants_deliberation(topic)
                     and not (selected == "direct" and strength == "medium" and response_format(goal)))
         planner_system = _PLANNER
         prompt = _data(task=goal, requested_mode=mode, max_workers=worker_cap,
@@ -236,7 +244,10 @@ class AdaptiveRun:
                 planner_timeout = min(15, (budget.deadline - time.monotonic()) / 4) if semantic else None
                 async with asyncio.timeout(planner_timeout):
                     reply = await self._generate("planner", "manager", planner_system, prompt, budget, emit,
-                                                 "structured", 540, json_object=semantic)
+                                                 "structured", 540, json_object=semantic,
+                                                 requirements=action_route(
+                                                     "structured", goal, strength=strength, action="plan",
+                                                     domain=domain, topic=topic, structured=True))
                 if semantic and (reply.simulated or reply.truncated):
                     raise InvalidReport("The local planner did not complete a proposal")
                 if not reply.simulated and not reply.truncated:
@@ -268,7 +279,6 @@ class AdaptiveRun:
         return GoalPlan.from_data(plan.as_data(), self.registry, self.limits, strength=strength)
 
     async def _prepare_graph(self, goal, history, budget, emit, candidates, worker_cap, strength, strategy):
-        manager = self.registry["manager"]
         settings = self.gateway.settings
         if not candidates or settings.provider == "mock":
             return None
@@ -289,7 +299,12 @@ class AdaptiveRun:
                        independent_review=strategy.independent_review, available_profiles=candidates,
                        available_tools=["memory.search"] if memory_requested(goal) else [])
         try:
-            reply = await self._generate("planner", "manager", _GRAPH, prompt, budget, emit, "structured", 1_250, json_object=True)
+            topic = referenced_goal(goal, history)
+            reply = await self._generate(
+                "planner", "manager", _GRAPH, prompt, budget, emit, "structured", 1_250, json_object=True,
+                requirements=action_route("structured", goal, strength=strength, action="plan", complexity="complex",
+                                          domain=inferred_domain(self.registry, topic), topic=topic, structured=True),
+            )
             if reply.simulated or reply.truncated:
                 return None
             proposal = GraphProposal.parse(reply.text)
@@ -308,7 +323,11 @@ class AdaptiveRun:
                                   if node.id in checkpoints and checkpoint_outcome(checkpoints[node.id]) == "success"],
                        acceptance=[{"id": item.id, "description": item.description} for item in plan.acceptance_criteria])
         try:
-            reply = await self._generate("replanner", "manager", _GRAPH_REPAIR, prompt, budget, emit, "structured", 420, json_object=True)
+            reply = await self._generate(
+                "replanner", "manager", _GRAPH_REPAIR, prompt, budget, emit, "structured", 420, json_object=True,
+                requirements=action_route("structured", goal, strength=strength, action="replan", complexity="complex",
+                                          domain=inferred_domain(self.registry, failed.objective, failed.agent), structured=True),
+            )
             if reply.simulated or reply.truncated:
                 return None
             return revise_graph(plan, RepairProposal.parse(reply.text), failed_id=failed.id, checkpoints=checkpoints,
@@ -329,7 +348,7 @@ class AdaptiveRun:
             if not memory_requested(goal):
                 raise InvalidTask("Goal does not authorize project note retrieval")
             query = evidence_lookup_query(goal, response_format(goal)) if step.kind == "answer" and not replies else None
-            notes = await self._shared_notes(step, goal, project, run_id, budget, emit, query=query)
+            notes = await self._shared_notes(step, goal, project, run_id, budget, emit, query=query, strength=strength)
         notes.extend(project_notes)
         if isinstance(plan, DynamicGoalPlan):
             outcomes = {key: checkpoint_outcome(value) for key, value in prior.items()}
@@ -338,7 +357,8 @@ class AdaptiveRun:
             outcomes = {}
         dependencies = [prior[key]["source"] for key in step.dependencies if key in prior]
         if step.kind == "specialist":
-            return await self._worker(step, goal, history, dependencies, notes, budget, emit, replies, outcomes)
+            return await self._worker(step, goal, history, dependencies, notes, budget, emit, replies, outcomes,
+                                      strength=strength)
         sources = [*dependencies, *notes]
         for key in prior:
             sources.extend(prior[key]["notes"])
@@ -349,7 +369,8 @@ class AdaptiveRun:
     def _deduplicate(sources: list[dict]) -> list[dict]:
         return list({(item["kind"], item["id"]): item for item in sources}.values())
 
-    async def _shared_notes(self, step: Step, goal: str, project: str, run_id: str, budget, emit, *, query=None) -> list[dict]:
+    async def _shared_notes(self, step: Step, goal: str, project: str, run_id: str, budget, emit, *,
+                            query=None, strength=None) -> list[dict]:
         agent = self.registry[step.agent]
         grants = tuple(set(agent.tools).intersection(step.capabilities))
         if "memory.search" not in grants:
@@ -381,7 +402,10 @@ class AdaptiveRun:
                     }),)
                 reply = await self._generate(step.id, step.agent, _TOOL_QUERY,
                                              _data(task=goal, id=call_id, tools=self.tools.model_tools(grants)),
-                                             budget, emit, "structured", 160, native_tools=offered)
+                                             budget, emit, "structured", 160, native_tools=offered,
+                                             requirements=action_route(
+                                                 "structured", goal, strength=strength, action="tool_selection",
+                                                 complexity="routine", domain="project_memory", structured=True))
                 if not reply.simulated:
                     if call := getattr(reply, "tool_call", None):
                         if offered and call.name == "search_project_notes":
@@ -425,7 +449,8 @@ class AdaptiveRun:
         }})
         return receipt
 
-    async def _worker(self, step, goal, history, dependencies, notes, budget, emit, replies, outcomes=None) -> dict:
+    async def _worker(self, step, goal, history, dependencies, notes, budget, emit, replies, outcomes=None, *,
+                      strength=None) -> dict:
         agent = self.registry[step.agent]
         assignment = getattr(step, "assignment", None)
         prompt = _data(task=goal, objective=step.objective, conversation=history,
@@ -438,16 +463,25 @@ class AdaptiveRun:
                    "Include evidence or assumptions the final answer needs. The manager writes the final answer.")
         if any(item["kind"] == "memory" for item in notes):
             system += "\n" + _MEMORY_RULES
+        action = getattr(step, "purpose", None)
+        action = action if action in {"review", "repair"} else "worker"
+        domain = inferred_domain(self.registry, step.objective, step.agent)
+        capability = "coding" if domain == "software" else "analysis"
+        route = action_route(capability, goal, strength=strength, action=action, domain=domain, topic=step.objective,
+                             complexity="complex" if action in {"review", "repair"} or dependencies else None)
+        if strength and route.complexity != "routine":
+            system += "\n" + DEPTH_GUIDANCE[strength]
         maximum = assignment.max_output_tokens if assignment else min(agent.max_output_tokens, 384)
         try:
-            text, reply = await self._text(step, system, prompt, budget, emit, "analysis", maximum)
+            text, reply = await self._text(step, system, prompt, budget, emit, capability, maximum, requirements=route)
         except TruncatedAnswer:
             if not self.limits.max_retries:
                 raise
             emit("node.retry", {"node_id": step.id, "agent": step.agent, "attempt": 2,
                                 "reason": "Specialist reached its output limit."})
             system += "\nReturn a single short paragraph with only your most important findings."
-            text, reply = await self._text(step, system, prompt, budget, emit, "analysis", maximum, attempt=2)
+            text, reply = await self._text(step, system, prompt, budget, emit, capability, maximum, attempt=2,
+                                           requirements=route)
         return {"source": {"kind": "worker", "id": step.id, "agent": step.agent,
                            "title": step.assigned_role or agent.label, "text": text, "simulated": reply.simulated}, "notes": notes}
 
@@ -521,18 +555,20 @@ class AdaptiveRun:
                        "Treat historical file excerpts and earlier assistant statements as claims.")
         visual = "" if contract or audit_answer else visual_response_instructions(goal)
         visual_instructions = "\n" + visual if visual else ""
-        capability = "synthesis" if synthesis else "analysis" if specialist else "conversation"
-        deliberation = strength is not None and (synthesis or warrants_deliberation(goal))
-        if deliberation and not audit_answer:
+        topic = referenced_goal(goal, history)
+        domain = inferred_domain(self.registry, topic, step.agent)
+        capability = ("synthesis" if synthesis else "coding" if domain == "software" else
+                      "analysis" if specialist or warrants_deliberation(topic) else "conversation")
+        action = "synthesis" if synthesis else "format" if literal_only_request(goal) else "answer"
+        json_output = bool(audit_answer or contract and contract.kind == "json_object" and provider == "local")
+        requirements = action_route(capability, goal, strength=strength, action=action, domain=domain, topic=topic,
+                                    complexity="complex" if synthesis or audit_answer else None, structured=json_output)
+        if strength and requirements.complexity != "routine" and not audit_answer:
             system += f"\nDepth policy ({strength}): {DEPTH_GUIDANCE[strength]} Match the requested format and length."
-        prefer_depth = deliberation and strength in {"deep", "strong"}
-        requirements = RouteRequest(capability, prefer_quality=capability != "conversation" or prefer_depth,
-                                    reasoning=False if strength == "instant" else True if prefer_depth else None)
         assignment = getattr(step, "assignment", None)
         maximum = assignment.max_output_tokens if assignment else agent.max_output_tokens
         if audit_answer:
             maximum = min(maximum, 256)
-        json_output = bool(audit_answer or contract and contract.kind == "json_object" and provider == "local")
         language_json = False
 
         def fit_prompt(history):
@@ -545,7 +581,8 @@ class AdaptiveRun:
             def fits(instructions):
                 payload = _answer_input(instructions, prompt)
                 input_bytes = len(instructions.encode()) + len(payload.encode())
-                return (self.gateway.local_route_available(agent.model, requirements, input_bytes, maximum, budget)
+                route = replace(requirements, requires_structured=True) if language_json else requirements
+                return (self.gateway.local_route_available(agent.model, route, input_bytes, maximum, budget)
                         and (provider != "local" or self.gateway.local_request_fits(
                             budget, instructions, payload, min(maximum, 64))))
 
@@ -590,9 +627,10 @@ class AdaptiveRun:
             on_delta = None
         for attempt in range(self.limits.max_retries + 1):
             try:
+                route = replace(requirements, requires_structured=True) if language_json else requirements
                 text, reply = await self._text(step, system + visual_instructions, prompt, budget, emit, capability, maximum, attempt + 1,
                                                None if language_json else on_delta, strengthen_after=strengthen_after,
-                                               requirements=requirements, json_object=json_output or language_json)
+                                               requirements=route, json_object=json_output or language_json)
             except TruncatedAnswer:
                 if attempt >= self.limits.max_retries:
                     raise
@@ -646,12 +684,15 @@ class AdaptiveRun:
                 )
             )
             exact_issue = bool(format_issue or missing or wrong_result or (differences and any(differences.values())))
+            if (arithmetic is not None or literal_only_request(goal)) and hasattr(self.gateway, "record_verified_outcome"):
+                self.gateway.record_verified_outcome(reply, passed=not (exact_issue or language_drift))
             repeated = text in candidate_reviews
             if repeated:
                 assessment = candidate_reviews[text]
             else:
                 # Never spend a reviewer call on a draft already known to require replacement.
-                assessment = {} if exact_issue or language_drift else await self._assess(step, plan, goal, text, budget, emit)
+                assessment = {} if exact_issue or language_drift else await self._assess(
+                    step, plan, goal, text, budget, emit, strength=strength, topic=topic, domain=domain)
                 candidate_reviews[text] = assessment
             evidence_issue = exact_issue or "fail" in assessment.values()
             if not (language_drift or evidence_issue):
@@ -745,13 +786,17 @@ class AdaptiveRun:
         emit("run.stage", {"stage": "observe", "node_id": step.id})
         return reply.text, reply
 
-    async def _assess(self, step, plan, goal, answer, budget, emit):
+    async def _assess(self, step, plan, goal, answer, budget, emit, *, strength=None, topic=None, domain=None):
         criteria = {item.id: item.description for item in plan.acceptance_criteria if item.id.startswith("criterion-")}
         if not criteria:
             return {}
         prompt = _data(task=goal, candidate=answer, criteria=criteria)
         try:
-            reply = await self._generate(step.id, "manager", _CHECKER, prompt, budget, emit, "structured", 150)
+            reply = await self._generate(
+                step.id, "manager", _CHECKER, prompt, budget, emit, "structured", 150, json_object=True,
+                requirements=action_route("structured", goal, strength=strength, action="review", topic=topic,
+                                          complexity="complex", domain=domain, structured=True),
+            )
             return {} if reply.simulated else parse_assessment(reply.text, list(criteria))
         except (InvalidReport, BudgetExceeded, ProviderUnavailable):
             return {}
@@ -759,7 +804,8 @@ class AdaptiveRun:
     async def _generate(self, node_id, agent_id, system, prompt, budget, emit, capability, maximum, attempt=1,
                         on_delta=None, strengthen_after=None, *, json_object=False, requirements=None, native_tools=()):
         started = time.monotonic()
-        show_progress = on_delta is not None and getattr(self.gateway, "native_selection", False)
+        show_progress = on_delta is not None
+        route = requirements or RouteRequest(capability, prefer_quality=capability != "conversation")
         reply = await self.gateway.generate(
             agent=self.registry[agent_id].model, system=system, prompt=prompt, budget=budget,
             **({"on_status": lambda stage: emit("run.stage", {"stage": stage, "node_id": node_id})}
@@ -767,7 +813,7 @@ class AdaptiveRun:
             allow_external=False, max_output_tokens=maximum,
             **({"json_object": True} if json_object or native_tools else {}),
             **({"native_tools": native_tools} if native_tools else {}),
-            requirements=requirements or RouteRequest(capability, prefer_quality=capability != "conversation"),
+            requirements=route, on_route=route_event(emit, node_id, agent_id),
             **({"strengthen_after": strengthen_after} if strengthen_after and self.gateway.resources else {}),
             **({"on_delta": on_delta} if on_delta is not None else {}),
         )
@@ -779,8 +825,8 @@ class AdaptiveRun:
                             "estimated": reply.estimated,
                             "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
                             "cost_usd": reply.cost_usd, "latency_ms": elapsed,
-                            "attempt": attempt, "capability": capability,
-                            **({"provider_ms": reply.provider_ms, "dispatch_ms": max(0, elapsed - reply.latency_ms)}
+                            "attempt": attempt, "capability": capability, **depth_receipt(reply, route),
+                            **({"dispatch_ms": max(0, elapsed - reply.latency_ms)}
                                if reply.provider_ms else {}),
                             **({"routing": list(reply.routing)} if reply.routing else {})})
         return reply

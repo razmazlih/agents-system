@@ -21,15 +21,17 @@ class ComposeSetupTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         (self.root / ".env.example").write_text((ROOT / ".env.example").read_text())
 
-    def test_profiles_preserve_existing_keys_and_choice(self):
+    def test_ollama_profiles_preserve_existing_keys_and_need_no_model(self):
         initialize(self.root)
         old = read_env(self.root / ".env")
-        configure(self.root, "cpu", "fixture:2")
-        configure(self.root, "cpu", None)
+        configure(self.root, "mac")
+        configure(self.root, "gpu")
+        configure(self.root, "cpu")
         saved = read_env(self.root / ".env")
         self.assertEqual([old[key] for key in ROLES], [saved[key] for key in ROLES])
-        self.assertEqual(saved["MODEL_LOCAL_NAME"], "fixture:2")
+        self.assertEqual(saved["MODEL_LOCAL_NAME"], "")
         self.assertEqual(saved["COMPOSE_PROFILES"], "cpu")
+        self.assertEqual(saved["COMPOSE_OLLAMA_EXECUTION"], "cpu")
         self.assertEqual(saved["MODEL_FALLBACK"], "")
         self.assertNotIn("RELAY_SHARED_CLUSTER_ID", saved)
         self.assertEqual((self.root / ".env").stat().st_mode & 0o777, 0o600)
@@ -37,23 +39,30 @@ class ComposeSetupTests(unittest.TestCase):
     def test_invalid_config_does_not_replace_profile(self):
         initialize(self.root)
         original = (self.root / ".env").read_bytes()
-        with self.assertRaisesRegex(ValueError, "exact installed model"):
-            configure(self.root, "cpu", None)
+        with self.assertRaisesRegex(ValueError, "only for a vLLM"):
+            configure(self.root, "cpu", "fixture:2")
         self.assertEqual((self.root / ".env").read_bytes(), original)
+
+    def test_vllm_served_alias_is_kept_separate_from_ollama(self):
+        configure(self.root, "vllm", "fixture:2")
+        configure(self.root, "mac")
+        saved = read_env(self.root / ".env")
+        self.assertEqual(saved["VLLM_SERVED_MODEL_NAME"], "fixture:2")
+        self.assertEqual(saved["COMPOSE_OLLAMA_EXECUTION"], "")
 
     def test_native_shared_settings_are_not_forwarded_by_compose(self):
         from scripts.config import update_env
         initialize(self.root)
         private_env = self.root / ".env"
         update_env(private_env, {"RELAY_SHARED_URL": "https://test.invalid", "RELAY_SHARED_CLUSTER_ID": "c" * 32})
-        configure(self.root, "cpu", "fixture")
+        configure(self.root, "cpu")
         self.assertEqual(read_env(private_env)["RELAY_SHARED_URL"], "https://test.invalid")
         compose = (ROOT / "compose.yaml").read_text()
         for name in ("RELAY_SHARED_", "DATABASE_URL", "DOCKER_HOST", "docker.sock"):
             self.assertNotIn(name, compose)
 
     def test_docker_desktop_local_provider_is_exact(self):
-        configure(self.root, "mac", "fixture")
+        configure(self.root, "mac")
         saved = read_env(self.root / ".env")
         self.assertEqual(saved["COMPOSE_PROFILES"], "")
         self.assertEqual(saved["COMPOSE_MODEL_URL"], "http://host.docker.internal:11434/v1")
@@ -84,7 +93,7 @@ class ComposeBrowserAccessTests(unittest.TestCase):
                 self.assertEqual(client.get("/api/readiness").status_code, 200)
                 strategies.assert_not_awaited()
                 for expected in ("available", "unavailable"):
-                    with patch("backend.app.model_status", return_value={"status": "listed"}):
+                    with patch("backend.app.local_model_status", return_value={"status": "listed"}):
                         response = client.get("/api/readiness", params={"components": "true"})
                     self.assertEqual(response.json()["compose"]["isolated_execution"], expected)
 
@@ -134,7 +143,21 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "fallback"):
             Settings.from_env({"MODEL_PROVIDER": "local", "MODEL_FALLBACK": "mock"})
 
-    async def test_local_ollama_pick_is_persisted_and_used_by_chat(self):
+    async def test_vllm_inventory_identifies_the_served_model_limit(self):
+        settings = Settings.from_env({"RELAY_COMPOSE": "1", "MODEL_LOCAL_SERVICE": "vllm",
+                                      "MODEL_LOCAL_URL": "http://vllm:8000/v1", "MODEL_LOCAL_NAME": "served"})
+
+        def respond(request):
+            self.assertEqual((request.method, request.url.path), ("GET", "/v1/models"))
+            return httpx.Response(200, stream=httpx.ByteStream(b'{"data":[{"id":"served"}]}'))
+
+        result = await model_status(settings, httpx.MockTransport(respond), include_inventory=True)
+        self.assertEqual(result["limitation"], "engine_single_model")
+        self.assertEqual(result["selection_mode"], "fixed_engine")
+        self.assertEqual(result["available"], ["served"])
+        self.assertFalse(result["inference_verified"])
+
+    async def test_compose_ollama_is_automatic_through_dispatch_and_restart(self):
         with TemporaryDirectory() as data:
             env = {role: secrets.token_urlsafe(32) for role in ROLES}
             env.update(
@@ -142,24 +165,29 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
                 MODEL_PROVIDER="local", MODEL_LOCAL_SERVICE="docker-desktop",
                 MODEL_LOCAL_URL="http://host.docker.internal:11434/v1", MODEL_LOCAL_NAME="fixture-a:latest",
             )
+            old_preference = Path(data) / "selected-ollama-model"
+            old_preference.write_text("fixture-a:latest\n")
+            old_preference.chmod(0o600)
             calls = []
 
             def respond(request):
                 self.assertEqual(request.url.host, "host.docker.internal")
                 if request.url.path == "/api/tags":
                     return httpx.Response(200, json={"models": [
-                        {"name": "fixture-a:latest", "size": 1024, "capabilities": ["completion"]},
+                        {"name": "fixture-a:latest", "size": 1024, "capabilities": ["embedding"]},
                         {"name": "fixture-b:latest", "size": 1024, "capabilities": ["completion"]},
                         {"name": "embed:latest", "size": 1024, "capabilities": ["embedding"]},
                         {"name": "remote:latest", "size": 1024, "remote_host": "fixture.invalid"},
                     ]})
                 if request.url.path == "/api/ps":
                     return httpx.Response(200, json={"models": []})
-                self.assertEqual(request.url.path, "/v1/chat/completions")
+                if request.url.path == "/api/show":
+                    return httpx.Response(200, json={"capabilities": ["completion"]})
+                self.assertEqual(request.url.path, "/api/chat")
                 calls.append(json.loads(request.content)["model"])
                 return httpx.Response(200, json={
-                    "choices": [{"message": {"content": "Africa"}, "finish_reason": "stop"}],
-                    "usage": {"prompt_tokens": 10, "completion_tokens": 1},
+                    "model": "fixture-b:latest", "message": {"content": "Africa"}, "done": True,
+                    "done_reason": "stop", "prompt_eval_count": 10, "eval_count": 1,
                 })
 
             gateway = Gateway.from_env(env, transport=httpx.MockTransport(respond), selection_path=data)
@@ -169,14 +197,12 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                              headers={"Authorization": "Bearer " + env["OPERATOR_TOKEN"]}) as client:
                     first = (await client.get("/api/session")).json()["models"]["ollama"]
-                    self.assertEqual(first["installed"], ["fixture-a:latest", "fixture-b:latest"])
-                    self.assertEqual(first["selected_model"], "fixture-a:latest")
-                    for name in ("remote:latest", "embed:latest", "missing:latest"):
-                        response = await client.put("/api/local-models", json={"model": name})
-                        self.assertEqual(response.status_code, 422)
-                    choice = await client.put("/api/local-models", json={"model": "fixture-b:latest"})
-                    self.assertEqual(choice.status_code, 200, choice.text)
-                    self.assertEqual(Gateway.from_env(env, selection_path=data).selected_model, "fixture-b:latest")
+                    self.assertEqual(first["available"], ["fixture-b:latest"])
+                    self.assertEqual(first["selection_mode"], "auto")
+                    self.assertIsNone(first.get("selected_model"))
+                    self.assertEqual((await client.get("/api/local-models")).json()["selection_mode"], "auto")
+                    choice = await client.put("/api/local-models", json={"model": "fixture-a:latest"})
+                    self.assertEqual(choice.status_code, 405)
                     base = "/api/projects/default/conversations"
                     conversation = await client.post(base, json={"title": "Model selection"})
                     self.assertEqual(conversation.status_code, 201, conversation.text)
@@ -187,5 +213,11 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(accepted.status_code, 202, accepted.text)
                     run = path + "/runs/" + accepted.json()["id"]
                     await client.get(run + "/stream")
-                    self.assertEqual((await client.get(run)).json()["status"], "completed")
+                    row = (await client.get(run)).json()
+                    self.assertEqual(row["status"], "completed", row)
                     self.assertEqual(calls, ["fixture-b:latest"])
+            restarted = Gateway.from_env(env, transport=httpx.MockTransport(respond), selection_path=data)
+            await restarted.refresh_local_models()
+            self.assertEqual(restarted.ollama_status()["available"], ["fixture-b:latest"])
+            self.assertEqual(restarted.ollama_status()["selection_mode"], "auto")
+            self.assertEqual(old_preference.read_text(), "fixture-a:latest\n")

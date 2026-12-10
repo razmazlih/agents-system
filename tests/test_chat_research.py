@@ -1095,6 +1095,16 @@ class ChatResearchTests(unittest.TestCase):
 
 
 class ResearchSourceBudgetTests(unittest.IsolatedAsyncioTestCase):
+    async def test_instant_and_weak_lookup_save_the_optional_source_planning_call(self):
+        gateway = SimpleNamespace(settings=SimpleNamespace(provider="local"), generate=AsyncMock())
+        capacity = JobCapacity(SimpleNamespace(max_active=1, max_queued=0))
+        limits = ResearchLimits(pages=5)
+        for strength in ("instant", "weak"):
+            count = await research_source_limit("Current tide?", gateway, capacity, limits, strength=strength)
+            self.assertGreaterEqual(count, 2)
+            self.assertLessEqual(count, 3)
+        gateway.generate.assert_not_awaited()
+
     async def test_only_bounded_local_integer_decisions_change_the_budget(self):
         gateway = SimpleNamespace(settings=SimpleNamespace(routes={}, provider="local"), generate=AsyncMock())
         capacity = JobCapacity(SimpleNamespace(max_active=1, max_queued=0))

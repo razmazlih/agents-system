@@ -4,8 +4,20 @@ import json
 
 import httpx
 
+from models.settings import _local_model
 
-async def model_status(settings, transport=None, *, selected_model=None):
+
+def _inventory_status(status, model, installed, *, fixed_engine):
+    return {
+        "selection_mode": "fixed_engine" if fixed_engine else "configured",
+        "limitation": "engine_single_model" if fixed_engine else None,
+        "service_ready": status != "unreachable",
+        "installed": installed, "available": [model] if status == "listed" else [],
+        "selected_model": model or None, "inference_verified": False,
+    }
+
+
+async def model_status(settings, transport=None, *, selected_model=None, include_inventory=False):
     provider, model = settings.provider, selected_model or settings.local_model
     if provider != "local":
         return {"status": "simulated" if provider == "mock" else "not_local"}
@@ -27,7 +39,15 @@ async def model_status(settings, transport=None, *, selected_model=None):
             if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
                 raise ValueError("Invalid model catalog")
     except (TimeoutError, httpx.HTTPError, ValueError, KeyError, TypeError, RecursionError):
-        return {"status": "unreachable", "name": model}
+        extra = _inventory_status("unreachable", model, [], fixed_engine=settings.fixed_engine) if include_inventory else {}
+        return {"status": "unreachable", "name": model, **extra}
     aliases = {model, model.removesuffix(":latest") if model.endswith(":latest") else model + ":latest"}
-    return {"status": "listed" if any(row.get("id") in aliases for row in rows
-                                      if isinstance(row.get("id"), str)) else "missing", "name": model}
+    installed = set()
+    for row in rows:
+        try:
+            installed.add(_local_model(row.get("id")))
+        except ValueError:
+            continue
+    status = "listed" if installed & aliases else "missing"
+    extra = _inventory_status(status, model, sorted(installed), fixed_engine=settings.fixed_engine) if include_inventory else {}
+    return {"status": status, "name": model, **extra}

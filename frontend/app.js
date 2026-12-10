@@ -19,6 +19,7 @@ import { projectTools } from "./project-tools.js";
 import { workspacePage } from "./workspace.js";
 import { readRoute, routeURL } from "./routes.js";
 import { intelligencePage } from "./intelligence.js";
+import { modelStatusLabel } from "./local-models.js";
 
 let language = localStorage.getItem("relay-language") || "he";
 let token = "",
@@ -408,7 +409,7 @@ function render() {
   const {shell, rail, titleSlot, historyRail, closeDrawer, openSidebar, dispose} = createShell({
     t, titles, page, project, role:session.role, choose, chooseProject, languageButton:langButton, logout, view,
     localModelStatus: session.role === "viewer" ? null : session.models?.ollama,
-    requestLocalModels: (method, body, signal) => api("local-models", method, body, signal, {localErrors:true}),
+    requestLocalModels: signal => api("local-models", "GET", undefined, signal, {localErrors:true}),
     localAccess: signInConfig.localAccess && !token,
     reuse:activeChrome?.session === session ? activeChrome.shell : null,
     recents:conversationState.get(project)?.recents ?? [],
@@ -589,12 +590,15 @@ function taskPage(view) {
   left.append(back, detail);
   if (selected) layout.classList.add("show-task");
   const provider = session.models.provider;
+  const modelStatus = session.models.ollama;
   right.append(
     panel(
       t("Inference", "הסקת מודל"),
       facts([
         [t("Provider", "ספק"), provider],
-        [t("Model", "מודל"), session.models.ollama?.selected_model ?? session.models.models[provider]],
+        modelStatus?.selection_mode === "auto"
+          ? [t("Model routing", "ניתוב מודלים"), modelStatusLabel(t, modelStatus)]
+          : [t("Engine model", "מודל המנוע"), modelStatus?.selected_model ?? session.models.models[provider]],
         [t("Concurrent tasks", "משימות במקביל"), session.limits.max_active],
       ]),
       provider === "mock"

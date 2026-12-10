@@ -13,9 +13,10 @@ from agents import AgentRegistry
 from backend.app import create_app
 from backend.conversation_runs import _failure
 from memory.store import Store
-from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget, ToolSpec
+from models import BudgetExceeded, Gateway, Generation, ModelError, ProviderUnavailable, RunBudget, ToolSpec
 from models.hardware import GPU, Hardware, OllamaInventory
 from models.resources import ResourceManager
+from models.route_evidence import RouteEvidence
 from models.routing import RouteRequest
 from orchestration.adaptive import AdaptiveRun
 from orchestration.hebrew import date_and_time_question
@@ -35,7 +36,8 @@ def native(model, content="answer"):
                 prompt_eval_count=5, eval_count=3)
 
 
-def make_gateway(handler, *, available=45_000, env=None, selection_path=None, tools=False):
+def make_gateway(handler, *, available=45_000, env=None, selection_path=None, tools=False, pinned_model=None,
+                 loaded=()):
     def transport_handler(request):
         if request.url.path == "/api/tags":
             return httpx.Response(200, json={"models": [
@@ -44,7 +46,7 @@ def make_gateway(handler, *, available=45_000, env=None, selection_path=None, to
                  "capabilities": ["completion", "thinking"] + (["tools"] if tools else [])},
             ]})
         if request.url.path == "/api/ps":
-            return httpx.Response(200, json={"models": []})
+            return httpx.Response(200, json={"models": loaded})
         if request.url.path != "/api/chat":
             raise AssertionError(f"Unexpected dispatch {request.url.path}")
         return handler(json.loads(request.content))
@@ -58,7 +60,7 @@ def make_gateway(handler, *, available=45_000, env=None, selection_path=None, to
         inventory=OllamaInventory("http://127.0.0.1:11434/v1", transport),
     )
     return Gateway.from_env(ENV | (env or {}), transport=transport, resources=manager,
-                            selection_path=selection_path)
+                            selection_path=selection_path, pinned_model=pinned_model)
 
 
 class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
@@ -74,6 +76,46 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         frame["done_reason"] = finish
         frame["message"]["tool_calls"] = calls
         return frame
+
+    def test_compose_uses_the_declared_inference_scope_instead_of_backend_cgroup(self):
+        from models.settings import Settings
+
+        env = {"RELAY_COMPOSE": "1", "MODEL_LOCAL_SERVICE": "ollama",
+               "MODEL_LOCAL_URL": "http://ollama:11434/v1", "OLLAMA_MEMORY_LIMIT": "12GiB",
+               "OLLAMA_CONTEXT_LENGTH": "3072", "MODEL_CONTEXT_TOKENS": "8192",
+               "MODEL_LOCAL_NAME": "invalid old preference", "MODEL_LOCAL_MODELS": "invalid old mapping"}
+        for form, expected in (({}, "cpu"), ({"COMPOSE_PROFILES": "gpu"}, "gpu"),
+                               ({"RELAY_PROFILE": "gpu", "COMPOSE_OLLAMA_EXECUTION": "cpu"}, "cpu")):
+            settings = Settings.from_env(env | form)
+            self.assertEqual(settings.inference_scope, "ollama_container")
+            self.assertEqual(settings.inference_execution, expected)
+            self.assertEqual(settings.inference_memory_mib, 12 * 1024)
+            self.assertEqual(settings.hardware_policy.context_limit, 3072)
+            self.assertEqual((settings.local_model, settings.local_models), ("", {}))
+        desktop = Settings.from_env(env | {"MODEL_LOCAL_SERVICE": "docker-desktop",
+                                           "MODEL_LOCAL_URL": "http://host.docker.internal:11434/v1"})
+        self.assertEqual(desktop.inference_scope, "desktop_host")
+        self.assertEqual(desktop.inference_memory_mib, 8192)
+        self.assertEqual(desktop.hardware_policy.engine_parallel, 1)
+
+    def test_route_measurements_require_comparable_samples_and_verified_quality(self):
+        evidence = RouteEvidence()
+        key = ("digest-1", "Q4_K_M", "answer", None, "analysis", "he", "complex", "deep", "on")
+        other_language = key[:5] + ("en",) + key[6:]
+        other_revision = ("digest-2",) + key[1:]
+        for tokens in (64, 128, 256):
+            receipt = Generation("private fixture", "local", "fixture", 5, tokens, 0, 1500,
+                                 False, False, provider_ms={"eval": tokens * 2, "load": 1000})
+            evidence.observe(key, receipt)
+        self.assertEqual(evidence.cost(key, loaded=True), 256)
+        self.assertEqual(evidence.cost(key, loaded=False), 1256)
+        self.assertIsNone(evidence.cost(other_language, loaded=True))
+        self.assertIsNone(evidence.cost(other_revision, loaded=True))
+        self.assertIsNone(evidence.quality(key))
+        for passed in (True, True, False, True, True):
+            evidence.verify(key, passed)
+        self.assertEqual(evidence.quality(key), 0.8)
+        self.assertIsNone(evidence.quality(other_revision))
 
     async def test_native_tool_proposal_is_validated_and_does_not_dispatch_tools(self):
         def handler(payload):
@@ -133,6 +175,78 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                                      json_object=True, native_tools=(self.note_tool,))
         self.assertEqual(seen, [(STRONG, True), (LIGHT, False)])
         self.assertEqual(result.routing, ("out_of_memory", "quality_fit"))
+
+    async def test_required_native_tool_survives_fallback_and_is_checked_during_preview(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            if payload["model"] == STRONG:
+                return httpx.Response(507)
+            proposal = {"function": {"name": "read_note", "arguments": {"name": "launch"}}}
+            return httpx.Response(200, json=self.action_reply(LIGHT, [proposal]))
+
+        gateway = make_gateway(handler, tools=True)
+        requirement = RouteRequest("structured", requires_tools=True)
+        await gateway.refresh_hardware()
+        tools, budget = (self.note_tool,), RunBudget()
+        self.assertEqual(gateway.request_output_limit("manager", requirement, 12, 256, budget), 0)
+        self.assertEqual(gateway.request_output_limit("manager", requirement, 12, 256, budget, native_tools=tools), 256)
+        self.assertEqual(gateway.request_output_limit("manager", requirement, 3900, 256, budget, native_tools=tools), 0)
+        result = await self.generate(gateway, requirements=requirement, native_tools=tools)
+        self.assertEqual(result.tool_call.name, "read_note")
+        self.assertEqual([payload["model"] for payload in requests], [STRONG, LIGHT])
+        self.assertEqual([payload["tools"] for payload in requests], [[self.note_tool.payload()]] * 2)
+
+    async def test_shared_provider_failure_does_not_try_another_weight(self):
+        for status, reason in ((503, "provider"), (403, "provider_authorization"), (504, "timeout")):
+            with self.subTest(status=status):
+                requests = []
+
+                def handler(payload):
+                    requests.append(payload["model"])
+                    return httpx.Response(status)
+
+                with self.assertRaises(ProviderUnavailable) as rejected:
+                    await self.generate(make_gateway(handler), requirements=RouteRequest("analysis"))
+                self.assertEqual(rejected.exception.reason, reason)
+                self.assertEqual(requests, [STRONG])
+
+    async def test_warm_route_satisfies_routine_action_without_unnecessary_thinking(self):
+        requests = []
+        loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,
+                   "context_length": 4096}]
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"]))
+
+        gateway = make_gateway(handler, loaded=loaded)
+        for depth in ("instant", "weak", "medium", "deep", "strong"):
+            requirement = RouteRequest("conversation", strength=depth, complexity="routine")
+            generation = await self.generate(gateway, requirements=requirement)
+            self.assertEqual((generation.model, generation.routing), (STRONG, ("warm_fit",)))
+        self.assertTrue(all(payload.get("think") is False for payload in requests))
+
+    async def test_quick_software_design_prefers_a_coding_profile_when_it_fits(self):
+        warm = [{"name": LIGHT, "size": 4_700_000_000, "size_vram": 4_700_000_000,
+                 "context_length": 4096}]
+        generalist = {"name": LIGHT, "capabilities": ["conversation", "structured"],
+                      "context_tokens": 4096, "quality": None, "latency_ms": None,
+                      "memory_mib": 5800, "available": True}
+        requirement = RouteRequest("structured", strength="instant", action="plan", domain="software",
+                                   complexity="complex", requires_structured=True)
+
+        def handler(payload):
+            self.assertEqual(payload.get("format"), "json")
+            return httpx.Response(200, json=native(payload["model"], '{"plan":[]}'))
+
+        env = {"MODEL_LOCAL_CATALOG": json.dumps([generalist])}
+        for available, expected in ((45_000, STRONG), (12_000, LIGHT)):
+            with self.subTest(available=available):
+                gateway = make_gateway(handler, available=available, env=env, loaded=warm)
+                result = await self.generate(gateway, requirements=requirement, json_object=True)
+                self.assertEqual(result.model, expected)
 
     async def test_model_without_observed_native_tools_uses_existing_json_request(self):
         def handler(payload):
@@ -403,7 +517,7 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ענה בעברית טבעית", retry[0]["content"])
         self.assertNotIn("עברית:", retry[1]["content"])
 
-    async def test_direct_hebrew_build_repairs_language_without_changing_selected_model(self):
+    async def test_direct_hebrew_build_repairs_language_without_changing_pinned_model(self):
         goal = "תבנה מחשבון"
         valid = "הנה מחשבון פשוט בפייתון.\n\n```python\nprint(2 + 3)\n```"
         drifted = "הנה מחשבון: 请输入数字并选择运算。"
@@ -426,7 +540,7 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                     self.assertFalse(payload["stream"])
                     return httpx.Response(200, json=native(LIGHT, json.dumps({"answer": repaired})))
 
-                gateway = make_gateway(handler, env={"MODEL_LOCAL_NAME": LIGHT}, selection_path=directory)
+                gateway = make_gateway(handler, selection_path=directory, pinned_model=LIGHT)
                 self.assertTrue(gateway.native_selection)
                 run = AdaptiveRun(AgentRegistry.load(), gateway, None, EngineLimits())
                 budget = RunBudget()
@@ -516,11 +630,11 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         ]
         self.calls = []
         self.stages = []
-        self.fail = False
+        self.interrupt_stream = False
         self.exhaust_thinking = False
         self.reply_text = "תשובה"
 
-    def gateway(self, model=""):
+    def gateway(self, model="", *, pinned_model=None):
         def provider(request):
             if request.url.path == "/api/tags":
                 return httpx.Response(200, json={"models": self.models}) if self.online else httpx.Response(503)
@@ -536,12 +650,12 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
             model = payload["model"]
             frames = [dict(model=model, message={"thinking": "private reasoning"}, done=False),
                       native(model, self.reply_text)]
-            if self.fail:
+            if self.interrupt_stream:
                 frames = frames[:1]
             if self.exhaust_thinking and payload.get("think"):
                 frames = [dict(model=model, message={"thinking": "thought-only"}, done=True,
                                done_reason="length", eval_count=900, prompt_eval_count=5)]
-            if not payload["stream"] and not self.fail:
+            if not payload["stream"] and not self.interrupt_stream:
                 return httpx.Response(200, json=frames[-1])
             return httpx.Response(200, content="\n".join(map(json.dumps, frames)).encode())
 
@@ -554,7 +668,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
             inventory=OllamaInventory("http://127.0.0.1:11434/v1", transport),
         )
         return Gateway.from_env({"MODEL_LOCAL_NAME": model},
-                                resources=manager, transport=transport, selection_path=self.directory)
+                                resources=manager, transport=transport, selection_path=self.directory, pinned_model=pinned_model)
 
     async def ask(self, gateway, **kwargs):
         return await gateway.generate(agent="manager", system="Respond naturally.", prompt="مرحبا hello שלום",
@@ -582,74 +696,48 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("lighthouse", messages[-1]["content"])
         self.assertEqual(len(self.calls), 2)
 
-    async def test_live_inventory_defaults_to_auto_and_preserves_a_manual_choice(self):
-        gateway = self.gateway()
-        await gateway.refresh_hardware()
-        status = gateway.ollama_status()
-        self.assertTrue(status["service_ready"])
-        self.assertTrue(status["selected_available"])
-        self.assertFalse(status["inference_verified"])
-        self.assertEqual(status["selection_mode"], "auto")
-        self.assertEqual(status["installed"], (self.model, LIGHT, STRONG))
-        result = await self.ask(gateway, requirements=RouteRequest("conversation", prefer_quality=False))
-        self.assertEqual(result.model, self.model)
-        self.assertEqual(self.calls[-1]["options"]["num_ctx"], 4096)
-        self.assertIs(self.calls[-1]["think"], False)
-        self.assertFalse(gateway.ollama_status()["inference_verified"])  # Injected transport is not inference evidence.
-        await gateway.select_model(LIGHT)
-        self.assertFalse(gateway.ollama_status()["inference_verified"])
-        restored = self.gateway(STRONG)
-        await restored.refresh_hardware()
-        self.assertEqual((await self.ask(restored)).model, LIGHT)
-        self.assertNotIn("think", self.calls[-1])
-        with self.assertRaisesRegex(ValueError, "installed"):
-            await restored.select_model("embedding-only:latest")
+    async def test_automatic_inventory_ignores_saved_choice_and_model_name_at_restart(self):
+        legacy = Path(self.directory) / "selected-ollama-model"
+        legacy.write_text(STRONG + "\n")
+        for gateway in (self.gateway(LIGHT), self.gateway(STRONG)):
+            await gateway.refresh_hardware()
+            status = gateway.ollama_status()
+            self.assertTrue(status["service_ready"])
+            self.assertTrue(status["selected_available"])
+            self.assertFalse(status["inference_verified"])
+            self.assertEqual(status["selection_mode"], "auto")
+            self.assertEqual(status["installed"], (self.model, LIGHT, STRONG))
+            self.assertEqual(status["available"], [self.model, LIGHT, STRONG])
+            result = await self.ask(gateway, requirements=RouteRequest("conversation", prefer_quality=False))
+            self.assertEqual(result.model, self.model)
+            self.assertEqual(self.calls[-1]["options"]["num_ctx"], 4096)
+            self.assertIs(self.calls[-1]["think"], False)
+            self.assertFalse(gateway.ollama_status()["inference_verified"])
+        self.assertEqual(legacy.read_text(), STRONG + "\n")
 
-    async def test_manual_choice_survives_restart_and_never_substitutes_after_removal(self):
-        gateway = self.gateway()
-        await gateway.select_model(self.model)
-        self.assertTrue(gateway.ollama_status()["selection_saved"])
-        self.assertEqual(gateway.selected_model, self.model)
+    async def test_instance_pin_does_not_substitute_after_removal(self):
+        gateway = self.gateway(pinned_model=self.model)
+        self.assertEqual((await self.ask(gateway)).model, self.model)
         self.models = [row for row in self.models if row["name"] != self.model]
-        restored = self.gateway()
+        self.calls.clear()
         with self.assertRaises(ProviderUnavailable) as missing:
-            await self.ask(restored)
+            await self.ask(gateway)
         self.assertEqual(missing.exception.reason, "model_not_installed")
-        self.assertEqual(restored.selected_model, self.model)
         self.assertFalse(self.calls)
-        await restored.select_model(LIGHT)
-        self.assertEqual(self.gateway().selected_model, LIGHT)
+        self.assertEqual((await self.ask(self.gateway())).model, STRONG)
 
-    async def test_default_auto_runs_and_failed_manual_write_preserves_current_choice(self):
-        gateway = self.gateway()
-        light = RouteRequest("conversation", prefer_quality=False)
-        with patch("models.gateway.write_model_selection", side_effect=PermissionError):
-            self.assertEqual((await self.ask(gateway, requirements=light)).model, self.model)
-            with self.assertRaises(PermissionError):
-                await gateway.select_model(STRONG)
-            self.assertTrue(gateway.auto_selection)
-        await gateway.select_model(self.model)
-        self.assertTrue(gateway.ollama_status()["selection_saved"])
-
-    async def test_explicit_automatic_selection_routes_by_capability_and_respects_a_run_pin(self):
+    async def test_automatic_selection_routes_by_capability_and_respects_a_scoped_pin(self):
         gateway = self.gateway(LIGHT)
-        await gateway.select_model("auto")
-        self.assertIsNone(gateway.selected_model)
-        self.assertEqual(gateway.ollama_status()["selection_mode"], "auto")
-        self.assertTrue(gateway.ollama_status()["selected_available"])
-
-        restored = self.gateway(LIGHT)
         light = RouteRequest("conversation", prefer_quality=False)
         deep = RouteRequest("analysis", reasoning=True)
-        self.assertEqual((await self.ask(restored, requirements=light)).model, self.model)
-        result = await self.ask(restored, requirements=deep, max_output_tokens=900)
+        self.assertEqual((await self.ask(gateway, requirements=light)).model, self.model)
+        result = await self.ask(gateway, requirements=deep, max_output_tokens=900)
         self.assertEqual((result.model, result.routing), (STRONG, ("quality_fit",)))
         self.assertTrue(self.calls[-1]["think"])
-        with restored.pin_runtime_model(LIGHT):
-            self.assertEqual((await self.ask(restored, requirements=deep)).model, LIGHT)
-        await restored.select_model(LIGHT)
-        self.assertEqual((await self.ask(restored, requirements=deep)).model, LIGHT)
-        self.assertEqual(self.gateway().ollama_status()["selection_mode"], "manual")
+        with gateway.pin_runtime_model(LIGHT):
+            pinned = await self.ask(gateway, requirements=deep)
+        self.assertEqual((pinned.model, pinned.routing), (LIGHT, ("pinned_model",)))
+        self.assertEqual((await self.ask(gateway, requirements=deep)).model, STRONG)
 
     async def test_automatic_selection_reports_offline_and_never_dispatches_an_unverified_model(self):
         gateway = self.gateway("auto")
@@ -672,7 +760,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         tag["digest"] = "1" * 64
         self.show_details["model_info"] = {"general.architecture": "new_arch", "new_arch.context_length": 1024,
                                            "unrelated.context_length": 8192}
-        gateway = self.gateway(self.model)
+        gateway = self.gateway(pinned_model=self.model)
         self.assertEqual(await gateway.verify_runtime_model(), (self.model, 1024))
         with self.assertRaises(ProviderUnavailable) as rejected:
             await self.ask(gateway, max_output_tokens=1200, min_output_tokens=1100)
@@ -693,22 +781,19 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_pin_verifies_current_selection_capabilities(self):
         self.details_available = False
-        gateway = self.gateway(self.model)
-        await gateway.refresh_hardware()
+        gateway = self.gateway(pinned_model=self.model)
         self.assertIsNone(await gateway.verify_runtime_model())
         with self.assertRaisesRegex(ProviderUnavailable, "confirm"):
             await self.ask(gateway)
         self.assertFalse(self.calls)
         self.details_available = True
-        await gateway.refresh_hardware()
+        gateway = self.gateway(pinned_model=self.model)
         self.assertEqual(await gateway.verify_runtime_model(), (self.model, 4096))
-        await gateway.select_model(STRONG)
-        self.assertEqual(await gateway.verify_runtime_model(), (STRONG, 8192))
-        await gateway.select_model(LIGHT)
-        self.assertEqual(await gateway.verify_runtime_model(), (LIGHT, 8192))
+        self.assertEqual(await gateway.verify_runtime_model(STRONG), (STRONG, 8192))
+        self.assertEqual(await gateway.verify_runtime_model(LIGHT), (LIGHT, 8192))
 
-    async def test_missing_model_does_not_fall_back_and_ollama_can_recover(self):
-        gateway = self.gateway("missing:latest")
+    async def test_missing_pinned_model_stays_missing_and_auto_recovers_when_service_returns(self):
+        gateway = self.gateway(pinned_model="missing:latest")
         with self.assertRaises(ProviderUnavailable) as missing:
             await self.ask(gateway)
         self.assertEqual(missing.exception.reason, "model_not_installed")
@@ -719,8 +804,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(offline.exception.reason, "ollama_offline")
         self.assertFalse(gateway.ollama_status()["service_ready"])
         self.online = True
-        await gateway.select_model(STRONG)
-        result = await self.ask(gateway)
+        result = await self.ask(self.gateway())
         self.assertEqual(result.model, STRONG)
         self.assertEqual([call["model"] for call in self.calls], [STRONG])
 
@@ -730,8 +814,8 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         async def publish(fragment):
             tracked.append(fragment)
 
-        gateway = self.gateway(STRONG)
-        self.fail = True
+        gateway = self.gateway(pinned_model=STRONG)
+        self.interrupt_stream = True
         options = dict(requirements=RouteRequest("analysis"), max_output_tokens=900,
                        on_status=self.stages.append, on_delta=publish)
         with self.assertRaises(ProviderUnavailable):
@@ -739,20 +823,20 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(gateway.ollama_status()["inference_verified"])
         self.assertEqual(tracked, [])
         self.assertTrue(self.calls[-1]["think"])
-        self.fail = False
+        self.interrupt_stream = False
         self.stages.clear()
         self.assertEqual((await self.ask(gateway, **options)).text, "תשובה")
         self.assertEqual(tracked, ["תשובה"])
         self.assertEqual(self.stages, ["model_queued", "model_loading", "model_thinking", "model_generating"])
 
     async def test_thinking_budget_retries_with_same_model_and_counts_both_receipts(self):
-        gateway = self.gateway(STRONG)
+        gateway = self.gateway(pinned_model=STRONG)
         self.exhaust_thinking = True
         budget = RunBudget()
         answer = await gateway.generate(agent="manager", system="Respond naturally.", prompt="שלום",
                                         budget=budget, requirements=RouteRequest("analysis"), max_output_tokens=900)
         self.assertEqual(answer.text, "תשובה")
-        self.assertEqual(answer.routing, ("selected_local_model", "thinking_exhausted"))
+        self.assertEqual(answer.routing, ("pinned_model", "thinking_exhausted"))
         self.assertEqual([(call["model"], call["think"]) for call in self.calls],
                          [(STRONG, True), (STRONG, False)])
         usage = budget.snapshot()
@@ -764,7 +848,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                                                   "duration_calls": 0, "elapsed_ms": 0})
 
     async def test_structured_calls_can_request_reasoning_with_room_for_the_result(self):
-        gateway = self.gateway(STRONG)
+        gateway = self.gateway(pinned_model=STRONG)
         self.reply_text = '{"answer":"ready"}'
         for output, reasoning, expected in ((900, True, True), (300, True, False), (900, None, False)):
             result = await self.ask(gateway, requirements=RouteRequest("structured", reasoning=reasoning),
@@ -772,8 +856,54 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(result.text), {"answer": "ready"})
             self.assertIs(self.calls[-1]["think"], expected)
 
+    async def test_depth_reaches_advertised_wire_controls_and_records_actual_receipt(self):
+        tag = self.models[0]
+        tag["digest"] = "1" * 64
+        self.show_details["thinking"] = {"values": [False, "low", "medium", "high"], "default": "medium"}
+        gateway = self.gateway(pinned_model=self.model)
+        for depth, control in zip(("instant", "weak", "medium", "deep", "strong"),
+                                  (False, "low", "low", "medium", "high"), strict=True):
+            with self.subTest(depth=depth):
+                events = []
+                requirement = RouteRequest("analysis", strength=depth, action="review", complexity="complex")
+                generation = await self.ask(gateway, requirements=requirement, max_output_tokens=1800,
+                                            on_route=events.append)
+                self.assertIs(type(self.calls[-1]["think"]), type(control))
+                self.assertEqual(self.calls[-1]["think"], control)
+                expected = control or "none"
+                self.assertEqual((generation.reasoning_requested, generation.reasoning_applied), (expected, expected))
+                self.assertIs(generation.reasoning_observed, False)
+                self.assertEqual([event["phase"] for event in events], ["planned", "queued", "loading", "dispatch"])
+                self.assertTrue(all(event["strength"] == depth and event["model"] == self.model for event in events))
+
+    async def test_limited_budget_and_boolean_controls_do_not_claim_requested_depth(self):
+        gateway = self.gateway(pinned_model=STRONG)
+        weak = RouteRequest("analysis", strength="weak", complexity="complex")
+        result = await self.ask(gateway, requirements=weak, max_output_tokens=2000)
+        self.assertEqual((result.reasoning_requested, result.reasoning_applied), ("low", "none"))
+        self.assertIn("reasoning_boolean_budget", result.routing)
+        strong = RouteRequest("analysis", strength="strong", complexity="complex")
+        result = await self.ask(gateway, requirements=strong, max_output_tokens=2000)
+        self.assertEqual((result.reasoning_requested, result.reasoning_applied), ("high", "on"))
+        self.assertIn("reasoning_boolean_only", result.routing)
+
+    async def test_new_model_uses_technical_capabilities_without_claiming_domain_expertise(self):
+        self.models = [self.models[0]]
+        gateway = self.gateway()
+        requirement = RouteRequest("coding", strength="deep", domain="software", action="implementation",
+                                   complexity="complex", requires_structured=True)
+        self.reply_text = '{"answer":"ready"}'
+        result = await self.ask(gateway, requirements=requirement)
+        self.assertEqual(result.model, self.model)
+        profile = gateway.describe()["local_catalog"][-1]
+        self.assertEqual(profile["name"], self.model)
+        self.assertEqual(profile["capabilities"], ["conversation", "structured"])
+        self.assertEqual(profile["engine_capabilities"], ["completion", "thinking"])
+        self.assertIsNone(profile["quality"])
+        self.assertIsNone(profile["latency_ms"])
+
     async def test_failed_provider_attempt_that_exceeds_reservation_prevents_retry(self):
-        gateway = self.gateway(STRONG)
+        gateway = self.gateway(pinned_model=STRONG)
         self.exhaust_thinking = True
         budget = RunBudget()
         with self.assertRaisesRegex(BudgetExceeded, "reserved allowance"):
@@ -783,7 +913,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budget.snapshot()["provider_usage"]["output_tokens"], 900)
         self.assertEqual(budget.snapshot()["output_tokens"], 900)
 
-    async def test_picker_api_requires_workbench_writer_and_persists(self):
+    async def test_local_inventory_api_is_read_only_and_requires_workbench_access(self):
         gateway = self.gateway()
         roles = {role: secrets.token_urlsafe(32) for role in ("admin", "operator", "viewer")}
         env = {role.upper() + "_TOKEN": key for role, key in roles.items()}
@@ -798,22 +928,16 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                 def auth(role):
                     return {"Authorization": "Bearer " + roles[role]}
 
-                viewer = await client.put(path, headers=auth("viewer"), json={"model": LIGHT})
+                viewer = await client.get(path, headers=auth("viewer"))
                 self.assertEqual(viewer.status_code, 403)
-                forbidden_origin = auth("operator") | {"Origin": "http://different.test"}
-                rejected = await client.put(path, headers=forbidden_origin, json={"model": LIGHT})
-                self.assertEqual(rejected.status_code, 403)
                 status = await client.get(path, headers=auth("operator"))
+                self.assertEqual(status.status_code, 200)
                 self.assertEqual(status.json()["selection_mode"], "auto")
                 self.assertFalse(status.json()["inference_verified"])
-                updated = await client.put(path, headers=auth("operator"), json={"model": LIGHT})
-                self.assertEqual(updated.status_code, 200, updated.text)
-                self.assertEqual(updated.json()["selected_model"], LIGHT)
-                self.assertEqual(self.gateway().selected_model, LIGHT)
-                automatic = await client.put(path, headers=auth("operator"), json={"model": "auto"})
-                self.assertEqual(automatic.status_code, 200, automatic.text)
-                self.assertEqual(automatic.json()["selection_mode"], "auto")
-                self.assertTrue(self.gateway().auto_selection)
+                for role in ("operator", "admin"):
+                    update = await client.put(path, headers=auth(role), json={"model": LIGHT})
+                    self.assertEqual(update.status_code, 405)
+                self.assertTrue(gateway.auto_selection)
 
     async def test_single_machine_rejects_other_providers(self):
         for overrides in ({"MODEL_PROVIDER": "external"}, {"MODEL_FALLBACK": "mock"},
@@ -876,8 +1000,8 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
                                  ram_available_mib=24000, pressure="normal", thermal="nominal", power="ac")
         self.enterContext(patch("models.resources.NativeHardwareProbe", return_value=lambda: self.hardware))
 
-    async def serve(self, overrides=None):
-        app = create_app({**self.env, **(overrides or {})})
+    async def serve(self, overrides=None, *, pinned_model=None):
+        app = create_app({**self.env, **(overrides or {})}, pinned_model=pinned_model)
         await self.enterAsyncContext(app.router.lifespan_context(app))
         client = await self.enterAsyncContext(httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                         base_url="http://relay.test", headers={"Authorization": "Bearer " + self.env["ADMIN_TOKEN"]}))
@@ -892,10 +1016,10 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
                     break
                 await asyncio.sleep(.02)
         self.assertEqual(row["status"], "completed", row["error"])
-        self.assertEqual(set(self.calls), {"fixture:small", "fixture:large"})
+        self.assertEqual(set(self.calls), {"fixture:small"})
         self.assertFalse(app.state.engine.gateway.uses_injected_transport)
 
-    async def study_client(self, settings=None):
+    async def study_client(self, settings=None, *, pinned_model=None):
         from backend.local_learning import LocalLearning
 
         revision = "a" * 40
@@ -903,27 +1027,27 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch("lab.learning.host.clean_revision", return_value=revision))
         self.enterContext(patch("backend.local_learning.os.getloadavg", return_value=(0, 0, 0)))
         self.enterContext(patch.object(LocalLearning, "quiet_seconds", 0))
-        return await self.serve(settings)
+        return await self.serve(settings, pinned_model=pinned_model)
 
     async def test_idle_learning_pins_one_of_multiple_installed_models(self):
-        app, client = await self.study_client()
+        app, client = await self.study_client(pinned_model="fixture:large")
         status = (await client.get("/api/local-models")).raise_for_status().json()
         self.assertEqual(status["installed"], ["fixture:small", "fixture:large"])
-        self.assertEqual(await app.state.learning.gateway.verify_runtime_model(), ("fixture:small", 8192))
-        (await client.put("/api/local-models", json={"model": "fixture:large"})).raise_for_status()
+        self.assertEqual(status["selection_mode"], "auto")
+        self.assertEqual(await app.state.learning.gateway.verify_runtime_model(), ("fixture:large", 8192))
         await self.exercise_learning_pin(client, self.tags[1])
 
-    async def test_role_routing_and_local_learning_share_the_same_host(self):
+    async def test_auto_routing_and_local_learning_share_the_same_host(self):
         app, client = await self.study_client({"MODEL_LOCAL_MODELS": '{"research":"fixture:large","manager":"fixture:small"}'})
         await self.exercise_ordinary_role_routes(app, client)
         self.calls.clear()
         await self.exercise_learning_pin(client, self.tags[0])
         await self.exercise_ordinary_role_routes(app, client)
 
-    async def test_normal_chat_attributes_loopback_http_to_the_selected_model(self):
+    async def test_normal_chat_attributes_loopback_http_to_the_automatic_model(self):
         from scripts import accept_local_execution as gate
 
-        _, client = await self.serve({"MODEL_LOCAL_NAME": "fixture:small"})
+        _, client = await self.serve({"MODEL_LOCAL_NAME": "fixture:large"})
         base = "/api/projects/default/conversations"
         chat = (await client.post(base, json={"title": "Local transport"})).raise_for_status().json()
         endpoint = f"{base}/{chat['id']}"
@@ -943,10 +1067,10 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
         catalog = json.dumps([profile("fixture:large"), profile("fixture:small")])
         app, _ = await self.serve({"MODEL_LOCAL_CATALOG": catalog, "MODEL_LOCAL_NAME": "fixture:large"})
         gateway = app.state.learning.gateway
-        self.assertEqual(await gateway.verify_runtime_model(), ("fixture:large", 4096))
+        self.assertEqual(await gateway.verify_runtime_model("fixture:large"), ("fixture:large", 4096))
         self.tags[1]["remote_host"] = "example.invalid"
         gateway.resources._refresh_seconds = 0
-        self.assertIsNone(await gateway.verify_runtime_model())
+        self.assertIsNone(await gateway.verify_runtime_model("fixture:large"))
         self.assertFalse(self.calls)
 
     async def exercise_learning_pin(self, client, tag):

@@ -498,7 +498,7 @@ async def attempt(root, attempt_record, pin, cli, artifacts, profile):
     project = f"crm-accept-{secrets.token_hex(6)}"
     scope = "/api/projects/" + project
     running = False
-    async with services(root, None, model_settings=settings,
+    async with services(root, None, model_settings=settings, pinned_model=profile.model,
                         broker_factory=partial(Broker, managed_apps_only=True)) as (relay, delivery):
         (await relay.post("/api/projects", json={"id": project, "title": "בדיקת CRM"})).raise_for_status()
         conversation = (await relay.post(scope + "/conversations", json={"title": "ניהול פניות"})).raise_for_status().json()

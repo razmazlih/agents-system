@@ -6,7 +6,7 @@ from scripts.config import ROOT, initialize, read_env, update_env
 from scripts.server_profile import routing
 
 
-def configure(root: Path, profile: str, model: str | None):
+def configure(root: Path, profile: str, model: str | None = None):
     from models.settings import Settings
 
     if profile == "mac":
@@ -15,18 +15,20 @@ def configure(root: Path, profile: str, model: str | None):
     else:
         values = routing(profile)
     values.update(COMPOSE_PROFILES=profile if profile in {"cpu", "gpu", "vllm"} else "",
+                  COMPOSE_OLLAMA_EXECUTION=profile if profile in {"cpu", "gpu"} else "",
                   MODEL_ROUTES="{}", MODEL_FALLBACK="")
     initialize(root)
     path = root / ".env"
     current = read_env(path)
-    if model is not None:
-        values["MODEL_LOCAL_NAME"] = model
-    elif current.get("RELAY_PROFILE") != profile:
-        raise ValueError("Specify the exact installed model with --model when changing model profiles")
-    if not (values.get("MODEL_LOCAL_NAME") or current.get("MODEL_LOCAL_NAME")):
-        raise ValueError("Specify an exact installed model with --model")
+    if model is not None and profile != "vllm":
+        raise ValueError("--model is only for a vLLM served alias. Ollama routing is automatic.")
+    effective_name = ""
+    if profile == "vllm":
+        effective_name = model or current.get("VLLM_SERVED_MODEL_NAME") or current.get("MODEL_LOCAL_NAME") or "local-chat"
+        values["VLLM_SERVED_MODEL_NAME"] = effective_name
     effective = {**current, **values}
     Settings.from_env({**effective, "RELAY_COMPOSE": "1", "MODEL_LOCAL_URL": values["COMPOSE_MODEL_URL"],
+                       "MODEL_LOCAL_NAME": effective_name,
                        "MODEL_LOCAL_SERVICE": values["COMPOSE_MODEL_SERVICE"]})
     update_env(path, values)
 
@@ -34,7 +36,7 @@ def configure(root: Path, profile: str, model: str | None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("profile", choices=("cpu", "gpu", "vllm", "mac"))
-    parser.add_argument("--model", help="Exact already-installed model name")
+    parser.add_argument("--model", help="Served alias for the vLLM profile")
     args = parser.parse_args()
     try:
         configure(ROOT, args.profile, args.model)

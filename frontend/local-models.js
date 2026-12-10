@@ -1,21 +1,23 @@
-import { el, field } from "./dom.js";
+import { el } from "./dom.js";
 
-const updates = new WeakMap();
+const singleModel = model => ["single", "fixed_engine"].includes(model?.selection_mode);
+const availableModels = model => Array.isArray(model?.available) ? model.available : null;
 
 export function modelStatusLabel(t, model) {
   if (typeof model?.service_ready === "boolean") {
     if (!model.service_ready) return t("Model service unavailable", "שירות המודל אינו זמין");
-    if (model.selection_mode === "auto") {
-      return model.selected_available ? t("Automatic routing active", "בחירת מודל אוטומטית פעילה")
-        : t("No available chat models", "אין מודלי שיחה זמינים");
-    }
-    if (!model.selected_available) return t("Select an installed model", "בחרו מודל מותקן");
+    const available = availableModels(model);
+    if (available ? !available.length : model.selected_available === false)
+      return t("No available models", "אין מודלים זמינים");
+    if (singleModel(model)) return t("Single-model engine", "מנוע שתומך במודל יחיד");
+    if (model.selection_mode === "auto")
+      return t("Automatic routing active", "בחירת מודל אוטומטית פעילה");
     return model.inference_verified ? t("Inference verified", "ההסקה אומתה")
       : t("Installed, inference unverified", "מותקן, ההסקה טרם אומתה");
   }
   const labels = {
     listed: ["Installed, inference unverified", "מותקן, ההסקה טרם אומתה"],
-    missing: ["Select an installed model", "בחרו מודל מותקן"],
+    missing: ["No available models", "אין מודלים זמינים"],
     unreachable: ["Model service unavailable", "שירות המודל אינו זמין"],
     simulated: ["Simulated", "הדמיה"],
     not_local: ["No local model configured", "לא הוגדר מודל מקומי"],
@@ -23,90 +25,43 @@ export function modelStatusLabel(t, model) {
   return Object.hasOwn(labels, model?.status) ? t(...labels[model.status]) : "—";
 }
 
-export function localModelsControl(t, current, request, signal, {compact = false, onChange} = {}) {
-  if (!updates.has(current)) updates.set(current, new EventTarget());
-  const state = updates.get(current);
-  let locked = false;
-  let error;
-  const feedback = el("small", { class: "muted", role: "status" });
-  const label = t("Local Ollama model", "מודל Ollama מקומי");
-  const picker = el("select", {
-    dir: "ltr", "aria-label": label,
-    onchange: () => update("PUT", { model: picker.value }),
-  });
-  const element = compact
-    ? el("div", { class: "chat-model-picker" }, picker)
-    : el("div", { class: "local-models-control" }, field(label, picker), feedback);
+export function localModelsStatus(t, initial, request, signal) {
+  const element = el("div", {class:"local-models-status", role:"status", "aria-atomic":"true"});
+  let loading = false;
 
-  function syncDisabled() {
-    picker.disabled = !(current.installed.length || current.automatic_selection) || Boolean(state.method) || locked;
+  function render(current) {
+    const available = availableModels(current);
+    const models = available ?? current.installed;
+    const count = Array.isArray(models) && current.service_ready
+      ? t(available ? `Available models · ${models.length}` : `Installed models · ${models.length}`,
+        available ? `מודלים זמינים · ${models.length}` : `מודלים מותקנים · ${models.length}`)
+      : null;
+    element.replaceChildren(
+      el("strong", {}, modelStatusLabel(t, current)),
+      count && el("small", {class:"muted"}, count),
+      singleModel(current) && current.selected_model ? el("small", {class:"muted"}, el("bdi", {}, current.selected_model)) : null,
+    );
   }
 
-  function display() {
-    const automatic = current.selection_mode === "auto";
-    const automaticLabel = t("Automatic", "אוטומטי");
-    const models = current.automatic_selection ? current.installed.filter(model => model !== "auto") : current.installed;
-    const options = models.map(model => el("option", { value: model }, model));
-    if (current.automatic_selection) options.unshift(el("option", { value: "auto" }, automaticLabel));
-    if (!current.selected_available && !automatic) {
-      const unavailable = current.selected_model
-        ? t("Unavailable", "לא זמין") + " · " + current.selected_model
-        : compact ? t("Model", "מודל") : t("No local model selected", "לא נבחר מודל מקומי");
-      options.unshift(el("option", { value: "", disabled: true }, unavailable));
-    }
-    picker.replaceChildren(...options);
-    picker.value = state.choice ?? (automatic || current.selected_available ? current.selected_model : "");
-    picker.title = picker.value === "auto" ? automaticLabel : state.choice || current.selected_model || label;
-    syncDisabled();
-    if (compact) return;
-    feedback.textContent = error || (!current.service_ready
-      ? t("Start the local Ollama service and reopen Settings.", "הפעילו את Ollama המקומי ופתחו שוב את ההגדרות.")
-      : current.inference_verified
-        ? t("Inference verified in this session.", "הסקה אומתה מאז הפעלת השרת.")
-        : automatic
-          ? modelStatusLabel(t, current)
-        : current.selected_available
-          ? t("Installed. Inference has yet to be verified.", "מותקן. טרם אומתה הסקה.")
-          : t("Select an installed chat model.", "בחרו מודל שיחה מותקן."));
-    if (current.selected_model && current.selection_saved === false) {
-      feedback.append(" ", t("The current choice could not be saved for restart.",
-        "לא ניתן היה לשמור את הבחירה הנוכחית להפעלה מחדש."));
-    }
-  }
-
-  async function update(method, payload) {
-    if (state.method || signal.aborted) return;
-    state.method = method;
-    state.choice = payload?.model;
-    error = undefined;
-    state.dispatchEvent(new Event("change"));
-    try {
-      // A committed selection still belongs to the workbench after changing chats.
-      Object.assign(current, await request(method, payload, method === "GET" ? signal : undefined));
-    } catch {
-      error = method === "PUT"
-        ? t("Could not save the model. Check Ollama and try again.", "שמירת המודל נכשלה. בדקו את Ollama ונסו שוב.")
-        : t("Could not refresh local models.", "רענון המודלים המקומיים נכשל.");
-    } finally {
-      state.method = null;
-      state.choice = undefined;
-      state.dispatchEvent(new Event("change"));
-      if (compact && error && !signal.aborted) onChange?.(error);
-    }
-  }
-
-  state.addEventListener("change", () => {
-    display();
-    onChange?.();
-  }, {signal});
-  display();
+  render(initial);
   return {
     element,
-    refresh: () => update("GET"),
-    saving: () => state.method === "PUT",
-    setLocked(value) {
-      locked = value;
-      syncDisabled();
+    async refresh() {
+      if (loading || signal.aborted) return;
+      loading = true;
+      try {
+        const current = await request(signal);
+        if (!signal.aborted) {
+          Object.assign(initial, current);
+          render(initial);
+        }
+      } catch {
+        if (!signal.aborted)
+          element.replaceChildren(el("small", {class:"muted"},
+            t("Could not refresh model status.", "לא ניתן לרענן את מצב המודלים.")));
+      } finally {
+        loading = false;
+      }
     },
   };
 }

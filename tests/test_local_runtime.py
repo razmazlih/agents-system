@@ -19,7 +19,6 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from models.hardware import Inventory
-from models.selection import write_model_selection
 from models.settings import Settings
 from scripts.config import ROOT
 from scripts.local_runtime import control_home, runtime_environment
@@ -67,7 +66,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
                                                                   (chat, ("completion",))))
         with tempfile.TemporaryDirectory() as directory:
             env = {"DATA_DIR": directory, "MODEL_LOCAL_NAME": "missing:configured"}
-            write_model_selection(directory, "auto")
+            (Path(directory) / "selected-ollama-model").write_text("missing:old-preference\n")
             with patch.object(local_runtime, "OllamaInventory", return_value=AsyncMock(return_value=observed)):
                 preflight = asyncio.run(local_runtime.model_preflight(env))
             self.assertEqual(preflight["selection_mode"], "auto")
@@ -130,7 +129,8 @@ class RuntimeConfigurationTests(unittest.TestCase):
 
             env, _ = runtime_environment(environ={**shell, "RELAY_RUN_MODE": "configured",
                                                   "MODEL_LOCAL_MODELS": '{"planner":"fixture:2"}'})
-            self.assertEqual(Settings.from_env(env).local_models, {"planner": "fixture:2"})
+            self.assertEqual(Settings.from_env(env).local_models, {})
+            self.assertEqual(env["MODEL_LOCAL_MODELS"], '{"planner":"fixture:2"}')
             self.assertEqual(env["MODEL_PROVIDER"], "local")
             self.assertEqual(env["RELAY_LOCAL_REQUIRE_KEY"], "1")
             removed = subprocess.run([sys.executable, "-m", "scripts.local_runtime", "--mode", "configured"],
@@ -210,7 +210,8 @@ class RuntimeLifecycleTests(unittest.TestCase):
                 self.assertEqual(report.returncode, 0, report.stderr)
                 self.assertIn(f"http://127.0.0.1:{port}/", report.stdout)
                 self.assertIn("Shared database: disabled", report.stdout)
-                self.assertIn("Selected model: fixture:7b (installed)", report.stdout)
+                self.assertIn("Installed chat models: fixture:7b", report.stdout)
+                self.assertIn("Routing: automatic (installed)", report.stdout)
                 self.assertIn("Inference: not verified", report.stdout)
 
                 origin = f"http://127.0.0.1:{port}"

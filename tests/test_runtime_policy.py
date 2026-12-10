@@ -4,6 +4,8 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 from lab.learning import protocol, research
 from lab.learning.contracts import LearningError
 from lab.learning.policies import _validate_evidence, evidence_binding
@@ -180,8 +182,10 @@ class RuntimePolicyTests(LocalAPI):
 
             async def contestant(system, data, payload):
                 if "Return a JSON object {rationale, work}" in system:
-                    return graph(AUDIO, TACTILE) if data["max_workers"] >= 2 else graph(AUDIO)
-                return response("Provide audio captions and a tactile exhibit guide.")
+                    reply = graph(AUDIO, TACTILE) if data["max_workers"] >= 2 else graph(AUDIO)
+                else:
+                    reply = response("Provide audio captions and a tactile exhibit guide.")
+                return httpx.Response(200, json={**reply.json(), "model": payload["model"]})
 
             provider = gateway(contestant)
             runtime = app.state.conversation_runs

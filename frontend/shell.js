@@ -3,7 +3,7 @@
 import { button, el, field } from "./dom.js";
 import { areaOf, areas } from "./routes.js";
 import { historyEntries, historyRow } from "./chat-history.js";
-import { localModelsControl } from "./local-models.js";
+import { localModelsStatus } from "./local-models.js";
 
 const narrow = matchMedia("(max-width: 960px)");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -237,7 +237,7 @@ export function createShell({
   );
   themeSelect.value = document.documentElement.dataset.themePreference;
   const models = localModelStatus
-    ? localModelsControl(t, localModelStatus, requestLocalModels, lifetime.signal)
+    ? localModelsStatus(t, localModelStatus, requestLocalModels, lifetime.signal)
     : null;
   const settings = el(
     "section",

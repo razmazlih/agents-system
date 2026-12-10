@@ -58,6 +58,8 @@ async (page) => {
   await dialog.getByRole("button", {name:"סגירה"}).click();
   await button("חיבור מחדש לעדכונים").click();
   await verifyPreview();
+  await page.locator('.chat-live-row [data-model-phase="dispatch"]')
+    .getByText("stream-fixture", {exact:true}).waitFor();
   await page.reload();
   await login();
   await shell.conversation(prompt);
@@ -68,6 +70,8 @@ async (page) => {
   await processToggle.focus();
   await processToggle.press("Enter");
   await process.getByRole("region", {name:"פרטי ההרצה"}).waitFor();
+  if (await process.locator("[data-used-models]").count())
+    throw Error("The model call was presented as received before the streaming transport completed");
   await preview.evaluate(node => { window.firstAnswerBubble = node.parentElement; });
   const finishAnswer = async () => {
     const released = await page.request.post(new URL("/fixture/release", page.url()).href,
@@ -78,6 +82,9 @@ async (page) => {
   const final = page.locator(".assistant-message:not([data-streaming-answer]) .reply-markdown");
   await final.locator("strong").filter({hasText:/^עולם$/}).waitFor();
   await processToggle.locator(".badge.completed").waitFor();
+  await process.locator("[data-used-models]").getByText("stream-fixture", {exact:true}).waitFor();
+  if (await page.locator(".chat-live-row [data-model-phase]").count())
+    throw Error("A completed model call still appeared active");
   if (!await processToggle.evaluate(node => node.parentElement.open && node === document.activeElement))
     throw Error("Finishing the reply closed the open thinking process or displaced keyboard focus");
   if (await final.locator("li").innerText() !== "יתרון עם עולם" || await page.locator(".assistant-message").count() !== 1 ||

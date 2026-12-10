@@ -27,10 +27,10 @@ _CAPABILITY_STATUS = {
     "not_configured": ("Configure the local execution broker.", "יש להגדיר את סביבת הביצוע המקומית."),
     "broker_unavailable": ("The local execution broker did not respond.", "סביבת הביצוע המקומית אינה מגיבה."),
     "unsupported": ("This broker profile does not offer this route.", "פרופיל סביבת הביצוע אינו תומך במסלול הזה."),
-    "not_local": ("Select local inference for software work.", "יש לבחור מודל מקומי לביצוע משימות פיתוח."),
-    "simulated": ("Select a real local model to run software tasks.", "יש לבחור מודל מקומי אמיתי כדי לבצע משימות פיתוח."),
+    "not_local": ("Software work requires local inference.", "משימות פיתוח דורשות היסק מקומי."),
+    "simulated": ("Software work requires real local inference.", "משימות פיתוח דורשות היסק מקומי אמיתי."),
     "unreachable": ("Start the local model service.", "יש להפעיל את שירות המודלים המקומי."),
-    "missing": ("Select an installed local chat model.", "יש לבחור מודל שיחה מקומי מותקן."),
+    "missing": ("The local service has no available chat model.", "אין מודל שיחה זמין בשירות ההיסק המקומי."),
     "workspace_required": ("Attach a repository or import project files.", "יש לצרף מאגר קוד או לייבא קבצים לפרויקט."),
     "configured": ("Configured for this project.", "המסלול מוגדר לפרויקט הזה."),
 }
@@ -51,8 +51,7 @@ async def execution_capabilities(tools, broker, gateway, project, goal):
         await gateway.refresh_local_models()
         inventory = gateway.ollama_status()
         model = {"status": ("unreachable" if not inventory["service_ready"] else "listed"
-                            if inventory["selected_available"]
-                            or not inventory["selected_model"] and inventory["installed"] else "missing")}
+                            if inventory["available"] else "missing")}
     else:
         model = await model_status(gateway.settings, selected_model=gateway.selected_model)
     strategies = await broker.strategies(project) if broker else set()

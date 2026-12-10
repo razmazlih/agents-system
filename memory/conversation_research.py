@@ -10,6 +10,14 @@ _FAILURES = {
 }
 
 
+def combine_research_usage(previous, collected):
+    keys = ("calls", "uncertain_calls", "input_tokens", "output_tokens", "total_tokens", "cost_usd", "elapsed_ms")
+    provider = previous.get("provider_usage", {})
+    return dict(previous, **{key: previous.get(key, 0) + collected.get(key, 0) for key in keys},
+                provider_usage={key: provider.get(key, 0) + value
+                                for key, value in collected["provider_usage"].items()})
+
+
 def review_changed(conversations, receipt, *, answer=None):
     """Called in the receipt writer's transaction, including for the first pending review."""
     if receipt["capability"] != "research.run":
@@ -17,12 +25,13 @@ def review_changed(conversations, receipt, *, answer=None):
     db = conversations._db
     assert db.in_transaction
     run_id = receipt["id"]
-    row = db.execute("""SELECT r.plan FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
+    row = db.execute("""SELECT r.plan,r.usage FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
         WHERE r.id=? AND c.project=? AND r.status='running' AND json_extract(r.plan,'$.strategy')='research'""",
         (run_id, receipt["project"])).fetchone()
     if row is None:
         return
-    plan = decoded(row, "plan")["plan"]
+    current = decoded(row, "plan", "usage")
+    plan = current["plan"]
     plan["approval"] = {key: value for key, value in receipt.items() if key not in {"result", "error"}}
     db.execute("UPDATE conversation_runs SET plan=?,updated_at=? WHERE id=?", (packed(plan), now(), run_id))
     status = receipt["status"]
@@ -31,6 +40,8 @@ def review_changed(conversations, receipt, *, answer=None):
         return
     if status == "completed":
         report = receipt["result"]
+        collected = (report.get("trace") or {}).get("model_usage")
+        usage = combine_research_usage(current["usage"], collected) if collected else None
         result = {"answer": answer, "sources": report["sources"], "simulated": False,
                   "research": {"method": report["method"], "note_id": report["note_id"], "approval": run_id}}
         result["research"].update({key: report[key] for key in ("trace", "assessment") if key in report})
@@ -41,7 +52,7 @@ def review_changed(conversations, receipt, *, answer=None):
                       if any("\u0590" <= ch <= "\u05ff" for ch in plan["public_subquestion"]) else
                       "This check covers the approved public question. Its application to your circumstances remains open.")
             result["answer"] = notice + "\n\n" + answer
-        conversations._finish(run_id, "completed", result, None, None, None)
+        conversations._finish(run_id, "completed", result, None, usage, None)
     else:
         message = (receipt.get("error") or {}).get("message") or _FAILURES.get(status, "The web check failed.")
         error = {"code": "research_" + status, "message": message, "retryable": False}
@@ -51,7 +62,9 @@ def review_changed(conversations, receipt, *, answer=None):
         if status == "failed" and provider_error in {"search_unavailable", "weather_unavailable", "no_sources",
                                                       "provider_unavailable", "provider_http_error", "timeout"}:
             error["code"] = "research_" + provider_error
-        conversations._finish(run_id, "failed", None, error, None, None)
+        collected = (error.get("trace") or {}).get("model_usage")
+        usage = combine_research_usage(current["usage"], collected) if collected else None
+        conversations._finish(run_id, "failed", None, error, usage, None)
 
 
 def expire_review(conversations, project, conversation):

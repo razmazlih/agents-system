@@ -4,11 +4,14 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 
 from agents import AgentRegistry
 from backend.conversation_runs import ConversationRuns
+from backend.schemas import ConversationMessage
+from backend.strategy_routing import select_strategy
 from memory.conversations import ACTIVE
 from memory.store import Store
 from models import Gateway, RunBudget
@@ -102,7 +105,7 @@ class ExecutionStrengthTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(event["kind"] == "answer_delta" for event in events))
         self.assertEqual(stages, ["direct"])
 
-        strong, _ = await self.stored_chat(EXHIBIT_GOAL, "strong", handler)
+        strong, events = await self.stored_chat(EXHIBIT_GOAL, "strong", handler)
         self.assertEqual(strong["strength"], "strong")
         self.assertEqual(strong["plan"]["mode"], "multi_agent")
         workers = [node for node in strong["plan"]["nodes"] if node["kind"] == "specialist"]
@@ -110,6 +113,61 @@ class ExecutionStrengthTests(unittest.IsolatedAsyncioTestCase):
                          {item["role"]: item["objective"] for item in work})
         self.assertEqual(strong["result"]["answer"], final_answer)
         self.assertEqual(stages, ["direct", "planner", "worker", "worker", "worker", "synthesis"])
+        calls = [event["detail"] for event in events if event["kind"] == "model.call"]
+        self.assertEqual(sorted(call["action"] for call in calls), ["plan", "synthesis", "worker", "worker", "worker"])
+        self.assertTrue(all(call["requested_depth"] == "strong" for call in calls))
+        dispatched = {(event["detail"]["node_id"], event["detail"]["model"])
+                      for event in events if event["kind"] == "model.route" and event["detail"]["phase"] == "dispatch"}
+        self.assertEqual(dispatched, {(call["node_id"], call["model"]) for call in calls})
+
+    async def test_instant_delivery_and_referenced_followups_keep_the_execution_strategy(self):
+        async def strategy(text, context):
+            return await select_strategy(ConversationMessage(prompt=text, strength="instant"), context,
+                                         gateway=None, capacity=None, limits=self.limits)
+
+        with tempfile.TemporaryDirectory() as directory, closing(Store(Path(directory) / "chat.db")) as store:
+            chats = store.conversations
+            conversation = chats.create_conversation("default", "Bakery", actor="tester")["id"]
+            goal = "Build me a static website for a bakery."
+            context = chats.delivery_context("default", conversation)
+            self.assertEqual((await strategy(goal, context)).mode, "engineering")
+            build = chats.create_run("default", conversation, goal, "workflow", 16000, actor="tester", engineering=True)
+            chats.start(build["id"])
+            chats.finish(build["id"], "completed", result={"answer": "Website", "delivery": {"revision": "fixture"}})
+            context = chats.delivery_context("default", conversation)
+            for text in ("Continue", "תתקן את זה", "תעשה אותו יותר מקצועי"):
+                self.assertEqual((await strategy(text, context)).mode, "engineering", text)
+
+            chat = chats.create_run("default", conversation, "Tell me about trees", "direct", 16000, actor="tester")
+            chats.start(chat["id"])
+            chats.finish(chat["id"], "completed", result={"answer": "Trees grow outdoors."})
+            context = chats.delivery_context("default", conversation)
+            self.assertEqual(context["artifact"]["revision"], "fixture")
+            self.assertEqual((await strategy("Continue", context)).mode, "auto")
+
+    async def test_followup_keeps_software_domain_and_current_language_at_dispatch(self):
+        goal = "תמשיך"
+        earlier = "Compare the software architectures for a Python application and evaluate their trade-offs."
+
+        def handler(request):
+            prompt = json.loads(request.content)["messages"][-1]["content"]
+            self.assertIn(earlier, prompt)
+            self.assertIn(goal, prompt)
+            return response("הפתרון המתאים תלוי באופן שבו הרכיבים מתקשרים ביניהם.")
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(handler))
+        runner = AdaptiveRun(self.registry, gateway, None, self.limits)
+        history = [{"role": "user", "content": earlier}]
+        budget = RunBudget()
+        plan = await runner.prepare(goal, history, "direct", budget, lambda *_: None, strength="deep")
+        with patch.object(gateway, "generate", wraps=gateway.generate) as generate:
+            await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=history, prior={},
+                                      budget=budget, project="default", run_id="fixture", emit=lambda *_: None,
+                                      strength="deep")
+        route = generate.await_args.kwargs["requirements"]
+        self.assertEqual((route.capability, route.domain, route.complexity, route.language, route.strength),
+                         ("coding", "software", "complex", "he", "deep"))
 
     async def test_strong_factual_lookup_still_makes_only_one_model_call(self):
         async def handler(request):

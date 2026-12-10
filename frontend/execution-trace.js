@@ -1,15 +1,121 @@
 import { el } from "./dom.js";
+import { depthLabel } from "./strength.js";
 
 const terminalKinds = new Set(["node.completed", "node.failed", "node.cancelled"]);
 const stepKinds = new Set(["node.started", "node.retry", "node.skipped", ...terminalKinds]);
 const visibleKinds = new Set([
   ...stepKinds, "task.route", "plan.route", "plan.fallback", "run.planned", "run.replanned", "run.stalled", "intent.classified",
-  "model.call", "tool.receipt", "report.validation", "context.visual_omitted", "engineering.checked",
+  "model.call", "model.route", "tool.receipt", "report.validation", "context.visual_omitted", "engineering.checked",
   "execution.action",
 ]);
 const limit = 24;
 const text = value => typeof value === "string" ? value : "";
 const count = value => Number.isFinite(value) && value >= 0 ? value : null;
+
+function routePhase(t, phase) {
+  const labels = {
+    planned: ["Model chosen", "נבחר מודל"],
+    queued: ["Waiting for resources", "ממתין למשאבים"],
+    loading: ["Preparing model", "מכין מודל"],
+    dispatch: ["Inference requested", "התבקשה הסקה"],
+  };
+  return Object.hasOwn(labels, phase) ? t(...labels[phase]) : "";
+}
+
+function routingReason(t, reason) {
+  const labels = {
+    quality_fit: ["Quality fit", "התאמה לדרישות האיכות"],
+    lightweight_fit: ["Efficient fit", "התאמה תוך חיסכון במשאבים"],
+    warm_fit: ["Already loaded", "כבר טעון"],
+    verification_retry: ["Retry after verification", "ניסיון חוזר בעקבות אימות"],
+    engine_single_model: ["Single-model engine", "מנוע שתומך במודל יחיד"],
+    pinned_model: ["Pinned for evaluation", "מקובע לצורך ניסוי"],
+    measured_fit: ["Measured performance", "ביצועים שנמדדו"],
+    local_resources: ["Limited inference resources", "משאבי הסקה מוגבלים"],
+    local_context: ["Context limit", "מגבלת חלון הקשר"],
+    out_of_memory: ["Insufficient memory", "זיכרון לא מספיק"],
+    model_not_installed: ["Model unavailable", "המודל אינו זמין"],
+    thinking_exhausted: ["Reasoning budget exhausted", "תקציב החשיבה מוצה"],
+    reasoning_unsupported: ["This model does not expose thinking controls", "המודל אינו מציע בקרת חשיבה"],
+    reasoning_budget: ["Thinking reduced to fit the budget", "עומק החשיבה הוגבל בהתאם לתקציב"],
+    reasoning_model_limit: ["Thinking adjusted to supported levels", "עומק החשיבה הותאם לרמות הנתמכות"],
+    reasoning_boolean_only: ["This model supports thinking on or off", "המודל תומך בהפעלה או בכיבוי של חשיבה"],
+    output_limit: ["Output limit reached", "התשובה הגיעה למגבלת האורך"],
+    invalid_output: ["Invalid output", "פלט לא תקין"],
+    timeout: ["Model timed out", "תם זמן ההמתנה למודל"],
+  };
+  return Object.hasOwn(labels, reason) ? t(...labels[reason]) : "";
+}
+
+function reasoningLevel(t, level) {
+  const labels = {
+    none: ["Off", "כבויה"],
+    on: ["On", "פעילה"],
+    low: ["Low", "נמוכה"],
+    medium: ["Medium", "בינונית"],
+    high: ["High", "גבוהה"],
+  };
+  return Object.hasOwn(labels, level) ? t(...labels[level]) : "";
+}
+
+function actionLabel(t, action) {
+  const labels = {
+    intent: ["Classifying intent", "סיווג הכוונה"],
+    plan: ["Planning", "תכנון"],
+    replan: ["Replanning", "תכנון מחדש"],
+    implementation: ["Implementation", "מימוש"],
+    worker: ["Specialist contribution", "עבודת מומחה"],
+    tool_selection: ["Tool selection", "בחירת כלי"],
+    answer: ["Answer", "תשובה"],
+    format: ["Formatting", "עיצוב הפלט"],
+    synthesis: ["Synthesis", "סינתזה"],
+    review: ["Review", "ביקורת"],
+    repair: ["Correction", "תיקון"],
+  };
+  return Object.hasOwn(labels, action) ? t(...labels[action]) : "";
+}
+
+export function updateModelRoutes(pending, {kind, detail}) {
+  const key = detail.node_id || null;
+  if (kind === "model.route" && detail.model) pending.set(key, detail);
+  else if (kind === "model.call" || terminalKinds.has(kind)) pending.delete(key);
+  else if (kind === "run.status" && detail.status === "queued") pending.clear();
+}
+
+export function liveModelRoutes(routes, t) {
+  const limit = 2;
+  return [
+    ...routes.slice(0, limit).map(route => el("span", {class:"live-model-route", "data-model-phase":route.phase},
+      routePhase(t, route.phase), " · ", el("bdi", {}, route.model))),
+    routes.length > limit ? el("span", {}, t(`+${routes.length - limit} more`, `ועוד ${routes.length - limit}`)) : null,
+  ];
+}
+
+export function modelActivitySummary(run, events, t, includeTrace) {
+  const depth = depthLabel(t, run.strength);
+  const modelEvents = events.filter(({kind}) => ["model.call", "model.route", "intent.classified"].includes(kind));
+  const calls = modelEvents.filter(({kind, detail}) => kind !== "model.route" && detail.model);
+  const models = [...new Set(calls.map(({detail}) => detail.model))];
+  const simulated = calls.every(({detail}) => detail.simulated === true || detail.provider === "mock");
+  return [
+    depth && el("p", {class:"plan-team"}, t("Requested depth", "רמת העמקה מבוקשת"), " · ", depth),
+    models.length > 0 && el("p", {class:"plan-team", "data-used-models":""},
+      t("Models used", "מודלים שהופעלו"), " · ", el("bdi", {}, models.join(", ")),
+      simulated ? [" · ", el("span", {class:"muted"}, t("Simulated", "הדמיה"))] : null),
+    includeTrace ? recordedActivity(modelEvents, t, "models") : null,
+  ];
+}
+
+function reasoningReceipt(t, detail) {
+  const applied = reasoningLevel(t, detail.reasoning_applied);
+  const requested = detail.reasoning_requested !== detail.reasoning_applied
+    ? reasoningLevel(t, detail.reasoning_requested) : "";
+  return [
+    applied ? t("Thinking setting", "הגדרת חשיבה") + " · " + applied : "",
+    requested ? t("Thinking requested", "חשיבה מבוקשת") + " · " + requested : "",
+    detail.reasoning_observed ? t("Thinking observed", "זוהתה חשיבה בפועל") : "",
+  ];
+}
 
 export function groupTrace(events) {
   const groups = new Map();
@@ -92,10 +198,10 @@ function describe(event, t) {
         detail:d.method === "arithmetic" ? t("Exact calculation", "חישוב מדויק")
           : d.method === "capability_discovery" ? t("Project capabilities checked", "יכולות הפרויקט נבדקו") : ""};
     case "intent.classified": {
-      const routing = Array.isArray(d.routing) ? d.routing.filter(item => typeof item === "string").join(", ") : "";
+      const routing = Array.isArray(d.routing) ? d.routing.map(reason => routingReason(t, reason)).filter(Boolean).join(", ") : "";
       return {label:t("Software intent classified", "כוונת הפיתוח זוהתה"),
         status:d.simulated ? t("Simulated transport", "תעבורה מדומה") : received,
-        detail:detail(d.intent, d.target, d.model, timing, routing)};
+        detail:detail(d.intent, d.target, d.model, timing, routing, ...reasoningReceipt(t, d))};
     }
     case "run.planned":
       return {label:t("Plan saved", "התוכנית נשמרה")};
@@ -108,15 +214,19 @@ function describe(event, t) {
     case "context.visual_omitted":
       return {label:t("Optional visual omitted", "המחשה אופציונלית הושמטה"),
         detail:t("The answer needed the available context.", "המקום בחלון ההקשר נשמר עבור התשובה.")};
+    case "model.route":
+      return {label:routePhase(t, d.phase) || t("Model routing", "ניתוב מודל"),
+        detail:detail(d.model, routingReason(t, d.reason), routingReason(t, d.fallback_reason))};
     case "model.call": {
       const usage = count(d.input_tokens) != null && count(d.output_tokens) != null
         ? d.input_tokens + d.output_tokens : null;
       const tokens = usage == null ? "" : (d.usage_estimated ?? d.estimated)
         ? t(`≈ ${usage} tokens`, `כ־${usage} טוקנים`) : t(`${usage} tokens`, `${usage} טוקנים`);
       const source = d.simulated === true || d.provider === "mock" ? t("Simulated (Mock)", "מדומה (Mock)") : received;
-      const routing = Array.isArray(d.routing) ? d.routing.filter(item => typeof item === "string").join(", ") : "";
+      const routing = Array.isArray(d.routing) ? d.routing.map(reason => routingReason(t, reason)).filter(Boolean).join(", ") : "";
       return {label:d.stage === "plan" ? t("Planning model call", "קריאת מודל לתכנון") : t("Model call", "קריאה למודל"),
-        status:source, detail:detail(d.model, d.provider, timing, tokens, attemptText, routing)};
+        status:source, detail:detail(d.model, d.provider, actionLabel(t, d.action), timing, tokens, attemptText, routing, ...reasoningReceipt(t, d),
+          routingReason(t, d.limitation), routingReason(t, d.fallback_reason))};
     }
     case "execution.action":
       return {label:d.status === "observed" ? t("Action result received", "התקבלה תוצאת פעולה") :
