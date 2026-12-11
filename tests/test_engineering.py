@@ -969,6 +969,37 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["design"]["browser"]["actions"][-1]["text"], "5")
         self.assertEqual(len(calls), 1)
 
+    async def test_empty_plan_for_explicit_hebrew_web_app_switches_to_scenarios(self):
+        goal = ("בנה אפליקציית ווב אינטראקטיבית לחישוב נפח של תיבה. "
+                "הזן את האורך, הרוחב והגובה של התיבה, ולחץ על חשב כדי להציג את נפח התיבה. "
+                "בדוק שהחישוב עובד גם כשמכניסים מידות שונות.")
+        calls = []
+
+        def respond(payload):
+            calls.append(payload)
+            self.assertIn(goal, payload["messages"][-1]["content"])
+            if len(calls) == 1:
+                self.assertIn("browser", payload["format"]["required"])
+                proposal = {}
+            else:
+                self.assertIn("scenarios", payload["format"]["required"])
+                proposal = {"design": "Calculate volume", "scenarios": [
+                    {"fields": {"#length": "2", "#width": "3", "#height": "4"},
+                     "button": "#calculate", "result": "#volume", "after": "24"},
+                ]}
+            return httpx.Response(200, json=native(payload["model"], json.dumps(proposal)))
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, make_gateway(respond), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        actions = result["design"]["browser"]["actions"]
+        self.assertEqual([action["selector"] for action in actions[:-1]], ["#length", "#width", "#height"])
+        self.assertEqual(actions[-1]["text"], "24")
+        self.assertEqual(len(calls), 2)
+
     async def test_rejected_short_plan_retries_with_single_action_scenarios(self):
         for goal, fields in (("Build an interactive packing list", {"#item": "Jacket"}),
                              ("Build an interactive vote counter", {})):

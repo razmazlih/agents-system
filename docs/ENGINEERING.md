@@ -35,7 +35,7 @@ The completed run provides **Open verified project files**, **Download project Z
 
 Fresh interactive requests such as a calculator use browser verification by default. An explicit CLI request can use terminal-based checks. For a short interactive request on Ollama, Relay can use a compact plan with a page, script and stylesheet. The broker still checks the interactions before issuing a preview link.
 
-An explicitly described interactive browser app can use the compact plan even with a longer brief, provided no custom source paths, backend or framework are specified. When a proposed button ID matches a caption explicitly named in the request, Relay checks the caption and the proposed behavior together.
+An explicitly described interactive browser app can use the compact plan even with a longer brief, provided no custom source paths, backend or framework are specified. This includes Hebrew briefs that describe an אפליקציית ווב or אפליקציית אינטרנט. When a proposed button ID matches a caption explicitly named in the request, Relay checks the caption and the proposed behavior together.
 
 With one shared result element and an explicit unselected starting state, Relay checks the initial state before the first interaction. An already selected value cannot stand in for that baseline.
 
@@ -65,7 +65,7 @@ If a newly generated list starts with all of the broker's submission fixtures de
 For a direct append plan, Relay can connect a generated script that already binds the field, list and count in the new page. If typing already changed the count before the checked click, Relay can reconnect an unambiguous input callback to the submit control. The broker still verifies the same click and list results.
 When a static build generates individual files, stylesheet generation receives the page's markup interfaces and responsive sizing instructions. The ordered interaction checks stay in the HTML and JavaScript source context and in the broker's frozen plan. Relay can link an omitted script in a fresh standard project if the script implements a checked control.
 
-For a short form that explicitly requests text entry, Relay switches to scenarios immediately after a plan fails to prove an observable effect. A conflicting scenario gets the validation feedback on the remaining attempt within the same planning limit.
+Relay switches to scenarios immediately when a compact browser response is an empty JSON object. For a short form that explicitly requests text entry, it also switches immediately after a plan fails to prove an observable effect. A conflicting scenario gets the validation feedback on the remaining attempt within the same planning limit.
 When the user names one control and every scenario exercises that same control, the expanded plan checks the requested visible caption before each click.
 For a contradictory result, the remaining correction attempt can receive the offending scenario as untrusted test data when the model has enough context to recalculate the expected result.
 When the rejected draft has only repeated assertions for its primary result, the correction uses one exact result per scenario.

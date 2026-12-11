@@ -443,7 +443,8 @@ _INTERACTIVE_REQUEST = re.compile(
     r"|\bcalculator\b|אינטראקטיבי(?:ת|ים|ות)?|בלחיצה על|כשלוחצים על|אחרי לחיצה על|כשבוחרים|\bמחשבון\b", re.I,
 )
 _BROWSER_REQUEST = re.compile(
-    r"\b(?:website|web (?:app|page)|browser(?:-based)?|live preview)\b|אתר|דפדפן|תצוגה מקדימה", re.I,
+    r"\b(?:website|web (?:app|page)|browser(?:-based)?|live preview)\b|אתר|דפדפן|תצוגה מקדימה"
+    r"|\bאפליקצי(?:ה|ית|ת)\s+(?:ווב|אינטרנט|web)\b", re.I,
 )
 _CLI_REQUEST = re.compile(
     r"\b(?:cli|command[- ]line|terminal)\b|שורת הפקודה|מסוף|טרמינל", re.I,
@@ -1944,9 +1945,12 @@ class EngineeringRun:
                     if schema is Design:
                         category = (error.category if isinstance(error, _BrowserBehavior)
                                     else "proposal_schema" if isinstance(error, ValidationError) else "invalid_design")
-                        if (scenario_retry and not using_scenarios and category == "browser_effect_missing"
-                                and _TEXT_ENTRY_REQUEST.search(data.get("requirements", ""))):
-                            prefer_scenarios = True
+                        if scenario_retry and not using_scenarios:
+                            prefer_scenarios = (
+                                isinstance(error, ValidationError) and not raw
+                                or category == "browser_effect_missing"
+                                and bool(_TEXT_ENTRY_REQUEST.search(data.get("requirements", "")))
+                            )
                         emit("engineering.proposal_rejected", {"node_id": step.id, "category": category})
             if attempt == attempts:
                 raise InvalidReport("The engineering model did not return a valid proposal") from None
