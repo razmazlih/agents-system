@@ -906,6 +906,59 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(InvalidReport, "Invalid browser design"):
             EngineeringRun._check_design(design, goal)
 
+    def test_interactive_build_requires_browser_behavior_unless_cli_requested(self):
+        cli = Design.model_validate({"design": "Convert units", "cli": {
+            "runtime": "node", "entry": "convert.js", "stdout_contains": "3",
+        }}).model_dump()
+        for goal in ("תבנה לי מחשבון", "Build an interactive unit converter", "Build a timer with a live preview"):
+            with self.subTest(goal=goal), self.assertRaisesRegex(InvalidReport, "browser"):
+                EngineeringRun._check_design(cli, goal)
+        explicit_cli = EngineeringRun._check_design(cli, "Build a CLI calculator")
+        self.assertEqual(explicit_cli["cli"], cli["cli"])
+
+        browser = Design.model_validate({"design": "Convert units", "browser": BROWSER}).model_dump()
+        with self.assertRaisesRegex(InvalidReport, "observable result change"):
+            EngineeringRun._check_design(browser, "Build an interactive unit converter")
+        browser["browser"] = dict(BROWSER, actions=[
+            ["fill", "#cm", "300"], ["click_expect_change", "#convert", "#result", "3"],
+        ])
+        checked = EngineeringRun._check_design(browser, "Build an interactive unit converter")
+        self.assertEqual(checked["browser"]["actions"][-1]["text"], "3")
+
+    async def test_fresh_interactive_plan_keeps_runnable_source_in_a_short_context(self):
+        goal = "תבנה לי מחשבון"
+        calls = []
+
+        def respond(payload):
+            calls.append(payload)
+            self.assertEqual(payload["options"]["num_ctx"], 4096)
+            self.assertIn("browser", payload["format"]["required"])
+            proposal = {"design": "Add two numbers", "source_files": ["index.html"], "browser": {
+                "actions": [["fill", "#first", "2"], ["fill", "#second", "3"],
+                            ["click_expect_change", "#add", "#result", "5"]],
+            }}
+            return httpx.Response(200, json=native(payload["model"], json.dumps(proposal)))
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, make_gateway(respond), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        self.assertEqual(result["design"]["source_files"], ["index.html", "app.js", "app.css"])
+        self.assertEqual(result["design"]["browser"]["actions"][-1]["text"], "5")
+        self.assertEqual(len(calls), 1)
+
+    def test_compact_button_plan_rejects_filling_the_button(self):
+        design = Design.model_validate({"design": "Count clicks", "browser": {
+            "actions": [["fill", "#add", "1"], ["click_expect_change", "#add", "#count", "1"]],
+        }}).model_dump()
+        with self.assertRaisesRegex(InvalidReport, "editable fields"):
+            EngineeringRun._check_delivery_design(
+                design, "Build an interactive click counter", require_state=False,
+                manifest=(), entry=None, compact_browser=True,
+            )
+
     async def test_website_design_fits_a_local_4096_token_window(self):
         history = [{"role": "user", "content": "יחידות " * 64}]
         for goal, source_files, context, structured_schema in (
@@ -1214,6 +1267,32 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([prompt.get("target_file") for prompt in prompts], ["app.js", "app.js", None])
         self.assertEqual(prompts[-1]["design"]["browser"], BROWSER)
         self.assertEqual(edits, [HTML, dict(script, content='let status = "Ready";')])
+
+    async def test_repair_can_try_another_file_after_context_is_exhausted(self):
+        script = {"path": "app.js", "content": "const saved = false;", "expected_sha256": None}
+        calls = []
+
+        async def generate(**kwargs):
+            target = json.loads(kwargs["prompt"])["target_file"]
+            calls.append(target)
+            if target == "index.html":
+                raise ProviderUnavailable("Context exhausted", reason="local_context")
+            return SimpleNamespace(text='{"replacements":[{"old":"false","new":"true"}]}',
+                                   provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        runner = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        runner._fits = lambda _step, _system, data, *_args, **_kwargs: "target_file" in data
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare("Update the status card", [], "engineering", budget, emit)
+        edits = await runner._implementation(
+            plan.nodes[2], "Update the status card",
+            {"browser": BROWSER, "source_files": ["index.html", "app.js"], "single_file": False},
+            {"files": [], "wheels": []}, budget, emit, previous=[HTML, script],
+            failure='{"error":"index.html could not render status"}',
+        )
+        self.assertEqual(calls, ["index.html", "app.js"])
+        self.assertEqual(edits, [HTML, dict(script, content="const saved = true;")])
 
     async def test_truncated_browser_repair_can_use_an_exact_edit_to_a_failed_file(self):
         previous = [HTML, {"path": "main.js", "content": 'const label = "Pending";',
@@ -1962,6 +2041,7 @@ class EngineeringApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(evidence["failed_actions"][0]["action"], action)
         self.assertTrue(evidence["failed_actions"][0]["expected_in_control_value"])
         self.assertEqual(evidence["failed_actions"][0]["observed_text"], "")
+        self.assertIn("Blank text and zero are different", evidence["exact_result_contract"])
 
     def test_v2_conversation_rows_upgrade_without_reclassifying_legacy_work(self):
         with TemporaryDirectory() as tmp:

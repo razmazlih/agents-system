@@ -33,6 +33,8 @@ Open **Conversations**, select a project, and describe the software and the beha
 
 The completed run provides **Open verified project files**, **Download project ZIP** and a local preview when the verified build has a static entrypoint. Preview, ZIP and screenshot links work on the broker machine for 15 minutes. Use **Renew links** to reopen the verified bytes after expiration or broker restart. Static previews use a separate loopback origin and an opaque iframe. Python and Node backend servers run on private sandbox loopback for browser verification and are delivered as source and browser evidence.
 
+Fresh interactive requests such as a calculator use browser verification by default. An explicit CLI request can use terminal-based checks. For a short interactive request on Ollama, Relay can use a compact plan with a page, script and stylesheet. The broker still checks the interactions before issuing a preview link.
+
 For a precise form check, write `fill #note with "Moss log", click #add, and expect "Moss log" in #entries`. To check persistence, add `navigate to / and expect "Moss log" in #entries`. Relay preserves this literal sequence when it freezes the browser plan.
 
 For a new static site with an explicit file list, a request such as `Enter a name in #name. Clicking #add appends it as an li in #entries.` adds an exact browser check of the appended item. The check uses the plan's sample input and runs alongside any separate count check.
