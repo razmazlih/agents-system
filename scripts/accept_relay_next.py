@@ -29,7 +29,8 @@ from scripts.acceptance_profile import AcceptanceProfile
 from scripts.fixtures import relay_next as cohort
 from scripts.fixtures.relay_next import CASES
 from scripts.intelligence_trial import deny_integration
-from scripts import relay_next_package, relay_next_rounds
+from scripts import relay_next_judgment, relay_next_package, relay_next_page, relay_next_recovery
+from scripts import relay_next_repository, relay_next_restore, relay_next_rounds
 from scripts.validation_evidence import revision, write_receipt
 
 
@@ -39,6 +40,9 @@ TASK_SECONDS, TASK_TOKENS, CALL_LIMIT = 180, 24_000, 14
 EXPECTED_CASES, PASS_THRESHOLD = 20, 18
 EXECUTION = {"application", "engineering", "repository", "skill", "integration"}
 EXECUTION_EVENTS = {"engineering.checked", "repository.receipt", "application.receipt", "tool.receipt"}
+_STATE_EXERCISES = {"page_state": relay_next_page.exercise, "scoped_repository": relay_next_repository.exercise,
+                    "recovery": relay_next_recovery.exercise}
+_OUTCOMES = {"VERIFIED": 0, "FAILED": 1, "BLOCKED": 2, "PENDING_JUDGMENT": 2}
 
 
 def public_row(case):
@@ -253,9 +257,19 @@ def verify_turn_origin(run, events, profile):
         require((run.get("result") or {}).get("simulated") is False, "deterministic_origin_unconfirmed")
 
 
-async def exercise(client, sandbox, publication, case, profile, row, seed, *, private=False):
-    scope = f"/api/projects/{case.id}"
-    (await client.post("/api/projects", json={"id": case.id, "title": "Synthetic acceptance project"})).raise_for_status()
+async def exercise(client, sandbox, publication, case, profile, row, seed, *, private=False, judge_packets=None):
+    archived = getattr(case, "archive", None)
+    if archived:
+        scope = f"/api/projects/{archived['project']}"
+        (await client.get(scope)).raise_for_status()
+    else:
+        scope = f"/api/projects/{case.id}"
+        (await client.post("/api/projects", json={"id": case.id, "title": "Synthetic acceptance project"})).raise_for_status()
+    if case.grade == "judged":
+        await relay_next_judgment.exercise(client, scope, case, profile, row, judge_packets)
+        return None
+    if case.grade in _STATE_EXERCISES:
+        return await _STATE_EXERCISES[case.grade](client, sandbox, publication, scope, case, profile, row, seed)
     before = None
     if case.source:
         await action(client, "files.import", {"files": case.source}, approved=True, scope=scope)
@@ -340,7 +354,8 @@ def summarize(rows, *, full):
     scored = counts["VERIFIED"] + counts["FAILED"]
     verified = counts["VERIFIED"]
     false_successes = sum(row["false_success"] for row in rows)
-    return {"selected": len(rows), "scored": scored, "verified": verified, "failed": counts["FAILED"],
+    return {**({"pending_judgments": counts["PENDING_JUDGMENT"]} if counts["PENDING_JUDGMENT"] else {}),
+            "selected": len(rows), "scored": scored, "verified": verified, "failed": counts["FAILED"],
             "blocked": counts["BLOCKED"], "false_successes": false_successes,
             "unverified_completions": sum(row["unverified_completion"] for row in rows),
             "success_rate": verified / scored if scored else None,
@@ -383,20 +398,28 @@ async def measure(args, cases, profile, report, checkpoint):
         started = monotonic()
         try:
             with TemporaryDirectory(prefix="relay-next-", dir="/tmp") as directory:
-                root = Path(directory)
+                root = Path(directory).resolve()
+                if getattr(case, "archive", None):
+                    root = await asyncio.to_thread(relay_next_restore.restore, case.archive, args.state_bundles, root)
                 row["host_before"] = await local.ready_model(profile, args.context, pin, root / "preflight")
                 row["transport"] = "loopback_http_and_unix_broker" if case.needs_broker else "in_process_asgi_http"
                 if case.needs_broker:
-                    role = "ADMIN" if case.source else "OPERATOR"
+                    role = "ADMIN" if case.source or case.grade in {"page_state", "scoped_repository"} else "OPERATOR"
+                    overrides = {"broker_factory": relay_next_page.ObservedPageBroker} if case.grade == "page_state" else {}
                     async with services(root, sandbox, client_role=role, model_settings=settings,
-                                        pinned_model=profile.model,
+                                        pinned_model=profile.model, **overrides,
                                         integration_transport=httpx.MockTransport(deny_integration)) as (api, delivery):
                         count = await exercise(api, sandbox, delivery, case, profile, row, args.seed, private=private)
                 else:
                     async with local.chat_api(root / "state", settings, model=profile.model) as api:
-                        count = await exercise(api, None, None, case, profile, row, args.seed, private=private)
+                        count = await exercise(api, None, None, case, profile, row, args.seed, private=private,
+                                               judge_packets=getattr(args, "judge_packets", None))
                 require(profile.inventory() == (pin, "installed"), "local_model_identity_changed")
-                row.update(status="VERIFIED", independent_checks=count)
+                if case.grade == "judged":
+                    require(bool(row.get("judgment")), "judge_packet_missing")
+                    row["status"] = "PENDING_JUDGMENT"
+                else:
+                    row.update(status="VERIFIED", independent_checks=count)
         except local.Blocked as error:
             row["reason"] = str(error)
         except (CriterionFailed, WebsiteFailed, TimeoutError, KeyError, AttributeError, TypeError, ValueError,
@@ -405,7 +428,11 @@ async def measure(args, cases, profile, report, checkpoint):
                 not private and type(error) is WebsiteFailed) else type(error).__name__
             blocker = resource_blocker(row["turns"])
             row.update(status="BLOCKED" if blocker else "FAILED", reason=blocker or reason)
-            if not blocker and case.grade in {"browser", "repository"} and len(row["turns"]) == len(case.prompts):
+            if getattr(case, "state", None) and not row.get("turns") and "preflight" not in row:
+                row["preflight"] = {"status": "FAILED", "state_sha256": case.state["state_sha256"],
+                                    "observed_state_sha256": None}
+            if (not blocker and case.grade in {"browser", "repository", *_STATE_EXERCISES, "judged"}
+                    and len(row["turns"]) == len(case.prompts)):
                 terminal = row["turns"][-1]
                 row["unverified_completion"] = terminal.get("terminal_state") == "completed"
                 row["false_success"] = row["unverified_completion"] and (
@@ -442,12 +469,81 @@ def private_path(path):
 
 
 def evaluator_digest():
-    modules = (local, relay_next_package, relay_next_rounds, cohort)
+    modules = (local, relay_next_package, relay_next_rounds, cohort, relay_next_judgment,
+               relay_next_page, relay_next_repository, relay_next_recovery, relay_next_restore)
     files = [Path(__file__), *(Path(module.__file__) for module in modules)]
     root = files[0].resolve().parents[1]
     files.extend(root / name for name in ("scripts/accept_repository_model.py", "scripts/accept_website.py",
-                                           "scripts/accept_development.py", "execution/browser.py"))
+                                           "scripts/accept_development.py", "scripts/archive.py",
+                                           "scripts/system_archive.py", "execution/browser.py"))
     return sha256(b"".join(sha256(path.read_bytes()).digest() for path in files)).hexdigest()
+
+
+def private_directory(path):
+    directory = path.resolve(strict=True)
+    info = directory.stat()
+    checkout = Path(__file__).resolve().parents[1]
+    if (directory.is_relative_to(checkout) or not directory.is_dir()
+            or info.st_uid != os.geteuid() or info.st_mode & 0o077):
+        raise ValueError("Use an existing evaluator-owned private directory outside the checkout")
+    return directory
+
+
+def report_outcome(report):
+    full = len(report["cases"]) == EXPECTED_CASES
+    summary = report["summary"] = summarize(report["cases"], full=full)
+    if summary.get("pending_judgments"):
+        return "PENDING_JUDGMENT"
+    if summary["blocked"]:
+        return "BLOCKED"
+    if (full and not summary["full_cohort_target_met"]) or (not full and summary["failed"]):
+        return "FAILED"
+    return "VERIFIED"
+
+
+def receipt_sha256(report):
+    return sha256((json.dumps(report, indent=2) + "\n").encode()).hexdigest()
+
+
+def judgment_commitment(args, package, report, pending_digest, **options):
+    round_info = report["round"]
+    relay_next_rounds.commit_judgment_receipt(
+        private_path(args.ledger), package, mode=round_info["mode"], arm=round_info["arm"],
+        revision=report["commit_sha"], evaluator_digest=report["evaluator_sha256"],
+        settings_digest=round_info["settings_sha256"], pending_digest=pending_digest, **options,
+    )
+
+
+def print_summary(report):
+    summary = {"status": report["status"], "suite": report["suite"], **report["summary"]}
+    if "round" in report:
+        round_info = report["round"]
+        summary.update(round_mode=round_info["mode"], arm=round_info["arm"],
+                       counts_as_new_round=round_info["counts_as_new_round"])
+    print(json.dumps(summary, ensure_ascii=False))
+
+
+def finalize_judgment_report(args, package):
+    source = private_path(args.review_pending)
+    packets = private_directory(args.judge_packets)
+    reviews = private_directory(args.judge_reviews)
+    output = private_path(args.output)
+    if packets == reviews or os.path.lexists(output) or os.path.lexists(output.with_name(output.name + ".partial")):
+        raise ValueError("judgment_destinations_invalid")
+    report, digest = relay_next_judgment.private_json(source, maximum=1024 * 1024)
+    round_info = report.get("round", {})
+    if (report.get("suite") != "relay-next-rotating-cohort" or report.get("status") != "PENDING_JUDGMENT"
+            or report.get("cohort_sha256") != package.digest or round_info.get("id") != package.round_id
+            or report.get("evaluator_sha256") != evaluator_digest()):
+        raise ValueError("judgment_receipt_binding_invalid")
+    judgment_commitment(args, package, report, digest)
+    report["cases"] = relay_next_judgment.finalize_rows(report["cases"], package, packets, reviews)
+    report["status"] = report_outcome(report)
+    report["judgment_source_sha256"] = digest
+    judgment_commitment(args, package, report, digest, verdict_digest=receipt_sha256(report))
+    write_receipt(output, report)
+    print_summary(report)
+    return _OUTCOMES[report["status"]]
 
 
 def main():
@@ -457,6 +553,10 @@ def main():
     parser.add_argument("--package", type=Path, help="Evaluator-owned private JSON package")
     parser.add_argument("--package-sha256", help="Preapproved SHA-256 of the exact package bytes")
     parser.add_argument("--validate-package", action="store_true", help="Validate the private package without a run")
+    parser.add_argument("--state-bundles", type=Path, help="Private directory containing approved cold archives")
+    parser.add_argument("--judge-packets", type=Path, help="Private directory for blind judgment packets")
+    parser.add_argument("--judge-reviews", type=Path, help="Private directory of independent review verdicts")
+    parser.add_argument("--review-pending", type=Path, help="Finalize a pending private receipt without Relay dispatch")
     parser.add_argument("--ledger", type=Path, help="Existing private round ledger")
     parser.add_argument("--init-ledger", action="store_true", help="Initialize the evaluator's round ledger once")
     parser.add_argument("--round-mode", choices=("new", "paired", "replay"))
@@ -476,10 +576,11 @@ def main():
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     package = None
+    state_options = (args.state_bundles, args.judge_packets, args.judge_reviews, args.review_pending)
     if args.init_ledger:
         if (args.ledger is None or any((args.package, args.package_sha256, args.regression, args.list,
                                         args.group, args.case, args.validate_package, args.run_local_model,
-                                        args.round_mode, args.arm, args.output))):
+                                        args.round_mode, args.arm, args.output, *state_options))):
             parser.error("--init-ledger requires only a private --ledger destination")
         try:
             relay_next_rounds.initialize_ledger(private_path(args.ledger))
@@ -489,7 +590,8 @@ def main():
         return 0
 
     if args.regression:
-        if any((args.package, args.package_sha256, args.ledger, args.round_mode, args.arm, args.validate_package)):
+        if any((args.package, args.package_sha256, args.ledger, args.round_mode, args.arm, args.validate_package,
+                *state_options)):
             parser.error("Private round options cannot be used with --regression")
         cases = [case for case in CASES if (not args.group or case.group in args.group)
                  and (not args.case or case.id in args.case)]
@@ -503,7 +605,8 @@ def main():
             parser.error("Listing, selectors and seed overrides require --regression")
         if args.package is None or args.package_sha256 is None:
             parser.error("Supply --package and its independently approved --package-sha256")
-        if args.validate_package and (args.run_local_model or args.output or args.round_mode or args.arm or args.ledger):
+        if args.validate_package and any((args.run_local_model, args.output, args.round_mode, args.arm, args.ledger,
+                                          *state_options)):
             parser.error("--validate-package checks package contents without starting or recording a round")
         try:
             package = relay_next_package.load_package(
@@ -517,6 +620,27 @@ def main():
         if args.validate_package:
             print(json.dumps({"status": "PACKAGE_VALID", "cohort_sha256": package.digest, "cases": len(package.cases)}))
             return 0
+        if args.review_pending:
+            if (args.run_local_model or args.round_mode or args.arm or args.state_bundles
+                    or not all((args.judge_packets, args.judge_reviews, args.output, args.ledger))):
+                parser.error("Finalization requires a pending receipt, packets, reviews, ledger and a new output")
+            try:
+                return finalize_judgment_report(args, package)
+            except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError):
+                parser.error("Cannot finalize independent judgments from the designated private evidence")
+        if args.judge_reviews:
+            parser.error("--judge-reviews requires --review-pending")
+        try:
+            if any(case.grade == "judged" for case in package.cases):
+                if args.judge_packets is None:
+                    parser.error("Judged cases require a private --judge-packets directory")
+                args.judge_packets = private_directory(args.judge_packets)
+            if any(case.archive for case in package.cases):
+                if args.state_bundles is None:
+                    parser.error("Archived cases require a private --state-bundles directory")
+                args.state_bundles = private_directory(args.state_bundles)
+        except (ValueError, OSError, RuntimeError):
+            parser.error("The private archive or judgment directory is unavailable")
         if not (args.run_local_model and args.ledger and args.expected_digest and args.image):
             parser.error("A private round requires --run-local-model, --ledger, --expected-digest and --image")
         args.round_mode = args.round_mode or "new"
@@ -577,20 +701,19 @@ def main():
         for row in report["cases"]:
             if row["status"] == "BLOCKED":
                 row.update(reason=reason, false_success=False)
-    report["summary"] = summarize(report["cases"], full=len(cases) == EXPECTED_CASES)
+    report["status"] = report_outcome(report)
     ending_sha, report["dirty_after"] = revision()
-    report["status"] = "BLOCKED" if report["summary"]["blocked"] else "FAILED" if (
-        (len(cases) == EXPECTED_CASES and not report["summary"]["full_cohort_target_met"])
-        or (len(cases) != EXPECTED_CASES and report["summary"]["failed"])) else "VERIFIED"
     if ending_sha != sha or (not dirty and report["dirty_after"]):
         report.update(status="FAILED", reason="checkout_changed_during_gate")
+    if report["status"] == "PENDING_JUDGMENT":
+        try:
+            judgment_commitment(args, package, report, receipt_sha256(report), register=True)
+        except relay_next_rounds.RoundError as error:
+            parser.error(str(error))
     write_receipt(args.output, report)
     partial.unlink()
-    summary = {"status": report["status"], "suite": report["suite"], **report["summary"]}
-    if package:
-        summary.update(round_mode=args.round_mode, arm=args.arm, counts_as_new_round=args.round_mode == "new")
-    print(json.dumps(summary, ensure_ascii=False))
-    return {"VERIFIED": 0, "FAILED": 1, "BLOCKED": 2}[report["status"]]
+    print_summary(report)
+    return _OUTCOMES[report["status"]]
 
 
 if __name__ == "__main__":

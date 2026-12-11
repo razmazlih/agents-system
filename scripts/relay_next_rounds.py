@@ -90,9 +90,7 @@ def _check_commitments(package, mode, arm, revision, evaluator_digest, settings_
         raise RoundError("The package has missing or duplicate case fingerprints.")
 
 
-def claim_round(path, package, *, mode, arm, revision, evaluator_digest, settings_digest):
-    """Reserve a run before dispatch. Deliberate evidence replays leave no claim."""
-    _check_commitments(package, mode, arm, revision, evaluator_digest, settings_digest)
+def _existing_ledger(path):
     path = _ledger_path(path)
     try:
         info = path.lstat()
@@ -102,7 +100,13 @@ def claim_round(path, package, *, mode, arm, revision, evaluator_digest, setting
         raise RoundError("The private ledger is unavailable.") from None
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077 or info.st_nlink != 1:
         raise RoundError("Use an evaluator-owned regular ledger file with owner-only permissions.")
+    return path
 
+
+def claim_round(path, package, *, mode, arm, revision, evaluator_digest, settings_digest):
+    """Reserve a run before dispatch. Deliberate evidence replays leave no claim."""
+    _check_commitments(package, mode, arm, revision, evaluator_digest, settings_digest)
+    path = _existing_ledger(path)
     commitments = (package.digest, evaluator_digest, settings_digest)
     with _transaction(path) as db:
         if db.execute("PRAGMA user_version").fetchone()[0] != 1:
@@ -129,3 +133,48 @@ def claim_round(path, package, *, mode, arm, revision, evaluator_digest, setting
             if len(attempts) != 1 or arm in attempts:
                 raise RoundError("A paired run requires the one unclaimed arm of this round.")
         db.execute("INSERT INTO attempts VALUES (?, ?, ?)", (package.round_id, arm, revision))
+
+
+def commit_judgment_receipt(path, package, *, mode, arm, revision, evaluator_digest, settings_digest,
+                            pending_digest, register=False, verdict_digest=None):
+    """Pin the original pending receipt and one independent verdict for that receipt."""
+    _check_commitments(package, mode, arm, revision, evaluator_digest, settings_digest)
+    pins = [pending_digest] if verdict_digest is None else [pending_digest, verdict_digest]
+    if not all(isinstance(pin, str) and re.fullmatch(r"[0-9a-f]{64}", pin) for pin in pins):
+        raise RoundError("Invalid judgment receipt commitment.")
+    path = _existing_ledger(path)
+    with _transaction(path) as db:
+        if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+            raise RoundError("The private ledger schema is invalid or incomplete.")
+        claimed = db.execute(
+            """SELECT r.package_digest, r.evaluator_digest, r.settings_digest, a.revision
+               FROM rounds r JOIN attempts a ON a.round_id=r.id WHERE r.id=? AND a.arm=?""",
+            (package.round_id, arm),
+        ).fetchone()
+        if claimed != (package.digest, evaluator_digest, settings_digest, revision):
+            raise RoundError("The judgment does not match the registered round and arm.")
+        db.execute("""CREATE TABLE IF NOT EXISTS judgments (
+            pending_digest TEXT PRIMARY KEY,
+            round_id TEXT NOT NULL,
+            arm TEXT NOT NULL,
+            mode TEXT NOT NULL,
+            verdict_digest TEXT,
+            FOREIGN KEY (round_id, arm) REFERENCES attempts(round_id, arm)
+        )""")
+        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS judgments_primary_arm ON judgments(round_id, arm)
+                      WHERE mode <> 'replay'""")
+        if register:
+            try:
+                db.execute("INSERT INTO judgments VALUES (?, ?, ?, ?, NULL)",
+                           (pending_digest, package.round_id, arm, mode))
+            except sqlite3.IntegrityError:
+                raise RoundError("A pending judgment receipt is already registered for this run.") from None
+            return
+        found = db.execute("SELECT verdict_digest FROM judgments WHERE pending_digest=? AND round_id=? AND arm=? AND mode=?",
+                           (pending_digest, package.round_id, arm, mode)).fetchone()
+        if found is None:
+            raise RoundError("The pending judgment receipt is not the original registered evidence.")
+        if verdict_digest is not None:
+            if found[0] is not None and found[0] != verdict_digest:
+                raise RoundError("The independent verdict for this receipt has already been committed.")
+            db.execute("UPDATE judgments SET verdict_digest=? WHERE pending_digest=?", (verdict_digest, pending_digest))

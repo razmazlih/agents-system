@@ -40,8 +40,7 @@ Use a disposable checkout at the baseline Git revision. Copy only the evaluator,
 candidate=/absolute/path/to/relay-next
 baseline=/absolute/path/to/disposable-baseline
 cp "$candidate/scripts/accept_relay_next.py" "$baseline/scripts/accept_relay_next.py"
-cp "$candidate/scripts/relay_next_package.py" "$baseline/scripts/relay_next_package.py"
-cp "$candidate/scripts/relay_next_rounds.py" "$baseline/scripts/relay_next_rounds.py"
+cp "$candidate"/scripts/relay_next_*.py "$baseline/scripts/"
 cp "$candidate/scripts/fixtures/relay_next.py" "$baseline/scripts/fixtures/relay_next.py"
 cp "$candidate/scripts/accept_development.py" "$baseline/scripts/accept_development.py"
 cp "$candidate/scripts/accept_local_execution.py" "$baseline/scripts/accept_local_execution.py"

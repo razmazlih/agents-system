@@ -16,12 +16,20 @@ import stat
 import unicodedata
 
 from execution.browser import BrowserCheck
+from scripts import relay_next_judgment, relay_next_page, relay_next_recovery, relay_next_repository, relay_next_restore
 from scripts.fixtures.relay_next import CASES, Case
 
 
 GROUPS = ("intent", "build", "repair", "continue")
-GRADES = {"intent": {"answer", "capability", "blocked"}, "build": {"browser"},
-          "repair": {"repository"}, "continue": {"repository", "answer"}}
+GRADES = {"intent": {"answer", "capability", "blocked", "judged"}, "build": {"browser", "page_state"},
+          "repair": {"repository", "scoped_repository"},
+          "continue": {"repository", "answer", "judged", "page_state", "scoped_repository", "recovery"}}
+_STATE_VALIDATORS = {
+    "judged": relay_next_judgment.validate,
+    "page_state": relay_next_page.validate,
+    "scoped_repository": relay_next_repository.validate,
+    "recovery": relay_next_recovery.validate,
+}
 PRIVATE_MAX_BYTES = 512 * 1024
 BLOCKED_CODES = {"execution_not_configured", "broker_unavailable"}
 SOURCES = {"service.py", "test_service.py", "README.md"}
@@ -42,12 +50,19 @@ class PackageError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class PrivateCase(Case):
+    state: dict | None = field(default=None, repr=False)
+    archive: dict | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class Package:
     round_id: str
     digest: str
     seed: int
     cases: tuple[Case, ...] = field(repr=False)
     fingerprints: tuple[str, ...] = field(repr=False)
+    reviewer: str = field(repr=False)
 
 
 def _require(condition, reason):
@@ -142,14 +157,34 @@ def _repository(check, source):
 
 def _case(raw):
     invalid = "private_case_invalid"
-    _require(_keys(raw, {"id", "group", "prompts", "grade", "check"}, {"source"}), invalid)
+    _require(_keys(raw, {"id", "group", "prompts", "grade", "check"}, {"source", "state", "archive"}), invalid)
     case_id, group, prompts, grade, check = (raw[key] for key in ("id", "group", "prompts", "grade", "check"))
     _require(_identifier(case_id) and case_id != "default" and isinstance(group, str) and group in GROUPS
              and isinstance(grade, str) and grade in GRADES[group], invalid)
-    minimum = 2 if group == "continue" else 1
+    minimum = 2 if group == "continue" and grade in {"repository", "answer", "judged"} else 1
     _require(isinstance(prompts, list) and minimum <= len(prompts) <= 6
              and all(_text(prompt, 10_000) for prompt in prompts), invalid)
     source = raw.get("source", {})
+    if grade in _STATE_VALIDATORS:
+        _require(source == {} and "state" in raw, invalid)
+        try:
+            state, check = _STATE_VALIDATORS[grade](raw["state"], check)
+            archived = relay_next_restore.validate(raw["archive"], grade) if "archive" in raw else None
+        except ValueError as error:
+            code = str(error)
+            raise PackageError(code if re.fullmatch(r"[a-z_]{1,90}", code) else "private_state_invalid") from None
+        if grade == "page_state":
+            _require(len(check["steps"]) == len(prompts), "private_page_turn_inventory")
+            _require(bool(state.get("saved")) == bool(archived), "private_saved_page_archive_required")
+        if grade == "recovery":
+            _require(len(prompts) == 1, "private_recovery_target_required")
+            _require(bool(state.get("conversation_id")) == bool(archived), "private_recovery_archive_required")
+        broker = grade in {"page_state", "scoped_repository"} or grade == "recovery" and "delivery" in check
+        _require(not (grade == "recovery" and broker and archived and archived["format"] != "system"),
+                 "private_recovery_system_archive_required")
+        return PrivateCase(case_id, group, tuple(prompts), grade, check, needs_broker=broker,
+                           state=state, archive=archived)
+    _require("state" not in raw and "archive" not in raw, invalid)
     if grade == "repository":
         check = _repository(check, source)
     else:
@@ -168,7 +203,7 @@ def _case(raw):
                      and all(_text(item, 256) for item in check), invalid)
             check = tuple(item.strip().casefold().rstrip(".") for item in check)
             _require(all(item.strip() for item in check), invalid)
-    return Case(case_id, group, tuple(prompts), grade, check, source,
+    return PrivateCase(case_id, group, tuple(prompts), grade, check, source,
                 needs_broker=grade in {"browser", "capability", "repository"})
 
 
@@ -244,7 +279,25 @@ def _fingerprints(case):
             observations = [(args, None, value) for args, value in samples]
         behavior = sorted({(len(args), error or type(value).__name__) for args, error, value in observations})
         keys.append(("shape", [_repository_shape(case.source["service.py"], function), behavior]))
-    return tuple(kind + "-" + sha256(_json(value).encode()).hexdigest() for kind, value in keys)
+    elif case.grade == "page_state":
+        grades = []
+        for step in case.check["steps"]:
+            if step["kind"] == "download" and "browser" in step:
+                keys.append(("shape", _browser_shape(step["browser"])))
+            else:
+                grades.append((step["kind"], step.get("target"), tuple(sorted(step.get("files", {})))))
+        if grades:
+            keys.append(("shape", ["page_state", grades, prompt]))
+    elif case.grade == "scoped_repository":
+        files = case.state["files"]
+        behavior = []
+        for item in case.check["observations"]:
+            source = files.get(item["path"], "")
+            shape = _prompt_shape(source) if item["path"].endswith((".js", ".mjs")) else (
+                _repository_shape(source, item["function"]))
+            behavior.append(_json([shape, len(item["args"]), item.get("error") or type(item.get("value")).__name__]))
+        keys.append(("shape", ["scoped_repository", sorted(set(behavior))]))
+    return tuple(dict.fromkeys(kind + "-" + sha256(_json(value).encode()).hexdigest() for kind, value in keys))
 
 
 def load_package(path: Path, expected_digest: str, *,
@@ -284,7 +337,7 @@ def load_package(path: Path, expected_digest: str, *,
     _require(len({case.id for case in cases}) == len(cases), "private_package_duplicate_id")
     try:
         fingerprints = tuple(signature for case in cases for signature in _fingerprints(case))
-    except RecursionError:
+    except (RecursionError, SyntaxError):
         raise PackageError("private_repository_source_invalid") from None
     _require(len(fingerprints) == len(set(fingerprints)), "private_package_duplicate_scenario")
     regression = (
@@ -293,4 +346,4 @@ def load_package(path: Path, expected_digest: str, *,
     )
     regression_fingerprints = {signature for case in regression for signature in _fingerprints(case)}
     _require(not regression_fingerprints.intersection(fingerprints), "private_package_uses_regression_case")
-    return Package(value["round_id"], actual, value["seed"], cases, fingerprints)
+    return Package(value["round_id"], actual, value["seed"], cases, fingerprints, reviewer)

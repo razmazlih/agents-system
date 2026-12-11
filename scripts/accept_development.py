@@ -14,6 +14,7 @@ import re
 import secrets
 import socket
 from tempfile import TemporaryDirectory
+from threading import Lock
 import time
 from urllib.parse import urlsplit
 from zipfile import ZipFile
@@ -137,12 +138,18 @@ class InstalledAppTests(unittest.TestCase):
 
 class ObservedDelivery(DeliveryService):
     """Remember the last URL actually issued by this disposable loopback listener."""
-    last_url = None
+    def __init__(self):
+        super().__init__()
+        self._observation_lock = Lock()
+        self.last_url = None
+        self.publish_count = 0
 
     def publish(self, *args, **kwargs):
-        result = super().publish(*args, **kwargs)
-        self.last_url = result["download_url"]
-        return result
+        with self._observation_lock:
+            result = super().publish(*args, **kwargs)
+            self.last_url = result["download_url"]
+            self.publish_count += 1
+            return result
 
 
 class CriterionFailed(Exception):
