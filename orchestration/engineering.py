@@ -17,7 +17,7 @@ from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, di
 from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
-from orchestration.browser_quantities import ground_temperature_actions
+from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -1364,6 +1364,103 @@ def _restore_bound_outputs(failure, target, candidate, missing_ids):
     return content[:index] + "\n" + "\n".join(restored) + "\n" + content[index:]
 
 
+def _rebind_generated_output(failure, target, candidate, action_plan, goal):
+    """Reconnect the only generated text output to its frozen selector."""
+    rows = json.loads(failure).get("failed_actions", ())
+    missing = {
+        (action["selector"], action["result_selector"])
+        for row in rows
+        if row.get("failure_reason") == "selector_missing"
+        and (action := row["action"]).get("type") == "click_expect_change"
+        and all(re.fullmatch(_SELECTOR, action[key]) for key in ("selector", "result_selector"))
+    }
+    if len(missing) != 1:
+        return []
+    (control, expected), = missing
+    html = candidate[target]
+    page = _file_interface({"path": target, "content": html})
+    bindings = page.get("bindings", ())
+    ids = [binding["id"] for binding in bindings if "id" in binding]
+    links = [binding["src"] for binding in bindings if binding["tag"] == "script" and "src" in binding]
+    if control[1:] not in ids or expected[1:] in ids or len(links) != 1:
+        return []
+    script_path = str(PurePosixPath(target).parent / links[0])
+    if script_path not in candidate or not script_path.endswith((".js", ".mjs")):
+        return []
+    script = candidate[script_path]
+    declarations = re.findall(
+        r"""\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\.getElementById\(\s*(['"])([\w-]+)\2\s*\)""", script,
+    )
+    outputs = {identifier for name, _, identifier in declarations
+               if re.search(rf"\b{re.escape(name)}\.textContent\s*=(?!=)", script)}
+    if len(outputs) != 1:
+        return []
+    old_id = next(iter(outputs))
+    old_selector = "#" + old_id
+    id_reference = re.compile(rf"(?<![\w-]){re.escape(old_selector)}(?![\w-])")
+    if (ids.count(old_id) != 1 or old_selector in goal
+            or any(old_selector in action.get(key, "") for action in action_plan for key in ("selector", "result_selector"))
+            or any(id_reference.search(text) for path, text in candidate.items() if not path.endswith(".css"))):
+        return []
+    tag = next(binding["tag"] for binding in bindings if binding.get("id") == old_id)
+    if tag not in {"output", "div", "span", "p"}:
+        return []
+    escaped = re.escape(old_id)
+    expected_id = expected[1:]
+    markup, markup_count = re.subn(
+        rf"""(<{tag}\b[^<>]*?\s+id\s*=\s*)(['"]){escaped}\2""",
+        lambda match: match[1] + match[2] + expected_id + match[2], html,
+    )
+    updated_script, script_count = re.subn(
+        rf"""(document\.getElementById\(\s*)(['"]){escaped}\2""",
+        lambda match: match[1] + match[2] + expected_id + match[2], script,
+    )
+    if markup_count != 1 or script_count != 1:
+        return []
+    styles = [{"path": path, "content": id_reference.sub(expected, text)}
+              for path, text in candidate.items() if path.endswith(".css") and id_reference.search(text)]
+    if styles and re.fullmatch(r"(?:[a-fA-F\d]{3,4}|[a-fA-F\d]{6}|[a-fA-F\d]{8})", old_id):
+        return []
+    return [{"path": target, "content": markup}, {"path": script_path, "content": updated_script}, *styles]
+
+
+def _align_generated_output_precision(failure, target, candidate, actions, goal):
+    if (not _failed_only_browser_text(failure) or _operator_browser_actions(goal)
+            or re.search(r"\b(?:decimals?|precision|round\w*|format\w*)\b|עיגול|דיוק", goal, re.I)):
+        return None
+    failures = [row for row in json.loads(failure).get("failed_actions", ())
+                if row.get("failure_reason") == "text_mismatch"
+                and row["action"]["type"] == "click_expect_change"]
+    if not failures:
+        return None
+    action = failures[0]["action"]
+    result = action["result_selector"]
+    if not re.fullmatch(_SELECTOR, result):
+        return None
+    precision = equivalent_output_precision(action["text"], failures[0].get("observed_text"))
+    if precision is None or any(
+            output_precision(step["text"]) != precision
+            for step in actions if step.get("result_selector") == result or
+            step.get("selector") == result and step["type"] == "expect_text_exact"):
+        return None
+    links = [binding["src"] for binding in _file_interface({"path": target, "content": candidate[target]}).get("bindings", ())
+             if binding["tag"] == "script" and "src" in binding]
+    if len(links) != 1:
+        return None
+    path = str(PurePosixPath(target).parent / links[0])
+    script = candidate.get(path, "")
+    lookup = rf"""\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\.getElementById\(\s*['"]{re.escape(result[1:])}['"]\s*\)"""
+    variables = re.findall(lookup, script)
+    if len(variables) != 1:
+        return None
+    assignment = rf"\b{re.escape(variables[0])}\.textContent\s*=\s*[A-Za-z_$][\w$]*\.toFixed\(\s*(\d{{1,2}})\s*\)"
+    matches = list(re.finditer(assignment, script))
+    if len(matches) != 1 or int(matches[0][1]) == precision:
+        return None
+    start, end = matches[0].span(1)
+    return {"path": path, "content": script[:start] + str(precision) + script[end:]}
+
+
 class EngineeringRun:
     def __init__(self, broker, gateway, registry):
         self.broker = broker
@@ -1783,6 +1880,11 @@ class EngineeringRun:
                         emit("run.stage", {"stage": "correct", "node_id": step.id,
                                            "reason": "Restore missing outputs with existing script bindings"})
                         return validate({"edits": [{"path": static_path, "content": updated}]})
+                    if not existing and (rebound := _rebind_generated_output(
+                            failure, static_path, candidate, browser["actions"], goal)):
+                        emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                           "reason": "Reconnect the generated output to its frozen selector"})
+                        return validate({"edits": rebound})
                     if static_path not in existing:
                         output = _missing_output_after_verified_click(failure)
                         if output and output["action"]["selector"][1:] in missing_ids:
@@ -1791,6 +1893,11 @@ class EngineeringRun:
                     startup_output = _initial_static_output(candidate[static_path], _failed_input_transition(failure))
                     if startup_output:
                         markup_target = static_path
+                    if not existing and failure and (aligned := _align_generated_output_precision(
+                            failure, static_path, candidate, browser["actions"], goal)):
+                        emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                           "reason": "Align numeric display precision with the frozen check"})
+                        return validate({"edits": [aligned]})
             prefer_focused = (focused_fallback and browser["server"] == "static" and (
                 markup_target is not None or not form_value_mismatch and _failed_only_browser_text(failure)
             ))

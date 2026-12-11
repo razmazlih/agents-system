@@ -30,6 +30,7 @@ from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
+                                       _align_generated_output_precision, _rebind_generated_output,
                                        _missing_static_ids, _restore_bound_outputs)
 from orchestration.reports import InvalidReport
 
@@ -2196,6 +2197,34 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(edits, [dict(script, content=repaired + "\n"), markup])
         self.assertEqual(design["browser"]["actions"], [action])
+
+    def test_generated_output_repairs_keep_the_formula_and_frozen_assertions(self):
+        files = {"index.html": '<button id="convert">Convert</button><output id="result"></output>'
+                               '<script src="app.js"></script>',
+                 "app.js": "const answer = document.getElementById('result');\n"
+                           "const computed = 37 * 9 / 5 + 32;\nanswer.textContent = computed.toFixed(2);",
+                 "app.css": "#result { color: black; }"}
+        action = {"type": "click_expect_change", "selector": "#convert",
+                  "result_selector": "#fahrenheit", "text": "98.6"}
+        goal = "Build a Fahrenheit converter."
+        failure = {"browser": {"error": "browser_assertion_failed"}, "failed_actions": [
+            {"action": action, "failure_reason": "selector_missing"},
+        ]}
+        rebound = _rebind_generated_output(json.dumps(failure), "index.html", files, [action], goal)
+        new_files = {change["path"]: change["content"] for change in rebound}
+        self.assertEqual(new_files["index.html"], files["index.html"].replace('id="result"', 'id="fahrenheit"'))
+        self.assertEqual(new_files["app.js"], files["app.js"].replace("'result'", "'fahrenheit'"))
+        self.assertEqual(new_files["app.css"], "#fahrenheit { color: black; }")
+        self.assertEqual(_rebind_generated_output(json.dumps(failure), "index.html", files, [action],
+                                                  goal + " Use #result."), [])
+        failure["failed_actions"][0].update(failure_reason="text_mismatch", observed_text="98.60")
+        repair = _align_generated_output_precision(json.dumps(failure), "index.html", new_files, [action], goal)
+        self.assertEqual(repair, {"path": "app.js", "content": new_files["app.js"].replace("toFixed(2)", "toFixed(1)")})
+        self.assertIsNone(_align_generated_output_precision(json.dumps(failure), "index.html", new_files, [action],
+                                                            goal + " Show exactly two decimals."))
+        failure["failed_actions"][0]["observed_text"] = "98.61"
+        self.assertIsNone(_align_generated_output_precision(json.dumps(failure), "index.html", new_files, [action], goal))
+        self.assertEqual(action["text"], "98.6")
 
     async def test_a_preset_result_in_new_markup_is_repaired_in_html(self):
         script = {"path": "app.js", "content": "const convert = document.getElementById('convert');"}

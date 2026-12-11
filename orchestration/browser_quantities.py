@@ -14,6 +14,19 @@ _OUTPUT = re.compile(rf"(?P<value>{_NUMBER})(?P<suffix>\s*(?:°[CF]|[CFK])?)")
 _UNITS = {"celsius": {"", "C", "°C"}, "fahrenheit": {"", "F", "°F"}, "kelvin": {"", "K"}}
 
 
+def output_precision(text):
+    match = _OUTPUT.fullmatch(text)
+    return len(match["value"].partition(".")[2]) if match else None
+
+
+def equivalent_output_precision(expected, observed):
+    wanted, rendered = _OUTPUT.fullmatch(expected), _OUTPUT.fullmatch(observed or "")
+    if (wanted and rendered and wanted["suffix"] == rendered["suffix"]
+            and Decimal(wanted["value"]) == Decimal(rendered["value"])):
+        return output_precision(expected)
+    return None
+
+
 def _temperature(value, source, destination):
     if source == "fahrenheit":
         value = (value - 32) * 5 / 9
