@@ -16,19 +16,20 @@ import stat
 import unicodedata
 
 from execution.browser import BrowserCheck
-from scripts import relay_next_judgment, relay_next_page, relay_next_recovery, relay_next_repository, relay_next_restore
+from scripts import relay_next_cancellation, relay_next_judgment, relay_next_page, relay_next_recovery, relay_next_repository, relay_next_restore
 from scripts.fixtures.relay_next import CASES, Case
 
 
 GROUPS = ("intent", "build", "repair", "continue")
 GRADES = {"intent": {"answer", "capability", "blocked", "judged"}, "build": {"browser", "page_state"},
           "repair": {"repository", "scoped_repository"},
-          "continue": {"repository", "answer", "judged", "page_state", "scoped_repository", "recovery"}}
+          "continue": {"repository", "answer", "judged", "page_state", "scoped_repository", "recovery", "cancellation"}}
 _STATE_VALIDATORS = {
     "judged": relay_next_judgment.validate,
     "page_state": relay_next_page.validate,
     "scoped_repository": relay_next_repository.validate,
     "recovery": relay_next_recovery.validate,
+    "cancellation": relay_next_cancellation.validate,
 }
 PRIVATE_MAX_BYTES = 512 * 1024
 BLOCKED_CODES = {"execution_not_configured", "broker_unavailable"}
@@ -176,10 +177,12 @@ def _case(raw):
         if grade == "page_state":
             _require(len(check["steps"]) == len(prompts), "private_page_turn_inventory")
             _require(bool(state.get("saved")) == bool(archived), "private_saved_page_archive_required")
-        if grade == "recovery":
+        if grade in {"recovery", "cancellation"}:
             _require(len(prompts) == 1, "private_recovery_target_required")
+        if grade == "recovery":
             _require(bool(state.get("conversation_id")) == bool(archived), "private_recovery_archive_required")
-        broker = grade in {"page_state", "scoped_repository"} or grade == "recovery" and "delivery" in check
+        broker = (grade in {"page_state", "scoped_repository"} or grade == "recovery" and "delivery" in check
+                  or grade == "cancellation" and check["observe_artifacts"])
         _require(not (grade == "recovery" and broker and archived and archived["format"] != "system"),
                  "private_recovery_system_archive_required")
         return PrivateCase(case_id, group, tuple(prompts), grade, check, needs_broker=broker,

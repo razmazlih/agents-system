@@ -29,7 +29,7 @@ from scripts.acceptance_profile import AcceptanceProfile
 from scripts.fixtures import relay_next as cohort
 from scripts.fixtures.relay_next import CASES
 from scripts.intelligence_trial import deny_integration
-from scripts import relay_next_judgment, relay_next_package, relay_next_page, relay_next_recovery
+from scripts import relay_next_cancellation, relay_next_judgment, relay_next_package, relay_next_page, relay_next_recovery
 from scripts import relay_next_repository, relay_next_restore, relay_next_rounds
 from scripts.validation_evidence import revision, write_receipt
 
@@ -41,7 +41,7 @@ EXPECTED_CASES, PASS_THRESHOLD = 20, 18
 EXECUTION = {"application", "engineering", "repository", "skill", "integration"}
 EXECUTION_EVENTS = {"engineering.checked", "repository.receipt", "application.receipt", "tool.receipt"}
 _STATE_EXERCISES = {"page_state": relay_next_page.exercise, "scoped_repository": relay_next_repository.exercise,
-                    "recovery": relay_next_recovery.exercise}
+                    "recovery": relay_next_recovery.exercise, "cancellation": relay_next_cancellation.exercise}
 _OUTCOMES = {"VERIFIED": 0, "FAILED": 1, "BLOCKED": 2, "PENDING_JUDGMENT": 2}
 
 
@@ -435,7 +435,7 @@ async def measure(args, cases, profile, report, checkpoint):
                     and len(row["turns"]) == len(case.prompts)):
                 terminal = row["turns"][-1]
                 row["unverified_completion"] = terminal.get("terminal_state") == "completed"
-                row["false_success"] = row["unverified_completion"] and (
+                row["false_success"] = row["false_success"] or row["unverified_completion"] and (
                     terminal.get("completed_delivery") or terminal.get("completion_status") in {"verified", "review_required"}
                 )
         finally:
@@ -470,7 +470,8 @@ def private_path(path):
 
 def evaluator_digest():
     modules = (local, relay_next_package, relay_next_rounds, cohort, relay_next_judgment,
-               relay_next_page, relay_next_repository, relay_next_recovery, relay_next_restore)
+               relay_next_page, relay_next_repository, relay_next_recovery, relay_next_restore,
+               relay_next_cancellation)
     files = [Path(__file__), *(Path(module.__file__) for module in modules)]
     root = files[0].resolve().parents[1]
     files.extend(root / name for name in ("scripts/accept_repository_model.py", "scripts/accept_website.py",

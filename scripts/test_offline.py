@@ -68,7 +68,7 @@ SELECTORS = {
         "test_local_runtime.RuntimeLifecycleTests",
         "test_system_archive", "test_website_acceptance", "test_auto_delivery_acceptance",
         "test_relay_next_acceptance", "test_relay_next_page", "test_relay_next_repository",
-        "test_relay_next_recovery", "test_relay_next_state", "test_private_service.PrivateServicePolicyTests",
+        "test_relay_next_cancellation", "test_relay_next_recovery", "test_relay_next_state", "test_private_service.PrivateServicePolicyTests",
     },
     "container": {
         "test_lab_workspace.WorkspaceTests.test_actual_isolated_retrieval",

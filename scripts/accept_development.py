@@ -169,6 +169,8 @@ async def services(root, sandbox, *, broker_factory=Broker, model_settings=None,
     path = root / "broker.sock"
     delivery = ObservedDelivery()
     endpoint = UnixBroker(broker_factory(root / "broker", sandbox, delivery))
+    # Observe the socket broker's own drain without shutting it down from the grader.
+    delivery.broker_idle = lambda: not endpoint._connections
     broker_server = await asyncio.start_unix_server(endpoint.handle, str(path), limit=FRAME_LIMIT)
     path.chmod(0o600)
     config = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
