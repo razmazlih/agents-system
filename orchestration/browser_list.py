@@ -8,6 +8,35 @@ _CUSTOM_LIST_STATE = re.compile(
     re.I,
 )
 
+_SIMPLE_APPEND_REQUEST = re.compile(
+    r"\s*(?:build|make|create)\s+(?:a|an)\s+(?:simple\s+)?(?:interactive\s+)?"
+    r"(?:[a-z]+[ -])?list[.!:]?\s*(?:where\s+(?:users?|visitors?)\s+can\s+)?"
+    r"(?:enter|type)\s+(?:new\s+)?items?[,;]?\s+(?:and\s+)?"
+    r"add\s+(?:each(?:\s+item)?|them)\s+to\s+(?:the\s+)?(?:visible\s+)?list[,;]?\s+"
+    r"(?:and\s+)?(?:show|display)\s+(?:the\s+)?(?:item count|number of items)[.!]?\s*",
+    re.I,
+)
+
+
+def simple_append_plan(goal):
+    """Construct the contract only when the entire brief is append and count."""
+    if not _SIMPLE_APPEND_REQUEST.fullmatch(goal) or _CUSTOM_LIST_STATE.search(goal):
+        return None
+    actions = []
+    entries = ("Notebook", "Water bottle", "Paper clips")
+    for number, value in enumerate(entries, 1):
+        actions.extend([
+            ["fill", "#value", value],
+            ["click_expect_change", "#add", "#count", str(number)],
+            ["expect_text_exact", f"#list li:nth-of-type({number})", value],
+        ])
+    actions.extend(["expect_text_exact", f"#list li:nth-of-type({number})", value]
+                   for number, value in enumerate(entries[:-1], 1))
+    return {
+        "design": "Append each submission as an li inside the visible list. Start empty and update the item count.",
+        "browser": {"actions": actions},
+    }
+
 
 def ground_append_scenarios(proposal, goal):
     if (not re.search(r"\badd\w*\b[^.!?;\n]{0,60}\blist\b", goal, re.I)
@@ -121,3 +150,26 @@ def unseed_append_script(goal, actions, failure, source):
         return source
     start, end = matches[0].span()
     return source[:start] + source[end:]
+
+
+def bind_append_submission(goal, failure, source):
+    """Rebind a generated append callback that runs during typing instead of on submit."""
+    if simple_append_plan(goal) is None or not failure:
+        return source
+    if not any(row.get("failure_reason") == "text_unchanged"
+               and row["action"].get("selector") == "#add"
+               and row["action"].get("result_selector") == "#count"
+               and row.get("observed_text") == row["action"].get("text") == "1"
+               and any(fill["selector"] == "#value" for fill in row.get("preceding_fills", ()))
+               for row in failure):
+        return source
+    fields = re.findall(r"""\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*document\.getElementById\(\s*['"]value['"]\s*\)""",
+                        source)
+    if len(fields) != 1 or re.search(r"""\bonclick\b|\.addEventListener\s*\(\s*['"]click['"]""", source):
+        return source
+    listener = rf"""\b{re.escape(fields[0])}\.addEventListener\(\s*['"]input['"]\s*,\s*([A-Za-z_$][\w$]*)\s*\)"""
+    matches = list(re.finditer(listener, source))
+    if len(matches) != 1:
+        return source
+    match = matches[0]
+    return source[:match.start()] + f"document.getElementById('add').addEventListener('click', {match[1]})" + source[match.end():]

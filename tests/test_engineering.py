@@ -28,11 +28,12 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
-from orchestration.browser_list import ground_append_scenarios, unseed_append_script
+from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
                                        _align_generated_output_precision, _rebind_generated_output,
                                        _repair_literal_selector_ids,
+                                       _wire_generated_script,
                                        _missing_static_ids, _restore_bound_outputs)
 from orchestration.reports import InvalidReport
 
@@ -666,7 +667,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             browser_context = request["design"]["browser"]
             if request["target_file"] == "styles.css":
                 self.assertNotIn("actions", browser_context)
-                self.assertIn("Each viewport is a separate width", kwargs["system"])
+                self.assertNotIn("viewports", browser_context)
+                self.assertIn("border-box", kwargs["system"])
             else:
                 self.assertEqual(browser_context["actions"], [
                     *[["fill", f"#field-{i}", str(i)] for i in range(7)],
@@ -1085,6 +1087,23 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         scenario["also"] = {"#added_item": "Other text"}
         self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added [Item]")
 
+    async def test_fresh_append_request_builds_its_checks_without_a_model_draft(self):
+        async def unexpected(**_kwargs):
+            raise AssertionError("A complete append-only request should use the direct plan")
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=unexpected), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        goal = "Build a packing list where users can enter items and add them to the list and show the item count."
+        plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        actions = result["design"]["browser"]["actions"]
+        self.assertEqual([step["text"] for step in actions if step["type"] == "click_expect_change"], ["1", "2", "3"])
+        self.assertEqual(actions[-2:], [actions[2], actions[5]])
+        self.assertIsNone(simple_append_plan(goal + " Add a way to move entries."))
+        self.assertIsNone(simple_append_plan(goal + " Use #count as the output."))
+
     def test_append_scenario_checks_submitted_items_and_uses_count_as_an_output(self):
         goal = "Build an interactive packing list. Type items, add each to the visible list, and show the item count."
         proposal = {"design": "Packing items", "scenarios": [
@@ -1128,6 +1147,18 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(unseed_append_script(goal + " Add Jacket when opened.", actions, failure, source), source)
         self.assertEqual(unseed_append_script(goal, actions, [{"failure_reason": "text_mismatch",
                                                              "action": actions[1], "observed_text": "2"}], source), source)
+
+    def test_append_repair_moves_input_callback_to_the_frozen_submit_control(self):
+        goal = "Build an interactive packing list. Type items, add each to the visible list, and show the item count."
+        source = "const field = document.getElementById('value');\nfield.addEventListener('input', append);"
+        failure = [{"failure_reason": "text_unchanged", "observed_text": "1",
+                    "action": {"selector": "#add", "result_selector": "#count", "text": "1"},
+                    "preceding_fills": [{"selector": "#value", "text": "Notebook"}]}]
+        expected = source.replace("field.addEventListener('input'", "document.getElementById('add').addEventListener('click'")
+        self.assertEqual(bind_append_submission(goal, failure, source), expected)
+        self.assertEqual(bind_append_submission(goal + " Preview changes while typing.", failure, source), source)
+        both = source + "\nbutton.addEventListener('click', append);"
+        self.assertEqual(bind_append_submission(goal, failure, both), both)
 
     def test_scenario_plan_rejects_invalid_or_conflicting_selectors(self):
         scenario = {"button": "#apply", "result": "#count", "after": "1"}
@@ -2266,6 +2297,19 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(edits, [dict(script, content=repaired + "\n"), markup])
         self.assertEqual(design["browser"]["actions"], [action])
+
+    def test_unlinked_generated_script_is_connected_to_its_checked_control(self):
+        browser = {"actions": [{"type": "click_expect_change", "selector": "#add",
+                                "result_selector": "#count", "text": "1"}]}
+        page = {"path": "index.html", "content": '<body><button id="add">Add</button></body>'}
+        script = {"path": "app.js", "content": "document.getElementById('add').onclick = addItem;"}
+        updated = _wire_generated_script([page, script], browser)
+        self.assertEqual(updated, [dict(page, content=page["content"].replace(
+            "</body>", '<script src="app.js"></script>\n</body>'
+        )), script])
+        self.assertEqual(_wire_generated_script(updated, browser), updated)
+        unrelated = dict(script, content=script["content"].replace("'add'", "'close'"))
+        self.assertEqual(_wire_generated_script([page, unrelated], browser), [page, unrelated])
 
     def test_bad_selector_prefixes_in_generated_ids_preserve_the_handler(self):
         files = {"index.html": '<label for="#entry">Name</label><input id="#entry">'

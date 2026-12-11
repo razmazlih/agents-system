@@ -41,8 +41,10 @@ For a short interactive static build, Relay can use its last planning attempt to
 
 For repeated additions to one list, the planner reuses the input and may check the count in the click and the exact item text as a child of the list. Plan validation rejects a checked click whose exact before and after values are identical.
 For a simple append-and-count request, Relay can compile a repeated draft into checks of the running count, the submitted child's exact text and retention of earlier entries. An invented click on the count or a trailing clear operation is omitted when the request only asks to add items and display their count.
+When a fresh brief consists entirely of entering items, appending them and displaying their count, Relay can construct those checks directly. The model still creates the requested app and the broker verifies it before delivery.
 If a newly generated list starts with all of the broker's submission fixtures despite the request calling for a fresh list, Relay can remove the uniquely matched literal startup calls and rerun the same checks. Explicitly requested starter entries are preserved.
-When a static build generates individual files, stylesheet generation receives the page's markup interfaces and viewport configuration. The ordered interaction checks stay in the HTML and JavaScript source context and in the broker's frozen plan.
+For a direct append plan, if typing already changed the count before the checked click, Relay can reconnect an unambiguous input callback to the submit control. The broker still verifies the same click and list results.
+When a static build generates individual files, stylesheet generation receives the page's markup interfaces and responsive sizing instructions. The ordered interaction checks stay in the HTML and JavaScript source context and in the broker's frozen plan. Relay can link an omitted script in a fresh standard project if the script implements a checked control.
 
 For a short form that explicitly requests text entry, Relay switches to scenarios immediately after a plan fails to prove an observable effect. A conflicting scenario gets the validation feedback on the remaining attempt within the same planning limit.
 When the user names one control and every scenario exercises that same control, the expanded plan checks the requested visible caption before each click.
