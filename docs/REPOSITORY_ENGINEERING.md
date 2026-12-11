@@ -49,6 +49,8 @@ Scope width, remaining tokens and time determine the strategy and ceilings. One 
 
 The controller charges broker actions and model attempts before dispatch, limits repairs, tracks action and candidate digests to detect repetition, bounds prompt and checkpoint bytes, and persists outstanding work. Roles may share one configured model. Work that spans multiple revisions proceeds through independently verifiable changes with an approval at each revision. Production-scale duration and real-model strategy quality are open measurements.
 
+When the broker denies a proposed read outside the visible source inventory, the controller records the denial and uses the existing repair budget to request another action within that inventory. An ineligible edit scope still stops the run at inspection.
+
 ## Reproduce the repair and feature gates
 
 The invoice scenario starts with two failing checks across two modules. The deterministic fixture exercises the original failure, a partial repair, a passing candidate and a subsequent two-module discount feature on the adopted revision. Other cases interrupt a run, introduce an operator edit, attempt unauthorized publication and restart mid-adoption.

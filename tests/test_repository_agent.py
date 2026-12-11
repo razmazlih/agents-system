@@ -3,14 +3,20 @@
 import asyncio
 import copy
 import json
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
 from agents import AgentRegistry
+from execution.broker import Broker
 from execution.protocol import ExecutionError
 from execution.repository_edits import prepare_repository_edits
+from execution.sandbox import SandboxResult
 from orchestration.engineering import EngineeringRun
 from models import BudgetExceeded, ProviderUnavailable, RunBudget
 from orchestration.repository_agent import RepositoryAgent, broker_summary, check_receipt, key, parse_action, scope_limits, select_strategy
@@ -357,6 +363,67 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipts[2]["error"], "scope_denied")
         for private in ("PRIVATE_QUERY", "PRIVATE_DIAGNOSTIC", "PRIVATE_MODEL_PLAN", "return 1"):
             self.assertNotIn(private, str(self.events))
+
+    async def test_rounding_repair_after_read_scope_and_source_profile_denials(self):
+        source = "def cartons(items, size):\n    return items // size\n"
+        corrected = source.replace("items // size", "(items + size - 1) // size")
+        imported = "import math\n" + source.replace("items // size", "math.ceil(items / size)")
+        tests = (
+            "import unittest\nfrom cartons import cartons\n\n"
+            "class CartonTests(unittest.TestCase):\n"
+            "    def test_rounding(self):\n"
+            "        self.assertEqual(cartons(11, 4), 3)\n"
+            "        self.assertEqual(cartons(12, 4), 3)\n"
+            "        self.assertEqual(cartons(0, 4), 0)\n"
+        )
+        exits = []
+
+        def run(files, argv, **kwargs):
+            self.assertEqual(argv, ("python", "-m", "unittest", "discover"))
+            self.assertEqual(files["test_cartons.py"], tests.encode())
+            self.assertIn(files["cartons.py"], (source.encode(), corrected.encode()))
+            with TemporaryDirectory() as directory:
+                for path, content in files.items():
+                    (Path(directory) / path).write_bytes(content)
+                result = subprocess.run([sys.executable, "-B", *argv[1:]], cwd=directory,
+                                        capture_output=True, text=True, timeout=5)
+            exits.append(result.returncode)
+            return SandboxResult(result.returncode, result.stdout, result.stderr, {}, 1)
+
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        broker = Broker(Path(directory.name), SimpleNamespace(run=run), None)
+        files = {"cartons.py": source, "test_cartons.py": tests}
+        broker.dispatch("p", "files.import", {"files": files})
+
+        async def call(project, operation, arguments):
+            return broker.dispatch(project, operation, arguments)
+
+        def proposal(replacement):
+            return {"action": "patch", "edits": [{"path": "cartons.py", "search": source, "replacement": replacement}]}
+
+        self.broker = SimpleNamespace(call=call)
+        actions = [{"plan": ["Check and repair carton rounding"]}, {"action": "verify"},
+                   {"action": "read", "path": "test_cartons.py"}, {"action": "read", "path": "cartons.py"},
+                   proposal(imported), proposal(corrected)]
+        await self.run_agent(map(json.dumps, actions), scope={}, timeout_seconds=30)
+        denied = [v for k, v in self.events if k == "repository.receipt" and v["outcome"] == "denied"]
+        self.assertEqual([(v["kind"], v["error"], v["policy_category"]) for v in denied],
+                         [("read", "scope_denied", "read_scope"), ("diff", "policy_denied", "source_profile")])
+        payloads = [json.loads(call["prompt"]) for call in self.model.calls]
+        self.assertIn("visible source inventory", payloads[3]["correction"]["repair"])
+        self.assertIn("avoid new imports", payloads[5]["correction"]["repair"])
+        self.assertNotIn("class CartonTests", json.dumps(payloads))
+        self.assertEqual(exits, [1, 0])
+        self.assertTrue(self.copies[-1]["adoption"])
+        read_repair = next(state for state in self.copies if state["stage"] == "act" and state["repairs"] == 1)
+        self.assertIsNone(read_repair["inflight_at"])
+        for path, original in files.items():
+            self.assertEqual(broker.dispatch("p", "files.read", {"path": path})["content"], original)
+        with self.assertRaises(ExecutionError) as denied_scope:
+            await self.run_agent([], scope={"editable_paths": ["test_cartons.py"]})
+        self.assertEqual(denied_scope.exception.code, "scope_denied")
+        self.assertFalse(self.model.calls)
 
     def test_verify_receipt_retains_fixed_check_and_no_approval_identifier(self):
         counts = dict(run=8, failures=0, errors=0, skipped=0, expected_failures=0, unexpected_successes=0)

@@ -128,7 +128,7 @@ def explore(original, candidate, value, *, framework=None):
                     or framework and name in framework.new_tests and name not in original})
     if value.kind == "read":
         if value.path not in visible or value.query is not None:
-            raise ExecutionError("scope_denied", "Choose a file from the visible source inventory")
+            raise ExecutionError("scope_denied", "Choose a file from the visible source inventory", category="read_scope")
         return source_excerpt(value.path, visible[value.path].decode("utf-8"), value.offset, value.limit)
     if value.offset or value.path is not None or "limit" in value.model_fields_set:
         raise ExecutionError("invalid_arguments", "Offsets, limits and file selection apply only to source reads")

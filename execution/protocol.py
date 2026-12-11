@@ -26,7 +26,7 @@ MAX_FILES = 256
 MAX_TREE_ENTRIES = 1024
 
 
-POLICY_CATEGORIES = frozenset({"edit_scope", "source_profile", "test_profile"})
+POLICY_CATEGORIES = frozenset({"edit_scope", "read_scope", "source_profile", "test_profile"})
 
 
 class ExecutionError(RuntimeError):

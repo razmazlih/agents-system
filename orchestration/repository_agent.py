@@ -931,6 +931,11 @@ class _Iteration:
         try:
             observed = await self.broker("explore", args)
         except ExecutionError as error:
+            if kind == "read" and error.code == "scope_denied" and error.category == "read_scope":
+                s["inflight_at"] = None
+                self.setback("Choose a file from the visible source inventory or use a completed source read. "
+                             "The broker runs the original tests without exposing their source.")
+                return
             if kind == "patch" and error.code == "policy_denied" and error.category in PATCH_POLICY_GUIDANCE:
                 self.setback(patch_policy_guidance(error))
                 return
