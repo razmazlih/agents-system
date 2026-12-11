@@ -18,7 +18,7 @@ from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
 from orchestration.browser_echo import ground_name_echo_actions
-from orchestration.browser_list import ground_append_scenarios
+from orchestration.browser_list import ground_append_scenarios, unseed_append_script
 from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
@@ -313,7 +313,7 @@ needs field names as well as the IDs used by browser checks.
 When repairing, fix the observed compiler or browser failure without weakening the checks."""
 _ONE_PROJECT_FILE = """Return the complete target_file as compact plain source, optionally fenced.
 Implement the requirements with the supplied files, selectors and build outputs. Maintain sibling interfaces.
-Replay the ordered browser actions. click_expect_change takes control, result and expected text after clicking.
+Implement the interactions; the broker runs browser actions. Never embed fixtures or checks in the app.
 On reset or clear, render the exact expected text from the check. Blank text and "0" are different states.
 Render checked results in an output or other text element using textContent. Inputs are for user-editable fields.
 Use only declared local script and stylesheet paths. Do not write inline scripts or event handlers.
@@ -1495,6 +1495,20 @@ def _align_generated_output_precision(failure, target, candidate, actions, goal)
     return {"path": path, "content": script[:start] + str(precision) + script[end:]}
 
 
+def _remove_generated_list_fixtures(failure, target, candidate, actions, goal):
+    if not _failed_only_browser_text(failure):
+        return None
+    page = _file_interface({"path": target, "content": candidate[target]})
+    links = [binding["src"] for binding in page.get("bindings", ())
+             if binding["tag"] == "script" and binding.get("src", "").endswith((".js", ".mjs"))]
+    if len(links) != 1:
+        return None
+    path = str(PurePosixPath(target).parent / links[0])
+    script = candidate.get(path, "")
+    edited = unseed_append_script(goal, actions, json.loads(failure).get("failed_actions"), script)
+    return {"path": path, "content": edited} if edited != script else None
+
+
 class EngineeringRun:
     def __init__(self, broker, gateway, registry):
         self.broker = broker
@@ -1931,6 +1945,11 @@ class EngineeringRun:
                         if output and output["action"]["selector"][1:] in missing_ids:
                             dynamic_output = output
                 if static_path in candidate and static_path not in existing and not markup_target:
+                    if not existing and (unseeded := _remove_generated_list_fixtures(
+                            failure, static_path, candidate, browser["actions"], goal)):
+                        emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                           "reason": "Remove browser fixtures seeded in the generated list"})
+                        return validate({"edits": [unseeded]})
                     startup_output = _initial_static_output(candidate[static_path], _failed_input_transition(failure))
                     if startup_output:
                         markup_target = static_path

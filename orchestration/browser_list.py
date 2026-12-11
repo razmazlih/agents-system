@@ -3,11 +3,16 @@
 import re
 
 
+_CUSTOM_LIST_STATE = re.compile(
+    r"""[#"'`“”]|\b(?:remove|delete|edit|sort|clear|reset|empty|filter|save|persist|undo|initial|preload|seed|prepopulate|demo|sample)\w*\b""",
+    re.I,
+)
+
+
 def ground_append_scenarios(proposal, goal):
     if (not re.search(r"\badd\w*\b[^.!?;\n]{0,60}\blist\b", goal, re.I)
             or not re.search(r"\b(?:item count|number of items)\b", goal, re.I)
-            or re.search(r"""[#"'`“”]|\b(?:remove|delete|edit|sort|clear|reset|empty|filter|save|persist|undo|initial|preload)\w*\b""",
-                         goal, re.I)
+            or _CUSTOM_LIST_STATE.search(goal)
             or re.search(r"\b(?:count\s+(?:button|control)|click\s+(?:the\s+)?count)\b", goal, re.I)):
         return proposal
     if not isinstance(proposal, dict) or set(proposal) != {"design", "scenarios"}:
@@ -80,3 +85,39 @@ def ground_append_scenarios(proposal, goal):
         "design": "Append each submitted value as an li in the visible list and show the running count.",
         "scenarios": normalized,
     }
+
+
+def unseed_append_script(goal, actions, failure, source):
+    """Remove a contiguous block of exact browser fixtures seeded before submission."""
+    if _CUSTOM_LIST_STATE.search(goal):
+        return source
+    samples = []
+    for number in range(1, len(actions) // 3 + 1):
+        field, submit, item = actions[(number - 1) * 3:number * 3]
+        if (field["type"] != "fill" or submit["type"] != "click_expect_change"
+                or submit["text"] != str(number) or item["type"] != "expect_text_exact"
+                or not item["selector"].endswith(f" li:nth-of-type({number})")
+                or item["text"] != field["text"] or submit["selector"] != actions[1]["selector"]
+                or submit["result_selector"] != actions[1]["result_selector"]):
+            break
+        samples.append(field["text"])
+    if not 2 <= len(samples) <= 5 or not failure:
+        return source
+    if not any(row.get("failure_reason") == "text_mismatch" and row["action"] == actions[1]
+               and row.get("observed_text") == str(len(samples) + 1) for row in failure):
+        return source
+    if not all(re.fullmatch(r"[\w -]{1,60}", sample) and not re.search(
+            r"(?<!\w)" + re.escape(sample) + r"(?!\w)", goal, re.I) for sample in samples):
+        return source
+    # Only edit a unique, identically indented group of literal calls to the
+    # same function. The handler and actual source logic remain available.
+    pattern = rf"""(?m)^([ \t]*)([A-Za-z_$][\w$]*)\(\s*(['"]){re.escape(samples[0])}\3\s*\);[ \t]*\n"""
+    pattern += "".join(
+        rf"""\1\2\(\s*(?:'{re.escape(sample)}'|"{re.escape(sample)}")\s*\);[ \t]*\n"""
+        for sample in samples[1:]
+    )
+    matches = list(re.finditer(pattern, source))
+    if len(matches) != 1:
+        return source
+    start, end = matches[0].span()
+    return source[:start] + source[end:]

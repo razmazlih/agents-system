@@ -28,7 +28,7 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
-from orchestration.browser_list import ground_append_scenarios
+from orchestration.browser_list import ground_append_scenarios, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
                                        _align_generated_output_precision, _rebind_generated_output,
@@ -1106,6 +1106,28 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(ground_append_scenarios(proposal, goal + " Include a Count button."), proposal)
         self.assertIs(ground_append_scenarios(proposal, goal + " Remove items too."), proposal)
         self.assertIs(ground_append_scenarios(proposal, goal + " Include a way to empty it."), proposal)
+
+    def test_generated_list_repair_removes_only_the_seeded_frozen_values(self):
+        actions = []
+        for number, value in enumerate(("Jacket", "Sandals"), 1):
+            actions.extend([
+                {"type": "fill", "selector": "#item", "text": value},
+                {"type": "click_expect_change", "selector": "#add", "result_selector": "#count", "text": str(number)},
+                {"type": "expect_text_exact", "selector": f"#entries li:nth-of-type({number})", "text": value},
+            ])
+        source = (
+            "addButton.onclick = () => append(input.value);\n"
+            "  append('Jacket');\n"
+            '  append("Sandals");\n'
+        )
+        failure = [{"failure_reason": "text_mismatch", "action": actions[1], "observed_text": "3"}]
+        goal = "Build an interactive packing list and display the item count."
+        self.assertEqual(unseed_append_script(goal, actions, failure, source),
+                         "addButton.onclick = () => append(input.value);\n")
+        self.assertEqual(unseed_append_script(goal + " Preload Jacket and Sandals.", actions, failure, source), source)
+        self.assertEqual(unseed_append_script(goal + " Add Jacket when opened.", actions, failure, source), source)
+        self.assertEqual(unseed_append_script(goal, actions, [{"failure_reason": "text_mismatch",
+                                                             "action": actions[1], "observed_text": "2"}], source), source)
 
     def test_scenario_plan_rejects_invalid_or_conflicting_selectors(self):
         scenario = {"button": "#apply", "result": "#count", "after": "1"}
