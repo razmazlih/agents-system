@@ -52,6 +52,8 @@ The Relay Next cohort exercises 20 public bilingual tasks through authenticated 
 
 Run the authenticated routing regression and the two-turn scripted expense app. The second command uses an installed Chromium and Node. It sends two Hebrew messages through the normal HTTP endpoint, verifies a calculation failure and its repair through the Unix broker, and independently grades add, edit, delete, totals, reload and search over the downloaded versions at two widths. The host browser runs reviewed fixture bytes only.
 
+The authenticated routing regression also reads the original engineering submission receipt before replaying the same request ID. It checks that the conversation contains one user message and one run before verifying the delivered artifact.
+
 ```sh
 .venv/bin/python -m unittest -v tests.test_auto_delivery_acceptance
 .venv/bin/python -m tests.expenses_delivery_replay --output output/expenses-delivery-replay.json

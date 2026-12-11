@@ -298,10 +298,24 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                                    transport=httpx.MockTransport(send))
         with TemporaryDirectory(prefix="auto-cli-", dir="/tmp") as root, patch("backend.app.Gateway.from_env", return_value=gateway):
             async with services(Path(root), CliSandbox(), client_role="OPERATOR") as (api, publication):
-                chat, response = await self.submit(api, ORGANIZE)
+                request_id = secrets.token_hex(16)
+                chat, response = await self.submit(api, ORGANIZE, request_id=request_id)
                 self.assertEqual(response.status_code, 202, response.text)
-                row, _ = await observe_run(api, f"{chat}/runs/{response.json()['id']}", timeout=12)
+                # Use the write receipt as the only source of the run ID, as after a lost POST response.
+                receipt = (await api.get(f"{chat}/messages/receipts/{request_id}")).raise_for_status().json()
+                run_id = receipt["run_id"]
+                self.assertIsNotNone(run_id)
+                replay = await api.post(chat + "/messages", json={
+                    "prompt": ORGANIZE, "mode": "auto", "request_id": request_id,
+                })
+                self.assertEqual(replay.status_code, 202, replay.text)
+                self.assertEqual(replay.json()["id"], run_id)
+                row, _ = await observe_run(api, f"{chat}/runs/{run_id}", timeout=12)
                 self.assertEqual((row["strategy"], row["status"]), ("engineering", "completed"), row.get("error"))
+                saved = (await api.get(chat)).raise_for_status().json()
+                self.assertEqual([run["id"] for run in saved["runs"]], [run_id])
+                self.assertEqual([message["content"] for message in saved["messages"] if message["role"] == "user"],
+                                 [ORGANIZE])
                 result = row["result"]
                 self.assertTrue(result["engineering"]["cli"]["passed"])
                 delivery = result["delivery"]
@@ -329,8 +343,11 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stages, ["build", "design", "implementation", "test"])
 
     @staticmethod
-    async def submit(api, prompt):
+    async def submit(api, prompt, *, request_id=None):
         route = "/api/projects/default/conversations"
         created = (await api.post(route, json={"title": "Auto delivery"})).raise_for_status().json()
         chat = f"{route}/{created['id']}"
-        return chat, await api.post(chat + "/messages", json={"prompt": prompt, "mode": "auto"})
+        payload = {"prompt": prompt, "mode": "auto"}
+        if request_id is not None:
+            payload["request_id"] = request_id
+        return chat, await api.post(chat + "/messages", json=payload)
