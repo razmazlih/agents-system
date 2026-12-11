@@ -1016,6 +1016,28 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(invalid=invalid), self.assertRaises(InvalidReport):
                 _scenario_browser_proposal({"design": "Update count", "scenarios": [scenario | invalid]})
 
+    def test_scenario_checks_changes_on_a_grounded_witness_and_keeps_the_acknowledgement(self):
+        def request(fields, expected):
+            return {"button": "#apply", "result": "#state", "after": "Saved",
+                    "fields": {"#label": fields}, "also": {"#message": expected}}
+
+        raw = {"design": "Save labels", "scenarios": [
+            request("Copper tape", "Added Copper tape"),
+            request("Brush handles", "Added Brush handles"),
+        ]}
+        self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"], [
+            ["fill", "#label", "Copper tape"],
+            ["click_expect_change", "#apply", "#message", "Added Copper tape"],
+            ["expect_text_exact", "#state", "Saved"],
+            ["fill", "#label", "Brush handles"],
+            ["click_expect_change", "#apply", "#message", "Added Brush handles"],
+            ["expect_text_exact", "#state", "Saved"],
+        ])
+        self.assertEqual(_scenario_browser_proposal(raw, "Check #state after clicking")["browser"]["actions"][1][2],
+                         "#state")
+        raw["scenarios"][1]["also"] = {"#message": "Unexpected message"}
+        self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][2], "#state")
+
     def test_compact_button_plan_rejects_filling_the_button(self):
         design = Design.model_validate({"design": "Count clicks", "browser": {
             "actions": [["fill", "#add", "1"], ["click_expect_change", "#add", "#count", "1"]],
@@ -1041,6 +1063,28 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             check()
         raw["browser"]["actions"].insert(0, ["fill", "#label", "Shelf"])
         self.assertEqual(check()["browser"]["actions"][0]["text"], "Shelf")
+
+    def test_compact_plan_requires_entering_the_next_item_before_adding_it(self):
+        actions = [
+            ["fill", "#label", "Shelf"], ["click", "#add"],
+            ["expect_text_exact", "#entries", "Shelf"],
+            ["click_expect_change", "#add", "#entries", "Shelf, Cabinet"],
+        ]
+
+        def check():
+            design = Design.model_validate({"design": "Add labels", "browser": dict(BROWSER, actions=actions)})
+            return EngineeringRun._check_delivery_design(
+                design.model_dump(), "Build an interactive list. Type a label and add it.",
+                require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+
+        with self.assertRaisesRegex(InvalidReport, "Fill the field with the next item"):
+            check()
+        actions[-1][-1] = "Shelf, Shelf"
+        check()
+        actions[-1][-1] = "Shelf, Cabinet"
+        actions.insert(-1, ["fill", "#label", "Cabinet"])
+        check()
 
     def test_compact_plan_rejects_duplicate_clicks_and_freezes_the_static_entry(self):
         goal = "Build an interactive signup list"
@@ -1693,6 +1737,15 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(InvalidReport, "one complete source block"):
             _one_source_proposal(separated, "server.py")
 
+    def test_source_proposal_rejects_an_html_document_in_a_stylesheet(self):
+        html = "<!DOCTYPE html>\n<html><body>Example</body></html>"
+        for proposal in (html, "```html\n" + html + "\n```",
+                         json.dumps({"path": "app.css", "content": html})):
+            with self.subTest(proposal=proposal), self.assertRaisesRegex(InvalidReport, "HTML document"):
+                _one_source_proposal(proposal, "app.css")
+        css = 'p::before { content: "<html>"; }'
+        self.assertEqual(_one_source_proposal(css, "app.css")["edits"][0]["content"], css + "\n")
+
     async def test_compact_followup_keeps_source_and_browser_checks_without_file_hashes(self):
         instructions = "Edit the current offline app"
         context_limit = 8192
@@ -1993,10 +2046,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                             for kind, detail in events if kind == "run.stage"))
 
     async def test_generated_handler_is_rewritten_from_observed_input_and_frozen_ids(self):
-        source = "const control = document.getElementById('apply');"
+        source = "const label = document.getElementById('label');"
         script = {"path": "app.js", "content": source, "expected_sha256": None}
         markup = {"path": "index.html",
-                  "content": '<input id="label"><button id="apply">Add</button><output id="count">0</output>',
+                  "content": ('<input id="label"><button id="apply">Add</button><output id="count">0</output>'
+                              '<script src="./app.js"></script>'),
                   "expected_sha256": None}
         action = {"type": "click_expect_change", "selector": "#apply", "result_selector": "#count", "text": "1"}
         submitted = {"selector": "#label", "text": "Shelf labels"}
@@ -2005,7 +2059,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         design = {"browser": dict(BROWSER, actions=[action]),
                   "single_file": False, "source_files": ["app.js", "index.html"]}
         failure = json.dumps({"browser": {"error": "browser_assertion_failed"}, "failed_actions": [transition]})
-        repaired = source + ("\nlet count = 0;\ncontrol.onclick = () => "
+        repaired = source + ("\nlet count = 0;\ndocument.getElementById('apply').onclick = () => "
                              "document.querySelector('#count').textContent = String(++count);")
 
         async def generate(**kwargs):

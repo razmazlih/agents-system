@@ -122,13 +122,44 @@ def _resolve_scenario_text(text, fields, also, requirements):
     return re.sub(r"\[([A-Za-z][A-Za-z0-9 _-]{0,30})\]", resolve, text)
 
 
+def _changing_scenario_targets(scenarios, requirements):
+    # Generated form scenarios can ask for an invariant acknowledgement and a
+    # personalized result. Check the change on the result grounded in the fixture
+    # while retaining the exact acknowledgement as its own assertion.
+    groups = {}
+    for index, (button, result, after, fields, also) in enumerate(scenarios):
+        if fields and result not in requirements:
+            groups.setdefault((button, result, after), []).append(index)
+    targets = {}
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        witnesses = []
+        for index in indexes:
+            button, result, _, fields, also = scenarios[index]
+            entered = set(value for value in fields.values() if value.strip())
+            witnesses.append({
+                target: text for target, text in also.items()
+                if target not in fields and target not in {button, result}
+                and any(re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text) for value in entered)
+            })
+        common = set(witnesses[0]).intersection(*witnesses[1:])
+        varying = [
+            target for target in common
+            if all(left[target] != right[target] for left, right in zip(witnesses, witnesses[1:]))
+        ]
+        if len(varying) == 1:
+            targets.update(dict.fromkeys(indexes, varying[0]))
+    return targets
+
+
 def _scenario_browser_proposal(raw, requirements=""):
     if not isinstance(raw, dict) or set(raw) != {"design", "scenarios"}:
         raise InvalidReport("Return a design and scenarios")
     scenarios = raw["scenarios"]
     if not isinstance(scenarios, list) or not 1 <= len(scenarios) <= MAX_BROWSER_ACTIONS:
         raise InvalidReport("Return a bounded list of single-click scenarios")
-    actions = []
+    normalized = []
     selector = r"#[A-Za-z][A-Za-z0-9_-]*"
     for case in scenarios:
         required = {"button", "result", "after"}
@@ -148,9 +179,17 @@ def _scenario_browser_proposal(raw, requirements=""):
         after = _resolve_scenario_text(after, fields, also, requirements)
         if result in also and _resolve_scenario_text(also[result], fields, also, requirements) != after:
             raise InvalidReport("The extra assertion contradicts the checked result")
+        normalized.append((button, result, after, fields, {target: value for target, value in also.items()
+                                                           if target != result}))
+    targets = _changing_scenario_targets(normalized, requirements)
+    actions = []
+    for index, (button, result, after, fields, also) in enumerate(normalized):
         actions.extend(["fill", field, value] for field, value in fields.items())
-        actions.append(["click_expect_change", button, result, after])
-        actions.extend(["expect_text_exact", target, value] for target, value in also.items() if target != result)
+        target = targets.get(index, result)
+        actions.append(["click_expect_change", button, target, after if target == result else also[target]])
+        if target != result:
+            actions.append(["expect_text_exact", result, after])
+        actions.extend(["expect_text_exact", field, value] for field, value in also.items() if field != target)
         if len(actions) > MAX_BROWSER_ACTIONS:
             raise InvalidReport("Keep the browser actions within the verification limit")
     return {"design": raw["design"], "browser": {"actions": actions}}
@@ -468,6 +507,19 @@ def _check_numeric_clicks(actions, controls, result):
             checked.append(click)
             index += 1
     return checked
+
+
+def _check_repeated_text_submission(actions):
+    for fill, click, result, repeat in zip(actions, actions[1:], actions[2:], actions[3:]):
+        if (fill["type"] != "fill" or click["type"] != "click"
+                or result["type"] != "expect_text_exact" or repeat["type"] != "click_expect_change"
+                or click["selector"] != repeat["selector"] or result["selector"] != repeat["result_selector"]):
+            continue
+        value = fill["text"].strip()
+        if value and result["text"] == value:
+            prefix = value + ", "
+            if repeat["text"].startswith(prefix) and repeat["text"][len(prefix):] != value:
+                raise _BrowserBehavior("Fill the field with the next item before submitting it and checking the updated list")
 
 
 def _check_appended_items(browser, goal):
@@ -837,6 +889,9 @@ def _one_source_proposal(text, path):
             if len(edits) != 1 or edits[0].path.removeprefix("./") != path:
                 raise InvalidReport("Return source for the requested file only")
             content = edits[0].content
+    if (path.casefold().endswith((".css", ".js", ".mjs", ".cjs"))
+            and re.match(r"\s*(?:<!doctype\s+html\b|<html[\s>])", content, re.IGNORECASE)):
+        raise InvalidReport(f"Return source for {path}. The proposed file contains an HTML document.")
     if path.casefold().endswith((".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".py")):
         name = content.strip().strip("`").strip().removeprefix("./")
         if name in {path, path.rsplit("/", 1)[-1]}:
@@ -1506,6 +1561,8 @@ class EngineeringRun:
                 if not any(action["type"] in {"click", "click_expect_change"}
                            for action in actions[first_fill + 1:]):
                     raise _BrowserBehavior("The requested typing needs a nonempty fill before checking the result")
+                if not _operator_browser_actions(goal):
+                    _check_repeated_text_submission(actions)
             if filled & clicked:
                 raise _BrowserBehavior("Fill editable fields only. Use click or click_expect_change for buttons.")
         return checked
@@ -1604,7 +1661,7 @@ class EngineeringRun:
             # An observed form value behind an empty text result points to the
             # markup and its binding together, so try the complete source context.
             form_value_mismatch = _failed_form_value_as_text(failure)
-            markup_target = missing_ids = None
+            static_path = markup_target = missing_ids = None
             if (browser and browser["server"] == "static" and not design.get("build_outputs")
                     and browser.get("path", "/") in {"/", "/index.html"}
                     and not any(action["type"] == "navigate" for action in browser.get("actions", ()))):
@@ -1645,11 +1702,18 @@ class EngineeringRun:
                     control = transition["action"]["selector"]
                     scripts = [row for row in candidates
                                if row["path"] not in existing and row["path"] in required
-                               and PurePosixPath(row["path"]).suffix.lower() in {".js", ".mjs", ".cjs"}
-                               and re.fullmatch(_SELECTOR, control)
+                               and PurePosixPath(row["path"]).suffix.lower() in {".js", ".mjs", ".cjs"}]
+                    matches = [row["path"] for row in scripts if re.fullmatch(_SELECTOR, control)
                                and {control, control[1:]} & set(_file_interface(row).get("references", []))]
-                    if len(scripts) == 1:
-                        target = scripts[0]["path"]
+                    if not matches and static_path in candidate:
+                        page = _file_interface({"path": static_path, "content": candidate[static_path]})
+                        parent = PurePosixPath(static_path).parent
+                        linked = {str(parent / field["src"]) for field in page.get("bindings", ())
+                                  if field["tag"] == "script" and "src" in field}
+                        if len(linked) == 1:
+                            matches = [row["path"] for row in scripts if row["path"] in linked]
+                    if len(matches) == 1:
+                        target = matches[0]
                         rewrite = {"requirements": goal, "target_file": target, "observed_failed_transition": transition,
                                    "siblings": [_file_interface(row) for row in candidates if row["path"] != target],
                                    **({"replies": replies} if replies is not None else {})}
