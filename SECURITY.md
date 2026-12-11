@@ -217,3 +217,7 @@ The systemd installation runs from root-owned release files. Only the administra
 ## Dynamic Evaluation
 
 The evaluator retains private oracles. The dashboard receives a bounded scalar export. Protected submissions require separate evaluator credentials and filesystem access, and executable submissions require a reviewed immutable OCI image. [Evaluation trust boundary](docs/DYNAMIC_EVALUATION.md#evaluation-criteria-and-trust-boundary)
+
+## Copied Codex diagnostics
+
+The default browser report includes masked routes, approved request field names and size/count metadata. Original chat text and error messages have separate opt-in controls in the copy dialog. Relay validates diagnostic IDs as 32 lowercase hexadecimal characters or generates fresh ones. These IDs are solely for correlation and carry no access rights. The diagnostic log lines contain the ID, phase, HTTP status and elapsed time when available.

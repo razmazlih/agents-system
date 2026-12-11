@@ -53,7 +53,10 @@ async (page) => {
       !diagnostic.includes("HTTP 503") || !diagnostic.includes("SyntaxError · HTTP 200") ||
       !diagnostic.includes("Decoding an event as JSON") || !diagnostic.includes("text/event-stream") ||
       diagnostic.includes("private broken event") || diagnostic.includes(previousRun.split("/").at(-1)) ||
-      diagnostic.includes("?after="))
+      diagnostic.includes("?after=") || !diagnostic.includes("Send chat message") ||
+      !diagnostic.includes("prompt(" + prompt.length + " chars)") ||
+      !diagnostic.includes("HTTP 202") || !diagnostic.includes("Relay: application") ||
+      !diagnostic.includes("Last observed run status:"))
     throw Error("The event stream report lost the failure stage, retry outcome, or privacy boundary");
   await dialog.getByRole("button", {name:"סגירה"}).click();
   await button("חיבור מחדש לעדכונים").click();

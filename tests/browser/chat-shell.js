@@ -377,8 +377,13 @@ async (page) => {
   ensure(sendReport.includes("POST /api/projects/{id}/conversations/{id}/messages") && sendReport.includes("HTTP 503") &&
     sendReport.includes("Send chat message") && !sendReport.includes(prompt) && !sendReport.includes(FIXTURE_ROLE_KEY) &&
     !sendReport.includes("Fixture temporarily unavailable"), "Missing context or private text in the default report");
-  await dialog.getByRole("checkbox").check();
+  await dialog.getByRole("checkbox", {name:/צירוף הודעת השגיאה המקורית/}).check();
   ensure((await report.inputValue()).includes("Fixture temporarily unavailable"), "Could not include the original error");
+  const shareText = dialog.getByRole("checkbox", {name:/צירוף טקסט ההודעה שנשלחה/});
+  await shareText.check();
+  ensure((await report.inputValue()).includes(JSON.stringify(prompt)), "The explicit opt-in did not include the sent message");
+  await shareText.uncheck();
+  ensure(!(await report.inputValue()).includes(JSON.stringify(prompt)), "The sent message remained after opt-out");
   await dismiss();
   ensure(await message.inputValue() === prompt, "First submission failure discarded the draft");
   ensure(posts.filter(path => path.endsWith("/conversations")).length === 1,
@@ -514,7 +519,7 @@ async (page) => {
   await dialog.waitFor();
   await page.waitForFunction(() => document.querySelector(".error-report textarea")?.value.match(/Network request/g)?.length >= 2);
   const lostReport = await report.inputValue();
-  const lastObservation = lostReport.lastIndexOf("בקשות אחרונות בפעולה הזו");
+  const lastObservation = lostReport.lastIndexOf("ציר זמן של בקשות");
   const trace = lostReport.slice(lastObservation);
   ensure(lastObservation >= 0 && trace.includes("No HTTP response observed") &&
     trace.indexOf("POST /api/projects/{id}/conversations/{id}/messages") >= 0 &&
@@ -580,6 +585,14 @@ async (page) => {
   await blockedRoute.filter({hasText:"סביבת עבודה"}).waitFor();
   ensure(await message.inputValue() === siteRequest, "Blocked build lost the draft");
   ensure(!await dialog.isVisible(), "Missing execution configuration opened a generic error report");
+  await page.route("**/conversations/*/messages", route => route.fulfill({
+    status:503, json:{code:"broker_upgrade_required", execution_route:"engineering"},
+  }), {times:1});
+  await button("שליחת הודעה").click();
+  await page.getByText("יש להפעיל מחדש את שירות הביצוע המקומי מאותו עותק של Relay שממנו פועל השרת. הטיוטה שלך עדיין כאן.",
+    {exact:true}).waitFor();
+  ensure(await message.inputValue() === siteRequest, "An incompatible broker lost the draft");
+  ensure(!await dialog.isVisible(), "An incompatible broker opened a generic error report");
   await message.fill("6 * 7");
   const accepted = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith("/messages"));

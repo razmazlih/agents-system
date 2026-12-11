@@ -45,10 +45,18 @@ class IngressTests(unittest.IsolatedAsyncioTestCase):
                 transport = httpx.ASGITransport(app=secured, client=(peer, 54321))
                 async with httpx.AsyncClient(transport=transport, base_url=url) as client:
                     for method in ("GET", "POST"):
-                        result = await client.request(method, "/api/example", headers={**browser, **extra})
+                        trace = "a" * 32
+                        result = await client.request(method, "/api/example",
+                                                      headers={**browser, **extra, "x-relay-request-id": trace})
+                        self.assertEqual(result.headers["x-relay-request-id"], trace)
+                        self.assertEqual(result.headers["x-relay-stage"], "application" if status == 200 else "auth")
+                        self.assertGreaterEqual(int(result.headers["x-relay-response-ms"]), 0)
                         self.assertEqual(result.status_code, status)
                         if status == 200:
                             self.assertEqual(result.json(), {"role": "operator"})
+                    invalid = await client.get("/api/example", headers={**browser, **extra,
+                                                                        "x-relay-request-id": "private fixture"})
+                    self.assertRegex(invalid.headers["x-relay-request-id"], r"^[a-f0-9]{32}$")
 
     async def test_annotation_styles_are_limited_to_the_direct_loopback_console(self):
         keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}

@@ -2,12 +2,19 @@
 
 import asyncio
 from collections import OrderedDict
+import logging
+import re
 import time
+from uuid import uuid4
 
 from fastapi import HTTPException, Request
 from starlette._utils import get_route_path
 from starlette.responses import JSONResponse
 from .credentials import Access
+
+
+logger = logging.getLogger("uvicorn.error")
+_REQUEST_ID = re.compile(r"[a-f0-9]{32}")
 
 
 def _content_security_policy(request, path, response):
@@ -84,7 +91,16 @@ class Ingress:
         # Use the same root_path handling as the router for ASGI mounts and proxies.
         path = get_route_path(scope)
 
+        is_api = path.startswith("/api/")
+        request_ids = request.headers.getlist("x-relay-request-id") if is_api else []
+        request_id = (request_ids[0] if len(request_ids) == 1 and _REQUEST_ID.fullmatch(request_ids[0])
+                      else uuid4().hex if is_api else None)
+        started = time.monotonic()
+        stage = "auth"
+        response_started = False
+
         async def headers(message):
+            nonlocal response_started
             if message["type"] == "http.response.start":
                 message["headers"] += [
                     (b"cache-control", b"no-store"),
@@ -93,6 +109,17 @@ class Ingress:
                     (b"x-frame-options", b"DENY"),
                     (b"content-security-policy", _content_security_policy(request, path, message)),
                 ]
+                if request_id:
+                    elapsed = round((time.monotonic() - started) * 1000)
+                    message["headers"] += [
+                        (b"x-relay-request-id", request_id.encode("ascii")),
+                        (b"x-relay-stage", stage.encode("ascii")),
+                        (b"x-relay-response-ms", str(elapsed).encode("ascii")),
+                    ]
+                    if message["status"] >= 400:
+                        logger.info("Relay request %s stage=%s status=%d elapsed_ms=%d",
+                                    request_id, stage, message["status"], elapsed)
+                response_started = True
             await send(message)
 
         async def reject(status, detail):
@@ -119,7 +146,7 @@ class Ingress:
             if secret is None:
                 return await reject(403, "Pairing denied")
             return await JSONResponse({"secret": secret})(scope, receive, headers)
-        if path.startswith("/api/"):
+        if is_api:
             peer = request.client.host if request.client else "local"
             auth = request.headers.getlist("authorization")
             role = self.access.identify(auth[0]) if len(auth) == 1 else None
@@ -140,15 +167,19 @@ class Ingress:
                         or request.headers.getlist("origin") not in ([], [origin])):
                     return await reject(403, "Direct local browser connection required")
                 role = "operator"
+            stage = "rate-limit"
             maximum = 20 if not role else 360
             if not self.windows.allowed((peer, role), maximum):
                 return await reject(429, "Request limit reached. Retry in one minute.")
+            stage = "auth"
             if not role:
                 return await reject(401, "A valid access key is required")
             scope.setdefault("state", {})["role"] = role
             if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+                stage = "origin"
                 if not _same_origin(request):
                     return await reject(403, "Cross-origin request denied")
+                stage = "request-body"
                 body = await _bounded_body(receive, reject, self.limit)
                 if body is None:
                     return
@@ -163,7 +194,14 @@ class Ingress:
 
                 receive = replay
 
-        await self.app(scope, receive, headers)
+        stage = "application"
+        try:
+            await self.app(scope, receive, headers)
+        except Exception:
+            if request_id:
+                logger.warning("Relay request %s failed during %s",
+                               request_id, "response-body" if response_started else stage)
+            raise
 
 
 def _same_origin(request):

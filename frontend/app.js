@@ -1,6 +1,6 @@
 import * as signInConfig from "./login-key-limit.js";
 import { pairing, hasMacLogin, macLoginProof, forgetMacLogin } from "./mac-login.js";
-import { clearReports, rememberRequest, reportError, reportFailedRun, requestContext, responseDiagnostics, setReportSession } from "./error-report.js";
+import { describeSubmission, clearReports, rememberRequest, reportError, reportFailedRun, requestContext, responseDiagnostics, setReportSession } from "./error-report.js";
 import { strengthPicker } from "./strength.js";
 import { toolOptions } from "./tool-panels.js";
 import { el, field, panel, actions, button, facts } from "./dom.js";
@@ -76,19 +76,24 @@ export async function apiResponse(path, method = "GET", body, signal, {allowMiss
   const activeToken = token;
   let response;
   try {
+    const serialized = body ? JSON.stringify(body) : undefined;
+    describeSubmission(context, body, serialized);
+    rememberRequest({...context, outcome:"Request dispatched; awaiting HTTP response"});
     response = await fetch("/api/" + path, {
       method,
       headers: {
         ...(activeToken ? {Authorization: "Bearer " + activeToken}
           : signInConfig.localAccess ? {"X-Relay-Local": "1"} : {}),
+        "X-Relay-Request-ID": context.requestId,
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
-      body: body ? JSON.stringify(body) : undefined,
+      body: serialized,
       signal,
     });
   } catch (error) {
     if (!signal?.aborted && token === activeToken) {
       const diagnostic = responseDiagnostics(context, null, "No HTTP response observed");
+      if (error instanceof Error) error.diagnostic = diagnostic;
       rememberRequest(diagnostic);
       if (!localErrors) reportError(error, "Network request", diagnostic);
     }
@@ -103,6 +108,7 @@ export async function apiResponse(path, method = "GET", body, signal, {allowMiss
     error.status = response.status;
     error.code = data?.code;
     error.executionRoute = data?.execution_route;
+    error.diagnostic = diagnostic;
     if (!signal?.aborted && token === activeToken) {
       const expired = response.status === 401 && session;
       if (expired) logout({preserveRoute:true});
@@ -116,14 +122,20 @@ export async function apiResponse(path, method = "GET", body, signal, {allowMiss
   return response;
 }
 export async function api(path, method = "GET", body, signal, options) {
-  const context = requestContext(path, method, options?.diagnosticSelection);
+  const context = options?.context ?? requestContext(path, method, options?.diagnosticSelection, options?.diagnosticOrigin);
   const response = await apiResponse(path, method, body, signal, {...options, context});
   if (response.status === 204) return null;
   try {
-    return await response.json();
+    const data = await response.json();
+    if (!signal?.aborted) rememberRequest(responseDiagnostics(context, response, "JSON response decoded"));
+    return data;
   } catch (error) {
-    if (!signal?.aborted) reportError(error, "Reading JSON response",
-      responseDiagnostics(context, response, "Response body could not be read as JSON"));
+    if (!signal?.aborted) {
+      const diagnostic = responseDiagnostics(context, response, "Response body could not be read as JSON");
+      error.diagnostic = diagnostic;
+      rememberRequest(diagnostic);
+      reportError(error, "Reading JSON response", diagnostic);
+    }
     throw error;
   }
 }

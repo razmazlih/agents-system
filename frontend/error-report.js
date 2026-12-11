@@ -15,6 +15,7 @@ const screens = new Set(("login workspace tools tasks conversations agents skill
 const modes = new Set("auto direct specialist multi_agent workflow dynamic engineering repository application research skill".split(" "));
 const strengths = new Set("instant weak medium deep strong".split(" "));
 const traceWindow = 45000;
+const namedActions = new Set(["Retry chat delivery", "Stop chat run"]);
 const publicDetails = new Set([
   "Invalid request fields", "Resource unavailable", "Action denied", "File already exists", "File unavailable",
   "Task queue is full", "Scheduler unavailable", "State database unavailable", "A valid access key is required",
@@ -35,7 +36,7 @@ const failedRuns = new Set();
 let interaction;
 let sequence = 0;
 let sessionEpoch = 0;
-let requests = [];
+const requests = new Map();
 let reportSession;
 // Describe the last observed control without reading its label, attributes or input.
 for (const eventName of ["submit", "click", "change"]) {
@@ -47,6 +48,7 @@ for (const eventName of ["submit", "click", "change"]) {
     const action = eventName === "submit" && form?.closest(".login") ? "Submit sign-in"
       : eventName === "submit" && form?.matches(".conversation-composer") ? "Send chat message"
       : eventName === "submit" && form?.matches(".workspace-goal") ? "Start workspace goal"
+      : namedActions.has(control.dataset.reportAction) ? control.dataset.reportAction
       : eventName + " " + control.localName;
     interaction = {screen:currentScreen(), action, at:Date.now()};
     sequence++;
@@ -57,8 +59,8 @@ function screenContext() {
   const elapsed = interaction?.screen === screen ? Date.now() - interaction.at : Infinity;
   return {
     screen, sequence,
-    action: elapsed < 30000 ? interaction.action : null,
-    actionAge: elapsed < 30000 ? elapsed : null,
+    action: Number.isFinite(elapsed) ? interaction.action : null,
+    actionAt: Number.isFinite(elapsed) ? interaction.at : null,
   };
 }
 const recent = new Map();
@@ -79,7 +81,7 @@ export function clearReports() {
   recent.clear();
   failedRuns.clear();
   interaction = null;
-  requests = [];
+  requests.clear();
   reportSession = null;
   sessionEpoch++;
 }
@@ -151,19 +153,43 @@ function routePath(path, method) {
   return parts.map((part, index) => !identifiers.has(index) && routes.has(part) ? part : "{id}").join("/");
 }
 
-export function requestContext(path, method, selection) {
+export function requestContext(path, method, selection, origin) {
   return {
-    ...screenContext(), epoch:sessionEpoch, started:performance.now(),
+    ...(origin ? {screen:origin.screen, sequence:origin.sequence, action:origin.action, actionAt:origin.actionAt} : screenContext()),
+    epoch:sessionEpoch, started:performance.now(), sentAt:Date.now(),
+    requestId:Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join(""),
+    origin,
     request: method + " /api/" + routePath(path, method),
     mode: modes.has(selection?.mode) ? selection.mode : null,
     strength: strengths.has(selection?.strength) ? selection.strength : null,
   };
 }
 
+export function describeSubmission(context, body, serialized) {
+  if (typeof serialized !== "string") return;
+  context.bodyBytes = new TextEncoder().encode(serialized).length;
+  if (!body || typeof body !== "object") return;
+  const approved = ["prompt", "goal", "title", "mode", "strength", "replies", "editable_paths",
+    "runtime_family", "runtime_language", "request_id"];
+  context.bodyFields = approved.filter(name => Object.hasOwn(body, name)).map(name => {
+    const value = body[name];
+    if (Array.isArray(value)) return name + "[" + value.length + "]";
+    if (["prompt", "goal", "title"].includes(name) && typeof value === "string")
+      return name + "(" + Array.from(value).length + " chars)";
+    return name;
+  });
+}
+
 export function responseDiagnostics(context, response, outcome) {
   const media = response?.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  const confirmed = response?.headers.get("x-relay-request-id") === context.requestId;
+  const stage = confirmed && response.headers.get("x-relay-stage");
+  const elapsed = confirmed && response.headers.get("x-relay-response-ms");
   return {
-    ...context, outcome, status: response?.status,
+    ...context, outcome, confirmed,
+    serverStage:["auth", "rate-limit", "origin", "request-body", "application"].includes(stage) ? stage : null,
+    serverMs:/^\d{1,9}$/.test(elapsed) ? Number(elapsed) : null,
+    status: response?.status,
     duration: Math.max(0, Math.round(performance.now() - context.started)),
     media: ["application/json", "text/event-stream", "text/html", "text/plain"].includes(media)
       ? media : media ? "other" : null,
@@ -172,16 +198,24 @@ export function responseDiagnostics(context, response, outcome) {
 
 export function rememberRequest(context) {
   if (context.epoch !== sessionEpoch) return;
-  requests.push({at:Date.now(), screen:context.screen, sequence:context.sequence, request:context.request,
-    outcome:context.outcome, status:context.status, duration:context.duration});
-  if (requests.length > 24) requests.shift();
+  const {requestId, sentAt, request, screen, sequence, outcome, duration, status, serverStage} = context;
+  requests.set(requestId, {requestId, sentAt, request, screen, sequence, outcome, duration,
+    status, serverStage, at:Date.now()});
+  if (requests.size > 80) requests.delete(requests.keys().next().value);
 }
 
 function requestTrail(context) {
   const cutoff = Date.now() - traceWindow;
-  return requests.filter(item => item.at >= cutoff && item.sequence === context.sequence && item.screen === context.screen)
-    .slice(-6).map(item => `- ${new Date(item.at).toISOString()} | ${item.request} | ${item.outcome}` +
-      (item.status ? ` (HTTP ${item.status})` : "") + ` | ${item.duration} ms`);
+  const origin = requests.get(context.origin?.requestId);
+  const matching = [...requests.values()].filter(item => item.sequence === context.sequence &&
+      item.screen === context.screen && item.at >= cutoff);
+  const tail = matching.slice(-14);
+  if (origin && !tail.includes(origin)) tail.unshift(origin);
+  return tail.map(item => `- ${new Date(item.sentAt).toISOString()} | ${item.request} | ${item.outcome}` +
+      (item.status ? ` (HTTP ${item.status})` : "") +
+      (item.duration != null ? ` | ${item.duration} ms` : "") +
+      (item.serverStage ? ` | Relay: ${item.serverStage}` : "") +
+      ` | ${item.requestId}`);
 }
 
 function currentScreen() {
@@ -242,12 +276,14 @@ function display() {
   const followUp = t(
     "Identify the expected and observed behavior and confirm the root cause. Check other callers that share it, add a regression test for the failure and a working case, and report what you verified and what remains unknown. If a write lost its response, check whether it already succeeded before retrying.",
     "הגדר מה היה צפוי ומה נצפה ואמת את שורש התקלה. בדוק מקומות נוספים שעוברים באותו מסלול, הוסף בדיקת רגרסיה לתקלה ולמקרה תקין, ודווח מה אומת ומה עדיין לא ידוע. אם התשובה לפעולת כתיבה לא התקבלה, בדוק אם הפעולה כבר הצליחה לפני ניסיון נוסף.");
-  const value = includeMessage => [prompt, sourceContext(), t("Environment", "סביבה") + ": " + environment(), reproduce,
-    ...Array.from(entries.values(), entry => [entry.summary, includeMessage && entry.message].filter(Boolean).join("\n")),
+  const value = (includeMessage, includePrompt) => [prompt, sourceContext(), t("Environment", "סביבה") + ": " + environment(), reproduce,
+    ...Array.from(entries.values(), entry => [entry.summary, includeMessage && entry.message, includePrompt && entry.prompt].filter(Boolean).join("\n")),
     followUp].join("\n\n");
   if (dialog?.open) {
-    dialog.querySelector("input").checked = false;
-    dialog.querySelector("label").hidden = !Array.from(entries.values()).some(entry => entry.message);
+    for (const input of dialog.querySelectorAll("input")) {
+      input.checked = false;
+      input.closest("label").hidden = !Array.from(entries.values()).some(entry => entry[input.name]);
+    }
     dialog.querySelector("textarea").value = value(false);
     dialog.querySelector("[role=status]").textContent = "";
     return;
@@ -255,14 +291,17 @@ function display() {
   const title = el("h2", {id:"error-report-title"}, t("Error report for Codex", "דוח שגיאה לקודקס"));
   const field = el("textarea", {readonly:true, dir:"auto", rows:9, "aria-labelledby":title.id});
   field.value = value(false);
-  const include = el("input", {type:"checkbox", onchange:() => {
-    field.value = value(include.checked);
-    status.textContent = "";
-  }});
-  const option = el("label", {hidden:!Array.from(entries.values()).some(entry => entry.message)}, include,
-    t("Include the original error message (review it for private details)",
-      "צירוף הודעת השגיאה המקורית לדוח (כדאי לבדוק אם יש בה פרטים פרטיים)"));
   const status = el("p", {role:"status"});
+  const option = (name, label) => el("label", {hidden:!Array.from(entries.values()).some(entry => entry[name])},
+    el("input", {type:"checkbox", name, onchange:() => {
+      field.value = value(dialog.querySelector('[name="message"]').checked,
+        dialog.querySelector('[name="prompt"]').checked);
+      status.textContent = "";
+    }}), label);
+  const originalError = option("message", t("Include the original error message (review it for private details)",
+    "צירוף הודעת השגיאה המקורית לדוח (כדאי לבדוק אם יש בה פרטים פרטיים)"));
+  const submittedPrompt = option("prompt", t("Include the submitted chat text (review it for private details)",
+    "צירוף טקסט ההודעה שנשלחה (כדאי לבדוק אם יש בה פרטים פרטיים)"));
   const copy = button(t("Copy prompt", "העתקת הפרומפט"), async () => {
     const content = field.value;
     try {
@@ -279,7 +318,7 @@ function display() {
     }
     if (content === field.value) status.textContent = t("Copied. Paste the prompt into Codex.", "הועתק. אפשר להדביק את הפרומפט בקודקס.");
   }, "primary");
-  const panel = el("dialog", {class:"error-report", "aria-labelledby":title.id}, title, field, option,
+  const panel = el("dialog", {class:"error-report", "aria-labelledby":title.id}, title, field, originalError, submittedPrompt,
     actions(copy, button(t("Close", "סגירה"), dismissReport)), status);
   panel.addEventListener("cancel", event => { event.preventDefault(); dismissReport(); });
   panel.addEventListener("keydown", event => event.stopPropagation());
@@ -297,7 +336,9 @@ export function reportError(error, kind, context = {}) {
     reported.add(error);
   }
   const observed = {...screenContext(), ...context};
-  const {screen, action, actionAge, sequence:attempt} = observed;
+  const {screen, action, actionAt, sequence:attempt} = observed;
+  const latestAction = currentScreen() === interaction?.screen ? interaction : null;
+  const outgoing = context.origin ?? context;
   const type = errorTypes.has(error?.name) ? error.name : "";
   const code = publicCodes.has(context.code) ? context.code : "";
   const info = [kind, type, context.status && "HTTP " + context.status, code,
@@ -322,9 +363,22 @@ export function reportError(error, kind, context = {}) {
     context.outcome && t("Observed outcome", "תוצאה שנצפתה") + ": " + context.outcome,
     context.duration != null && t("Elapsed", "משך") + ": " + context.duration + " ms",
     context.media && t("Response type", "סוג תגובה") + ": " + context.media,
-    actionAge != null && t("Time after action when observed or requested", "זמן מהפעולה בעת התצפית או תחילת הבקשה") + ": " + actionAge + " ms",
-    context.mode && "mode: " + context.mode,
-    context.strength && "strength: " + context.strength,
+    currentScreen() !== screen && t("Screen when the failure was observed", "המסך בעת גילוי התקלה") + ": " + currentScreen(),
+    actionAt && t("Action started (UTC)", "זמן הפעולה (UTC)") + ": " + new Date(actionAt).toISOString(),
+    latestAction && latestAction.at !== actionAt &&
+      t("Most recent UI interaction", "האינטראקציה האחרונה בממשק") + ": " +
+      latestAction.screen + " / " + latestAction.action + " / " + new Date(latestAction.at).toISOString(),
+    context.requestId && t("Request correlation ID", "מזהה בקשה לחיפוש ביומני השרת") + ": " + context.requestId,
+    context.requestId && t("Server evidence", "מה השרת אישר") + ": " + (context.serverStage
+      ? context.serverStage + " · " + context.serverMs + " ms " + t("to response headers", "עד לכותרות התגובה")
+      : t("No Relay diagnostic headers observed; server processing is unknown.",
+          "לא התקבלו כותרות אבחון של Relay. מצב העיבוד בשרת אינו ידוע.")),
+    context.origin?.requestId && t("Originating request", "הבקשה שהתחילה את הפעולה") + ": " +
+      outgoing.request + " | " + outgoing.requestId,
+    outgoing.bodyBytes != null && t("Outgoing JSON", "הנתונים שנשלחו (JSON)") + ": " +
+      outgoing.bodyBytes + " bytes" + (outgoing.bodyFields?.length ? " · " + outgoing.bodyFields.join(", ") : ""),
+    outgoing.mode && "mode: " + outgoing.mode,
+    outgoing.strength && "strength: " + outgoing.strength,
     starting && t("Starting points in the repository", "קבצים ראשונים לבדיקה במאגר") + ": " + starting.files,
     starting && t("Related browser fixture", "בדיקת דפדפן רלוונטית") +
       ": .venv/bin/python tests/browser/run.py --flow " + starting.flow,
@@ -333,15 +387,16 @@ export function reportError(error, kind, context = {}) {
   entries.set(key, {summary:[
     t("Observed at (UTC)", "זמן התצפית (UTC)") + ": " + new Date().toISOString(),
     key, ...facts,
-    ...(trail.length ? [t("Recent requests in this action (oldest first)", "בקשות אחרונות בפעולה הזו (מהמוקדמת למאוחרת)") + ":", ...trail] : []),
-  ].join("\n"), message:quoted});
+    ...(trail.length ? [t("Request timeline (order sent, UTC)", "ציר זמן של בקשות (לפי סדר השליחה, UTC)") + ":", ...trail] : []),
+  ].join("\n"), message:quoted, prompt:outgoing.prompt
+    ? t("Submitted chat text", "טקסט ההודעה שנשלחה") + ": " + JSON.stringify(outgoing.prompt) : null});
   // Let the failing action finish rendering its inline feedback and restore its focus first.
   clearTimeout(displayTimer);
   if (dialog?.open) display();
   else displayTimer = setTimeout(display, 0);
 }
 
-export function reportFailedRun(kind, run, path) {
+export function reportFailedRun(kind, run, path, origin, progress = []) {
   if (run.status !== "failed") return;
   const key = kind + "/" + run.id;
   if (failedRuns.has(key)) return;
@@ -356,7 +411,7 @@ export function reportFailedRun(kind, run, path) {
     ...["created_at", "started_at", "updated_at", "finished_at"].filter(field => timestamp(run[field]))
       .map(field => field + ": " + run[field]),
   ].filter(Boolean);
-  reportError(error, kind, {...requestContext(path, "GET", run), code:error?.code, facts,
+  reportError(error, kind, {...requestContext(path, "GET", run, origin), requestId:null, code:error?.code, facts:[...facts, ...progress],
     outcome:"The UI received a failed run record"});
 }
 

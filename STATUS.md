@@ -184,6 +184,10 @@ The CRM gate accepts an explicit local Ollama profile and reports readiness inde
 
 Codex Cloud verified implementation `811e4f32ccbbb71497ca8b53bc4d08a1585bac55` on disposable state. All 636 offline tests and the full Chromium browser gate passed. Two groups of four contradictory manager summaries went from eight false exact grades to zero, with four valid answers still accepted. The provider was scripted. The current local model and enforcing OCI qualification gates remain blocked. [Audit, browser scope and receipts](docs/audits/2026-12-01-model-evidence/REPORT.md)
 
+## Workbench error report timeline · 2026-12-11
+
+The Codex report links the originating chat submission to its run, records masked API requests in dispatch order and includes the last observed execution progress. The default report includes approved request metadata. The report dialog offers separate controls to include original chat text and error details. Local Compose served the updated reporter and returned a correlation ID on a synthetic authorization rejection. The same ID appeared in the app logs. Chrome passed the chat and streaming flows against a disposable API with fixture inference, including lost responses, reconnects and the text-sharing controls. The offline Linux lanes ran 1,407 tests with six PostgreSQL cases skipped. Those six passed in a separate run against disposable PostgreSQL. [Diagnostic fields](ARCHITECTURE.md) · [Browser checks](TESTING.md#chat-interface)
+
 ## Workbench error reports · 2026-12-01
 
 Chromium exercised the Hebrew copyable Codex prompt, clipboard denial, network and server errors, failed chat runs and draft recovery using a disposable Relay instance and fixture responses. [Browser checks](TESTING.md#chat-interface)

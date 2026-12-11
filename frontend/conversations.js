@@ -1,5 +1,5 @@
 import { strategySelection } from "./chat-strategy.js";
-import { reportError, reportFailedRun, requestContext, responseDiagnostics } from "./error-report.js";
+import { rememberRequest, reportError, reportFailedRun, requestContext, responseDiagnostics } from "./error-report.js";
 import { messageMemory } from "./message-memory.js";
 import { depthLabel, depthSlider } from "./strength.js";
 import { actions, button, el, field } from "./dom.js";
@@ -31,6 +31,8 @@ function routingFailure(code) {
     );
     case "broker_unavailable": return t("The execution broker is unavailable. Your draft is still here.",
       "שירות הביצוע אינו זמין. הטיוטה שלך עדיין כאן.");
+    case "broker_upgrade_required": return chatError({code}) + " " +
+      t("Your draft is still here.", "הטיוטה שלך עדיין כאן.");
     case "capability_denied": return t("The execution broker does not support this route. Your draft is still here.",
       "שירות הביצוע אינו תומך במסלול הזה. הטיוטה שלך עדיין כאן.");
     case "workspace_required": return t("Which repository should Relay change? Choose the project and repository mode.",
@@ -111,16 +113,16 @@ function messageActions(message, memory) {
   }}, toggle, group);
 }
 
-async function readEvents(path, cursor, signal, receive, onFailure) {
+async function readEvents(path, cursor, signal, receive, onFailure, origin) {
   const url = `${path}/stream?after=${cursor}`;
-  const context = requestContext(url, "GET");
+  const context = requestContext(url, "GET", null, origin);
   let stage = "Opening the event stream";
   let response;
   let reader;
   let pending = "";
   let data = [];
   try {
-    response = await apiResponse(url, "GET", undefined, signal, {context});
+    response = await apiResponse(url, "GET", undefined, signal, {context, localErrors:true});
     stage = "Reading the event stream body";
     reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     while (!signal.aborted) {
@@ -143,7 +145,10 @@ async function readEvents(path, cursor, signal, receive, onFailure) {
       }
     }
   } catch (error) {
-    onFailure(responseDiagnostics(context, response, stage));
+    const observation = response ? responseDiagnostics(context, response, stage)
+      : {...(error.diagnostic ?? responseDiagnostics(context, null, stage)), outcome:stage};
+    rememberRequest(observation);
+    onFailure(error.diagnostic && response ? error.diagnostic : observation);
     throw error;
   } finally {
     if (reader) {
@@ -196,8 +201,8 @@ export function conversationsPage(
     el("summary", {}, t("Project tools", "כלי הפרויקט")), el("div", {}, environment, application));
   let turn;
   const base = "projects/" + route(project) + "/conversations";
-  const read = (path, signal = page.signal) =>
-    api(path, "GET", undefined, signal);
+  const read = (path, signal = page.signal, diagnosticOrigin) =>
+    api(path, "GET", undefined, signal, {diagnosticOrigin});
   const projects = el("div", { class: "chat-projects" });
   let projectName = project;
   const projectMenu = el("section", {id:"chat-project-picker", class:"chat-project-popover", popover:"auto",
@@ -725,6 +730,8 @@ export function conversationsPage(
       }
       await showConversation(id, true);
     }));
+    retrySend.dataset.reportAction = "Retry chat delivery";
+    stop.dataset.reportAction = "Stop chat run";
     function resolveDraft(useExisting) {
       if (useExisting) clearSubmitted(draftState.receipt);
       delete draftState.receipt;
@@ -879,9 +886,10 @@ export function conversationsPage(
       for (const rendered of runPanels.values()) rendered.updateActions();
     }
 
-    async function refreshConversation(signal = request.signal) {
+    let submittedRun;
+    async function refreshConversation(signal = request.signal, origin) {
       const ticket = ++conversationRequest;
-      const updated = await read(url, signal);
+      const updated = await read(url, signal, origin);
       if (!visible() || signal.aborted || ticket !== conversationRequest)
         return;
       const firstMessage = updated.messages[0]?.id;
@@ -933,8 +941,8 @@ export function conversationsPage(
       }
     }
 
-    async function createChat(title) {
-      if (!session.features?.conversation_receipts) return api(base, "POST", {title});
+    async function createChat(title, origin) {
+      if (!session.features?.conversation_receipts) return api(base, "POST", {title}, undefined, {diagnosticOrigin:origin});
       const previous = draftState.creationReceipt;
       const receipt = previous ?? {title, requestId:writeRequestId()};
       draftState.creationReceipt = receipt;
@@ -946,7 +954,7 @@ export function conversationsPage(
       }
       try {
         return await api(base, "POST", {title:receipt.title, request_id:receipt.requestId},
-          undefined, {localErrors:true});
+          undefined, {localErrors:true, diagnosticOrigin:origin});
       } catch (error) {
         if (error.status && error.status < 500) {
           delete draftState.creationReceipt;
@@ -963,7 +971,7 @@ export function conversationsPage(
       if (!id) {
         const words = Array.from(payload.prompt.trim().replace(/\s+/gu, " "));
         const title = words.length > 64 ? words.slice(0, 63).join("") + "…" : words.join("");
-        const created = await createChat(title);
+        const created = await createChat(title, receipt.diagnostic);
         if (!created) return null;
         delete draftState.creationReceipt;
         id = created.id;
@@ -984,9 +992,11 @@ export function conversationsPage(
       }
       draftState.receipt = receipt;
       drafts.set(id, draftState);
-      return api(url + "/messages", "POST", payload, undefined, {
-        diagnosticSelection:{mode:payload.mode, strength:payload.strength},
-      });
+      receipt.diagnostic = {
+        ...requestContext(url + "/messages", "POST", payload, receipt.diagnostic),
+        origin:undefined, prompt:payload.prompt,
+      };
+      return api(url + "/messages", "POST", payload, undefined, {context:receipt.diagnostic});
     }
 
     async function submitMessage(resend = null) {
@@ -1026,6 +1036,8 @@ export function conversationsPage(
         ...(submitted.length ? {replies:submitted} : {}),
         ...(!resend && executionMode === "repository" && editablePaths.length ? { editable_paths: editablePaths } : {}),
       };
+      receipt.diagnostic = {...requestContext(url ? url + "/messages" : base, "POST", payload), requestId:null};
+      if (resend) receipt.diagnostic.action = "Resend chat message";
       const previousReceipt = draftState.receipt;
       async function submit() {
         if (draftState.receipt) {
@@ -1047,6 +1059,7 @@ export function conversationsPage(
         payload.request_id = receipt.requestId;
         const result = await postMessage(payload, receipt);
         if (result) {
+          submittedRun = {id:result.id, diagnostic:receipt.diagnostic};
           failedSubmission = null;
           posted = true;
           clearSubmitted(receipt);
@@ -1060,7 +1073,7 @@ export function conversationsPage(
       try {
         const result = await submission;
         if (!visible() || !result) return;
-        await refreshConversation();
+        await refreshConversation(request.signal, receipt.diagnostic);
       } catch (error) {
         const refused = !posted && (error.executionRoute || error.code === "execution_not_configured")
           ? routingFailure(error.code) : null;
@@ -1080,6 +1093,9 @@ export function conversationsPage(
           sendError.hidden = false;
           return;
         }
+        reportError(error, "Sending chat message", {
+          ...error.diagnostic, origin:receipt.diagnostic.requestId ? receipt.diagnostic : null,
+        });
         reloadNeeded = posted;
         errorText.textContent = posted ? t("Message sent. The conversation could not be refreshed.",
           "ההודעה נשלחה. לא ניתן היה לטעון את השיחה המעודכנת.") : error.message;
@@ -1283,6 +1299,16 @@ export function conversationsPage(
         streamIssue.replaceChildren();
         updateControls();
         const events = [];
+        const origin = submittedRun?.id === runId ? submittedRun.diagnostic : null;
+        let seenEvents = 0;
+        let lastStage;
+        let answerDeltas = 0;
+        const progressFacts = () => [
+          "Last observed run status: " + runRecord.status,
+          "Decoded events in this subscription: " + seenEvents,
+          "Answer deltas received: " + answerDeltas,
+          ...(lastStage ? ["Last recorded execution stage: " + lastStage] : []),
+        ];
         const pendingRoutes = new Map();
         let cursor = 0;
         let initial = true;
@@ -1320,7 +1346,7 @@ export function conversationsPage(
             if (routes.length) progress.append(...liveModelRoutes(routes, t).filter(Boolean));
           }
           if (latest() && runRecord.error?.code !== "research_search_unavailable")
-            reportFailedRun("Conversation run failed", runRecord, path);
+            reportFailedRun("Conversation run failed", runRecord, path, origin, progressFacts());
           runError.textContent = chatError(runRecord.error);
           runError.dir = "auto";
           runError.hidden = !runRecord.error?.message;
@@ -1436,11 +1462,11 @@ export function conversationsPage(
         async function watch() {
           let failures = 0;
           while (attached()) {
-            let diagnostic = {...requestContext(path, "GET"), outcome:"Reading the run record"};
+            let diagnostic = {...requestContext(path, "GET", null, origin), requestId:null, outcome:"Reading the run record"};
             try {
               if (initial) {
                 const fetched = knownRun && (!active(knownRun) || active(runRecord))
-                  ? knownRun : await read(path, signal);
+                  ? knownRun : await read(path, signal, origin);
                 if (!attached()) return;
                 runRecord = fetched;
                 renderRun();
@@ -1448,9 +1474,14 @@ export function conversationsPage(
               }
               await readEvents(path, cursor, signal, async (event) => {
                 if (!attached() || event.id <= cursor) return;
+                seenEvents++;
+                if (event.kind === "run.stage" &&
+                    ["understand", "plan", "act", "verify", "correct"].includes(event.detail?.stage))
+                  lastStage = event.detail.stage;
+                if (event.kind === "answer_delta") answerDeltas++;
                 if ((event.kind === "run.planned" && !runRecord.plan) || event.kind === "run.replanned" ||
                     event.kind === "research.review") {
-                  const planned = await read(path, signal);
+                  const planned = await read(path, signal, origin);
                   if (!attached()) return;
                   runRecord = planned;
                 }
@@ -1476,23 +1507,28 @@ export function conversationsPage(
                 )
                   runRecord.status = "running";
                 renderRun();
-              }, observation => { diagnostic = observation; });
+              }, observation => { diagnostic = observation; }, origin);
+              diagnostic = {...requestContext(path, "GET", null, origin),
+                requestId:null, outcome:"Checking the run record after the event stream closed"};
               if (!attached()) return;
-              const fetched = await read(path, signal);
+              const fetched = await read(path, signal, origin);
               if (!attached()) return;
               runRecord = fetched;
               streamIssue.replaceChildren();
               renderRun();
               if (!active(runRecord)) {
                 if (latest()) {
-                  diagnostic = {...requestContext(url, "GET"), outcome:"Refreshing the transcript after the run ended"};
-                  await refreshConversation(signal);
+                  diagnostic = {...requestContext(url, "GET", null, origin),
+                    requestId:null, outcome:"Refreshing the transcript after the run ended"};
+                  await refreshConversation(signal, origin);
                 }
                 return;
               }
               failures = 0;
             } catch (error) {
               if (!attached()) return;
+              if (error.diagnostic && !diagnostic.requestId)
+                diagnostic = {...error.diagnostic, outcome:diagnostic.outcome + " · " + error.diagnostic.outcome};
               if (lastWebActivity) {
                 lastWebActivity = null;
                 renderRun();
@@ -1510,6 +1546,7 @@ export function conversationsPage(
                 );
                 reportError({name:error?.name}, "Reading conversation updates", {
                   ...diagnostic, facts:[
+                    ...progressFacts(),
                     "Consecutive failures: " + failures,
                     "Live updates disconnected and an explicit reconnect is available",
                   ],
