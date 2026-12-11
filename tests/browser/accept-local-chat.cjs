@@ -14,6 +14,7 @@ const { values: args } = parseArgs({ options: {
   model: { type: "string" },
   python: { type: "string", default: ".venv/bin/python" },
   chrome: { type: "string" },
+  headless: { type: "boolean", default: process.platform !== "darwin" },
   context: { type: "string", default: "4096" },
 } });
 assert.match(args.model || "", /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/, "Supply --model for the direct Ollama comparison");
@@ -103,6 +104,10 @@ async function main() {
   thinkingModel = found.capabilities?.includes("thinking") ?? false;
   const engine = await (await fetch(ollama + "/api/version", { signal: AbortSignal.timeout(3000) })).json();
   note("runtime", { model: args.model, digest: found.digest, ollama: engine.version, context: Number(args.context) });
+  const macChrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+  const executablePath = args.chrome ?? (process.platform === "darwin" ? macChrome :
+    ["/usr/bin/google-chrome", "/usr/bin/chromium"].find(exe => fs.existsSync(exe)));
+  if (executablePath) assert(fs.existsSync(executablePath), "The requested browser executable is unavailable");
   const port = await freePort();
   const origin = "http://127.0.0.1:" + port;
   const privateDir = fs.mkdtempSync(path.join(os.tmpdir(), "relay-real-chat-"));
@@ -131,12 +136,17 @@ async function main() {
   try {
     server = boot();
     await waitForServer(server, origin);
-    const bundled = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome",
-      "/usr/bin/chromium"].find(exe => fs.existsSync(exe));
-    browser = await chromium.launch({ executablePath: args.chrome || bundled });
     checkpoint = "browser_launch";
+    const browserStarted = performance.now();
+    browser = await chromium.launch({ executablePath, headless: args.headless });
+    note("browser_launch", {
+      executable: executablePath ? path.basename(executablePath) : "Playwright Chromium",
+      version: browser.version(), headless: args.headless,
+    });
     const reached = name => { checkpoint = name; note(name); };
-    const browserEvent = kind => { if (!closing) note(kind, { checkpoint }); };
+    const browserEvent = kind => {
+      if (!closing) note(kind, { checkpoint, browserElapsedMs: Math.round(performance.now() - browserStarted) });
+    };
     browser.on("disconnected", () => browserEvent("chrome_disconnected"));
     page = await browser.newPage({ viewport: { width: 1280, height: 880 } });
     page.context().on("close", () => browserEvent("chrome_context_closed"));
@@ -211,7 +221,16 @@ async function main() {
           assert(calls.length && calls.every(call => installedNames.has(call.model) && call.provider === "local" &&
             call.simulated === false && call.cost_usd === 0), "Missing or incorrect real-model attribution");
         } else {
+          if (calls.length || intent.length || run.usage.calls) {
+            note("unexpected_clarification_inference", {
+              requestedMode: run.mode, plannedMode: run.plan.mode, usageCalls: run.usage.calls,
+              calls: calls.map(({ action, provider, model }) => ({ action, provider, model })),
+              intentModels: intent,
+            });
+          }
           assert.equal(calls.length, 0, "Expected the app to ask about the explicit missing details without inference");
+          assert.equal(intent.length, 0, "Clarification must bypass intent inference");
+          assert.equal(run.usage.calls, 0, "Clarification must record zero calls, including uncertain calls");
         }
       }
       return { run, kinds, stages, calls, intent, first, usedModels };
@@ -234,6 +253,8 @@ async function main() {
       const turn = await send(prompt);
       checkpoint = name + "_api";
       const result = await finish(turn, "completed", modelExpected);
+      if (name === "hebrew_clarification" || name === "after_cancel")
+        assert.equal(result.run.mode, "direct", "Post-cancellation turns must stay in Direct mode");
       if (name === "obsolete_model_setting_ignored") {
         note("restart_api_completed");
         const persisted = (await api(turn.chat)).messages.filter(message =>
@@ -316,6 +337,7 @@ async function main() {
     assert(streamed.run.result.answer.length > partial.length, "Final transcript must extend the preview");
     const listItems = restoredAnswer.locator("ol > li");
     assert.equal(await listItems.count(), 24, "Browser renders all 24 entries");
+    reached("reopened_dom_visible");
     note("streaming_refresh_reopen", { chars: streamed.run.result.answer.length });
     await shell.mode("direct");
     const cancellable = await send("List 80 unrelated household objects. For each object write a complete English sentence about how it is used.");
@@ -332,10 +354,12 @@ async function main() {
     assert(!(await api(cancellable.chat)).messages.some(message =>
       message.role === "assistant" && message.run_id === cancellable.id), "Cancelled run persisted a final answer");
     reached("cancel_ui_interrupted");
-    await checked("hebrew_clarification",
+    const clarification = await checked("hebrew_clarification",
       "בבדיקה מקומית מדומה צריך לתאם פגישה. לא נתתי זמן או תאריך. שאל אותי בעברית שאלה קצרה כדי להשלים את הפרט החסר.",
       text => text.trim() === "מה התאריך והשעה המתאימים?", { modelExpected: false });
-    await checked("after_cancel", "Which ocean is the largest on Earth? Answer in one sentence.", text => /Pacific/i.test(text));
+    const afterCancel = await checked("after_cancel", "Which ocean is the largest on Earth? Answer in one sentence.", text => /Pacific/i.test(text));
+    assert.equal(clarification.chat, cancellable.chat);
+    assert.equal(afterCancel.chat, cancellable.chat);
     const transcript = await api(anchor.chat);
     const completed = transcript.messages.filter(message => message.role === "assistant");
     assert.equal(completed.length, 11, "Each completed turn must have exactly one answer");

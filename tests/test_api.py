@@ -17,6 +17,7 @@ from backend.conversation_runs import DurableBudget
 from backend.runtime import InstanceLock
 from memory.store import Store
 from models import Gateway, Generation
+from models.budget import Usage
 
 
 class APITests(unittest.IsolatedAsyncioTestCase):
@@ -82,6 +83,75 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(json.loads(run["result"]["answer"]), {"pick": ["ash", "pine"], "total": 15})
         self.assertEqual(len(model_prompts), 4)
         self.assertTrue(all('{"pick":["ash","pine"],"total":15}' in prompt for prompt in model_prompts))
+
+    async def test_direct_hebrew_clarification_after_cancellation_uses_no_model(self):
+        cancelled_prompt = ("List 80 unrelated household objects. "
+                            "For each object write a complete English sentence about how it is used.")
+        clarification = ("בבדיקה מקומית מדומה צריך לתאם פגישה. לא נתתי זמן או תאריך. "
+                         "שאל אותי בעברית שאלה קצרה כדי להשלים את הפרט החסר.")
+        followup = "Which ocean is the largest on Earth? Answer in one sentence."
+        expected = "מה התאריך והשעה המתאימים?"
+        started = asyncio.Event()
+        calls = []
+
+        async def generate(_gateway, **kwargs):
+            prompt = kwargs["prompt"]
+            calls.append(kwargs["requirements"].action)
+            budget = kwargs["budget"]
+            usage = Usage(10, 10, 0)
+            budget.reserve(usage)
+            actual = None
+            try:
+                if len(calls) == 1:
+                    self.assertIn(cancelled_prompt, prompt)
+                    started.set()
+                    await asyncio.Future()
+                answer = "The Pacific Ocean is the largest." if followup in prompt else expected
+                actual = usage
+                return Generation(answer, "local", "fixture", 10, 10, 0, 1, False, False)
+            finally:
+                budget.settle(usage, actual)
+
+        with patch.object(Gateway, "generate", generate):
+            async with self.server() as client:
+                base = "/api/projects/default/conversations"
+                chat = (await client.post(base, headers=self.auth(), json={"title": "Workshop"})).raise_for_status().json()
+                path = f"{base}/{chat['id']}"
+
+                async def submit(prompt):
+                    response = await client.post(path + "/messages", headers=self.auth(),
+                                                 json={"prompt": prompt, "mode": "direct"})
+                    self.assertEqual(response.status_code, 202, response.text)
+                    return path + "/runs/" + response.json()["id"]
+
+                async def finish(run_path):
+                    async with asyncio.timeout(5):
+                        (await client.get(run_path + "/stream", headers=self.auth())).raise_for_status()
+                    return (await client.get(run_path, headers=self.auth())).raise_for_status().json()
+
+                cancelled = await submit(cancelled_prompt)
+                await asyncio.wait_for(started.wait(), 3)
+                response = await client.post(cancelled + "/cancel", headers=self.auth())
+                self.assertEqual(response.raise_for_status().json()["status"], "cancelled")
+                clarification_run = await submit(clarification)
+                run = await finish(clarification_run)
+                self.assertEqual(run["status"], "completed", run.get("error"))
+                self.assertEqual(run["mode"], "direct")
+                self.assertEqual(calls, ["answer"])
+                self.assertEqual(run["usage"]["calls"], 0)
+                events = (await client.get(clarification_run + "/events", headers=self.auth())).raise_for_status().json()
+                self.assertNotIn("model.call", [event["kind"] for event in events])
+                self.assertEqual(run["result"]["answer"], expected)
+
+                run = await finish(await submit(followup))
+                self.assertEqual(run["status"], "completed", run.get("error"))
+                self.assertEqual(run["result"]["answer"], "The Pacific Ocean is the largest.")
+                self.assertEqual(run["usage"]["calls"], 1)
+                self.assertEqual(calls, ["answer", "answer"])
+
+                transcript = (await client.get(path, headers=self.auth())).raise_for_status().json()
+                answers = [message["content"] for message in transcript["messages"] if message["role"] == "assistant"]
+                self.assertEqual(answers, [expected, "The Pacific Ocean is the largest."])
 
     async def test_preloaded_openapi_includes_the_runtime_bearer_requirement(self):
         app = create_app(self.env)

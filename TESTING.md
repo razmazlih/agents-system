@@ -90,6 +90,12 @@ across reload, and paired timing. Install the locked browser dependencies with
 node tests/browser/accept-local-chat.cjs --model YOUR_INSTALLED_MODEL
 ```
 
+On macOS, the gate starts Chrome in a visible window with a temporary profile.
+The recorded foreground run reached cancellation after headless Chrome disconnected.
+Add `--headless` to compare using the same installed executable. The receipt includes
+the browser version, launch mode and last checkpoint at disconnect. A disconnect
+fails the run.
+
 [Runtime configuration and alternate Chromium executable](docs/SINGLE_MACHINE.md#verify-a-release) ·
 [Measured results](docs/validation/single-machine-2026-12-06.md)
 
