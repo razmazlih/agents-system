@@ -19,6 +19,7 @@ _PNG = b"\x89PNG\r\n\x1a\n"
 MAX_BROWSER_ACTIONS = 20
 MAX_API_CHECKS = 6
 MAX_API_JSON_BYTES = 4096
+_NUMERIC_TEXT = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?")
 _ERRORS = Literal[
     "chromium_unavailable", "server_entry_missing", "server_unavailable", "browser_timeout",
     "browser_exited", "browser_output_limit", "browser_command_failed", "navigation_failed",
@@ -85,6 +86,33 @@ class _ClickExpectChange(_Text):
     _valid_result = field_validator("result_selector")(_valid_selector)
 
 
+class _FillClickReadNumber(_SelectorAction):
+    type: Literal["fill_click_read_number"]
+    text: Annotated[str, Field(max_length=256)]
+    unchanged_selector: Annotated[str, Field(min_length=1, max_length=160)]
+    control_selector: Annotated[str, Field(min_length=1, max_length=160)]
+    result_selector: Annotated[str, Field(min_length=1, max_length=160)]
+    expected: Annotated[str, Field(max_length=160)] | None = None
+
+    _selectors = field_validator("unchanged_selector", "control_selector", "result_selector")(_valid_selector)
+
+    @field_validator("text")
+    @classmethod
+    def valid_text(cls, value):
+        return _Text.valid_text(value)
+
+    @model_validator(mode="after")
+    def bounded_operation(self):
+        selectors = {self.selector, self.unchanged_selector, self.control_selector, self.result_selector}
+        if any(value.startswith("label:") and not value[6:].strip() for value in selectors):
+            raise ValueError("A named control requires nonempty label text")
+        if len(selectors) != 4:
+            raise ValueError("Use four distinct controls and result selectors")
+        if self.expected is not None and not _NUMERIC_TEXT.fullmatch(self.expected):
+            raise ValueError("The expected result must be a number")
+        return self
+
+
 class _Navigate(Strict):
     type: Literal["navigate"]
     path: Annotated[str, Field(min_length=1, max_length=240)]
@@ -92,7 +120,7 @@ class _Navigate(Strict):
     _local_path = field_validator("path")(_page_path)
 
 
-Action = Annotated[_Click | _Text | _ClickExpectChange | _Navigate, Field(discriminator="type")]
+Action = Annotated[_Click | _Text | _ClickExpectChange | _FillClickReadNumber | _Navigate, Field(discriminator="type")]
 
 
 class _ApiCheck(Strict):
@@ -160,6 +188,9 @@ class BrowserCheck(Strict):
     def valid_entry(self):
         if len(self.viewports) != len(set(self.viewports)):
             raise ValueError("Browser viewports must be distinct")
+        if any(action.type == "fill_click_read_number" for action in self.actions) and (
+                len(self.viewports) != 1 or len(self.actions) != 1 or self.server != "static"):
+            raise ValueError("A static page interaction runs once in a single viewport")
         if self.api_checks and self.server == "static":
             raise ValueError("API checks require an isolated backend")
         if self.require_service_state and (self.server == "static" or self.restore_probe is None):
@@ -181,18 +212,33 @@ class BrowserCheck(Strict):
         return self
 
 
+class _InteractionObservation(Strict):
+    before: Annotated[str, Field(max_length=160)]
+    after: Annotated[str, Field(max_length=160)]
+    unchanged_before: Annotated[str, Field(max_length=256)]
+    unchanged_after: Annotated[str, Field(max_length=256)]
+
+    def matches(self, expected):
+        return (self.before != self.after and self.unchanged_before == self.unchanged_after
+                and _NUMERIC_TEXT.fullmatch(self.after) is not None
+                and (expected is None or self.after == expected))
+
+
 class _BrowserAssertion(Strict):
-    type: Literal["http_status", "click", "click_expect_change", "fill", "expect_text", "expect_text_exact", "navigate", "responsive"]
+    type: Literal["http_status", "click", "click_expect_change", "fill", "expect_text", "expect_text_exact",
+                  "navigate", "responsive", "fill_click_read_number"]
     passed: bool
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
     observed_text: Annotated[str | None, Field(max_length=160, exclude_if=lambda value: value is None)] = None
 
     expected_in_control_value: bool = Field(default=False, exclude_if=lambda value: not value)
+    observation: _InteractionObservation | None = Field(default=None, exclude_if=lambda value: value is None)
 
     failure_reason: Annotated[
         Literal["http_status", "wrong_document", "selector_invalid", "selector_missing", "text_mismatch",
                 "control_disabled", "control_hidden", "control_not_fillable", "value_rejected",
-                "page_unavailable", "text_unchanged"] | None,
+                "page_unavailable", "text_unchanged", "selector_ambiguous", "control_not_clickable",
+                "protected_field_changed", "result_not_numeric", "observation_limit"] | None,
         Field(exclude_if=lambda value: value is None),
     ] = None
 
@@ -202,6 +248,10 @@ class _BrowserAssertion(Strict):
             raise ValueError("A skipped action cannot pass")
         if self.failure_reason is not None and (self.passed or self.skipped):
             raise ValueError("A failure reason requires a failed action that ran")
+        if self.observation is not None and (self.type != "fill_click_read_number" or self.skipped):
+            raise ValueError("An interaction observation requires a page interaction that ran")
+        if self.type == "fill_click_read_number" and self.passed and self.observation is None:
+            raise ValueError("A successful page interaction requires a DOM observation")
         if self.expected_in_control_value and (self.type not in {"expect_text", "expect_text_exact", "click_expect_change"}
                 or self.failure_reason not in {"text_mismatch", "text_unchanged"}):
             raise ValueError("A control-value observation requires a failed DOM text check")
@@ -263,6 +313,12 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
                          and all(not row.passed or row.status == spec.status
                                  for row, spec in zip(api_results, check.api_checks))
                          and all(row.passed for row in api_results[:-1]))
+    valid_observations = all(
+        item.passed == (item.observation is not None and item.observation.matches(step.expected))
+        for row in report.viewports
+        for item, step in zip(row.checks[1:], check.actions)
+        if step.type == "fill_click_read_number"
+    )
     if (widths != check.viewports[:len(widths)] or (bitmap is not None) != report.screenshot
             or (report.screenshot and report.isolated_backend != (check.server != "static"))
             or any([item.type for item in row.checks] != types
@@ -270,7 +326,7 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
                    or (check.require_responsive and row.checks[-1].passed != (
                        row.document_width is not None and row.document_width <= row.width + 1))
                    for row in report.viewports)
-            or not valid_api_results
+            or not valid_api_results or not valid_observations
             or report.passed and (report.error is not None or bitmap is None or widths != check.viewports
                                   or not all(item.passed for row in report.viewports for item in row.checks)
                                   or len(api_results) != len(check.api_checks)

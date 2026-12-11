@@ -187,7 +187,7 @@ class ConversationStore:
             (conversation,)).fetchone()
 
     def _resumable(self, record, latest):
-        if record.get("strategy") == "research":
+        if record.get("strategy") in {"research", "local_page"}:
             return False
         eligible = (record["id"] == latest and record["dispatches"] < MAX_DISPATCHES
                     and (record["status"] in {"cancelled", "interrupted"}
@@ -222,7 +222,7 @@ class ConversationStore:
         if self._db.execute("SELECT 1 FROM engineering_conversation_runs WHERE run_id=?", (run_id,)).fetchone():
             data["strategy"] = "engineering"
         elif data["plan"] and data["plan"].get("strategy") in (
-                "repository", "application", "skill", "research", "capabilities"):
+                "repository", "application", "skill", "research", "capabilities", "local_page"):
             data["strategy"] = data["plan"]["strategy"]
         if data.get("strategy") in {"engineering", "application", "repository"}:
             route = self._db.execute("""
@@ -303,7 +303,7 @@ class ConversationStore:
                 plan_strategy = info.pop("plan_strategy")
                 if info.pop("engineering"):
                     info["strategy"] = "engineering"
-                elif plan_strategy in {"repository", "application", "skill", "research", "capabilities"}:
+                elif plan_strategy in {"repository", "application", "skill", "research", "capabilities", "local_page"}:
                     info["strategy"] = plan_strategy
                 info["resumable"] = self._resumable(info, latest["id"])
                 self._partial_answer(info)

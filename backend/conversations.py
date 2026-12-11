@@ -15,6 +15,7 @@ from backend.schemas import Confirm, ConversationCreate, ConversationMessage, Pr
 from backend.strategy_routing import EXECUTION_MODES, select_strategy
 from execution.protocol import ExecutionError
 from memory.conversations import ConversationConflict
+from orchestration.local_page_intent import local_page_intent
 from security.ingress import writer
 
 
@@ -111,6 +112,20 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
     context = store.delivery_context(project, conversation)
     if context["active"]:
         raise ConversationConflict("Finish or cancel the active conversation run before sending another message")
+    page_action = local_page_intent(message.prompt) if (
+        message.mode == "auto" and not message.replies and message.editable_paths is None
+    ) else None
+    if page_action is not None:
+        source = page_action.pop("source", None)
+        artifact = context["artifact"] or {}
+        revision = (artifact.get("revision") if source != "import" and artifact.get("mode") == "engineering"
+                    else None)
+        return await supervisor.submit(
+            project, conversation, message.prompt, actor=request.state.role, strength=message.strength,
+            local_page={"action": page_action, "revision": revision, "source": source},
+            delivery_route={"head": context["head"], "mode": "local_page", "intent": "interact"},
+            submission=submission,
+        )
     selected = await select_strategy(
         message, context, gateway=getattr(supervisor.orchestrator, "gateway", None), capacity=supervisor.capacity,
         limits=supervisor.limits, model_call_limit=supervisor.model_call_limit)

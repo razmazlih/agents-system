@@ -110,6 +110,32 @@ class DeliveryTests(TestCase):
 
 
 class BrowserProtocolTests(TestCase):
+    def test_local_action_rejects_unproven_success(self):
+        action = {"type": "fill_click_read_number", "selector": "#bias", "text": "13",
+                  "unchanged_selector": "#gain", "control_selector": "#sample",
+                  "result_selector": "#signal", "expected": "122"}
+        with self.assertRaises(ValidationError):
+            BrowserCheck(actions=[action])
+        check = BrowserCheck(viewports=[1280], actions=[action], require_responsive=False)
+        observation = {"before": "-17", "after": "122", "unchanged_before": "9", "unchanged_after": "9"}
+        step = {"type": action["type"], "passed": True}
+        bitmap = b"\x89PNG\r\n\x1a\nfixture"
+        report = {"passed": True, "error": None, "screenshot": True, "isolated_backend": False,
+                  "viewports": [{"width": 1280, "height": 800, "document_width": 1280, "status": 200,
+                                 "checks": [{"type": "http_status", "passed": True}, step]}]}
+        sandbox = Mock()
+        for observed, passed in ((observation, True), (None, False),
+                                 (dict(observation, after="123"), False),
+                                 (dict(observation, unchanged_after="10"), False),
+                                 (dict(observation, after="-17"), False)):
+            with self.subTest(observed=observed):
+                step["observation"] = observed
+                sandbox.run.return_value = SimpleNamespace(
+                    exit_code=0, stdout=json.dumps(report), duration_ms=17, artifacts={"preview.png": bitmap},
+                )
+                receipt, _ = check_browser(sandbox, {}, check)
+                self.assertIs(receipt["passed"], passed)
+
     def test_api_checks_require_a_dynamic_backend_and_bounded_local_json(self):
         check = {"method": "POST", "path": "/records", "status": 200,
                  "request": {"name": "sample"}, "expect": {"saved": True}}

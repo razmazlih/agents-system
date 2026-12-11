@@ -87,6 +87,62 @@ class CliSandbox:
 
 
 class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_page_auto_routes_scoped_import_and_asks_on_ambiguity(self):
+        from scripts.accept_repository_model import action
+
+        class BrowserFixture:
+            def run(self, files, argv, **options):
+                self.assert_page(files, argv)
+                observation = {"before": "-17", "after": "122", "unchanged_before": "9", "unchanged_after": "9"}
+                expected = json.loads(argv[1])["actions"][0]["expected"]
+                passed = expected in (None, observation["after"])
+                step = {"type": "fill_click_read_number", "passed": passed, "observation": observation}
+                if not passed:
+                    step["failure_reason"] = "text_mismatch"
+                report = {"passed": passed, "error": None if passed else "browser_assertion_failed", "screenshot": True,
+                          "isolated_backend": False, "viewports": [{
+                              "width": 1280, "height": 800, "document_width": 1280, "status": 200,
+                              "checks": [{"type": "http_status", "passed": True}, step]}]}
+                return SimpleNamespace(exit_code=0, stdout=json.dumps(report), duration_ms=1,
+                                       artifacts={"preview.png": b"\x89PNG\r\n\x1a\nfixture"})
+
+        calls = []
+
+        def assert_page(files, argv):
+            self.assertEqual(files, {"index.html": b"<title>Signal calibration</title>"})
+            self.assertEqual(argv[0], "browser")
+            calls.append(json.loads(argv[1])["actions"][0])
+
+        sandbox = BrowserFixture()
+        sandbox.assert_page = assert_page
+        prompt = ("On index.html, set #bias to 13, leave #gain unchanged, click #sample once, "
+                  "and report the number shown in #signal.")
+        with TemporaryDirectory(dir="/tmp") as root:
+            async with services(Path(root), sandbox) as (api, _):
+                missing, accepted = await self.submit(api, prompt)
+                run, _ = await observe_run(api, f"{missing}/runs/{accepted.json()['id']}", timeout=10)
+                self.assertIn("Which approved page", run["result"]["answer"])
+                await action(api, "files.import", {"files": {"index.html": "<title>Signal calibration</title>"}},
+                             approved=True, scope="/api/projects/default")
+                for message, status, answer in (
+                    (prompt, "completed", "122"),
+                    (prompt + " I expect #signal to be 123.", "failed", None),
+                    (prompt.replace("#bias", "the field"), "completed", "Which field"),
+                ):
+                    chat, accepted = await self.submit(api, message)
+                    self.assertEqual(accepted.status_code, 202, accepted.text)
+                    run, events = await observe_run(api, f"{chat}/runs/{accepted.json()['id']}", timeout=10)
+                    self.assertEqual(run["strategy"], "local_page")
+                    self.assertEqual(run["status"], status, run["error"])
+                    self.assertFalse(run["resumable"])
+                    if answer:
+                        self.assertIn(answer, run["result"]["answer"])
+                    else:
+                        self.assertEqual(run["error"]["code"], "page_action_unverified")
+                    if answer in ("122", None):
+                        self.assertEqual(sum(event["kind"] == "browser.observed" for event in events), 1)
+                self.assertEqual([call["expected"] for call in calls], [None, "123"])
+
     async def test_invalid_intent_response_has_a_separate_inference_receipt(self):
         candidates = iter(["{}", "The fictional task stays in chat."])
 

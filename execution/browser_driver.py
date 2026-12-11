@@ -13,6 +13,7 @@ import fcntl
 import http.client
 import json
 import os
+import re
 from pathlib import Path
 import select
 import signal
@@ -209,6 +210,8 @@ class Chrome:
             return True if 200 <= self.navigate(step["path"]) < 400 else "http_status"
         if step["type"] == "click_expect_change":
             return self.click_expect_change(step)
+        if step["type"] == "fill_click_read_number":
+            return self.fill_click_read_number(step)
         script = """(() => {
             if (location.origin !== ORIGIN) return 'wrong_document';
             let element;
@@ -300,6 +303,142 @@ class Chrome:
             time.sleep(.05)
         return outcome
 
+    def fill_click_read_number(self, step):
+        """Validate one form interaction and measure its DOM result in this viewport."""
+        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; "
+        find = r"""const select = key => {
+            const selector = ACTION[key];
+            if (!selector.startsWith('label:')) return document.querySelectorAll(selector);
+            const normalize = text => text.trim().replace(/\s+/g, ' ');
+            const wanted = normalize(selector.slice(6));
+            if (!wanted) return [];
+            const candidates = {
+                selector: 'input, textarea, select',
+                unchanged_selector: 'input, textarea, select',
+                control_selector: 'button, input[type=button], input[type=submit], input[type=reset], [role=button]',
+                result_selector: '[aria-label], [aria-labelledby], output',
+            };
+            return Array.from(document.querySelectorAll(candidates[key])).filter(node => {
+                const references = (node.getAttribute('aria-labelledby') || '').trim().split(/\s+/);
+                const referenced = normalize(references.map(id => document.getElementById(id)?.textContent || '').join(' '));
+                const aria = normalize(node.getAttribute('aria-label') || '');
+                const label = normalize(Array.from(node.labels || [], element => element.textContent).join(' '));
+                const button = key === 'control_selector' ? normalize(node instanceof HTMLInputElement
+                    ? node.value : node.textContent) : '';
+                return (referenced || aria || label || button) === wanted;
+            });
+        }; """
+        bindings = """(() => {
+            if (location.origin !== ORIGIN) return 'wrong_document';
+            """ + find + """
+            const name = ['selector', 'unchanged_selector', 'control_selector', 'result_selector'];
+            let matches;
+            try {
+                matches = name.map(select);
+            } catch (error) {
+                if (error.name === 'SyntaxError') return 'selector_invalid';
+                throw error;
+            }
+            if (matches.some(nodes => nodes.length > 1)) return 'selector_ambiguous';
+            if (matches.some(nodes => nodes.length === 0)) return 'selector_missing';
+            const nodes = matches.map(found => found[0]);
+            if (new Set(nodes).size !== nodes.length) return 'selector_ambiguous';
+            if (nodes.some(node => !node.getClientRects().length || getComputedStyle(node).visibility !== 'visible'))
+                return 'control_hidden';
+            const [field, preserved, control, result] = nodes;
+            const fieldPrototype = node => {
+                if (node instanceof HTMLTextAreaElement) return HTMLTextAreaElement.prototype;
+                if (node instanceof HTMLSelectElement && !node.multiple) return HTMLSelectElement.prototype;
+                if (node instanceof HTMLInputElement && ['text', 'number', 'search', 'email', 'tel', 'url',
+                        'range', 'date', 'time', 'month', 'week', 'datetime-local'].includes(node.type))
+                    return HTMLInputElement.prototype;
+                return null;
+            };
+            const prototype = fieldPrototype(field);
+            if (!prototype || !fieldPrototype(preserved)) return 'control_not_fillable';
+            if (field.matches(':disabled') || field.readOnly) return 'control_disabled';
+            if (!(control instanceof HTMLButtonElement ||
+                    control instanceof HTMLInputElement && ['button', 'submit', 'reset'].includes(control.type) ||
+                    control.getAttribute('role') === 'button')) return 'control_not_clickable';
+            if (control.matches(':disabled') || control.getAttribute('aria-disabled') === 'true')
+                return 'control_disabled';
+            const snapshot = () => {
+                const value = result.textContent.trim();
+                if (value.length > 160 || preserved.value.length > 256) return 'observation_limit';
+                return [value, preserved.value];
+            };
+            """
+        fill_and_click = """const initial = snapshot();
+            if (typeof initial === 'string') return initial;
+            if (field instanceof HTMLSelectElement &&
+                    !Array.from(field.options).some(option => option.value === ACTION.text && !option.matches(':disabled')))
+                return 'value_rejected';
+            Object.getOwnPropertyDescriptor(prototype, 'value').set.call(field, ACTION.text);
+            if (field.value !== ACTION.text) return 'value_rejected';
+            field.dispatchEvent(new Event('input', {bubbles: true}));
+            field.dispatchEvent(new Event('change', {bubbles: true}));
+            if (nodes.some((node, index) => {
+                const found = select(name[index]);
+                return found.length !== 1 || found[0] !== node;
+            })) return 'wrong_document';
+            if (control.matches(':disabled') || control.getAttribute('aria-disabled') === 'true')
+                return 'control_disabled';
+            if (!control.getClientRects().length || getComputedStyle(control).visibility !== 'visible')
+                return 'control_hidden';
+            const before = snapshot();
+            if (typeof before === 'string') return before;
+            if (before[1] !== initial[1]) return 'protected_field_changed';
+            if (field.value !== ACTION.text) return 'value_rejected';
+            control.click();
+            return before;
+        })()"""
+        before = self.evaluate(prefix + bindings + fill_and_click)
+        if not isinstance(before, list) or len(before) != 2:
+            return before if isinstance(before, str) else "page_unavailable"
+        # Repeated observations read state only. Mutations above are never retried.
+        observe = prefix + """(() => {
+            if (location.origin !== ORIGIN) return 'wrong_document';
+            """ + find + """
+            const results = select('result_selector');
+            const preserved = select('unchanged_selector');
+            if (results.length > 1 || preserved.length > 1) return 'selector_ambiguous';
+            if (results.length !== 1 || preserved.length !== 1) return 'selector_missing';
+            if (results[0] === preserved[0]) return 'selector_ambiguous';
+            if (!results[0].getClientRects().length || getComputedStyle(results[0]).visibility !== 'visible')
+                return 'control_hidden';
+            if (typeof preserved[0].value !== 'string' || ['password', 'hidden'].includes(preserved[0].type))
+                return 'control_not_fillable';
+            const value = results[0].textContent.trim();
+            if (value.length > 160 || preserved[0].value.length > 256) return 'observation_limit';
+            return [value, preserved[0].value];
+        })()"""
+        end = min(self.deadline, time.monotonic() + 1.5)
+        outcome = "page_unavailable"
+        observation = None
+        while time.monotonic() < end:
+            after = self.evaluate(observe)
+            if isinstance(after, list) and len(after) == 2:
+                observation = dict(before=before[0], after=after[0],
+                                   unchanged_before=before[1], unchanged_after=after[1])
+                if before[1] != after[1]:
+                    outcome = "protected_field_changed"
+                elif before[0] == after[0]:
+                    outcome = "text_unchanged"
+                elif not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", after[0]):
+                    outcome = "result_not_numeric"
+                elif step.get("expected") is not None and step["expected"] != after[0]:
+                    outcome = "text_mismatch"
+                else:
+                    return {"observation": observation}
+            elif isinstance(after, str):
+                outcome = after
+                observation = None
+            else:
+                outcome = "page_unavailable"
+                observation = None
+            time.sleep(.05)
+        return {"observation": observation, "failure_reason": outcome} if observation is not None else outcome
+
     def observed_text(self, selector):
         return self.evaluate("document.querySelector(" + json.dumps(selector, ensure_ascii=True)
                              + ")?.textContent?.trim().slice(0, 160) ?? null")
@@ -362,6 +501,10 @@ def run_actions(chrome, actions, *, ready=True):
     for step in actions:
         if ready:
             outcome = chrome.action(step)
+            if step["type"] == "fill_click_read_number" and isinstance(outcome, dict):
+                ready = "failure_reason" not in outcome
+                checks.append({"type": step["type"], "passed": ready, **outcome})
+                continue
             ready = outcome is True
             check = {"type": step["type"], "passed": ready}
             if not ready:

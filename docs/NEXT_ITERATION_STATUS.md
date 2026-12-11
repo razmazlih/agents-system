@@ -2,6 +2,10 @@
 
 The current product target is native Relay on Apple Silicon with native Ollama. Historical Linux/Cloud and Ubuntu/NVIDIA rows report their original environment. The [Mac acceptance checklist](MAC_ACCEPTANCE.md) tracks current deployment requirements.
 
+## Local static page actions on PR #39 · 2026-12-11
+
+The focused regression starts at `3cce1bf71905bc662b2ef77efcfd7e5ce630e8c2` and covers retained previews and approved imports on Mac. [Validation and reproduction](validation/local-page-auto-2026-12-11.md)
+
 ## Execution recovery on PR #39 · 2026-12-10
 
 The isolated feature branch starts at `d87dd02f0bd2ef24a8c3c228cad266ccd330abeb`. Resume from the [execution recovery report](validation/relay-execution-recovery-2026-12-10.md) for the seven misses, the pinned inputs and remaining release gates.

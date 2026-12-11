@@ -12,6 +12,8 @@ Relay Next evaluates 20 bilingual Auto tasks using a serial installed-model coho
 
 Auto chat now has scripted gates for semantic dispatch, software and CLI delivery, and same-thread continuation. Compare the base and feature revisions with the same installed local model, context and budgets. Independently grade the delivered software, retain blocked and failed runs, and record model usage and intervention. [Execution-first validation](docs/validation/execution-first-chat.md)
 
+The focused local-page regression covers retained previews and approved imports through ordinary Auto chat. The frozen cohort and independent holdout remain release gates. [Focused validation](docs/validation/local-page-auto-2026-12-11.md)
+
 ## Single Machine acceptance
 
 Qualify ordinary conversations and local orchestration on installed Ollama models, including

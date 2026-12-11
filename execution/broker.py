@@ -91,7 +91,7 @@ class Terminal(Strict):
     worktree: str | None = None
 
 
-class BrowserCommand(Strict):
+class BrowserCommand(EngineeringScope):
     check: dict
     worktree: str | None = None
 
@@ -281,7 +281,19 @@ class Broker:
 
             value = BrowserCommand.model_validate(args)
             check = BrowserCheck.model_validate(value.check)
-            files = workspace.snapshot(worktree=value.worktree)
+            action = any(step.type == "fill_click_read_number" for step in check.actions)
+            value.validate_binding(value.worktree)
+            if value.revision is not None:
+                if not action:
+                    raise ExecutionError("invalid_arguments", "A retained page requires a page interaction")
+                snapshot = self._engineering_revisions.read(project, value.conversation, value.revision)
+                if snapshot.entry != "index.html" or snapshot.checks.get("service") is not None:
+                    raise ExecutionError("page_target_required", "Select a static index.html preview")
+                files = snapshot.delivered
+            else:
+                files = workspace.snapshot(worktree=value.worktree)
+            if action and "index.html" not in files:
+                raise ExecutionError("page_target_required", "Import an approved index.html into this project")
             wheels = development.selected_wheels(files, cache, self.sandbox, deps) if check.server == "python" else {}
             receipt, screenshot = self.browser(self.sandbox, files, check,
                                                wheels=wheels or None, cancel=cancel)

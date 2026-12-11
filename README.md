@@ -30,6 +30,8 @@ cd agents-system
 
 אפשר להריץ את היישום ב־Docker Desktop על אותו MacBook ולהמשיך להשתמש ב־Ollama המקומי. לתצורת Compose יש אחסון מתמשך משלה. [Compose מקומי](docs/LOCAL_COMPOSE.md) · [בדיקות קבלה ל־Mac](docs/MAC_ACCEPTANCE.md)
 
+ב־Auto אפשר לבקש לשנות שדה אחד ב־`index.html` שיובא באישור או בתצוגה מקדימה שמורה בשיחה, להשאיר שדה שני כפי שהוא, ללחוץ פעם אחת ולדווח על התוצאה המספרית. ציינו מזהי שדות או תוויות מדויקות במירכאות. הפעולה רצה בעותק מבודד של הדף. [בדיקת הקבלה](docs/validation/local-page-auto-2026-12-11.md)
+
 דרישות ההיסק לפי שלב מוגדרות ב־`orchestration/model_requirements.py`. גילוי המלאי, דירוג והקצאה נמצאים ב־`models/gateway.py` וב־`models/resources.py`. הלוח **תהליך החשיבה** מציג אסטרטגיה, מודלים שהשיבו בפועל, סיבת ניסיון חוזר וטוקנים מדודים או מוערכים. [מדידת חמש רמות ההעמקה](docs/validation/automatic-model-routing-2026-12-10.md) · [אימות ההתאוששות ב־Relay Next](docs/validation/adaptive-recovery-2026-12-10.md) · [אבחון התאוששות בנייה ומאגרים](docs/validation/relay-execution-recovery-2026-12-10.md) · [ייצוב בדיקות אינטראקטיביות](docs/validation/relay-execution-stability-2026-12-10.md)
 
 <a id="examples"></a><a id="what-you-can-do"></a><a id="engineering"></a><a id="models"></a><a id="api"></a>

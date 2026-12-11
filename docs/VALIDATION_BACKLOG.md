@@ -4,6 +4,8 @@
 
 Qualify the feature revision with the pinned Gemma profile and unchanged external evaluator. Keep separate evidence for the final fixed cohort, the independent holdout, the browser workflow and the OCI policy checks. [Current evidence and inputs](validation/relay-execution-recovery-2026-12-10.md)
 
+The [focused local page regression](validation/local-page-auto-2026-12-11.md) provides two target bindings and a false-success control. Independent acceptance still uses its own inputs and evaluator.
+
 ## Software delivery through Auto chat
 
 The authenticated API, scripted Chromium and CLI gates cover natural-language dispatch, failed-check repair, read-only retest, delivery and same-conversation continuation. Repeat with an identified installed local model and an enforcing broker, including independent checks on the exact downloaded artifacts. For a paired comparison, keep context, budgets and hardware constant and include a privately held task set. [Scope and reproducible command](validation/execution-first-chat.md)

@@ -2,6 +2,10 @@
 
 **Current deployment target.** Relay Single Machine on an Apple Silicon MacBook with native Ollama. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. Earlier Ubuntu/NVIDIA results describe legacy server deployments. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
+## Local page interaction in Auto · 2026-12-11
+
+A bounded request can fill one field, keep another unchanged, click once and answer with a number observed by isolated Chromium. The Mac regression exercises both a retained static preview and an approved import. [Measured results](docs/validation/local-page-auto-2026-12-11.md)
+
 ## Adaptive recovery follow-up · 2026-12-10
 
 The ordinary Auto chat distinguishes brief factual turns and conversational text references from software delivery. The gateway records failed inference attempts and picks a larger context or output allowance when it addresses the actual failure. The trace distinguishes measured usage from estimates. The isolated acceptance runner passes its explicit test pin through both application transports. The release gate still requires the full cohort and zero false successes. [Local validation](docs/validation/adaptive-recovery-2026-12-10.md)

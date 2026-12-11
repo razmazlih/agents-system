@@ -13,6 +13,7 @@ from decimal import Decimal
 
 from backend.chat_research import select_research_query, submit_research
 from backend.extensions import execution_capabilities
+from backend.local_page import run_local_page
 from memory.conversation_research import cancel_review
 from execution.protocol import ExecutionError, source_path
 from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, AttemptLimit, ConversationConflict
@@ -224,7 +225,7 @@ class ConversationRuns:
 
     async def submit(self, project, conversation, prompt, *, mode="auto", actor, editable_paths=None, replies=None,
                      strength=None, runtime_route=None, submission=None, delivery_route=None, routing_usage=None,
-                     capability_report=False):
+                     capability_report=False, local_page=None):
         if not isinstance(prompt, str) or len(prompt) > self.limits.max_prompt_chars:
             raise InvalidTask("Task text is invalid or too long")
         if replies and not prompt.strip():
@@ -250,7 +251,12 @@ class ConversationRuns:
                     "nodes": [{"id": "capabilities", "kind": "inspect", "agent": "workflow", "objective": prompt,
                                "dependencies": [], "capabilities": []}],
                     "acceptance_criteria": [{"id": "live-status", "description": "Report observed readiness."}]}
-        if (mode == "auto" and not capability_report and not replies and self.integrations
+        if local_page is not None:
+            plan = {"strategy": "local_page", "version": 1, "mode": "workflow", "target": local_page,
+                    "acceptance_criteria": [],
+                    "nodes": [{"id": "local-page", "kind": "inspect", "agent": "workflow",
+                               "objective": prompt, "dependencies": [], "capabilities": []}]}
+        if (mode == "auto" and plan is None and not replies and self.integrations
                 and arithmetic_result(prompt) is None and selection_problem(prompt) is None):
             if not self._started or not self.capacity.ready:
                 raise EngineUnavailable("Scheduler unavailable")
@@ -420,6 +426,12 @@ class ConversationRuns:
         goal = message["content"] or "Respond to each comment in its language, using the paired quote as context."
         reference = {"replies": replies} if replies else {}
         plan = record.get("plan") or {}
+        if plan.get("strategy") == "local_page":
+            if plan.get("version") != 1:
+                raise InvalidTask("Unsupported local page plan")
+            self.store.event(run_id, "plan.route", {"method": "local_page"})
+            return await run_local_page(self.execution_broker, record, plan["target"], goal,
+                                        lambda detail: self.store.event(run_id, "browser.observed", detail))
         if plan.get("strategy") == "capabilities":
             if plan.get("version") != 1:
                 raise InvalidTask("Unsupported capability report plan")

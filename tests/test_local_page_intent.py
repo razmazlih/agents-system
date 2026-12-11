@@ -1,0 +1,62 @@
+import unittest
+
+from orchestration.local_page_intent import local_page_intent
+
+
+class LocalPageIntentTests(unittest.TestCase):
+    request = (
+        "On index.html, set #quantity to 13, leave #price unchanged, click #calculate once, "
+        "and report the number shown in #signal."
+    )
+    action = {
+        "selector": "#quantity", "text": "13", "unchanged_selector": "#price",
+        "control_selector": "#calculate", "result_selector": "#signal",
+    }
+
+    def test_binds_four_distinct_controls_and_an_optional_assertion(self):
+        self.assertEqual(local_page_intent(self.request), self.action)
+        self.assertEqual(local_page_intent(self.request + " I expect #signal to be 123."),
+                         dict(self.action, expected="123"))
+        self.assertEqual(local_page_intent(
+            "ב-index.html, שנה את #quantity ל-13, השאר את #price ללא שינוי, "
+            "לחץ על #calculate פעם אחת, ודווח על המספר שמופיע ב-#signal."
+        ), self.action)
+
+    def test_binds_exact_quoted_dom_labels(self):
+        self.assertEqual(local_page_intent(
+            'In the preview page, set the "Quantity" field to 13, leave "Rate" unchanged, '
+            'click the "Calculate" button once, and report the number shown in "Total".'
+        ), {"selector": "label:Quantity", "text": "13", "unchanged_selector": "label:Rate",
+            "control_selector": "label:Calculate", "result_selector": "label:Total", "source": "preview"})
+
+    def test_keeps_an_explicit_imported_target(self):
+        self.assertEqual(local_page_intent(self.request.replace("On index.html,", "On the imported page index.html,")),
+                         dict(self.action, source="import"))
+
+    def test_requests_a_target_only_for_a_clear_unscoped_interaction(self):
+        self.assertEqual(local_page_intent(self.request.removeprefix("On index.html, ")),
+                         {"target_required": True})
+        self.assertEqual(local_page_intent(self.request.replace("On index.html,", "On this page,")),
+                         {"target_required": True})
+        self.assertIsNone(local_page_intent("How do I click a button with my keyboard?"))
+
+    def test_refuses_to_infer_ambiguous_or_extra_actions(self):
+        for prompt in [
+            self.request.replace("#quantity", "the field"),
+            self.request.replace("#price", "#quantity"),
+            self.request.replace("once", "twice"),
+            self.request.replace("click", "if the light is blue, click"),
+            self.request.replace("On index.html", "On another/index.html in the local preview page"),
+            self.request + " Then reset the form.",
+            self.request + " I expect #signal to be unknown.",
+            self.request + " I expect #price to be 123.",
+        ]:
+            with self.subTest(prompt=prompt):
+                self.assertEqual(local_page_intent(prompt), {})
+
+    def test_keeps_explanation_and_quoted_examples_in_conversation(self):
+        self.assertIsNone(local_page_intent(
+            "In `index.html`, explain how to set #quantity to 13 and click #calculate."
+        ))
+        self.assertIsNone(local_page_intent('Summarize this example: "' + self.request + '"'))
+        self.assertIsNone(local_page_intent('"' + self.request + '"'))
