@@ -17,6 +17,7 @@ from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, di
 from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
+from orchestration.browser_quantities import ground_temperature_actions
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -1594,6 +1595,11 @@ class EngineeringRun:
             except ValidationError as error:
                 raise InvalidReport("Invalid browser design: " + _proposal_feedback(error, BrowserCheck)) from None
             if (manifest or check_static_plan) and not operator_actions:
+                if check_static_plan and browser.server == "static":
+                    actions = [action.model_dump() for action in browser.actions]
+                    grounded = ground_temperature_actions(goal, actions)
+                    if grounded != actions:
+                        browser = BrowserCheck.model_validate(dict(browser.model_dump(), actions=grounded))
                 _check_static_assertion_consistency(browser.actions, goal)
             if not browser.api_checks and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"}
                                                   for action in browser.actions):

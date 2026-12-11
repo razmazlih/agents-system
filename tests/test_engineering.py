@@ -1175,6 +1175,26 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 manifest=(), entry=None, compact_browser=True,
             )
 
+    def test_compact_conversion_corrects_wrong_numeric_fixtures_before_freezing(self):
+        raw = Design.model_validate({"design": "Convert temperatures", "browser": dict(BROWSER, actions=[
+            ["fill", "#value", "25"], ["click_expect_change", "#convert", "#result", "77.0 °F"],
+            ["fill", "#value", "-40"], ["click_expect_change", "#convert", "#result", "-4.0 °F"],
+        ])}).model_dump()
+
+        def results(goal):
+            checked = EngineeringRun._check_delivery_design(
+                raw, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+            return [action["text"] for action in checked["browser"]["actions"]
+                    if action["type"] in {"click_expect_change", "expect_text", "expect_text_exact"}]
+
+        self.assertEqual(results("Build an interactive converter from Celsius to Fahrenheit."), ["77.0 °F", "-40.0 °F"])
+        self.assertEqual(results("Build an interactive calculator with Celsius and Fahrenheit labels."),
+                         ["77.0 °F", "-4.0 °F"])
+        literal = 'Fill #value with "-40", click #convert, and expect "-4.0 °F" in #result.'
+        self.assertEqual(results("Build an interactive converter from Celsius to Fahrenheit. " + literal),
+                         ["-4.0 °F"])
+
     def test_compact_plan_rejects_duplicate_clicks_and_freezes_the_static_entry(self):
         goal = "Build an interactive signup list"
         plan = {"design": "Register a participant", "source_files": ["register.html"], "browser": {
