@@ -1693,6 +1693,28 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results("Build an interactive converter from Celsius to Fahrenheit. " + literal),
                          ["-4.0 °F"])
 
+    def test_compact_length_plan_uses_independent_exact_conversion(self):
+        def results(goal, first, second, suffix=""):
+            raw = Design.model_validate({"design": "Convert lengths", "browser": dict(BROWSER, actions=[
+                ["fill", "#value", first], ["click_expect_change", "#convert", "#result", first + suffix],
+                ["fill", "#value", second], ["click_expect_change", "#convert", "#result", second + suffix],
+            ])}).model_dump()
+            checked = EngineeringRun._check_delivery_design(
+                raw, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+            return [step["text"] for step in checked["browser"]["actions"]
+                    if step["type"] == "click_expect_change"]
+
+        goal = "Build an interactive browser app that converts meters to centimeters."
+        self.assertEqual(results(goal + " Show 125 for 1.25 and 0 for 0.", "2.5", "10"), ["250", "1000"])
+        self.assertEqual(results("Build an interactive app converting inches to centimetres.", "2", "-0.5", " cm"),
+                         ["5.08 cm", "-1.27 cm"])
+        self.assertEqual(results("Build an interactive app that converts feet to yards.", "3", "6"), ["1", "2"])
+        self.assertEqual(results(goal + " Show 150 for 1.25.", "2.5", "10"), ["2.5", "10"])
+        self.assertEqual(results(goal + " Round to two decimals.", "2.5", "10"), ["2.5", "10"])
+        self.assertEqual(results("Build an interactive app with meters and centimeters labels.", "2.5", "10"),
+                         ["2.5", "10"])
+
     def test_compact_plan_rejects_duplicate_clicks_and_freezes_the_static_entry(self):
         goal = "Build an interactive signup list"
         plan = {"design": "Register a participant", "source_files": ["register.html"], "browser": {

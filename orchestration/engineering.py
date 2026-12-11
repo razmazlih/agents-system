@@ -27,7 +27,7 @@ from orchestration.browser_flashcards import DeckContent, parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_markable_list import parse_markable_list
-from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
+from orchestration.browser_quantities import equivalent_output_precision, ground_conversion_actions, output_precision
 from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_temperature_app
 from orchestration.candidate_loop import verify_candidates
@@ -1988,7 +1988,7 @@ class EngineeringRun:
             if (manifest or check_static_plan) and not operator_actions:
                 if check_static_plan and browser.server == "static":
                     actions = [action.model_dump() for action in browser.actions]
-                    grounded = ground_name_echo_actions(goal, ground_temperature_actions(goal, actions))
+                    grounded = ground_name_echo_actions(goal, ground_conversion_actions(goal, actions))
                     grounded_plan = _ground_initial_choice(dict(browser.model_dump(), actions=grounded), goal)
                     if grounded_plan["actions"] != actions:
                         browser = BrowserCheck.model_validate(grounded_plan)
