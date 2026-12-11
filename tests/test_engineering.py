@@ -30,7 +30,7 @@ from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.browser_counter import simple_counter_plan
 from orchestration.browser_heading import server_heading_plan
-from orchestration.browser_server_form import server_append_form_plan
+from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
@@ -1150,14 +1150,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                                               "Hello and a form"))
 
     async def test_fresh_server_form_checks_separate_submissions_and_the_reloaded_records(self):
-        async def generate(**kwargs):
-            self.assertFalse(kwargs["json_object"], "The only model call should generate source")
-            data = json.loads(kwargs["prompt"])
-            self.assertNotIn("actions", data["design"]["browser"])
-            self.assertNotIn("Morning delivery", kwargs["prompt"])
-            text = "print('fixture')" if data["design"]["browser"]["server"] == "python" else "console.log('fixture');"
-            return SimpleNamespace(text=text, provider="local", model="fixture",
-                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+        async def generate(**_kwargs):
+            raise AssertionError("The complete form should compile without a model call")
 
         broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
         runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=generate), AgentRegistry.load())
@@ -1184,8 +1178,12 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             source = await runner.execute_step(plan.nodes[1], plan=plan, goal=goal, context=[], prior={"design": result},
                                                budget=budget, project="fixture", run_id="fixture", emit=emit)
             self.assertEqual([row["path"] for row in source["edits"]], [entry])
-            self.assertIsNone(server_append_form_plan(goal + " Add editing and deletion."))
-            self.assertIsNone(server_append_form_plan(goal + " Preserve entries after a server restart."))
+            self.assertEqual(source["source_method"], "server_form_compiler")
+            content = source["edits"][0]["content"]
+            self.assertIn(f'<button id="submit" type="submit">{caption}</button>', content.replace('\\"', '"'))
+            self.assertTrue(all(value not in content for value in values))
+            self.assertIsNone(parse_server_append_form(goal + " Add editing and deletion."))
+            self.assertIsNone(parse_server_append_form(goal + " Preserve entries after a server restart."))
 
     async def test_fresh_named_backend_uses_a_structured_browser_plan(self):
         async def generate(**kwargs):

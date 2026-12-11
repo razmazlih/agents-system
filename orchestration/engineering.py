@@ -24,7 +24,7 @@ from orchestration.browser_echo import ground_name_echo_actions
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
-from orchestration.browser_server_form import server_append_form_plan
+from orchestration.browser_server_form import parse_server_append_form
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -2032,11 +2032,6 @@ class EngineeringRun:
             data["existing_source"] = list(sources)
         if replies is not None:
             data["replies"] = replies
-        if not existing and single_path and previous is None and replies is None and (
-                (form := server_append_form_plan(goal)) and form["design"] == design["design"]):
-            # The design already describes the complete form contract. Keep
-            # synthetic values in broker checks, outside the source prompt.
-            data["design"] = {"design": design["design"], "browser": {"server": browser["server"], "entry": entry}}
         if previous is not None:
             candidate = {row["path"]: row["content"] for row in sources or ()}
             candidate.update({row["path"]: row["content"] for row in previous})
@@ -2704,14 +2699,19 @@ class EngineeringRun:
                     and getattr(self.gateway, "uses_ollama", False) is True):
                 backend_runtime = _named_backend_runtime(goal)
             if (backend_runtime and not require_state and not literal_actions
-                    and not (history or older or replies or controls or conditional_results or memory)
-                    and (backend_plan := server_heading_plan(goal) or server_append_form_plan(goal))):
-                proposal = self._check_delivery_design(
-                    Design.model_validate(backend_plan).model_dump(), goal,
-                    require_state=False, manifest=(), entry=None,
-                )
-                emit("engineering.designed", {"node_id": step.id, "steps": 0})
-                return {"design": proposal, "workspace": workspace}
+                    and not (history or older or replies or controls or conditional_results or memory)):
+                form = parse_server_append_form(goal)
+                backend_plan = form.browser_plan() if form else server_heading_plan(goal)
+                if backend_plan:
+                    proposal = self._check_delivery_design(
+                        Design.model_validate(backend_plan).model_dump(), goal,
+                        require_state=False, manifest=(), entry=None,
+                    )
+                    emit("engineering.designed", {"node_id": step.id, "steps": 0})
+                    result = {"design": proposal, "workspace": workspace}
+                    if form:
+                        result["source_method"] = "server_form_compiler"
+                    return result
             system = _STATIC_DESIGN if static or compact_browser else _DESIGN
             if compact_browser:
                 system += (f"\nFor a simple local page use source_files={json.dumps(_BASIC_BROWSER_SOURCES)} "
@@ -2780,6 +2780,19 @@ class EngineeringRun:
         if step.id == "implementation":
             if test_only:
                 return {"edits": []}
+            if prior["design"].get("source_method") == "server_form_compiler":
+                form = parse_server_append_form(goal)
+                if form is None or workspace["files"] or replies or construction_state is not None:
+                    raise ExecutionError("conflict", "The saved form plan no longer matches this build")
+                expected = self._check_delivery_design(
+                    Design.model_validate(form.browser_plan()).model_dump(), goal,
+                    require_state=False, manifest=(), entry=None,
+                )
+                if design != expected:
+                    raise ExecutionError("conflict", "The saved form does not match its verified design")
+                edit = SourceEdit(path=form.entry, content=form.source(), expected_sha256=None).model_dump()
+                emit("engineering.proposed", {"node_id": step.id, "files": 1})
+                return {"edits": [edit], "source_method": "server_form_compiler"}
             sources = await self._sources(project, scope, workspace, design)
             edits = await self._implementation(
                 step, goal, design, workspace, budget, emit, replies=replies, sources=sources,
@@ -2812,11 +2825,16 @@ class EngineeringRun:
                                                   repair_round=repair_round, sources=sources)
 
             actions = (design.get("browser") or {}).get("actions", [])
-            return await verify_candidates(
-                prior["implementation"]["edits"], base=workspace["base"], verify=verify, repair=repair,
+            implementation = prior["implementation"]
+            verified = await verify_candidates(
+                implementation["edits"], base=workspace["base"], verify=verify, repair=repair,
                 blocker=self._failed_verification, failure_text=lambda result: _repair_evidence(result, actions),
                 emit=emit, node_id=step.id, state=repair_state, persist=persist_repair,
             )
+            if (implementation.get("source_method") == "server_form_compiler"
+                    and implementation["edits"] == verified["edits"]):
+                verified["source_method"] = "server_form_compiler"
+            return verified
         verified = prior["verification"]
         evidence = verified["evidence"]
         if test_only:
@@ -2837,6 +2855,9 @@ class EngineeringRun:
         if delivery["source_sha256"] != evidence["source_sha256"]:
             raise ExecutionError("digest_mismatch", "Delivered source differs from the verified candidate")
         emit("engineering.delivered", {"node_id": step.id, "source_sha256": delivery["source_sha256"]})
-        return self._result(plan, goal, design, evidence, delivery=delivery,
-                            simulated=getattr(self.gateway, "_transport", None) is not None,
-                            earlier_checks=workspace.get("verification"))
+        result = self._result(plan, goal, design, evidence, delivery=delivery,
+                              simulated=getattr(self.gateway, "_transport", None) is not None,
+                              earlier_checks=workspace.get("verification"))
+        if verified.get("source_method") == "server_form_compiler":
+            result["engineering"]["source_method"] = "server_form_compiler"
+        return result

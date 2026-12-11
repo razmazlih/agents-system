@@ -22,6 +22,8 @@ from execution.engineering_revisions import EngineeringRevision, EngineeringRevi
 from execution.private_service import PrivateService, local_target
 from execution.protocol import ExecutionError, fingerprint
 from execution.sandbox import ContainerSandbox
+from orchestration.browser_server_form import parse_server_append_form
+from orchestration.engineering import Design, EngineeringRun
 
 
 IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
@@ -296,6 +298,26 @@ class PrivateServicePolicyTests(unittest.TestCase):
 
 @unittest.skipUnless(IMAGE, "set a full preinstalled image ID to qualify the enforcing OCI lifecycle")
 class PrivateServiceOCITests(unittest.TestCase):
+    def test_compiled_server_forms_render_two_submissions_after_reload(self):
+        sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
+        for goal in (
+            "Build a guestbook with a Python HTTP server. Visitors enter their name and a message, "
+            "click Sign, and see the new entry. The server must retain entries after the page reloads.",
+            "Build a notes board with a Node.js web server. Enter a note, click Save, and show the new note. "
+            "Keep it visible after reload.",
+        ):
+            with self.subTest(goal=goal):
+                form = parse_server_append_form(goal)
+                design = EngineeringRun._check_delivery_design(
+                    Design.model_validate(form.browser_plan()).model_dump(), goal,
+                    require_state=False, manifest=(), entry=None,
+                )
+                proof, _ = check_browser(sandbox, {form.entry: form.source().encode()},
+                                         BrowserCheck.model_validate(design["browser"]))
+                self.assertTrue(proof["passed"], proof)
+                self.assertTrue(proof["isolated_backend"])
+                self.assertEqual([row["width"] for row in proof["viewports"]], [390, 1280])
+
     def test_verified_revision_serves_private_api_and_reopens_the_same_source(self):
         sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
         with TemporaryDirectory(prefix="relay-private-service-") as directory:

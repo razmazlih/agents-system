@@ -1,5 +1,7 @@
-"""Derive browser checks for explicit append forms backed by a local server."""
+"""Compile explicit append forms and their independent browser checks."""
 
+from dataclasses import dataclass
+from html import escape
 import re
 
 
@@ -17,46 +19,105 @@ _FORM = re.compile(
 )
 
 
-def server_append_form_plan(goal):
+@dataclass(frozen=True)
+class ServerAppendForm:
+    runtime: str
+    title: str
+    fields: tuple[str, ...]
+    button: str
+
+    @property
+    def entry(self):
+        return "server.py" if self.runtime == "python" else "server.js"
+
+    def browser_plan(self):
+        actions = [["expect_text_exact", "#entries", ""]]
+        results = []
+        samples = (("Zohar", "Morning delivery"), ("Alon", "Evening collection"))
+        for index, sample in enumerate(samples, 1):
+            values = sample[-len(self.fields):]
+            actions.extend(["fill", f"#{field}", value] for field, value in zip(self.fields, values, strict=True))
+            actions.append(["expect_text_exact", "#submit", self.button])
+            selector = f"#entries li:nth-child({index})"
+            text = ": ".join(values)
+            actions.append(["click_expect_change", "#submit", selector, text])
+            results.append(["expect_text_exact", selector, text])
+        return {
+            "design": (
+                f"Serve {self.title} with a {self.button} action and fields for "
+                f"{' and '.join(self.fields)}. Append submissions in order and retain them on page reload."
+            ),
+            "source_files": [self.entry],
+            "single_file": True,
+            "browser": {
+                "server": self.runtime, "entry": self.entry, "actions": [*actions, ["navigate", "/"], *results],
+            },
+        }
+
+    def page(self):
+        title = escape(self.title)
+        button = escape(self.button)
+        controls = []
+        for field in self.fields:
+            field_name = escape(field, quote=True)
+            controls.append(f'<label for="{field_name}">{field.title()}</label>')
+            if field == "name":
+                controls.append(f'<input id="{field_name}" name="{field_name}" maxlength="256" required>')
+            else:
+                controls.append(
+                    f'<textarea id="{field_name}" name="{field_name}" maxlength="256" rows="3" required></textarea>'
+                )
+        fields = "\n".join(controls)
+        return f"""<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title}</title>
+<style>
+  :root {{ color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif;
+    --background: #F6F9FF; --surface: #FFFFFF; --text: #071A3A; --border: #7B8BA5; }}
+  @media (prefers-color-scheme: dark) {{ :root {{
+    --background: #071A3A; --surface: #12213D; --text: #F6F9FF;
+  }} }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; background: var(--background); color: var(--text); }}
+  main {{ max-width: 40rem; margin: 0 auto; padding: clamp(1rem, 5vw, 3rem); }}
+  h1 {{ margin: 0 0 1.25rem; overflow-wrap: anywhere; }}
+  form {{ display: grid; gap: .6rem; background: var(--surface); padding: 1.25rem; border-radius: .75rem; }}
+  label {{ font-weight: 600; }}
+  input, textarea {{ width: 100%; padding: .7rem; font: inherit; background: var(--surface);
+    color: var(--text); border: 1px solid var(--border); border-radius: .4rem; }}
+  textarea {{ resize: vertical; }}
+  button {{ justify-self: start; margin-top: .4rem; background: #155EEF; color: #FFFFFF;
+    padding: .65rem 1.25rem; font: inherit; font-weight: 600; border: 0; border-radius: .4rem; cursor: pointer; }}
+  :focus-visible {{ outline: 2px solid #155EEF; outline-offset: 3px; }}
+  li {{ margin-block: .6rem; overflow-wrap: anywhere; white-space: pre-wrap; }}
+</style>
+<main>
+  <h1>{title}</h1>
+  <form method="post" action="/">
+    {fields}
+    <button id="submit" type="submit">{button}</button>
+  </form>
+  <ul id="entries" aria-label="Saved entries"><!--entries--></ul>
+</main>
+</html>"""
+
+    def source(self):
+        if self.runtime == "python":
+            from .server_form_python import render_python_form
+
+            return render_python_form(self.page(), self.fields)
+        from .server_form_node import render_node_form
+
+        return render_node_form(self.page(), self.fields)
+
+
+def parse_server_append_form(goal):
     match = _FORM.fullmatch(goal)
     if not match or re.search(r"\b(?:and|with|plus|then)\b", match["app"], re.I):
         return None
     runtime = match["runtime"].casefold().split(".")[0]
-    entry = "server.py" if runtime == "python" else "server.js"
-    field = match["field"].casefold()
-    button = match["button"]
-    actions = [["expect_text_exact", "#entries", ""]]
-    results = []
-    for index, (name, message) in enumerate((("Zohar", "Morning delivery"), ("Alon", "Evening collection")), 1):
-        if match["name"]:
-            actions.append(["fill", "#name", name])
-        actions.append(["fill", f"#{field}", message])
-        actions.append(["expect_text_exact", "#submit", button])
-        selector = f"#entries li:nth-child({index})"
-        text = f"{name}: {message}" if match["name"] else message
-        actions.append(["click_expect_change", "#submit", selector, text])
-        results.append(["expect_text_exact", selector, text])
-    fields = f'<input id="name" name="name"> and ' if match["name"] else ""
-    fields += f'<input id="{field}" name="{field}">'
-    server = (
-        "Define entries = [] at module scope. Use BaseHTTPRequestHandler, ThreadingHTTPServer and parse_qs. "
-        "Write the rendered HTML bytes with self.wfile.write."
-        if runtime == "python" else
-        "Declare const entries = [] outside the node:http request callback. Use URLSearchParams on the POST body. "
-        "Both handlers must use that same module-scope array. Do not use browser storage APIs."
-    )
-    item_text = "Render each item as name, colon, space, then message." if match["name"] else (
-        f"Render each item as the submitted {field}."
-    )
-    return {
-        "design": (
-            f'Render <form method="post" action="/"> with {fields} and '
-            f'<button id="submit" type="submit">{button}</button>. '
-            f"{server} Append form values to a server-side list without sorting and reply 303 Location: /. "
-            'GET / renders the form and <ul id="entries">, initially empty, with one escaped li per entry. '
-            f"{item_text} Use one file with inline HTML and standard library only. Do not seed any example data."
-        ),
-        "source_files": [entry],
-        "single_file": True,
-        "browser": {"server": runtime, "entry": entry, "actions": [*actions, ["navigate", "/"], *results]},
-    }
+    title = match["app"].strip()
+    fields = ("name", match["field"].casefold()) if match["name"] else (match["field"].casefold(),)
+    return ServerAppendForm(runtime, title[0].upper() + title[1:], fields, match["button"])
