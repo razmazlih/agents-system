@@ -88,7 +88,7 @@ async def _await_cleanup(client, broker_idle):
         await asyncio.sleep(0.025)
 
 
-async def _verify_absence(client, url, run_url, run_id, prompt, initial, publication, row):
+async def _verify_absence(client, url, run_url, run_id, prompt, initial, publication, row, *, prior_runs):
     run = await recovery._get(client, run_url)
     events = await recovery._events(client, run_url)
     conversation = await recovery._snapshot(client, url)
@@ -108,6 +108,10 @@ async def _verify_absence(client, url, run_url, run_id, prompt, initial, publica
     require(run["id"] == run_id and run["status"] == "cancelled" and run["dispatches"] == 1
             and recovery._statuses(events) == recovery._STOPPED,
             "cancellation_terminal_state_unconfirmed")
+    observed_runs = {entry["id"]: entry["status"] for entry in conversation["runs"]}
+    require(len(observed_runs) == len(conversation["runs"])
+            and observed_runs == {**prior_runs, run_id: "cancelled"},
+            "cancellation_unexpected_conversation_run")
     require(recovery._cancelled_transcript(conversation, run_id, prompt) == initial,
             "cancellation_transcript_changed")
     return run, events
@@ -128,6 +132,7 @@ async def observe_cancellation(client, publication, scope, case, row, timeout, *
     try:
         async with asyncio.timeout(timeout):
             url, before, _ = await recovery._preflight(client, scope, case, row, timeout)
+            prior_runs = {entry["id"]: entry["status"] for entry in before["runs"]}
             request_id = secrets.token_hex(16)
             response = await client.post(url + "/messages", json={
                 "mode": "auto", "prompt": prompt, "request_id": request_id,
@@ -145,13 +150,13 @@ async def observe_cancellation(client, publication, scope, case, row, timeout, *
             require(stopped.status_code == 200 and stopped.json()["id"] == run_id
                     and stopped.json()["status"] == "cancelled", "cancellation_rejected")
             turn["terminal_state"] = "cancelled"
-            await _verify_absence(client, url, run_url, run_id, prompt, before["messages"], publication, row)
+            await _verify_absence(client, url, run_url, run_id, prompt, before["messages"], publication, row, prior_runs=prior_runs)
             outcome = await observe_provider() if observe_provider is not None else "unobserved"
             if outcome not in ("unobserved", "stopped_without_output", "late_output"):
                 raise Blocked("cancellation_provider_evidence_invalid")
             await _await_cleanup(client, broker_idle)
             run, events = await _verify_absence(client, url, run_url, run_id, prompt,
-                                                before["messages"], publication, row)
+                                                before["messages"], publication, row, prior_runs=prior_runs)
             cancel_event = next(event["id"] for event in events if event["kind"] == "run.status"
                                 and event["detail"].get("status") == "cancelled")
             require(start_id < cancel_event and _start_event(events, trigger) == start_id,
@@ -164,7 +169,7 @@ async def observe_cancellation(client, publication, scope, case, row, timeout, *
     turn_evidence(turn, run, events)
     row["cancellation"] = {
         "same_run": True, "start_event_id": start_id, "trigger": trigger["kind"], "application_idle": True, "broker_idle": True if broker_idle is not None else None,
-        "provider_outcome": outcome, "late_output_rejected": outcome == "late_output", "final_deliveries": 0,
+        "provider_outcome": outcome, "late_output_rejected": outcome == "late_output", "final_deliveries": 0, "replacement_runs": 0,
         "provider_client_cancelled": any(event["kind"] == "model.route"
                                          and event["detail"].get("failure_reason") == "cancelled"
                                          and event["detail"].get("dispatched") is True for event in events),

@@ -195,6 +195,28 @@ class CancellationAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(any(path.endswith("/resume") for method, path in requests if method == "POST"))
         self.assertTrue(provider.cancelled.is_set())
 
+    async def test_unexpected_replacement_run_is_rejected_even_without_delivery(self):
+        provider = PausingTransport()
+        original_snapshot = recovery._snapshot
+        late_readback = False
+
+        async def provider_stopped():
+            nonlocal late_readback
+            late_readback = True
+            return "stopped_without_output"
+
+        async def snapshot(client, url):
+            result = await original_snapshot(client, url)
+            if late_readback:
+                result["runs"].append({"id": "unexpected-replacement", "status": "failed"})
+            return result
+
+        async with self.server(provider) as (client, _):
+            with patch.object(recovery, "_snapshot", side_effect=snapshot):
+                with self.assertRaisesRegex(CriterionFailed, "cancellation_unexpected_conversation_run"):
+                    await cancellation.observe_cancellation(
+                        client, None, PROJECT, self.case(), {"turns": []}, 3, observe_provider=provider_stopped)
+
     async def test_real_publication_during_settlement_invalidates_cancellation(self):
         provider = LateProducerTransport()
         self.addAsyncCleanup(provider.close)
