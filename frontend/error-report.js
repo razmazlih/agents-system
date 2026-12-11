@@ -37,6 +37,7 @@ let interaction;
 let sequence = 0;
 let sessionEpoch = 0;
 const requests = new Map();
+const jsonReads = new WeakMap();
 let reportSession;
 // Describe the last observed control without reading its label, attributes or input.
 for (const eventName of ["submit", "click", "change"]) {
@@ -194,6 +195,11 @@ export function responseDiagnostics(context, response, outcome) {
     media: ["application/json", "text/event-stream", "text/html", "text/plain"].includes(media)
       ? media : media ? "other" : null,
   };
+}
+
+export function rememberJsonResponse(data, observation) {
+  rememberRequest(observation);
+  if (data && typeof data === "object") jsonReads.set(data, observation);
 }
 
 export function rememberRequest(context) {
@@ -384,19 +390,20 @@ export function reportError(error, kind, context = {}) {
       ": .venv/bin/python tests/browser/run.py --flow " + starting.flow,
     ...(context.facts ?? []),
   ].filter(Boolean);
+  const submittedText = outgoing.prompt ?? context.savedPrompt;
   entries.set(key, {summary:[
     t("Observed at (UTC)", "זמן התצפית (UTC)") + ": " + new Date().toISOString(),
     key, ...facts,
     ...(trail.length ? [t("Request timeline (order sent, UTC)", "ציר זמן של בקשות (לפי סדר השליחה, UTC)") + ":", ...trail] : []),
-  ].join("\n"), message:quoted, prompt:outgoing.prompt
-    ? t("Submitted chat text", "טקסט ההודעה שנשלחה") + ": " + JSON.stringify(outgoing.prompt) : null});
+  ].join("\n"), message:quoted, prompt:submittedText
+    ? t("Submitted chat text", "טקסט ההודעה שנשלחה") + ": " + JSON.stringify(submittedText) : null});
   // Let the failing action finish rendering its inline feedback and restore its focus first.
   clearTimeout(displayTimer);
   if (dialog?.open) display();
   else displayTimer = setTimeout(display, 0);
 }
 
-export function reportFailedRun(kind, run, path, origin, progress = []) {
+export function reportFailedRun(kind, run, path, origin, progress = [], savedPrompt) {
   if (run.status !== "failed") return;
   const key = kind + "/" + run.id;
   if (failedRuns.has(key)) return;
@@ -405,14 +412,42 @@ export function reportFailedRun(kind, run, path, origin, progress = []) {
   const error = typeof run.error === "string" ? {message:run.error} : run.error;
   const timestamp = value => typeof value === "string" &&
     /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)$/.test(value);
+  const receipt = run.submission_receipt;
+  const initialId = /^[a-f0-9]{32}$/.test(receipt?.request_id) ? receipt.request_id : null;
+  const count = value => Number.isSafeInteger(value) && value >= 0 && value <= 384 * 1024;
+  const outgoing = [
+    count(receipt?.prompt_chars) && "prompt(" + receipt.prompt_chars + " chars)",
+    count(receipt?.reply_count) && "replies[" + receipt.reply_count + "]",
+    count(receipt?.editable_path_count) && "editable_paths[" + receipt.editable_path_count + "]",
+    modes.has(receipt?.mode) && "mode: " + receipt.mode,
+  ].filter(Boolean);
+  const read = jsonReads.get(run);
+  const observation = read?.epoch === sessionEpoch ? read : null;
+  const failedAt = timestamp(run.finished_at) ? Date.parse(run.finished_at) : NaN;
+  const delay = Math.floor((Date.now() - failedAt) / 1000);
   const facts = ["status: failed",
     modes.has(run.strategy) && "strategy: " + run.strategy,
     typeof run.resumable === "boolean" && "resumable: " + run.resumable,
+    timestamp(receipt?.accepted_at) && t("Server saved the original chat POST (UTC)", "השרת שמר את השליחה המקורית (UTC)") +
+      ": POST /api/projects/{id}/conversations/{id}/messages | " + receipt.accepted_at,
+    initialId && t("Original POST correlation ID", "מזהה בקשת השליחה המקורית") + ": " + initialId,
+    !initialId && path?.includes("/conversations/") && t("The original HTTP correlation ID is unavailable for this saved run.",
+      "מזהה ה־HTTP של השליחה המקורית אינו זמין בריצה השמורה."),
+    outgoing.length && t("Saved request shape", "מבנה הבקשה שנשמר") + ": " + outgoing.join(" · "),
+    observation && t("Current read", "קריאת הריצה הנוכחית") +
+      ": " + observation.request + " | HTTP " + observation.status + " | " + observation.outcome,
+    delay >= 0 && t("Seconds between run failure and browser observation", "שניות בין סיום הריצה לגילוי הכשל בדפדפן") + ": " + delay,
     ...["created_at", "started_at", "updated_at", "finished_at"].filter(field => timestamp(run[field]))
       .map(field => field + ": " + run[field]),
   ].filter(Boolean);
-  reportError(error, kind, {...requestContext(path, "GET", run, origin), requestId:null, code:error?.code, facts:[...facts, ...progress],
-    outcome:"The UI received a failed run record"});
+  reportError(error, kind, {
+    ...requestContext(path, "GET", run, origin),
+    ...observation, requestId:observation?.requestId,
+    origin:origin ?? observation?.origin,
+    savedPrompt,
+    status:undefined, code:error?.code, facts:[...facts, ...progress],
+    outcome:"The UI received a failed run record",
+  });
 }
 
 window.addEventListener("error", event => {

@@ -221,3 +221,5 @@ The evaluator retains private oracles. The dashboard receives a bounded scalar e
 ## Copied Codex diagnostics
 
 The default browser report includes masked routes, approved request field names and size/count metadata. Original chat text and error messages have separate opt-in controls in the copy dialog. Relay validates diagnostic IDs as 32 lowercase hexadecimal characters or generates fresh ones. These IDs are solely for correlation and carry no access rights. The diagnostic log lines contain the ID, phase, HTTP status and elapsed time when available.
+
+Chat run receipts retain the validated correlation ID, selected mode and numeric input counts inside the project’s existing run records. The receipt adds no copy of the prompt, reply text, access key or idempotency key.

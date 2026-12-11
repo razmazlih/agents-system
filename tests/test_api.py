@@ -221,11 +221,21 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             receipt = endpoint + "/receipts/" + request["request_id"]
             self.assertEqual((await client.get(receipt, headers=credentials)).raise_for_status().json(),
                              {"run_id": None})
-            outcomes = await asyncio.gather(*(client.post(endpoint, json=request, headers=credentials)
-                                              for _ in range(2)))
+            trace_ids = ("c" * 32, "d" * 32)
+            with self.assertLogs("uvicorn.error", level="INFO") as submitted_logs:
+                outcomes = await asyncio.gather(*(client.post(
+                    endpoint, json=request, headers={**credentials, "X-Relay-Request-ID": trace_id})
+                    for trace_id in trace_ids))
             self.assertEqual([response.status_code for response in outcomes], [202, 202])
+            self.assertTrue(all(any(trace_id in line and "status=202" in line for line in submitted_logs.output)
+                                for trace_id in trace_ids))
             run_id = outcomes[0].json()["id"]
             self.assertEqual(run_id, outcomes[1].json()["id"])
+            original = outcomes[0].json()["submission_receipt"]
+            self.assertIn(original["request_id"], trace_ids)
+            self.assertEqual(outcomes[1].json()["submission_receipt"], original)
+            self.assertEqual(original["prompt_chars"], len(request["prompt"]))
+            self.assertNotIn(request["prompt"], json.dumps(original))
         async with self.server() as client:
             self.assertEqual((await client.get(receipt, headers=credentials)).raise_for_status().json(),
                              {"run_id": run_id})
@@ -239,6 +249,13 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             retry = await client.post(endpoint, json=request, headers=credentials)
             self.assertEqual(retry.status_code, 202, retry.text)
             self.assertEqual(retry.json()["id"], run_id)
+            status_path = path + "/runs/" + run_id
+            load_id = "e" * 32
+            with self.assertLogs("uvicorn.error", level="INFO") as loaded_logs:
+                loaded = await client.get(status_path, headers={**credentials, "X-Relay-Request-ID": load_id})
+            self.assertEqual(loaded.raise_for_status().json()["submission_receipt"], original)
+            self.assertEqual(loaded.headers["X-Relay-Request-ID"], load_id)
+            self.assertTrue(any(load_id in line and "status=200" in line for line in loaded_logs.output))
             conflict = await client.post(endpoint, json={**request, "prompt": "A different turn"},
                                          headers=credentials)
             self.assertEqual(conflict.status_code, 409)

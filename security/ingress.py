@@ -15,6 +15,7 @@ from .credentials import Access
 
 logger = logging.getLogger("uvicorn.error")
 _REQUEST_ID = re.compile(r"[a-f0-9]{32}")
+_RUN_READ = re.compile(r"/api/projects/[^/]+/conversations/[a-f0-9]{32}/runs/[a-f0-9]{32}(?:/stream)?")
 
 
 def _content_security_policy(request, path, response):
@@ -116,7 +117,9 @@ class Ingress:
                         (b"x-relay-stage", stage.encode("ascii")),
                         (b"x-relay-response-ms", str(elapsed).encode("ascii")),
                     ]
-                    if message["status"] >= 400:
+                    if (message["status"] >= 400
+                            or request.method == "POST" and message["status"] == 202
+                            or request.method == "GET" and _RUN_READ.fullmatch(path)):
                         logger.info("Relay request %s stage=%s status=%d elapsed_ms=%d",
                                     request_id, stage, message["status"], elapsed)
                 response_started = True
@@ -174,7 +177,7 @@ class Ingress:
             stage = "auth"
             if not role:
                 return await reject(401, "A valid access key is required")
-            scope.setdefault("state", {})["role"] = role
+            scope.setdefault("state", {}).update(role=role, relay_request_id=request_id)
             if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
                 stage = "origin"
                 if not _same_origin(request):

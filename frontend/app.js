@@ -1,6 +1,6 @@
 import * as signInConfig from "./login-key-limit.js";
 import { pairing, hasMacLogin, macLoginProof, forgetMacLogin } from "./mac-login.js";
-import { describeSubmission, clearReports, rememberRequest, reportError, reportFailedRun, requestContext, responseDiagnostics, setReportSession } from "./error-report.js";
+import { describeSubmission, clearReports, rememberJsonResponse, rememberRequest, reportError, reportFailedRun, requestContext, responseDiagnostics, setReportSession } from "./error-report.js";
 import { strengthPicker } from "./strength.js";
 import { toolOptions } from "./tool-panels.js";
 import { el, field, panel, actions, button, facts } from "./dom.js";
@@ -127,7 +127,7 @@ export async function api(path, method = "GET", body, signal, options) {
   if (response.status === 204) return null;
   try {
     const data = await response.json();
-    if (!signal?.aborted) rememberRequest(responseDiagnostics(context, response, "JSON response decoded"));
+    if (!signal?.aborted) rememberJsonResponse(data, responseDiagnostics(context, response, "JSON response decoded"));
     return data;
   } catch (error) {
     if (!signal?.aborted) {

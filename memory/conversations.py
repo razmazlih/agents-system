@@ -230,6 +230,14 @@ class ConversationStore:
             """, (run_id,)).fetchone()
             if route:
                 data["delivery_route"] = json.loads(route["detail"])
+        receipt = self._db.execute("""
+            SELECT kind, detail, created_at FROM conversation_run_events
+            WHERE run_id=? AND kind IN ('run.request', 'run.submitted') ORDER BY id LIMIT 1
+        """, (run_id,)).fetchone()
+        if receipt:
+            data["submission_receipt"] = {"accepted_at": receipt["created_at"]}
+            if receipt["kind"] == "run.request":
+                data["submission_receipt"].update(json.loads(receipt["detail"]))
         data["resumable"] = self._resumable(data, self._latest(conversation)["id"])
         self._partial_answer(data)
         data["steps"] = {row["node_id"]: decoded(row, "checkpoint") for row in self._db.execute(
@@ -437,7 +445,8 @@ class ConversationStore:
             return self._run(project, conversation, run_id)
 
     def create_run(self, project, conversation, prompt, mode, max_tokens, *, actor, engineering=False, plan=None,
-                   replies=None, strength=None, submission=None, delivery_route=None, routing_usage=None):
+                   replies=None, strength=None, submission=None, delivery_route=None, routing_usage=None,
+                   submission_diagnostic=None):
         expire_review(self, project, conversation)
         if not replies or prompt:
             text_field(prompt, "prompt", 64_000)
@@ -502,6 +511,8 @@ class ConversationStore:
                 self._event(run_id, "intent.classified", selection)
             if delivery_route:
                 self._event(run_id, "delivery.route", delivery_route)
+            if submission_diagnostic:
+                self._event(run_id, "run.request", submission_diagnostic)
             if submission:
                 self._event(run_id, "run.submitted", {"digest": submission[1]})
             action = "engineering.submit" if engineering else "conversation.submit"

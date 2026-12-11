@@ -609,7 +609,11 @@ async (page) => {
   const savedRoute = url => url.origin === savedURL.origin && url.pathname === savedURL.pathname;
   const savedRunRoute = url => url.origin === savedURL.origin &&
     url.pathname === savedURL.pathname + "/runs/" + failedRun;
-  const injectFailure = run => ({...run, status:"failed", result:null, resumable:true,
+  const originalPostId = await acceptedResponse.headerValue("x-relay-request-id");
+  let legacyRecord = false;
+  const injectFailure = run => ({...run,
+    submission_receipt:legacyRecord ? undefined : run.submission_receipt,
+    status:"failed", result:null, resumable:true,
     error:{code:"model_unavailable", reason:"timeout", message:"private diagnostic sentinel"}});
   checkpoint = "saved_failure";
   // Supply a saved failure via HTTP and verify what the conversation actually renders.
@@ -631,14 +635,34 @@ async (page) => {
     restore.searchParams.set("relay-view", "conversations");
     restore.searchParams.set("relay-project", "default");
     restore.searchParams.set("relay-item", savedURL.pathname.split("/").at(-1));
-    await page.goto(restore.href);
-    // Relay retains navigation across a reload, but not the access key.
-    await accessKey.fill(FIXTURE_ROLE_KEY);
-    await button("כניסה לסביבת העבודה").click();
+    const reopen = async () => {
+      const read = page.waitForResponse(response => response.request().method() === "GET" &&
+        savedRunRoute(new URL(response.url())));
+      await page.goto(restore.href);
+      await accessKey.fill(FIXTURE_ROLE_KEY);
+      await button("כניסה לסביבת העבודה").click();
+      return (await read).headerValue("x-relay-request-id");
+    };
+    const currentReadId = await reopen();
     await page.locator('.chat-run[data-run-id="' + failedRun + '"] .run-error')
       .filter({hasText:"המודל לא ענה בזמן. נסו שוב בעוד רגע."}).waitFor();
     ensure(!(await page.locator(".transcript").innerText()).includes("private diagnostic sentinel"),
       "The saved run exposed private provider text");
+    await dialog.waitFor();
+    const reopened = await report.inputValue();
+    ensure(/^[a-f0-9]{32}$/.test(originalPostId) && /^[a-f0-9]{32}$/.test(currentReadId) &&
+      currentReadId !== originalPostId && reopened.includes("מזהה בקשת השליחה המקורית: " + originalPostId) &&
+      reopened.includes("מזהה בקשה לחיפוש ביומני השרת: " + currentReadId) &&
+      reopened.includes("HTTP 200 | JSON response decoded") && reopened.includes("prompt(5 chars)") &&
+      !reopened.includes("6 * 7") && !reopened.includes("private diagnostic sentinel"),
+      "Reopened report did not distinguish the original POST, current successful read and saved failure");
+    legacyRecord = true;
+    await reopen();
+    await dialog.waitFor();
+    const legacy = await report.inputValue();
+    ensure(legacy.includes("מזהה ה־HTTP של השליחה המקורית אינו זמין") && !legacy.includes(originalPostId) &&
+      legacy.includes("HTTP 200 | JSON response decoded"), "Legacy report invented a submission correlation");
+    await dismiss();
   } finally {
     await page.unroute(savedRoute);
     await page.unroute(savedRunRoute);

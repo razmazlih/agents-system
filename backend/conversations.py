@@ -96,6 +96,13 @@ def message_receipt(request: Request, project: Project, conversation: RunID, req
 @router.post("/{project}/conversations/{conversation}/messages", status_code=202)
 async def send_message(request: Request, project: Project, conversation: RunID, message: ConversationMessage):
     store = request.app.state.store.conversations
+    submission_diagnostic = {
+        "request_id": request.state.relay_request_id,
+        "mode": message.mode,
+        "prompt_chars": len(message.prompt),
+        "reply_count": len(message.replies),
+        "editable_path_count": len(message.editable_paths or ()),
+    }
     submission = None
     if message.request_id:
         # The scoped key is stable across a browser retry and process restart.
@@ -124,7 +131,7 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
             project, conversation, message.prompt, actor=request.state.role, strength=message.strength,
             local_page={"action": page_action, "revision": revision, "source": source},
             delivery_route={"head": context["head"], "mode": "local_page", "intent": "interact"},
-            submission=submission,
+            submission=submission, submission_diagnostic=submission_diagnostic,
         )
     selected = await select_strategy(
         message, context, gateway=getattr(supervisor.orchestrator, "gateway", None), capacity=supervisor.capacity,
@@ -167,7 +174,7 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
     return await supervisor.submit(
         project, conversation, message.prompt, mode=mode, strength=message.strength, actor=request.state.role,
         editable_paths=message.editable_paths, replies=[reply.model_dump() for reply in message.replies],
-        delivery_route=route, routing_usage=selected.model_usage,
+        delivery_route=route, routing_usage=selected.model_usage, submission_diagnostic=submission_diagnostic,
         **({"capability_report": True} if selected.intent == "capabilities" else {}),
         **({"submission": submission} if submission else {}),
         **({"runtime_route": (message.runtime_family, message.runtime_language)}

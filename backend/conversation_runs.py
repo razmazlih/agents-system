@@ -227,7 +227,7 @@ class ConversationRuns:
 
     async def submit(self, project, conversation, prompt, *, mode="auto", actor, editable_paths=None, replies=None,
                      strength=None, runtime_route=None, submission=None, delivery_route=None, routing_usage=None,
-                     capability_report=False, local_page=None):
+                     capability_report=False, local_page=None, submission_diagnostic=None):
         if not isinstance(prompt, str) or len(prompt) > self.limits.max_prompt_chars:
             raise InvalidTask("Task text is invalid or too long")
         if replies and not prompt.strip():
@@ -268,7 +268,8 @@ class ConversationRuns:
             if query:
                 return await submit_research(self.store, self.integrations, project, conversation, prompt,
                                              self.limits.max_tokens, actor, query=query, strength=strength,
-                                             capacity=self.capacity, submission=submission, routing_usage=routing_usage)
+                                             capacity=self.capacity, submission=submission, routing_usage=routing_usage,
+                                             submission_diagnostic=submission_diagnostic)
         if repository:
             if self.repository is None:
                 raise ExecutionError("broker_unavailable", "Repository tasks require the local execution broker")
@@ -317,7 +318,7 @@ class ConversationRuns:
             project, conversation, prompt, "workflow" if engineering or plan and not capability_report else mode,
             self.limits.max_tokens,
             actor=actor, engineering=engineering, plan=plan, replies=replies, strength=strength,
-            delivery_route=delivery_route, routing_usage=routing_usage,
+            delivery_route=delivery_route, routing_usage=routing_usage, submission_diagnostic=submission_diagnostic,
             **({"submission": submission} if submission else {})),
             runtime_route=runtime_route)
 
