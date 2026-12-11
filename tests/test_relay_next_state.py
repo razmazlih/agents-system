@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from backend.app import create_app
 from scripts import accept_relay_next as gate, archive, relay_next_judgment as judge, relay_next_restore
 from scripts.acceptance_profile import AcceptanceProfile
 from scripts.relay_next_package import PackageError, PrivateCase, load_package
@@ -42,10 +43,73 @@ class EvaluationStateTests(unittest.IsolatedAsyncioTestCase):
         row = gate.public_row(case)
         async with gate.local.chat_api(self.root / "relay", MODEL_SETTINGS) as api:
             result = await gate.exercise(api, None, None, case, AcceptanceProfile(), row, 0,
-                                         private=True, judge_packets=self.packets)
+                                         private=True, judge_packets=self.packets,
+                                         judged_workspace=self.root / "relay" / "workspace")
         self.assertIsNone(result)
         row["status"] = "PENDING_JUDGMENT"
         return row
+
+    async def test_judged_round_rejects_dirty_scope_before_dispatch(self):
+        tokens = {"ADMIN_TOKEN": "fixture-admin-acceptance-326111347", "OPERATOR_TOKEN": "fixture-operator-acceptance-326111347",
+                  "VIEWER_TOKEN": "fixture-viewer-acceptance-326111347"}
+        state = self.root / "state"
+        outbound = []
+
+        def deny(request):
+            outbound.append(request)
+            raise AssertionError("External request attempted")
+
+        app = create_app({**MODEL_SETTINGS, **tokens, "DATA_DIR": str(state)},
+                         integration_transport=httpx.MockTransport(deny))
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            base_url="http://relay.test", transport=httpx.ASGITransport(app=app),
+            headers={"Authorization": "Bearer " + tokens["OPERATOR_TOKEN"]},
+        ) as client:
+            for condition, reason in (
+                ("clean", None), ("file", "judged_workspace_state_not_empty"),
+                ("provider", "judged_integration_state_not_empty"),
+                ("unknown-workspace", "judged_workspace_state_not_empty"),
+            ):
+                with self.subTest(condition=condition):
+                    case = replace(judged_case(), id=f"fixture-{condition}")
+                    scope = f"/api/projects/{case.id}"
+                    sent = []
+
+                    class Observed:
+                        get = client.get
+
+                        async def post(self, url, **kwargs):
+                            if url.endswith("/messages"):
+                                sent.append(url)
+                            response = await client.post(url, **kwargs)
+                            if url == "/api/projects":
+                                response.raise_for_status()
+                                if condition == "file":
+                                    (await client.post(scope + "/files", json={
+                                        "path": "fixture.txt", "content": "synthetic",
+                                    })).raise_for_status()
+                                elif condition == "provider":
+                                    (await client.post(scope + "/integrations", headers={
+                                        "Authorization": "Bearer " + tokens["ADMIN_TOKEN"],
+                                    }, json={"id": "fixture", "kind": "web", "config": {
+                                        "search_provider": "wikimedia", "allowed_hosts": ["en.wikipedia.org"],
+                                    }})).raise_for_status()
+                            return response
+
+                    row = gate.public_row(case)
+                    workspace = state / ("unknown" if condition == "unknown-workspace" else "workspace")
+                    run = gate.exercise(Observed(), None, None, case, AcceptanceProfile(), row, 0,
+                                        private=True, judge_packets=self.packets, judged_workspace=workspace)
+                    if reason:
+                        with self.assertRaisesRegex(gate.CriterionFailed, reason):
+                            await run
+                        self.assertEqual(sent, [])
+                        self.assertEqual(row["turns"], [])
+                    else:
+                        await run
+                        self.assertEqual(len(sent), 1)
+                        self.assertTrue(row["judgment"])
+        self.assertEqual(outbound, [])
 
     def verdict(self, row, *, identity="reviewer", correct=True):
         commitment = row["judgment"]

@@ -257,7 +257,7 @@ def verify_turn_origin(run, events, profile):
         require((run.get("result") or {}).get("simulated") is False, "deterministic_origin_unconfirmed")
 
 
-async def exercise(client, sandbox, publication, case, profile, row, seed, *, private=False, judge_packets=None):
+async def exercise(client, sandbox, publication, case, profile, row, seed, *, private=False, judge_packets=None, judged_workspace=None):
     archived = getattr(case, "archive", None)
     if archived:
         scope = f"/api/projects/{archived['project']}"
@@ -266,6 +266,7 @@ async def exercise(client, sandbox, publication, case, profile, row, seed, *, pr
         scope = f"/api/projects/{case.id}"
         (await client.post("/api/projects", json={"id": case.id, "title": "Synthetic acceptance project"})).raise_for_status()
     if case.grade == "judged":
+        await relay_next_judgment.verify_clean_project(client, scope, judged_workspace)
         await relay_next_judgment.exercise(client, scope, case, profile, row, judge_packets)
         return None
     if case.grade in _STATE_EXERCISES:
@@ -413,7 +414,8 @@ async def measure(args, cases, profile, report, checkpoint):
                 else:
                     async with local.chat_api(root / "state", settings, model=profile.model) as api:
                         count = await exercise(api, None, None, case, profile, row, args.seed, private=private,
-                                               judge_packets=getattr(args, "judge_packets", None))
+                                               judge_packets=getattr(args, "judge_packets", None),
+                                               judged_workspace=root / "state" / "workspace")
                 require(profile.inventory() == (pin, "installed"), "local_model_identity_changed")
                 if case.grade == "judged":
                     require(bool(row.get("judgment")), "judge_packet_missing")

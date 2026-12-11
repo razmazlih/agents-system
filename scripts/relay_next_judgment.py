@@ -10,6 +10,7 @@ import stat
 
 from scripts.accept_repository_model import observe_run, require
 from scripts.validation_evidence import write_receipt
+from tools.workspace import DIR_FLAGS, Workspace
 
 
 START = {"messages": [], "runs": []}
@@ -44,6 +45,41 @@ def validate(state, check):
             raise ValueError("judged_criteria_invalid")
         ids.add(name)
     return state, check
+
+
+def _workspace_empty(workspace_root, project):
+    """Inspect names only in the trusted, disposable judged-project workspace."""
+    if workspace_root is None:
+        return False
+    try:
+        root = os.open(workspace_root, DIR_FLAGS)
+        try:
+            name = Workspace._project_directory(root, project)
+            try:
+                directory = os.open(name, DIR_FLAGS, dir_fd=root)
+            except FileNotFoundError:
+                return True
+            try:
+                with os.scandir(directory) as entries:
+                    return next(entries, None) is None
+            finally:
+                os.close(directory)
+        finally:
+            os.close(root)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+async def verify_clean_project(client, scope, workspace_root):
+    """Fail closed before judged input dispatch if the project is not fresh."""
+    result = (await client.get(scope + "/integrations")).raise_for_status().json()
+    require(isinstance(result, dict) and result.get("integrations") == []
+            and result.get("approvals") == []
+            and isinstance(result.get("features"), dict)
+            and result["features"].get("automatic_chat_search") is False,
+            "judged_integration_state_not_empty")
+    require(_workspace_empty(workspace_root, scope.rsplit("/", 1)[-1]),
+            "judged_workspace_state_not_empty")
 
 
 def observed_absence(run, events):
