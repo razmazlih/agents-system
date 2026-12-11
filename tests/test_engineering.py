@@ -969,6 +969,35 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["design"]["browser"]["actions"][-1]["text"], "5")
         self.assertEqual(len(calls), 1)
 
+    async def test_malformed_interaction_replans_before_implementation(self):
+        goal = "Build an interactive inventory browser app to add an item and show the total."
+        for actions in (
+            [["click", "#add", "Add"]],
+            [["fill", "#item", "Stickers"], ["click_expect_change", "#add", "1", "Stickers"]],
+        ):
+            with self.subTest(actions=actions):
+                calls = []
+
+                def respond(payload):
+                    calls.append(payload)
+                    if len(calls) == 1:
+                        proposal = {"design": "Add inventory", "browser": {"actions": actions}}
+                    else:
+                        self.assertIn("scenarios", payload["format"]["required"])
+                        proposal = {"design": "Add inventory", "scenarios": [
+                            {"fields": {"#item": "Stickers"}, "button": "#add", "result": "#total", "after": "1"},
+                        ]}
+                    return httpx.Response(200, json=native(payload["model"], json.dumps(proposal)))
+
+                broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+                runner = EngineeringRun(broker, make_gateway(respond), AgentRegistry.load())
+                budget, emit = RunBudget(), lambda *_: None
+                plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+                result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                                   budget=budget, project="fixture", run_id="fixture", emit=emit)
+                self.assertEqual(result["design"]["browser"]["actions"][-1]["result_selector"], "#total")
+                self.assertEqual(len(calls), 2)
+
     async def test_empty_plan_for_explicit_hebrew_web_app_switches_to_scenarios(self):
         goal = ("בנה אפליקציית ווב אינטראקטיבית לחישוב נפח של תיבה. "
                 "הזן את האורך, הרוחב והגובה של התיבה, ולחץ על חשב כדי להציג את נפח התיבה. "
@@ -1568,6 +1597,29 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(ground_append_scenarios(proposal, goal + " Include a Count button."), proposal)
         self.assertIs(ground_append_scenarios(proposal, goal + " Remove items too."), proposal)
         self.assertIs(ground_append_scenarios(proposal, goal + " Include a way to empty it."), proposal)
+
+    def test_scenario_removes_redundant_xpath_text_alias_only(self):
+        case = {"button": "#calculate", "result": "#area", "after": "12", "also": {"#area > text()": "12"}}
+        proposal = {"design": "Compute area", "scenarios": [case]}
+        self.assertEqual(_scenario_browser_proposal(proposal)["browser"]["actions"],
+                         [["click_expect_change", "#calculate", "#area", "12"]])
+        with self.assertRaises(InvalidReport):
+            _scenario_browser_proposal(proposal, "Verify #area > text()")
+        case["also"]["#area > text()"] = "13"
+        with self.assertRaises(InvalidReport):
+            _scenario_browser_proposal(proposal)
+
+    def test_scenario_can_assert_an_indexed_list_row(self):
+        scenario = {"design": "Track entries", "scenarios": [
+            {"button": "#add", "result": "#count", "after": "1", "fields": {"#entry": "Tote"},
+             "also": {"#entries > li:nth-child(1)": "Tote"}},
+        ]}
+        checked = _scenario_browser_proposal(scenario)
+        self.assertEqual(checked["browser"]["actions"][-1],
+                         ["expect_text_exact", "#entries > li:nth-child(1)", "Tote"])
+        scenario["scenarios"][0]["also"] = {"#entries > li": "Tote"}
+        with self.assertRaisesRegex(InvalidReport, "indexed selector"):
+            _scenario_browser_proposal(scenario)
 
     def test_generated_list_repair_removes_only_the_seeded_frozen_values(self):
         actions = []

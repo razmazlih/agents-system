@@ -102,7 +102,8 @@ Each scenario clicks once. Use the same result selector across submissions to th
 For a list with a count, use the count as result and check the new item in also. For example,
 result "#count", after "2", also {"#entries > :nth-child(2)":"Mugs"}.
 Use a distinct selector for each extra assertion. Do not repeat the result selector in also.
-Omit unrequested controls and features."""
+Exercise each requested operation, including viewing or filtering a subset, and verify the affected content.
+A static heading is only an extra check. Omit unrequested controls and features."""
 
 
 _SINGLE_RESULT_SCENARIO_DESIGN = """Return JSON with design and scenarios for the current request.
@@ -204,7 +205,7 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
         raise InvalidReport("Return a bounded list of single-click scenarios")
     normalized = []
     selector = r"#[A-Za-z][A-Za-z0-9_-]*"
-    detail_selector = selector + r"(?:(?: > :nth-child| li:nth-of-type)\([1-9][0-9]?\))?"
+    detail_selector = selector + r"(?:(?: > (?:li)?:nth-child| li:nth-of-type)\([1-9][0-9]?\))?"
     named_captions = _captions_by_id(control_labels)
     planned_buttons = {case["button"] for case in scenarios
                        if isinstance(case, dict) and isinstance(case.get("button"), str)}
@@ -217,17 +218,17 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
         fields, also = case.get("fields", {}), case.get("also", {})
         if not all(isinstance(value, str) and re.fullmatch(selector, value) for value in (button, result)):
             raise InvalidReport("Use CSS ID selectors for the button and result")
-        pseudo_text = f"{result} > text"
-        if (isinstance(after, str) and isinstance(also, dict) and pseudo_text not in requirements
-                and after and also.get(pseudo_text) == after):
-            # Some model plans repeat the exact result as a nonexistent text
-            # child. The assertion on the real result element still runs.
-            also = {key: value for key, value in also.items() if key != pseudo_text}
+        if isinstance(after, str) and after and isinstance(also, dict):
+            # The assertion on the result element already checks its text.
+            aliases = {f"{result} > text", f"{result} > text()"}
+            also = {key: value for key, value in also.items()
+                    if key not in aliases or key in requirements or value != after}
         if not isinstance(after, str) or not all(isinstance(mapping, dict) and all(
                 isinstance(key, str) and re.fullmatch(pattern, key) and isinstance(value, str)
                 for key, value in mapping.items())
                 for mapping, pattern in ((fields, selector), (also, detail_selector))):
-            raise InvalidReport("Use literal text values and CSS IDs for fields and assertions")
+            raise InvalidReport("Use literal text values and #id selectors. To check a list item, use an indexed "
+                                "selector such as #entries > :nth-child(1), without repeating the same key.")
         fields = {field: value for field, value in fields.items()
                   if not (field in planned_buttons and field not in operator_ids and value
                           and _control_label(value) == _control_label(named_captions.get(field.casefold(), "")))}
@@ -1951,6 +1952,7 @@ class EngineeringRun:
                         if scenario_retry and not using_scenarios:
                             prefer_scenarios = (
                                 isinstance(error, ValidationError) and not raw
+                                or category in {"browser_action_format", "browser_result_target", "browser_selector_format"}
                                 or category == "browser_effect_missing"
                                 and bool(_TEXT_ENTRY_REQUEST.search(data.get("requirements", "")))
                             )
@@ -2056,10 +2058,11 @@ class EngineeringRun:
         if compact_browser and (browser := checked["browser"]):
             actions = browser["actions"]
             selectors = {action[key] for action in actions for key in ("selector", "result_selector") if key in action}
-            if any(selector.lstrip().startswith(("/", "xpath=")) or
+            if any(selector.lstrip().startswith(("/", "xpath=")) or re.fullmatch(r"[+-]?\d+(?:\.\d+)?", selector.strip()) or
                    (re.fullmatch(r"[a-z]+(?:[A-Z0-9_][\w]*)", selector) and not re.fullmatch(r"h[1-6]", selector))
                    for selector in selectors):
-                raise _BrowserBehavior("Use a CSS #id selector for named page elements, including the # prefix.")
+                raise _BrowserBehavior("Use a CSS #id selector for named page elements, including the # prefix.",
+                                       category="browser_selector_format")
             filled = {action["selector"] for action in actions if action["type"] == "fill"}
             clicked = {action["selector"] for action in actions if action["type"] in {"click", "click_expect_change"}}
             if _TEXT_ENTRY_REQUEST.search(goal):
