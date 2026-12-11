@@ -30,6 +30,7 @@ from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.browser_counter import simple_counter_plan
 from orchestration.browser_heading import server_heading_plan
+from orchestration.browser_server_form import server_append_form_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
@@ -1148,6 +1149,44 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(server_heading_plan("Build a Python web server that renders a page with a heading "
                                               "Hello and a form"))
 
+    async def test_fresh_server_form_checks_separate_submissions_and_the_reloaded_records(self):
+        async def generate(**kwargs):
+            self.assertFalse(kwargs["json_object"], "The only model call should generate source")
+            data = json.loads(kwargs["prompt"])
+            self.assertNotIn("actions", data["design"]["browser"])
+            self.assertNotIn("Morning delivery", kwargs["prompt"])
+            text = "print('fixture')" if data["design"]["browser"]["server"] == "python" else "console.log('fixture');"
+            return SimpleNamespace(text=text, provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        for goal, entry, caption, values in [
+            ("Build a guestbook web app using a Python HTTP server. Visitors enter their name and a message, "
+             "click Sign, and see the new entry. The server must retain entries after the page reloads.",
+             "server.py", "Sign", ["Zohar: Morning delivery", "Alon: Evening collection"]),
+            ("Build a notes board with a Node.js web server. Enter a note, click Save, and show the new note. "
+             "Keep it visible after reload.",
+             "server.js", "Save", ["Morning delivery", "Evening collection"]),
+        ]:
+            plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+            result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                               budget=budget, project="fixture", run_id="fixture", emit=emit)
+            self.assertEqual(result["design"]["source_files"], [entry])
+            actions = result["design"]["browser"]["actions"]
+            self.assertEqual(actions[0], {"type": "expect_text_exact", "selector": "#entries", "text": ""})
+            self.assertEqual([row["text"] for row in actions if row["type"] == "click_expect_change"], values)
+            self.assertEqual([row["text"] for row in actions if row.get("selector") == "#submit"
+                              and row["type"] == "expect_text_exact"], [caption, caption])
+            self.assertEqual(actions[-3]["type"], "navigate")
+            self.assertEqual([row["text"] for row in actions[-2:]], values)
+            source = await runner.execute_step(plan.nodes[1], plan=plan, goal=goal, context=[], prior={"design": result},
+                                               budget=budget, project="fixture", run_id="fixture", emit=emit)
+            self.assertEqual([row["path"] for row in source["edits"]], [entry])
+            self.assertIsNone(server_append_form_plan(goal + " Add editing and deletion."))
+            self.assertIsNone(server_append_form_plan(goal + " Preserve entries after a server restart."))
+
     async def test_fresh_named_backend_uses_a_structured_browser_plan(self):
         async def generate(**kwargs):
             schema = kwargs["response_schema"]
@@ -1219,6 +1258,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("server = wrong.Server()", excerpt["near_failed_line"])
         self.assertNotIn("# unrelated", excerpt["near_failed_line"])
         self.assertIsNone(_python_entry_failure_excerpt(json.dumps({"browser": browser}), "other.py", source))
+        browser["error"] = "browser_assertion_failed"
+        browser["backend_log_excerpt"] = ('  File "/tmp/relay-app/project/app.py", line 22, in do_POST\n'
+                                          'ValueError: failed to decode form')
+        excerpt = _python_entry_failure_excerpt(json.dumps({"browser": browser}), "app.py", source)
+        self.assertIn("ValueError: failed to decode form", excerpt["backend_error"])
 
     def test_append_scenario_checks_submitted_items_and_uses_count_as_an_output(self):
         goal = "Build an interactive packing list. Type items, add each to the visible list, and show the item count."

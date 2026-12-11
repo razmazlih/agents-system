@@ -45,6 +45,8 @@ When a fresh brief consists entirely of entering items, appending them and displ
 For a simple counter with increment and reset controls, the direct plan checks zero at startup, two increments, reset, and a fresh increment. The browser checks the named buttons without inventing an input field.
 
 For a fresh Python or Node server requested to display a literal heading, Relay checks the exact heading on the rendered page. The model implements the server and the broker verifies it before delivery.
+
+For an explicit server form that appends messages or notes and retains them on page reload, Relay checks an empty initial list, two distinct submissions in order, and both saved entries after reloading. The model implements the form and server from that plan.
 If a newly generated list starts with all of the broker's submission fixtures despite the request calling for a fresh list, Relay can remove the uniquely matched literal startup calls and rerun the same checks. Explicitly requested starter entries are preserved.
 For a direct append plan, Relay can connect a generated script that already binds the field, list and count in the new page. If typing already changed the count before the checked click, Relay can reconnect an unambiguous input callback to the submit control. The broker still verifies the same click and list results.
 When a static build generates individual files, stylesheet generation receives the page's markup interfaces and responsive sizing instructions. The ordered interaction checks stay in the HTML and JavaScript source context and in the broker's frozen plan. Relay can link an omitted script in a fresh standard project if the script implements a checked control.

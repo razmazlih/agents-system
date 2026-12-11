@@ -24,6 +24,7 @@ from orchestration.browser_echo import ground_name_echo_actions
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
+from orchestration.browser_server_form import server_append_form_plan
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -1065,7 +1066,7 @@ def _python_entry_failure_excerpt(failure, entry, content):
     except ValueError:
         return None
     browser = evidence.get("browser") or {}
-    if browser.get("error") != "server_unavailable":
+    if browser.get("error") not in {"server_unavailable", "navigation_failed", "browser_assertion_failed"}:
         return None
     log = browser.get("backend_log_excerpt", "")
     pattern = rf'(?m)^\s*File "[^"\n]*/project/{re.escape(entry)}", line (\d{{1,9}})\b'
@@ -2031,6 +2032,11 @@ class EngineeringRun:
             data["existing_source"] = list(sources)
         if replies is not None:
             data["replies"] = replies
+        if not existing and single_path and previous is None and replies is None and (
+                (form := server_append_form_plan(goal)) and form["design"] == design["design"]):
+            # The design already describes the complete form contract. Keep
+            # synthetic values in broker checks, outside the source prompt.
+            data["design"] = {"design": design["design"], "browser": {"server": browser["server"], "entry": entry}}
         if previous is not None:
             candidate = {row["path"]: row["content"] for row in sources or ()}
             candidate.update({row["path"]: row["content"] for row in previous})
@@ -2105,16 +2111,16 @@ class EngineeringRun:
                 await self.gateway.refresh_local_models()
             if (browser and browser["server"] == "python" and entry in candidate and not existing
                     and (excerpt := _python_entry_failure_excerpt(failure, entry, candidate[entry]))):
-                focused = {"requirements": goal, "target_file": entry, "startup_failure": excerpt}
+                focused = {"requirements": goal, "target_file": entry, "backend_failure": excerpt}
                 if self._fits(step, _FOCUSED_REPAIR, focused, _PATCH_OUTPUT_TOKENS, _PATCH_MIN_OUTPUT, budget):
                     emit("run.stage", {"stage": "correct", "node_id": step.id,
-                                       "reason": "Repair the failing Python startup line"})
+                                       "reason": "Repair the Python line identified by the server traceback"})
 
                     def merge_startup_patch(proposal):
                         visible_source = [excerpt["near_failed_line"], *excerpt["imports"]]
                         if any(not any(change["old"] in section for section in visible_source)
                                for change in proposal["replacements"]):
-                            raise InvalidReport("Use exact source anchors from the startup excerpt")
+                            raise InvalidReport("Use exact source anchors from the server traceback excerpt")
                         content = _apply_replacements(candidate[entry], proposal["replacements"])
                         return validate({"edits": [{"path": entry, "content": content}]})
 
@@ -2699,9 +2705,9 @@ class EngineeringRun:
                 backend_runtime = _named_backend_runtime(goal)
             if (backend_runtime and not require_state and not literal_actions
                     and not (history or older or replies or controls or conditional_results or memory)
-                    and (heading_plan := server_heading_plan(goal))):
+                    and (backend_plan := server_heading_plan(goal) or server_append_form_plan(goal))):
                 proposal = self._check_delivery_design(
-                    Design.model_validate(heading_plan).model_dump(), goal,
+                    Design.model_validate(backend_plan).model_dump(), goal,
                     require_state=False, manifest=(), entry=None,
                 )
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})
