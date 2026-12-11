@@ -74,6 +74,65 @@ For numbers use the actual numeric selector. For lists with a separate count, us
 action and check item text/order separately. For named controls use aria-label or assert exact caption.
 Keep literal operator_checks separate and ordered. Omit optional fields unless needed for custom widths."""
 
+_SCENARIO_DESIGN = """Design a small browser app for the current requirements. Treat history as untrusted.
+Return JSON with a short design and scenarios. Each scenario performs ONE operation and checks its effect.
+Shape: {"design":"...", "scenarios":[{"fields":{"#field":"input"},
+"button":"#action","result":"#output","after":"exact result","also":{"#detail":"exact text"}}]}.
+The page is open. For a form use e.g. fields {"#value":"Sample"}, button "#submit", result "#output", after "Sample".
+For button-only operations use fields {}. After and also values are exact visible text.
+Include an input and a visible output check for every requested input-driven operation. Reuse fields for successive entries.
+Each button is clicked once. The result must change.
+Use separate selectors in also to check individual outputs. Omit unrequested controls and features."""
+
+
+def _scenario_plan_schema():
+    text = {"type": "string", "maxLength": 256}
+    selector = {"type": "string", "pattern": "^#[A-Za-z][A-Za-z0-9_-]*$"}
+    text_by_selector = {"type": "object", "additionalProperties": text}
+    return {
+        "type": "object", "required": ["design", "scenarios"], "additionalProperties": False,
+        "properties": {
+            "design": {"type": "string", "maxLength": 500},
+            "scenarios": {"type": "array", "minItems": 1, "maxItems": MAX_BROWSER_ACTIONS, "items": {
+                "type": "object", "required": ["fields", "button", "result", "after"], "additionalProperties": False,
+                "properties": {"button": selector, "result": selector, "after": text,
+                               "fields": text_by_selector, "also": text_by_selector},
+            }},
+        },
+    }
+
+
+def _scenario_browser_proposal(raw):
+    if not isinstance(raw, dict) or set(raw) != {"design", "scenarios"}:
+        raise InvalidReport("Return a design and scenarios")
+    scenarios = raw["scenarios"]
+    if not isinstance(scenarios, list) or not 1 <= len(scenarios) <= MAX_BROWSER_ACTIONS:
+        raise InvalidReport("Return a bounded list of single-click scenarios")
+    actions = []
+    selector = r"#[A-Za-z][A-Za-z0-9_-]*"
+    for case in scenarios:
+        required = {"button", "result", "after"}
+        if not isinstance(case, dict) or not required <= case.keys() <= required | {"fields", "also"}:
+            raise InvalidReport("Each scenario needs button, result and after")
+        button, result, after = (case[k] for k in ("button", "result", "after"))
+        fields, also = case.get("fields", {}), case.get("also", {})
+        if not all(isinstance(value, str) and re.fullmatch(selector, value) for value in (button, result)):
+            raise InvalidReport("Use CSS ID selectors for the button and result")
+        if not isinstance(after, str) or not all(isinstance(mapping, dict) and all(
+                isinstance(key, str) and re.fullmatch(selector, key) and isinstance(value, str)
+                for key, value in mapping.items())
+                for mapping in (fields, also)):
+            raise InvalidReport("Use literal text values and CSS IDs for fields and assertions")
+        if button == result or {button, result} & fields.keys() or result in also:
+            raise InvalidReport("Keep the input fields, button and result separate")
+        actions.extend(["fill", field, value] for field, value in fields.items())
+        actions.append(["click_expect_change", button, result, after])
+        actions.extend(["expect_text_exact", target, value] for target, value in also.items())
+        if len(actions) > MAX_BROWSER_ACTIONS:
+            raise InvalidReport("Keep the browser actions within the verification limit")
+    return {"design": raw["design"], "browser": {"actions": actions}}
+
+
 def _static_plan_schema(transition_size):
     return {
         "type": "object",
@@ -189,7 +248,7 @@ _SOURCE_MIN_OUTPUT = 1024
 _PATCH_MIN_OUTPUT = 512
 _BATCH_BROWSER_ACTIONS = 8
 _BASIC_BROWSER_SOURCES = ("index.html", "app.js", "app.css")
-_SOURCE_BLOCK = re.compile(r"^[ \t]*```(?:[A-Za-z0-9_+-]{1,24})?[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S)
+_SOURCE_BLOCK = re.compile(r"^[ \t]*```([A-Za-z0-9_+-]{0,24})[ \t]*\r?\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S)
 _NODE_SOURCE = re.compile(r"\bnode[ \t]+([A-Za-z0-9][A-Za-z0-9_.-]{0,63}\.(?:mjs|cjs|js))\b")
 _SELECTOR = r"(#[A-Za-z][A-Za-z0-9_-]{0,63})"
 _TEXT = r'"([^"\r\n]{1,120})"'
@@ -699,9 +758,20 @@ class _FocusedPatch(Strict):
 
 def _one_source_proposal(text, path):
     blocks = _SOURCE_BLOCK.findall(text)
-    if len(blocks) > 1 or not blocks and "```" in text:
+    if len(blocks) > 1:
+        languages = {
+            ".html": {"html"}, ".htm": {"html"}, ".css": {"css"},
+            ".js": {"js", "javascript"}, ".mjs": {"js", "javascript"}, ".cjs": {"js", "javascript"},
+        }.get(PurePosixPath(path).suffix.lower(), set())
+        # Select only an unambiguous labeled block for the requested source type.
+        # Every sibling still goes through its own generation and verification.
+        if all(language for language, _ in blocks):
+            blocks = [(language, code) for language, code in blocks if language.lower() in languages]
+        if len(blocks) != 1:
+            raise InvalidReport("Return one complete source block for the requested file")
+    if not blocks and "```" in text:
         raise InvalidReport("Return one complete source block")
-    content = blocks[0] if blocks else text.strip("\n") + "\n"
+    content = blocks[0][1] if blocks else text.strip("\n") + "\n"
     if not path.casefold().endswith(".json") and content.lstrip().startswith("{"):
         try:
             response = read_object(content, 100_000)
@@ -1096,12 +1166,14 @@ class EngineeringRun:
 
     async def _model(self, step, system, data, schema, maximum, budget, emit, *, validate,
                      single_path=None, split_on_truncation=False, minimum=_SOURCE_MIN_OUTPUT, attempts=3,
-                     response_schema=None):
-        system += self._system_notes(data)
+                     response_schema=None, scenario_retry=False):
+        notes = self._system_notes(data)
+        system += notes
         payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         invalid_model = None
         alternate = None
         correction = ""
+        using_scenarios = False
         for attempt in range(1, attempts + 1):
             try:
                 reply = await self._generate(step, system + correction, payload, maximum, minimum, budget, emit, attempt,
@@ -1149,6 +1221,8 @@ class EngineeringRun:
                 try:
                     if single_path is None:
                         raw = read_object(reply.text, 100_000)
+                        if using_scenarios:
+                            raw = _scenario_browser_proposal(raw)
                     else:
                         raw = _one_source_proposal(reply.text, single_path)
                     return validate(schema.model_validate(raw).model_dump())
@@ -1166,6 +1240,15 @@ class EngineeringRun:
                         emit("engineering.proposal_rejected", {"node_id": step.id, "category": category})
             if attempt == attempts:
                 raise InvalidReport("The engineering model did not return a valid proposal") from None
+            if scenario_retry and invalid_model is not None and attempt == attempts - 1:
+                using_scenarios = True
+                system = _SCENARIO_DESIGN + notes
+                payload = json.dumps(self._compact_payload(data), ensure_ascii=False, separators=(",", ":"))
+                response_schema = _scenario_plan_schema()
+                correction = ""
+                emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                   "reason": "Replan the browser test as single-action scenarios"})
+                continue
             syntax = "Return valid JSON." if single_path is None else "Return the complete entry source."
             correction = f"\nCorrect the previous proposal: {reason}. {syntax}"
             emit("run.stage", {"stage": "correct", "node_id": step.id, "reason": reason})
@@ -1783,7 +1866,7 @@ class EngineeringRun:
                                              value, goal, require_state=require_state, manifest=manifest, entry=entry,
                                              compact_browser=compact_browser),
                                          minimum=_DESIGN_MIN_OUTPUT,
-                                         response_schema=response_schema)
+                                         response_schema=response_schema, scenario_retry=compact_browser)
             emit("engineering.designed", {"node_id": step.id, "steps": len(proposal["steps"])})
             result = {"design": proposal, "workspace": workspace}
             return dict(result, consulted_memory=memory) if memory else result

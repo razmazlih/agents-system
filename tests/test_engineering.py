@@ -28,7 +28,8 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
-from orchestration.engineering import Design, EngineeringRun, Implementation, _one_source_proposal, _repair_evidence
+from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
+                                       _repair_evidence, _scenario_browser_proposal)
 from orchestration.reports import InvalidReport
 
 
@@ -949,6 +950,50 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["design"]["browser"]["actions"][-1]["text"], "5")
         self.assertEqual(len(calls), 1)
 
+    async def test_rejected_short_plan_retries_with_single_action_scenarios(self):
+        for goal, fields in (("Build an interactive packing list", {"#item": "Jacket"}),
+                             ("Build an interactive vote counter", {})):
+            with self.subTest(goal=goal):
+                calls = []
+                assert_text = {"#first_item": "Jacket"} if fields else {}
+
+                def respond(payload):
+                    calls.append(payload)
+                    self.assertIn(goal, payload["messages"][-1]["content"])
+                    if len(calls) < 3:
+                        proposal = {"design": "Record entries", "browser": {
+                            "actions": [["click", "#add"], ["expect_text_exact", "#count", "1"]],
+                        }}
+                    else:
+                        self.assertIn("Each scenario performs ONE operation", payload["messages"][0]["content"])
+                        proposal = {"design": "Record entries", "scenarios": [
+                            {"fields": fields, "button": "#add", "result": "#count",
+                             "after": "1", "also": assert_text},
+                        ]}
+                    return httpx.Response(200, json=native(payload["model"], json.dumps(proposal)))
+
+                broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+                runner = EngineeringRun(broker, make_gateway(respond), AgentRegistry.load())
+                budget, emit = RunBudget(), lambda *_: None
+                plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+                result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                                   budget=budget, project="fixture", run_id="fixture", emit=emit)
+                actions = result["design"]["browser"]["actions"]
+                self.assertEqual(actions[bool(fields)], {"type": "click_expect_change", "selector": "#add",
+                                                        "result_selector": "#count", "text": "1"})
+                if fields:
+                    self.assertEqual(actions[0], {"type": "fill", "selector": "#item", "text": "Jacket"})
+                    self.assertEqual(actions[-1], {"type": "expect_text_exact", "selector": "#first_item",
+                                                   "text": "Jacket"})
+                self.assertEqual(len(calls), 3)
+
+    def test_scenario_plan_rejects_invalid_or_conflicting_selectors(self):
+        scenario = {"button": "#apply", "result": "#count", "after": "1"}
+        for invalid in ({"button": "Apply"}, {"result": "#apply"}, {"fields": {"#apply": "1"}},
+                        {"also": {"#count": "2"}}, {"after": 1}):
+            with self.subTest(invalid=invalid), self.assertRaises(InvalidReport):
+                _scenario_browser_proposal({"design": "Update count", "scenarios": [scenario | invalid]})
+
     def test_compact_button_plan_rejects_filling_the_button(self):
         design = Design.model_validate({"design": "Count clicks", "browser": {
             "actions": [["fill", "#add", "1"], ["click_expect_change", "#add", "#count", "1"]],
@@ -1555,6 +1600,19 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("filename placeholder", instructions[1])
         self.assertEqual(edits[0]["content"], "document.addEventListener('click', render);\n")
         self.assertEqual(_one_source_proposal("notes.txt", "notes.txt")["edits"][0]["content"], "notes.txt\n")
+
+    def test_source_proposal_selects_only_an_unambiguous_labeled_block(self):
+        page = "```html\n<p>Example</p>\n```"
+        script = "```javascript\nconst total = 0;\n```"
+        styles = "```css\np { margin: 0 }\n```"
+        separated = "\n\n".join((page, script, styles))
+        self.assertEqual(_one_source_proposal(separated, "app.js"),
+                         {"edits": [{"path": "app.js", "content": "const total = 0;\n"}]})
+        for ambiguous in (separated + "\n\n" + script, separated.replace("```css", "```")):
+            with self.assertRaisesRegex(InvalidReport, "one complete source block"):
+                _one_source_proposal(ambiguous, "app.js")
+        with self.assertRaisesRegex(InvalidReport, "one complete source block"):
+            _one_source_proposal(separated, "server.py")
 
     async def test_compact_followup_keeps_source_and_browser_checks_without_file_hashes(self):
         instructions = "Edit the current offline app"
