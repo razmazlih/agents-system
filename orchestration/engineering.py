@@ -412,6 +412,7 @@ def _check_appended_items(browser, goal):
 
 def _check_static_assertion_consistency(actions, goal):
     observations = {}
+    previous_plain_click = None
     numeric_outputs = _declared_numeric_outputs(goal)
     fixed_step = re.search(
         r"\b(?:adds?|removes?|increments?|decrements?|increases?|decreases?)\s+(?:by\s+)?(?:one|1)\b",
@@ -428,15 +429,21 @@ def _check_static_assertion_consistency(actions, goal):
             raise _BrowserBehavior(f"Action {number} fills an unspecified input for a fixed step. "
                                    "Check the requested control without inventing a quantity field.",
                                    category="browser_unspecified_input")
-        if action.type in {"click", "fill", "navigate", "click_expect_change"}:
-            observations.clear()
         if action.type == "click_expect_change":
-            previous = actions[index - 1] if index else None
-            if (not operator_repeats and previous and previous.type == "click"
-                    and previous.selector == action.selector):
-                raise _BrowserBehavior(f"Actions {index} and {number} both click the same control before "
-                                       "checking a result. Use one checked click or assert the first click's result.",
-                                       category="browser_duplicate_click")
+            check = {"type": "expect_text_exact", "selector": action.result_selector, "text": action.text}
+            if (not operator_repeats and previous_plain_click
+                    and previous_plain_click[1] == action.selector
+                    and not any(_assertions_exclude_each_other(prior, check)
+                                for _, prior in observations.get(action.result_selector, ()))):
+                earlier = previous_plain_click[0]
+                raise _BrowserBehavior(
+                    f"Actions {earlier} and {number} both click the same control without evidence for a "
+                    "second transition. Use one checked click followed by its assertions, or assert a "
+                    f"different intermediate result on {action.result_selector} before clicking again.",
+                    category="browser_duplicate_click",
+                )
+            observations.clear()
+            previous_plain_click = None
             following = actions[number] if number < len(actions) else None
             if (following and following.type == "expect_text_exact"
                     and following.selector in numeric_outputs and action.result_selector not in numeric_outputs
@@ -445,10 +452,11 @@ def _check_static_assertion_consistency(actions, goal):
                                        f"{number + 1}. Put the named numeric display {following.selector} "
                                        "in the transition and assert any other result separately.",
                                        category="browser_result_target")
-            check = {"type": "expect_text_exact", "selector": action.result_selector, "text": action.text}
         elif action.type in {"expect_text", "expect_text_exact"}:
             check = action.model_dump()
         else:
+            observations.clear()
+            previous_plain_click = (number, action.selector) if action.type == "click" else None
             continue
         text = check["text"]
         tag = re.match(r"<([a-z][a-z0-9-]*)[ >]", text, re.IGNORECASE)

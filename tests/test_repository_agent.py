@@ -57,6 +57,8 @@ class Decisions:
         response = next(self.responses)
         if isinstance(response, BaseException):
             raise response
+        if callable(response):
+            response = json.dumps(response(json.loads(kwargs["prompt"])))
         return SimpleNamespace(text=response, provider='mock', model='fixture', simulated=True,
                                input_tokens=10, output_tokens=8, latency_ms=1, cost_usd=0)
 
@@ -424,6 +426,85 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             await self.run_agent([], scope={"editable_paths": ["test_cartons.py"]})
         self.assertEqual(denied_scope.exception.code, "scope_denied")
         self.assertFalse(self.model.calls)
+
+    async def test_failed_verification_supplies_the_current_edit_for_an_exact_repair(self):
+        cases = (
+            ("cartons", "items, size", "items // size", "items // size + 1", "(items + size - 1) // size",
+             "self.assertEqual(cartons(12, 4), 3)", "self.assertEqual(cartons(11, 4), 3)"),
+            ("balance", "cents, adjustment", "cents", "cents + abs(adjustment)", "cents + adjustment",
+             "self.assertEqual(balance(50, -9), 41)", "self.assertEqual(balance(50, 9), 59)"),
+        )
+        for name, params, original, failed, fixed, check_first, check_second in cases:
+            with self.subTest(module=name), TemporaryDirectory() as directory:
+                self.events.clear()
+                self.copies.clear()
+                source = f"{name}.py"
+                test_path = f"test_{name}.py"
+                signature = f"def {name}({params}):\n"
+                test_source = (
+                    f"import unittest\nfrom {name} import {name}\n\n"
+                    f"class FrozenTests(unittest.TestCase):\n"
+                    f"    def test_behavior(self):\n"
+                    f"        {check_first}\n"
+                    f"        {check_second}\n"
+                )
+                verified = []
+
+                def run(files, argv, **kwargs):
+                    self.assertEqual(argv, ("python", "-m", "unittest", "discover"))
+                    self.assertEqual(files[test_path], test_source.encode())
+                    self.assertIn(files[source], [(signature + f"    return {value}\n").encode()
+                                                  for value in (failed, fixed)])
+                    with TemporaryDirectory(dir=directory) as snapshot:
+                        for path, body in files.items():
+                            (Path(snapshot) / path).write_bytes(body)
+                        result = subprocess.run([sys.executable, "-B", *argv[1:]], cwd=snapshot,
+                                                capture_output=True, text=True, timeout=5)
+                    verified.append(result.returncode)
+                    return SandboxResult(result.returncode, result.stdout, result.stderr, {}, 1)
+
+                broker = Broker(Path(directory) / "broker", SimpleNamespace(run=run), None)
+                original_source = signature + f"    return {original}\n"
+                broker.dispatch("p", "files.import", {"files": {source: original_source, test_path: test_source}})
+
+                async def call(project, operation, arguments):
+                    return broker.dispatch(project, operation, arguments)
+
+                def edit(search, replacement):
+                    return {"action": "patch", "edits": [
+                        {"path": source, "search": search, "replacement": replacement},
+                    ]}
+
+                def repair(payload):
+                    receipt = payload["verification"]
+                    self.assertFalse(receipt["ok"])
+                    self.assertEqual(receipt["failure_tests"], ["test_behavior"])
+                    changes = payload.get("diff", {}).get("changes", [])
+                    added = [line[1:] for change in changes if change["path"] == source
+                             for line in change["diff"].splitlines() if line.startswith("+    return ")]
+                    if not added:
+                        return {"action": "verify"}
+                    self.assertEqual(added, [f"    return {failed}"])
+                    self.assertNotIn(check_first, json.dumps(payload))
+                    if name == "cartons" and "avoid new imports" not in payload["correction"]["repair"]:
+                        return edit(signature, "import math\n" + signature)
+                    return edit(added[0], f"    return {fixed}")
+
+                self.broker = SimpleNamespace(call=call)
+                plan = {"plan": [f"Verify {name} behavior and repair the source"]}
+                actions = [plan, {"action": "read", "path": source},
+                           edit(f"return {original}", f"return {failed}")]
+                replies = [json.dumps(action) for action in actions]
+                replies.extend([repair] * 4)
+                result = await self.run_agent(replies, scope={"editable_paths": [source]}, timeout_seconds=30)
+                self.assertEqual(verified, [1, 0])
+                self.assertEqual(result["verification"]["status"], "passed")
+                self.assertTrue(result["repository"]["adoption"])
+                self.assertEqual(broker.dispatch("p", "files.read", {"path": source})["content"], original_source)
+                self.assertEqual(broker.dispatch("p", "files.read", {"path": test_path})["content"], test_source)
+                denials = [v for k, v in self.events if k == "repository.receipt" and v["outcome"] == "denied"]
+                self.assertEqual([v["policy_category"] for v in denials],
+                                 ["source_profile"] if name == "cartons" else [])
 
     def test_verify_receipt_retains_fixed_check_and_no_approval_identifier(self):
         counts = dict(run=8, failures=0, errors=0, skipped=0, expected_failures=0, unexpected_successes=0)

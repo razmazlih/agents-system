@@ -674,7 +674,12 @@ class _Iteration:
                     data.pop("earlier_user_context")
         current_read = observation.get("data") if observation.get("action") in {"read", "read_pinned"} else None
         recent = [r for r in s["read_context"] if r != current_read]
-        for name, value, maximum in (("observation", observation, 4600), ("inventory", s["inventory"], 2400),
+        # Edits invalidate previous excerpts for their paths. The broker diff
+        # gives a repair decision exact text from the candidate that failed.
+        failed_diff = s["diff"] if (s["stage"] == "act" and s["edits"] and s["verification"]
+                                    and not s["verification"]["ok"]) else None
+        for name, value, maximum in (("diff", failed_diff, 3000), ("observation", observation, 4600),
+                                     ("inventory", s["inventory"], 2400),
                                      ("recent_reads", recent, 3000), ("untrusted_repository_guidance", s["guidance"], 2000)):
             if not value:
                 continue
@@ -1014,7 +1019,9 @@ class _Iteration:
         if not s["edits"]:
             s["stage"] = "act"
         elif not verified["ok"]:
-            self.setback(verified["diagnostic"] or "The required frozen checks failed")
+            diagnostic = verified["diagnostic"] or "The required frozen checks failed"
+            self.setback(f"{diagnostic}. Revise the current candidate using the failed checks. "
+                         "Use the candidate diff to anchor the edit, or read the affected source if needed.")
         elif s["strategy"] == "reviewed" or self.user_context:
             s.update(stage="review", remaining_tasks=["Review the verified diff against the requested behavior"])
         else:

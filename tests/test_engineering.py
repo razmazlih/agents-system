@@ -975,6 +975,61 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 design = Design(design="Verify entry is added", browser={"actions": actions}).model_dump()
                 EngineeringRun._check_design(design, goal, manifest=("index.html",), entry=".")
 
+    async def test_static_design_retries_duplicate_clicks_separated_by_assertions(self):
+        cases = (
+            ("Clicking #publish adds a postcard. #published shows the number as an integer.",
+             "#message", "#publish", "#preview article", "#published", "Harbor at dawn"),
+            ("Clicking #reserve submits the reservation. #seats displays reservations as an integer.",
+             "#guest", "#reserve", "#confirmation", "#seats", "Rowan Vega"),
+        )
+        for requirements, field, control, detail, result, sample in cases:
+            with self.subTest(control=control):
+                goal = f"{requirements} Use exactly index.html, styles.css and app.js."
+                fill = ["fill", field, sample]
+                click = ["click", control]
+                detail_check = ["expect_text_exact", detail, sample]
+                transition = ["click_expect_change", control, "1"]
+                invalid = [fill, click, detail_check, transition]
+                corrected = [fill, transition, detail_check]
+                calls = []
+                events = []
+
+                async def generate(**kwargs):
+                    calls.append(kwargs["system"])
+                    actions = invalid if len(calls) == 1 else corrected
+                    return SimpleNamespace(text=json.dumps({"design": "Check one submission",
+                                                            "browser": {"actions": actions}}),
+                                           provider="local", model="fixture", simulated=False, input_tokens=1,
+                                           output_tokens=1, cost_usd=0, latency_ms=1)
+
+                broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+                runner = EngineeringRun(broker, SimpleNamespace(generate=generate), AgentRegistry.load())
+                budget = RunBudget()
+                emit = lambda kind, data: events.append((kind, data))
+                plan = await runner.prepare(goal, [], "engineering", budget, emit)
+                outcome = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                                    budget=budget, project="fixture", run_id="fixture", emit=emit)
+                self.assertEqual(len(calls), 2)
+                self.assertIn("Actions 2 and 4 both click the same control", calls[1])
+                self.assertIn(("engineering.proposal_rejected",
+                               {"node_id": "design", "category": "browser_duplicate_click"}), events)
+                self.assertEqual(outcome["design"]["browser"]["actions"], [
+                    {"type": "fill", "selector": field, "text": sample},
+                    {"type": "click_expect_change", "selector": control, "result_selector": result, "text": "1"},
+                    {"type": "expect_text_exact", "selector": detail, "text": sample},
+                ])
+
+    def test_static_plan_preserves_a_second_click_with_a_distinct_intermediate_result(self):
+        goal = "Clicking #mark updates #marked. #marked shows the total as a number."
+        plan = Design(design="Verify two changes", browser={"actions": [
+            ["click", "#mark"],
+            ["expect_text_exact", "#marked", "1"],
+            ["click_expect_change", "#mark", "2"],
+        ]}).model_dump()
+        checked = EngineeringRun._check_design(plan, goal, manifest=("index.html",), entry=".")
+        self.assertEqual([action["type"] for action in checked["browser"]["actions"]],
+                         ["click", "expect_text_exact", "click_expect_change"])
+
     def test_fixed_step_plan_keeps_user_inputs_and_rejects_invented_operand(self):
         raw = Design(design="Verify selection", browser={"actions": [
             ["fill", "#quantity", "1"], ["click_expect_change", "#add", "#selected", "1"],
