@@ -43,6 +43,8 @@ For repeated additions to one list, the planner reuses the input and may check t
 
 For a short form that explicitly requests text entry, Relay switches to scenarios immediately after a plan fails to prove an observable effect. A conflicting scenario gets the validation feedback on the remaining attempt within the same planning limit.
 When the user names one control and every scenario exercises that same control, the expanded plan checks the requested visible caption before each click.
+For a contradictory result, the remaining correction attempt can receive the offending scenario as untrusted test data when the model has enough context to recalculate the expected result.
+When the rejected draft has only repeated assertions for its primary result, the correction uses one exact result per scenario.
 
 When a checked click succeeds and its next exact text assertion finds a missing generated element, Relay can repair the linked script using the original interaction and ordered assertions. The broker replays the same checks after the source change.
 If a submitted result already shows the exact expected text before the click, Relay checks whether the new page's HTML prefilled that output before asking the model to repair it. If the HTML has no matching preset, repair can inspect the current script alongside the observed values. The original checks still govern delivery.

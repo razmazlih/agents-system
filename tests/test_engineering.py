@@ -1003,6 +1003,15 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("scenarios", payload["format"]["required"])
                 if len(calls) == 3:
                     self.assertIn("including any submitted text", payload["messages"][0]["content"])
+                    properties = payload["format"]["properties"]["scenarios"]["items"]["properties"]
+                    self.assertNotIn("also", properties)
+                    self.assertEqual(properties["button"]["enum"], ["#find"])
+                    self.assertEqual(properties["result"]["enum"], ["#output"])
+                    retry = json.loads(payload["messages"][-1]["content"])
+                    self.assertEqual(retry["requirements"], goal)
+                    conflict = retry["rejected_scenario"]
+                    self.assertEqual(conflict["after"], "Found")
+                    self.assertEqual(conflict["also"], {"#output": "X42"})
                 proposal = {"design": "Look up references", "scenarios": [
                     {"fields": {"#ref": reference}, "button": "#find", "result": "#output",
                      "after": "Found" if len(calls) == 2 else f"Found {reference}",
