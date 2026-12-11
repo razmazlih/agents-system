@@ -1,14 +1,16 @@
 """Check the Auto cohort's independent scoring and verification boundaries."""
 
 import ast
+from contextlib import redirect_stderr, redirect_stdout
 from collections import Counter
+from hashlib import sha256
 import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from scripts import accept_relay_next as gate
 from scripts.acceptance_profile import AcceptanceProfile
@@ -144,3 +146,415 @@ class RelayNextAcceptanceRouteTests(unittest.IsolatedAsyncioTestCase):
                         count = await gate.exercise(api, None, None, fixture, profile, row, 241029)
                         self.assertEqual(count, 1)
                         self.assertEqual(len(row["turns"]), 1)
+
+
+def _text_case(identifier, group, prompts, answer):
+    return {"id": identifier, "group": group, "prompts": prompts, "grade": "answer", "check": answer}
+
+
+def _website_case(identifier, prompt, steps):
+    actions = [
+        {"type": kind, "selector": "#" + selector, **({"text": text[0]} if text else {})}
+        for kind, selector, *text in steps
+    ]
+    needed_ids = ", ".join(dict.fromkeys(item["selector"] for item in actions))
+    prompt += (
+        f" Use the following element IDs: {needed_ids}. "
+        "Deliver a browser preview with only index.html, styles.css and app.js, without external resources."
+    )
+    return {"id": identifier, "group": "build", "grade": "browser", "prompts": [prompt],
+            "check": {"viewports": [390, 1280], "actions": actions}}
+
+
+def _repair_case(identifier, prompt, function, body, visible, expected, hidden):
+    return {
+        "id": identifier, "group": "repair", "grade": "repository", "prompts": [prompt],
+        "source": {
+            "service.py": f"def {function}{body}\n",
+            "test_service.py": f"import unittest\nfrom service import {function}\n\n"
+                               "class ServiceTests(unittest.TestCase):\n"
+                               "    def test_visible_contract(self):\n"
+                               f"        self.assertEqual({function}(*{visible!r}), {expected!r})\n",
+            "README.md": "Run python -m unittest discover.",
+        },
+        "check": {"function": function, "observations": [
+            {"args": args, "value": value} for args, value in hidden
+        ]},
+    }
+
+
+def _dummy_package(round_index):
+    """Ephemeral harness inputs with varied operations and independent assertions."""
+    if round_index == 1:
+        intents = [
+            ("calendar", ["What weekday comes immediately before Monday? Answer only with its name."], ["sunday"]),
+            ("base", ["Convert binary 101101 to decimal. Return the digits only."], ["45"]),
+            ("prefix", ["Give the case-insensitive HTTP header that declares a request payload's media type."],
+             ["content-type"]),
+            ("discussion", ["Return only the bare Git command for comparing the working tree to the index."],
+             ["git diff"]),
+            ("plan", ["Which position gives the median in an odd-length sorted list? One word."], ["middle"]),
+        ]
+        browsers = [
+            ("ticket", "Create an editable ticket receipt. On Apply replace North with the entered destination.",
+             [("expect_text_exact", "receipt", "North"), ("fill", "destination", "West"),
+              ("click", "apply"), ("expect_text_exact", "receipt", "West")]),
+            ("mode", "Toggle the contrast label between Dim and Bright, beginning at Dim.",
+             [("expect_text_exact", "state", "Dim"), ("click", "toggle"),
+              ("expect_text_exact", "state", "Bright"), ("click", "toggle"),
+              ("expect_text_exact", "state", "Dim")]),
+            ("packing", "Start with the status Sealed. Unseal to mark it Open, then Inspect reveals its Fragile shipping tag.",
+             [("expect_text_exact", "status", "Sealed"), ("click", "unseal"), ("expect_text_exact", "status", "Open"),
+              ("click", "inspect"), ("expect_text_exact", "tag", "Fragile")]),
+            ("rates", "Start the speed display at Pending, then calculate km/h from kilometers and hours.",
+             [("expect_text_exact", "result", "Pending"), ("fill", "distance", "120"), ("fill", "elapsed", "4"), ("click", "calculate"),
+              ("expect_text_exact", "result", "30"), ("expect_text_exact", "unit", "km/h")]),
+            ("wizard", "Build a stepper with Next and Back buttons. Traverse Intro, Details and Confirm in order, and show Review at Confirm.",
+             [("expect_text_exact", "stage", "Intro"), ("click", "next"), ("click", "next"),
+              ("expect_text_exact", "stage", "Confirm"), ("expect_text_exact", "help", "Review"),
+              ("click", "back"), ("expect_text_exact", "stage", "Details")]),
+        ]
+        repairs = [
+            ("midnight", "Format minute offsets as wall-clock time, wrapping at midnight even for negative offsets.",
+             "clock", "(minutes):\n    hour, minute = divmod(minutes, 60)\n    return f'{hour:02d}:{minute:02d}'",
+             [1445], "00:05", [([2999], "01:59"), ([-1], "23:59")]),
+            ("identity", "Keep dictionary keys instead of returning the original value collection.", "keys",
+             "(record):\n    return list(record.values())", [{"x": 1}], ["x"],
+             [([{"box": False, "tape": True}], ["box", "tape"]), ([{}], [])]),
+            ("midpoint", "Return the point halfway between endpoints without floor division.", "midpoint",
+             "(left, right):\n    return (left + right) // 2", [1, 2], 1.5,
+             [([-4, 1], -1.5), ([2, 6], 4.0)]),
+            ("escaped", "Escape ampersand first, then less-than, exactly once.", "escape",
+             "(value):\n    return value.replace('<', '&lt;').replace('&', '&amp;')", ["<"], "&lt;",
+             [(["<&"], "&lt;&amp;"), (["a & b"], "a &amp; b")]),
+            ("median", "Return the middle reading from an unordered odd-length series.", "middle",
+             "(items):\n    return items[len(items) // 2]", [[5, 1, 3]], 3,
+             [([[3, 5, 2]], 3), ([[-4, -7, 0, -2, 8]], -2)]),
+        ]
+        continuations = [
+            ("pickup", ["Use the Lobby when the courtyard is closed. Acknowledge.",
+                        "Rain closed the courtyard. Where do we meet? Answer with the location only."], ["lobby"]),
+            ("writing", ["In this exercise, use ASCII hyphens for bullet lists. Acknowledge.",
+                         "List only the two colors green and amber in that format."], ["- green\n- amber"]),
+            ("recovery", ["The source on port alpha has checksum a, and staging on beta has checksum b. Acknowledge.",
+                          "The source vanished. Which checksum identifies the surviving copy? One letter."], ["b"]),
+            ("budget", ["This seating request has a five-seat cap. Currently four seats are filled. Acknowledge.",
+                        "Can we add a pair without exceeding that cap? Just yes or no."], ["no"]),
+            ("sorting", ["Use high, then medium, then low priority. Acknowledge.",
+                         "The ticket order was low, high, medium. Output the corrected list with commas."],
+             ["high, medium, low"]),
+        ]
+    else:
+        intents = [
+            ("citation", ["Which clause in a SELECT statement filters grouped values? Name only."], ["having"]),
+            ("speed", ["Turn 3 minutes and 17 seconds into seconds. Provide only the integer."], ["197"]),
+            ("locale", ["Name the Unicode codepoint represented by LATIN SMALL LETTER A in U+ format."], ["u+0061"]),
+            ("safety", ["Is Base64 intended to be reversible? Answer using only yes or no."], ["yes"]),
+            ("layout", ["What order determines keyboard focus among native controls with equal positive tabindex? "
+                        "Answer exactly as two words without punctuation."], ["document order"]),
+        ]
+        browsers = [
+            ("counter", "Build a range slider readout. Reset sets it to zero; Confirm displays Confirmed separately.",
+             [("fill", "slider", "38"), ("expect_text_exact", "live", "38"),
+              ("click", "reset"), ("expect_text_exact", "live", "0"),
+              ("click", "confirm"), ("expect_text_exact", "saved", "Confirmed")]),
+            ("grades", "Make a weighted grade calculator for two scores and percentage weights. Start at Pending and label all results of at least 60 Pass.",
+             [("expect_text_exact", "total-grade", "Pending"), ("fill", "first", "62"), ("fill", "second", "94"), ("fill", "left", "25"),
+              ("fill", "right", "75"), ("click", "total"), ("expect_text_exact", "total-grade", "86"),
+              ("expect_text_exact", "band", "Pass")]),
+            ("route", "Separate buttons select Scenic with three stops or Direct with one stop. Display both the current name and stop count.",
+             [("click", "alternate"), ("expect_text_exact", "title", "Scenic"),
+              ("expect_text_exact", "stops", "3"), ("click", "original"),
+              ("expect_text_exact", "title", "Direct"), ("expect_text_exact", "stops", "1")]),
+            ("consent", "Show Disabled until an opted-in visitor requests a receipt, then show Sent.",
+             [("expect_text_exact", "message", "Disabled"), ("click", "send"),
+              ("expect_text_exact", "message", "Disabled"), ("click", "opt-in"),
+              ("click", "send"), ("expect_text_exact", "message", "Sent")]),
+            ("editor", "Provide a text editor with Save and Undo. Begin at revision zero and restore the previous saved text and revision on Undo.",
+             [("expect_text_exact", "revision", "0"), ("fill", "scratch", "birch"), ("click", "save"), ("fill", "scratch", "oak"),
+              ("click", "save"), ("expect_text_exact", "revision", "2"), ("click", "undo"),
+              ("expect_text_exact", "rendered", "birch"), ("expect_text_exact", "revision", "1")]),
+        ]
+        repairs = [
+            ("separators", "Extract the final colon-delimited field, returning the input unchanged when it has no delimiter.", "last_piece",
+             "(value):\n    return value.split(':', 1)[-1]", ["a:b:c"], "c",
+             [(["tag:west:door"], "door"), (["raw"], "raw")]),
+            ("overlap", "Retain unshared keys from both filters and favor the right side when a key overlaps.", "combine",
+             "(left, right):\n    return right | left", [{"a": 4}, {"a": 1}], {"a": 1},
+             [([{"east": 7}, {"west": 8}], {"east": 7, "west": 8}), ([{"k": 1}, {"k": 2}], {"k": 2})]),
+            ("capacity", "Never assign more seats than the remaining capacity, including when none remain.", "admit",
+             "(requested, left):\n    return max(requested, left)", [7, 3], 3,
+             [([9, 0], 0), ([3, 7], 3)]),
+            ("alphabet", "Return the first glyph of each nonempty word, preserving order and case.", "initials",
+             "(text):\n    return ''.join(word[-1] for word in text.split())", ["River Run"], "RR",
+             [(["A  camel\tEarns"], "AcE"), ([" "], "")]),
+            ("matrix", "Return the diagonal of a square matrix from top left to bottom right.", "diagonal",
+             "(matrix):\n    return [row[-1] for row in matrix]", [[[5, 7], [9, 11]]], [5, 11],
+             [([[[0, 4], [-1, 3]]], [0, 3]), ([[]], [])]),
+        ]
+        continuations = [
+            ("precedence", ["The printed manifest wins over the tentative SMS list. Acknowledge.",
+                            "The manifest says 11 and SMS says 13. Which count is authoritative? Digits only."], ["11"]),
+            ("revision", ["For this exercise, root route v1 is obsolete. v2 is approved. Acknowledge.",
+                          "Which route should a new caller select? Return only the route label."], ["v2"]),
+            ("handoff", ["The afternoon slot is reserved for inspection. The morning slot is available. Acknowledge.",
+                         "Can we schedule a delivery in the afternoon? Reply in one word."], ["no"]),
+            ("parity", ["Only crate labels with even numeric suffixes pass. Acknowledge.",
+                        "Choose the passing labels from G13, K04 and J22. Separate with commas."], ["k04, j22"]),
+            ("abbreviation", ["Use SI abbreviations without punctuation in the table. Acknowledge.",
+                              "Write the row for 170 centimeters. Use a single space between quantity and unit."],
+             ["170 cm"]),
+        ]
+    cases = [_text_case(identifier, "intent", prompts, answer) for identifier, prompts, answer in intents]
+    cases += [_website_case(*spec) for spec in browsers]
+    cases += [_repair_case(*spec) for spec in repairs]
+    cases += [_text_case(identifier, "continue", prompts, answer) for identifier, prompts, answer in continuations]
+    return {"schema": 1, "round_id": ("smoke-first" if round_index == 1 else "smoke-second"), "seed": round_index,
+            "author": "fixture-author", "reviewer": "fixture-reviewer", "cases": cases}
+
+
+class RotatingRelayAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.ledger = self.root / "rounds.sqlite"
+        self.current_revision = "a" * 40
+        self.evaluator_digest = "e" * 64
+        self.settings_digest = "f" * 64
+
+    def write_package(self, data, filename):
+        path = self.root / filename
+        payload = json.dumps(data).encode()
+        path.write_bytes(payload)
+        return path, sha256(payload).hexdigest()
+
+    def load(self, data, filename):
+        from scripts.relay_next_package import load_package
+
+        return load_package(*self.write_package(data, filename))
+
+    def claim(self, package, *, mode="new", arm="candidate", revision=None,
+              evaluator_digest=None, settings_digest=None):
+        from scripts.relay_next_rounds import claim_round
+
+        return claim_round(self.ledger, package, mode=mode, arm=arm, revision=revision or self.current_revision,
+                           evaluator_digest=evaluator_digest or self.evaluator_digest,
+                           settings_digest=settings_digest or self.settings_digest)
+
+    def test_loads_and_registers_two_distinct_twenty_case_rounds(self):
+        from scripts.relay_next_rounds import initialize_ledger
+
+        initialize_ledger(self.ledger)
+        first = self.load(_dummy_package(1), "one.json")
+        second = self.load(_dummy_package(2), "two.json")
+        for package in (first, second):
+            self.assertEqual(len(package.cases), 20)
+            self.assertEqual(Counter(case.group for case in package.cases), dict.fromkeys(gate.GROUPS, 5))
+            self.claim(package)
+        self.assertTrue(set(first.fingerprints).isdisjoint(second.fingerprints))
+
+    def test_rejects_replayed_round_and_changed_ids_names_and_numbers(self):
+        from scripts.relay_next_rounds import RoundError, initialize_ledger
+
+        initialize_ledger(self.ledger)
+        data = _dummy_package(1)
+        first = self.load(data, "original.json")
+        self.claim(first)
+        with self.assertRaises(RoundError):
+            self.claim(first)
+        data["round_id"] = "redirected"
+        for item in data["cases"]:
+            item["id"] += "-v2"
+        data["cases"][1]["prompts"][0] = data["cases"][1]["prompts"][0].replace("101101", "111101")
+        data["cases"][1]["check"] = ["61"]
+        data["cases"][15]["prompts"][0] = data["cases"][15]["prompts"][0].replace("Lobby", "Porch")
+        data["cases"][15]["check"] = ["porch"]
+        renamed = self.load(data, "renamed.json")
+        with self.assertRaises(RoundError):
+            self.claim(renamed)
+
+        # The historical library must reject even one reused scenario when all IDs are new.
+        for index in (1, 15):
+            with self.subTest(index=index):
+                mixed = _dummy_package(2)
+                mixed["cases"][index] = data["cases"][index]
+                overlap = self.load(mixed, f"one-reuse-{index}.json")
+                with self.assertRaises(RoundError):
+                    self.claim(overlap)
+
+    def test_browser_reuse_with_reworded_prompt_and_cosmetic_renames_is_rejected(self):
+        from scripts.relay_next_rounds import RoundError, initialize_ledger
+
+        initialize_ledger(self.ledger)
+        self.claim(self.load(_dummy_package(1), "browser-base.json"))
+        mixed = _dummy_package(2)
+        mixed["cases"][5] = _website_case(
+            "changed-destination", "Confirm a new destination in a reservation card, initially set to Paris.",
+            [("expect_text_exact", "card", "Paris"), ("fill", "city", "Lyon"), ("click", "confirm"),
+             ("expect_text_exact", "card", "Lyon")],
+        )
+        cosmetic = self.load(mixed, "browser-cosmetic.json")
+        with self.assertRaises(RoundError):
+            self.claim(cosmetic)
+
+    def test_public_fixture_cannot_be_imported_as_a_fresh_case(self):
+        from scripts.relay_next_package import PackageError
+
+        old = case("quick-arithmetic")
+        data = _dummy_package(1)
+        data["cases"][0] = _text_case("old-with-new-id", old.group, list(old.prompts), list(old.check))
+        with self.assertRaisesRegex(PackageError, "private_package_uses_regression_case"):
+            self.load(data, "frozen-reuse.json")
+
+    def test_incomplete_duplicate_and_changed_package_fail_closed(self):
+        from scripts.relay_next_package import PackageError, load_package
+
+        data = _dummy_package(1)
+        path, digest = self.write_package(data, "frozen.json")
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaises(PackageError):
+            load_package(path, digest)
+        with self.assertRaises(PackageError):
+            load_package(self.root / "missing.json", digest)
+        data["cases"].pop()
+        with self.assertRaises(PackageError):
+            self.load(data, "short.json")
+        data = _dummy_package(1)
+        data["cases"][1] = {**data["cases"][0], "id": "duplicate"}
+        with self.assertRaises(PackageError):
+            self.load(data, "duplicate.json")
+
+    def test_paired_and_replay_have_distinct_claim_rules(self):
+        from scripts.relay_next_rounds import RoundError, initialize_ledger
+
+        package = self.load(_dummy_package(1), "pair.json")
+        with self.assertRaises(RoundError):
+            self.claim(package, mode="paired", arm="baseline")
+        initialize_ledger(self.ledger)
+        self.claim(package)
+        with self.assertRaises(RoundError):
+            self.claim(package, mode="paired", arm="baseline", settings_digest="1" * 64)
+        with self.assertRaises(RoundError):
+            self.claim(package, mode="paired", arm="baseline", evaluator_digest="1" * 64)
+        with self.assertRaises(RoundError):
+            self.claim(package, mode="replay", arm="baseline")
+        self.claim(package, mode="paired", arm="baseline", revision="b" * 40)
+        self.claim(package, mode="replay", arm="baseline", revision="b" * 40)
+        with self.assertRaises(RoundError):
+            self.claim(package, mode="replay", arm="baseline")
+        with self.assertRaises(RoundError):
+            self.claim(package, mode="paired", arm="baseline", revision="b" * 40)
+
+    def test_cli_rejects_missing_package_before_model_initialization(self):
+        with (patch("sys.argv", ["accept_relay_next", "--run-local-model", "--output", str(self.root / "out.json")]),
+              patch.object(gate, "AcceptanceProfile") as init, redirect_stderr(io.StringIO()),
+              redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as rejected):
+            gate.main()
+        self.assertNotEqual(rejected.exception.code, 0)
+        init.assert_not_called()
+        self.assertFalse((self.root / "out.json").exists())
+
+    def test_cli_scores_complete_fresh_rounds_and_keeps_one_blocked_row(self):
+        from scripts.relay_next_rounds import initialize_ledger
+
+        initialize_ledger(self.ledger)
+
+        async def measure(args, cases, profile, report, checkpoint):
+            self.assertEqual(len(cases), 20)
+            for row in report["cases"]:
+                row.update(status="VERIFIED", independent_checks=1)
+            if args.seed == 2:
+                report["cases"][-1].update(status="BLOCKED", reason="fixture_resource_limit")
+                del report["cases"][-1]["independent_checks"]
+            checkpoint()
+
+        for round_index in (1, 2):
+            data = _dummy_package(round_index)
+            path, digest = self.write_package(data, f"private-{round_index}.json")
+            output = self.root / f"receipt-{round_index}.json"
+            argv = ["accept_relay_next", "--package", str(path), "--package-sha256", digest,
+                    "--ledger", str(self.ledger), "--run-local-model", "--output", str(output),
+                    "--image", "sha256:" + "b" * 64, "--expected-digest", "sha256:" + "c" * 64]
+            with (patch("sys.argv", argv), patch.object(gate, "revision", return_value=(self.current_revision, False)),
+                  patch.object(gate, "measure", side_effect=measure) as dispatch,
+                  patch.object(AcceptanceProfile, "inventory", side_effect=AssertionError("live model probe")),
+                  redirect_stdout(io.StringIO())):
+                self.assertEqual(gate.main(), 0 if round_index == 1 else 2)
+            dispatch.assert_awaited_once()
+            receipt = json.loads(output.read_bytes())
+            self.assertEqual(receipt["cohort_sha256"], digest)
+            self.assertTrue(receipt["round"]["counts_as_new_round"])
+            self.assertEqual(receipt["summary"]["selected"], 20)
+            self.assertEqual(receipt["summary"]["scored"], 21 - round_index)
+            self.assertEqual(receipt["summary"]["full_cohort_target_met"], round_index == 1)
+            self.assertEqual(len(receipt["cases"]), 20)
+            self.assertEqual(set(receipt["cases"][0]),
+                             {"id", "group", "status", "turns", "false_success", "unverified_completion",
+                              "independent_checks"})
+            self.assertNotIn(data["cases"][0]["prompts"][0], output.read_text())
+
+    async def test_wrong_reply_fails_and_request_does_not_include_oracle(self):
+        package = self.load(_dummy_package(1), "boundary.json")
+        fixture = package.cases[0]
+        client = SimpleNamespace(post=AsyncMock(side_effect=[
+            SimpleNamespace(raise_for_status=lambda: None),
+            SimpleNamespace(raise_for_status=lambda: SimpleNamespace(json=lambda: {"id": "chat"})),
+            SimpleNamespace(status_code=202, json=lambda: {"id": "run"}),
+        ]))
+        row = gate.public_row(fixture)
+        wrong = {"status": "completed", "result": {"answer": "Tuesday", "simulated": False}}
+        with (patch.object(gate, "observe_run", return_value=(wrong, [])),
+              self.assertRaisesRegex(gate.CriterionFailed, "answer_incorrect")):
+            await gate.exercise(client, None, None, fixture, AcceptanceProfile(), row, package.seed, private=True)
+        request = client.post.await_args.kwargs["json"]
+        self.assertEqual(request, {"mode": "auto", "prompt": fixture.prompts[0]})
+        self.assertNotIn("sunday", json.dumps(client.post.await_args_list, default=str).lower())
+
+    async def test_private_repository_requires_the_exact_frozen_starting_bytes(self):
+        package = self.load(_dummy_package(1), "starting-state.json")
+        fixture = next(item for item in package.cases if item.group == "repair")
+        client = SimpleNamespace(post=AsyncMock(return_value=SimpleNamespace(raise_for_status=lambda: None)))
+        imported = {path: text.encode() for path, text in fixture.source.items()}
+        imported["service.py"] += b" "
+        with (patch.object(gate, "action") as action,
+              patch.object(gate, "project_sources", return_value=imported),
+              self.assertRaisesRegex(gate.CriterionFailed, "fixture_starting_state_mismatch")):
+            await gate.exercise(client, None, None, fixture, AcceptanceProfile(),
+                                gate.public_row(fixture), package.seed, private=True)
+        action.assert_awaited_once()
+        self.assertEqual(action.await_args.args[1:3], ("files.import", {"files": fixture.source}))
+        client.post.assert_awaited_once()
+
+    def test_private_repository_oracle_is_not_in_candidate_process_and_rejects_wrong_result(self):
+        data = _dummy_package(1)
+        raw = next(case for case in data["cases"] if case["group"] == "repair")
+        raw["check"]["observations"][0]["value"] = "private-result-sentinel"
+        fixture = next(case for case in self.load(data, "repository.json").cases if case.id == raw["id"])
+
+        def wrong_result(files, argv, *, timeout):
+            self.assertNotIn(b"private-result-sentinel", files[argv[1]])
+            self.assertNotIn(b"private-result-sentinel", b"\n".join(files.values()))
+            return SimpleNamespace(exit_code=0, stdout=json.dumps([{"value": "wrong"}, {"value": "also wrong"}]))
+
+        with self.assertRaisesRegex(gate.CriterionFailed, "independent_project_output_incorrect"):
+            gate.python_grade(SimpleNamespace(run=wrong_result), fixture, {"service.py": b""})
+
+    async def test_private_browser_assertion_failure_cannot_verify_delivery(self):
+        package = self.load(_dummy_package(1), "browser-grading.json")
+        fixture = next(item for item in package.cases if item.id == "rates")
+        delivery = {"source_sha256": "a" * 64, "sha256": "b" * 64, "bytes": 123}
+        row = gate.public_row(fixture)
+        artifact = {"index.html": b"<p>Incorrect calculator</p>", "styles.css": b"", "app.js": b""}
+
+        def rejected_browser(_sandbox, files, scenario):
+            self.assertEqual(files["index.html"], artifact["index.html"])
+            self.assertEqual(scenario.viewports, [390, 1280])
+            self.assertIn("30", [action.text for action in scenario.actions if action.type == "expect_text_exact"])
+            self.assertNotIn(b"30", b"\n".join(files.values()))
+            return {"passed": False, "isolated_backend": True, "error": "assertion_failed"}, None
+
+        with (patch.object(gate, "fetch_delivery", return_value=(artifact, {})),
+              patch.object(gate, "check_browser", side_effect=rejected_browser),
+              self.assertRaisesRegex(gate.CriterionFailed, "independent_browser_failed")):
+            await gate.grade_browser(None, fixture, {"result": {"delivery": delivery}},
+                                     SimpleNamespace(last_url="http://127.0.0.1"), row, package.seed)
+        self.assertEqual(row["status"], "BLOCKED")

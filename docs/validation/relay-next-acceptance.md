@@ -1,4 +1,6 @@
-# Relay Next Auto acceptance
+# Relay Next Auto public regression
+
+For acceptance on unseen tasks, use the [rotating private package protocol](../CODEX_COMPARISON.md#rotating-relay-acceptance-for-each-iteration).
 
 The public cohort contains 20 synthetic tasks in Hebrew and English. Every prompt goes through the authenticated Auto conversation endpoint. Repo tasks seed a temporary project through the approved import route. Only the evaluator reviews and adopts candidates in that project. No shared database, user project, paid provider, external dependency acquisition or public deployment participates.
 
@@ -18,9 +20,9 @@ Static browser plans preserve the declared numeric result selector. A generated 
 Use the native virtual environment, a running loopback Ollama instance and, for development cases, an already installed enforcing execution image with Chromium. Pick the full model and image digests before the comparison. The evaluator stops admission when the concurrent model, memory, power or thermal checks deny access. It starts one isolated case at a time.
 
 ```sh
-.venv/bin/python -m scripts.accept_relay_next --list
+.venv/bin/python -m scripts.accept_relay_next --regression --list
 .venv/bin/python -m unittest tests.test_relay_next_acceptance
-.venv/bin/python -m scripts.accept_relay_next \
+.venv/bin/python -m scripts.accept_relay_next --regression \
   --run-local-model --model MODEL_TAG --expected-digest sha256:MODEL_DIGEST \
   --image sha256:IMAGE_ID --context 8192 --seed 241029 \
   --output /tmp/relay-next-after.json
@@ -32,18 +34,20 @@ The chosen local model is deliberately pinned for attribution and paired compari
 
 ## Compare a baseline
 
-Use a disposable checkout at the baseline Git revision. Copy only the evaluator, public fixture module and the two evaluation helpers into the corresponding paths there. The helpers supply the same deny-all integration transport and provenance checks in both arms. Leave the baseline runtime modules at the baseline revision. Copy from the candidate revision whose evaluator is used for the matching after run.
+Use a disposable checkout at the baseline Git revision. Copy only the evaluator, public fixture module and the evaluation helpers into the corresponding paths there. The helpers supply the same deny-all integration transport and provenance checks in both arms. Leave the baseline runtime modules at the baseline revision. Copy from the candidate revision whose evaluator is used for the matching after run.
 
 ```sh
 candidate=/absolute/path/to/relay-next
 baseline=/absolute/path/to/disposable-baseline
 cp "$candidate/scripts/accept_relay_next.py" "$baseline/scripts/accept_relay_next.py"
+cp "$candidate/scripts/relay_next_package.py" "$baseline/scripts/relay_next_package.py"
+cp "$candidate/scripts/relay_next_rounds.py" "$baseline/scripts/relay_next_rounds.py"
 cp "$candidate/scripts/fixtures/relay_next.py" "$baseline/scripts/fixtures/relay_next.py"
 cp "$candidate/scripts/accept_development.py" "$baseline/scripts/accept_development.py"
 cp "$candidate/scripts/accept_local_execution.py" "$baseline/scripts/accept_local_execution.py"
 
 cd "$baseline"
-"$candidate/.venv/bin/python" -m scripts.accept_relay_next \
+"$candidate/.venv/bin/python" -m scripts.accept_relay_next --regression \
   --run-local-model --model MODEL_TAG --expected-digest sha256:MODEL_DIGEST \
   --image sha256:IMAGE_ID --context 8192 --seed 241029 \
   --output /tmp/relay-next-before.json

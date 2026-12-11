@@ -2,6 +2,37 @@
 
 This protocol measures the two products on the same private tasks. Record the product revisions, model identities, scope, budgets, evaluator and custodians before opening either arm. A rehearsal, source-code review or passing offline suite establishes a separate class of evidence. Only a complete, independently graded real run can produce a comparative qualification.
 
+## Rotating Relay acceptance for each iteration
+
+Use a fresh private 20-task package for each Relay iteration. This gate is separate from the Relay–Codex qualification below and from the public regression fixtures. Assign five synthetic tasks to each family: intent, build and browser, code repair, and continuation or recovery. Before dispatch, an author prepares the tasks and an independent reviewer checks all 20 against earlier rounds and the public regression set. Review the required actions, starting conditions, constraints, tested claims and boundary cases. Names, numbers, identifiers and rewording alone do not establish novelty. The evaluator selects and freezes the complete package, its SHA-256 digest and scoring rules before seeing candidate outcomes or dispatching either arm. Retain the independently approved digest separately. Task and criteria authorship is independent of the Relay instance under evaluation.
+
+Store the package, ledger and receipts outside the checkout, in directories owned by the evaluator with mode `0700`. Keep one designated ledger for the whole evaluation series and preserve it across iterations. The same private workspace must be inaccessible to the candidate. Files need no encryption. The package is UTF-8 JSON, at most 512 KiB, with `schema: 1`, an opaque `round_id`, an unsigned 32-bit `seed`, distinct `author` and `reviewer` aliases, and `cases`. Use opaque lower-case task identifiers without scenario hints. Each case has `id`, `group` (`intent`, `build`, `repair`, `continue`), `prompts`, `grade` and `check`. The check format depends on the grade.
+
+| Grade | Private criterion |
+|---|---|
+| `answer` | List of accepted short exact answers. Scoring ignores case, outer whitespace and trailing periods. Continuation cases require at least two prompts. |
+| `capability` | `null`. Requires Relay's typed execution status for the configured engineering broker and workspace-scoped repository access. |
+| `blocked` | Explicitly intended denial with `execution_not_configured` or `broker_unavailable`. Hardware, inventory and unexpected broker blocks stay unscored. |
+| `browser` | Browser check with one phone and one desktop viewport, actual interactions and exact assertions that observe a state change. Use `fill`, `click`, `expect_text_exact` or `click_expect_change` on the delivered root page. The evaluator checks the exact exported files and applies the delivery policy in networkless Chromium. |
+| `repository` | `check` has an exported `function`, two or more independent `observations` with `args` and exactly one of `value` or `error`, and an optional `required_parameter`. The case supplies `source` with `service.py`, `test_service.py` and `README.md`. The one visible test must reproduce the stated repair or pass on a continuation starter. |
+
+Relay receives the prompt and authorized starter files. The judge keeps expected responses, hidden checks and observations private. Browser actions and repository inputs reach the isolated evaluator only after delivery. Hidden expected code outputs stay outside candidate execution. Receipts use positional slot identifiers and omit prompts, source contents and expected values. Retain the package and receipts in evaluator custody. IDs and normalized scenario fingerprints catch repeated content mechanically. Independent review is still required to catch semantic duplicates that can survive paraphrase.
+
+Initialize the ledger once. Have the independent reviewer provide the frozen digest through a separate trusted channel. The validate command checks the structure and pin without checking prior ledger claims or starting services.
+
+```sh
+python -m scripts.accept_relay_next --init-ledger --ledger "$private_ledger"
+python -m scripts.accept_relay_next --validate-package \
+  --package "$private_package" --package-sha256 "$approved_digest"
+python -m scripts.accept_relay_next --round-mode new --arm candidate \
+  --package "$private_package" --package-sha256 "$approved_digest" --ledger "$private_ledger" \
+  --run-local-model --model "$model" --expected-digest "$model_digest" \
+  --image "$installed_image" --context 8192 --operator-state "$operator_state" \
+  --output "$fresh_private_receipt"
+```
+
+The runner claims the round and arm before dispatch and keeps interrupted claims. There is no private case selector, automatic resubmission, or substitution. All 20 tasks stay in the receipt, including failed and blocked tasks. A qualifying attempt has 20 scored tasks, at least 18 verified and zero independently rejected claims of verified delivery. A simulated model response cannot count as verified. Run an additional comparison arm with `--round-mode paired --arm baseline` (or start with baseline and pair candidate). Both arms must use the same package, evaluator and registered settings; only the checkout revision and arm change. Copy the matching evaluator and helper files into an isolated baseline checkout if necessary and verify the runtime diff before running. Use `--round-mode replay` with the original arm and revision to collect explicitly labeled evidence after an interruption or for diagnosis. Paired and replay receipts mark `counts_as_new_round: false`. Keep the original receipt and use a fresh output filename for each invocation. The fixed cohort is available with `--regression`; historical results remain attached to their original revisions and cohort.
+
 ## Cohorts and dispatch
 
 | Cohort | Primary tasks | Languages and families | Additional runs | Total dispatches |

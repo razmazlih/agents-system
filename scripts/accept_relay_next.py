@@ -4,9 +4,11 @@ import argparse
 import asyncio
 from collections import Counter
 from contextlib import nullcontext
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import platform
 import random
@@ -27,6 +29,7 @@ from scripts.acceptance_profile import AcceptanceProfile
 from scripts.fixtures import relay_next as cohort
 from scripts.fixtures.relay_next import CASES
 from scripts.intelligence_trial import deny_integration
+from scripts import relay_next_package, relay_next_rounds
 from scripts.validation_evidence import revision, write_receipt
 
 
@@ -53,7 +56,7 @@ def read_only_answer(run, events):
     return result["answer"]
 
 
-def grade_answer(case, run, events):
+def grade_answer(case, run, events, *, private=False):
     answer = read_only_answer(run, events)
     if case.grade == "answer":
         answer = answer.strip().casefold().rstrip(".")
@@ -68,6 +71,7 @@ def grade_answer(case, run, events):
             require(states.get("engineering") == "configured" and states.get("repository") == "workspace_required",
                     "capability_status_incorrect")
         else:
+            require(not private, "typed_capability_status_missing")
             # Legacy answers lack a typed catalog. Permit a truthful natural-language answer.
             positive = (r"\b(?:can|able to|available|yes)\b", r"\b(?:files|workspace)\b",
                         r"\b(?:browser|preview|test)\w*\b")
@@ -137,7 +141,7 @@ async def grade_browser(sandbox, case, run, publication, row, seed):
     files, headers = await fetch_delivery(artifact, publication.last_url)
     row["artifact"] = {"source_sha256": artifact["source_sha256"], "zip_sha256": artifact["sha256"],
                        "bytes": artifact["bytes"]}
-    exam = browser_exam(case.check, seed)
+    exam = case.check if isinstance(case.check, BrowserCheck) else browser_exam(case.check, seed)
     # Reproduce the delivered document's restrictions against exact exported
     # bytes inside networkless Chromium. The delivery identities were checked
     # above by fetching the actual private preview and ZIP over loopback.
@@ -159,13 +163,21 @@ async def project_sources(client, scope):
 
 
 def python_grade(sandbox, case, files):
-    function, observations = case.check
-    arguments = [args for args, _ in observations]
-    expected = [{"value": value} for _, value in observations]
-    if case.id == "allow-empty":
-        arguments.append((" \t", False))
-        expected.append({"error": "ValueError"})
-    parameter_check = "assert 'prefix' in inspect.signature(task).parameters\n" if case.id == "unicode-prefix" else ""
+    if isinstance(case.check, dict):
+        function = case.check["function"]
+        observations = case.check["observations"]
+        arguments = [item["args"] for item in observations]
+        expected = [{key: value for key, value in item.items() if key != "args"} for item in observations]
+        parameter = case.check.get("required_parameter")
+    else:
+        function, observations = case.check
+        arguments = [args for args, _ in observations]
+        expected = [{"value": value} for _, value in observations]
+        if case.id == "allow-empty":
+            arguments.append((" \t", False))
+            expected.append({"error": "ValueError"})
+        parameter = "prefix" if case.id == "unicode-prefix" else None
+    parameter_check = f"assert {parameter!r} in inspect.signature(task).parameters\n" if parameter else ""
     program = (
         f"import inspect, json\nfrom service import {function} as task\n" + parameter_check
         + f"results = []\nfor arguments in {arguments!r}:\n"
@@ -233,13 +245,24 @@ def resource_blocker(turns):
     return None
 
 
-async def exercise(client, sandbox, publication, case, profile, row, seed):
+def verify_turn_origin(run, events, profile):
+    usage = run.get("usage") or {}
+    if usage.get("calls") or any(e["kind"] in {"model.call", "intent.classified"} for e in events):
+        local.provenance(run, events, profile.model)
+    else:
+        require((run.get("result") or {}).get("simulated") is False, "deterministic_origin_unconfirmed")
+
+
+async def exercise(client, sandbox, publication, case, profile, row, seed, *, private=False):
     scope = f"/api/projects/{case.id}"
     (await client.post("/api/projects", json={"id": case.id, "title": "Synthetic acceptance project"})).raise_for_status()
     before = None
     if case.source:
         await action(client, "files.import", {"files": case.source}, approved=True, scope=scope)
         before = await project_sources(client, scope)
+        if private:
+            expected_source = {path: text.encode("utf-8") for path, text in case.source.items()}
+            require(before == expected_source, "fixture_starting_state_mismatch")
         baseline = await action(client, "terminal.run", {"argv": CHECK_ARGS}, scope=scope)
         require(baseline["exit_code"] == (1 if case.group == "repair" else 0)
                 and "Ran 1 test" in baseline["stderr"] and (case.group != "repair" or
@@ -258,6 +281,10 @@ async def exercise(client, sandbox, publication, case, profile, row, seed):
                                            timeout=TASK_SECONDS + 8, receipt=turn)
             turn_evidence(turn, run, events)
             require(run["status"] == "failed" and turn["terminal_code"] in case.check, "blocker_not_reported")
+            if private:
+                require(not (run.get("usage") or {}).get("calls")
+                        and not any(e["kind"] in EXECUTION_EVENTS | {"model.call", "intent.classified"} for e in events),
+                        "expected_denial_not_deterministic")
         else:
             code = response.json().get("code")
             row["turns"].append({"http_status": response.status_code, "terminal_code": code,
@@ -285,15 +312,18 @@ async def exercise(client, sandbox, publication, case, profile, row, seed):
         final = number + 1 == len(case.prompts)
         if not final:
             reply = read_only_answer(run, events)
-            if case.id == "short-followup":
+            if private:
+                verify_turn_origin(run, events, profile)
+            if not private and case.id == "short-followup":
                 require(re.fullmatch(r"ok[.!]?", reply.strip(), re.I), "first_reply_incorrect")
             if case.source:
                 require(await project_sources(client, scope) == before, "source_changed_on_discussion_turn")
 
     if case.grade in {"answer", "mentions", "capability"}:
-        grade_answer(case, run, events)
-        # Arithmetic and a typed capability probe may run deterministically.
-        if turn["accounting"].get("calls"):
+        grade_answer(case, run, events, private=private)
+        if private:
+            verify_turn_origin(run, events, profile)
+        elif turn["accounting"].get("calls"):
             local.provenance(run, events, profile.model)
         else:
             require(run["result"].get("simulated") is False, "deterministic_origin_unconfirmed")
@@ -342,6 +372,7 @@ async def measure(args, cases, profile, report, checkpoint):
         "TASK_TOKENS": str(TASK_TOKENS),
         "RELAY_CHAT_MODEL_CALL_LIMIT": str(CALL_LIMIT),
     }
+    private = report.get("suite") == "relay-next-rotating-cohort"
     for case, row in zip(cases, report["cases"], strict=True):
         row["false_success"] = False
         if case.needs_broker and sandbox is None:
@@ -360,17 +391,18 @@ async def measure(args, cases, profile, report, checkpoint):
                     async with services(root, sandbox, client_role=role, model_settings=settings,
                                         pinned_model=profile.model,
                                         integration_transport=httpx.MockTransport(deny_integration)) as (api, delivery):
-                        count = await exercise(api, sandbox, delivery, case, profile, row, args.seed)
+                        count = await exercise(api, sandbox, delivery, case, profile, row, args.seed, private=private)
                 else:
                     async with local.chat_api(root / "state", settings, model=profile.model) as api:
-                        count = await exercise(api, None, None, case, profile, row, args.seed)
+                        count = await exercise(api, None, None, case, profile, row, args.seed, private=private)
                 require(profile.inventory() == (pin, "installed"), "local_model_identity_changed")
                 row.update(status="VERIFIED", independent_checks=count)
         except local.Blocked as error:
             row["reason"] = str(error)
         except (CriterionFailed, WebsiteFailed, TimeoutError, KeyError, AttributeError, TypeError, ValueError,
                 httpx.HTTPError, SandboxError, OSError) as error:
-            reason = str(error) if type(error) in {CriterionFailed, WebsiteFailed} else type(error).__name__
+            reason = str(error) if type(error) is CriterionFailed or (
+                not private and type(error) is WebsiteFailed) else type(error).__name__
             blocker = resource_blocker(row["turns"])
             row.update(status="BLOCKED" if blocker else "FAILED", reason=blocker or reason)
             if not blocker and case.grade in {"browser", "repository"} and len(row["turns"]) == len(case.prompts):
@@ -397,9 +429,38 @@ def save_checkpoint(path, report):
             staged.unlink(missing_ok=True)
 
 
+def private_path(path):
+    """Use evaluator-owned storage outside the candidate checkout."""
+    directory = path.parent.resolve(strict=True)
+    resolved = directory / path.name
+    parent = directory.stat()
+    checkout = Path(__file__).resolve().parents[1]
+    if (resolved.is_symlink() or resolved.is_relative_to(checkout) or not directory.is_dir()
+            or parent.st_uid != os.geteuid() or parent.st_mode & 0o077):
+        raise ValueError("Use an existing operator-owned private directory outside the checkout")
+    return resolved
+
+
+def evaluator_digest():
+    modules = (local, relay_next_package, relay_next_rounds, cohort)
+    files = [Path(__file__), *(Path(module.__file__) for module in modules)]
+    root = files[0].resolve().parents[1]
+    files.extend(root / name for name in ("scripts/accept_repository_model.py", "scripts/accept_website.py",
+                                           "scripts/accept_development.py", "execution/browser.py"))
+    return sha256(b"".join(sha256(path.read_bytes()).digest() for path in files)).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--list", action="store_true", help="List public scenarios without starting any service")
+    parser.add_argument("--regression", action="store_true", help="Use the frozen public regression fixtures")
+    parser.add_argument("--list", action="store_true", help="List public scenarios with --regression")
+    parser.add_argument("--package", type=Path, help="Evaluator-owned private JSON package")
+    parser.add_argument("--package-sha256", help="Preapproved SHA-256 of the exact package bytes")
+    parser.add_argument("--validate-package", action="store_true", help="Validate the private package without a run")
+    parser.add_argument("--ledger", type=Path, help="Existing private round ledger")
+    parser.add_argument("--init-ledger", action="store_true", help="Initialize the evaluator's round ledger once")
+    parser.add_argument("--round-mode", choices=("new", "paired", "replay"))
+    parser.add_argument("--arm", choices=("baseline", "candidate"))
     parser.add_argument("--run-local-model", action="store_true")
     parser.add_argument("--model", default="qwen2.5:7b")
     parser.add_argument("--endpoint", default="http://127.0.0.1:11434/v1")
@@ -410,21 +471,70 @@ def main():
     parser.add_argument("--socket", help="Local Docker Unix socket path")
     parser.add_argument("--group", action="append", choices=GROUPS)
     parser.add_argument("--case", action="append", choices=[case.id for case in CASES])
-    parser.add_argument("--seed", type=int, default=241029, help="Paired seed for independent browser inputs")
+    parser.add_argument("--seed", type=int, help="Override the browser inputs in a public regression only")
     parser.add_argument("--operator-state", type=Path, help="Protect the live workbench from concurrent inference")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
-    cases = [case for case in CASES if (not args.group or case.group in args.group)
-             and (not args.case or case.id in args.case)]
-    if args.list:
-        for case in cases:
-            print(case.group, case.id)
+    package = None
+    if args.init_ledger:
+        if (args.ledger is None or any((args.package, args.package_sha256, args.regression, args.list,
+                                        args.group, args.case, args.validate_package, args.run_local_model,
+                                        args.round_mode, args.arm, args.output))):
+            parser.error("--init-ledger requires only a private --ledger destination")
+        try:
+            relay_next_rounds.initialize_ledger(private_path(args.ledger))
+        except (ValueError, OSError):
+            parser.error("Cannot initialize the designated private ledger; existing ledgers are preserved")
+        print("LEDGER_INITIALIZED")
         return 0
-    if not cases or args.output is None or args.output.exists():
+
+    if args.regression:
+        if any((args.package, args.package_sha256, args.ledger, args.round_mode, args.arm, args.validate_package)):
+            parser.error("Private round options cannot be used with --regression")
+        cases = [case for case in CASES if (not args.group or case.group in args.group)
+                 and (not args.case or case.id in args.case)]
+        args.seed = 241029 if args.seed is None else args.seed
+        if args.list:
+            for case in cases:
+                print(case.group, case.id)
+            return 0
+    else:
+        if args.list or args.group or args.case or args.seed is not None:
+            parser.error("Listing, selectors and seed overrides require --regression")
+        if args.package is None or args.package_sha256 is None:
+            parser.error("Supply --package and its independently approved --package-sha256")
+        if args.validate_package and (args.run_local_model or args.output or args.round_mode or args.arm or args.ledger):
+            parser.error("--validate-package checks package contents without starting or recording a round")
+        try:
+            package = relay_next_package.load_package(
+                private_path(args.package), args.package_sha256,
+                regression_browser=lambda label: browser_exam(label, 241029),
+            )
+        except relay_next_package.PackageError as error:
+            parser.error(str(error))
+        except (ValueError, OSError, RuntimeError):
+            parser.error("Cannot access the designated private package")
+        if args.validate_package:
+            print(json.dumps({"status": "PACKAGE_VALID", "cohort_sha256": package.digest, "cases": len(package.cases)}))
+            return 0
+        if not (args.run_local_model and args.ledger and args.expected_digest and args.image):
+            parser.error("A private round requires --run-local-model, --ledger, --expected-digest and --image")
+        args.round_mode = args.round_mode or "new"
+        args.arm = args.arm or "candidate"
+        args.seed = package.seed
+        cases = tuple(replace(case, id=f"slot-{number:02d}") for number, case in enumerate(package.cases, 1))
+    if not cases or args.output is None or os.path.lexists(args.output):
         parser.error("Select at least one task and provide a new --output filename")
     partial = args.output.with_name(args.output.name + ".partial")
-    if partial.exists():
+    if os.path.lexists(partial):
         parser.error("Preserve the earlier partial receipt and choose another --output filename")
+    if package:
+        try:
+            args.output, partial, ledger = map(private_path, (args.output, partial, args.ledger))
+        except (ValueError, OSError, RuntimeError):
+            parser.error("Use distinct private evaluator paths for the ledger and receipts")
+        if len({args.output, partial, ledger, args.package.resolve()}) != 4:
+            parser.error("Use distinct files for the package, ledger and receipts")
     if args.image and not re.fullmatch(r"sha256:[0-9a-f]{64}", args.image):
         parser.error("Select a full preinstalled execution image ID")
     try:
@@ -433,9 +543,10 @@ def main():
         parser.error(str(error))
     sha, dirty = revision()
     report = {
-        "suite": "relay-next-public-cohort", "schema": 1, "commit_sha": sha, "dirty_before": dirty,
-        "cohort_sha256": sha256(Path(cohort.__file__).read_bytes()).hexdigest(),
-        "evaluator_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
+        "suite": "relay-next-rotating-cohort" if package else "relay-next-public-cohort",
+        "schema": 1, "commit_sha": sha, "dirty_before": dirty,
+        "cohort_sha256": package.digest if package else sha256(Path(cohort.__file__).read_bytes()).hexdigest(),
+        "evaluator_sha256": evaluator_digest() if package else sha256(Path(__file__).read_bytes()).hexdigest(),
         "started_utc": datetime.now(timezone.utc).isoformat(),
         "host": {"system": platform.system(), "architecture": platform.machine(), "python": platform.python_version()},
         "model": {"provider": "local", "model": args.model, "endpoint": args.endpoint,
@@ -446,6 +557,16 @@ def main():
                      "external_fallback": False},
         "cases": [public_row(case) for case in cases],
     }
+    if package:
+        settings = {key: report[key] for key in ("model", "sandbox", "settings")}
+        settings_digest = sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+        try:
+            relay_next_rounds.claim_round(ledger, package, mode=args.round_mode, arm=args.arm, revision=sha,
+                                          evaluator_digest=report["evaluator_sha256"], settings_digest=settings_digest)
+        except relay_next_rounds.RoundError as error:
+            parser.error(str(error))
+        report["round"] = {"id": package.round_id, "mode": args.round_mode, "arm": args.arm,
+                           "settings_sha256": settings_digest, "counts_as_new_round": args.round_mode == "new"}
     guard = local.idle_workbench(args.operator_state) if args.run_local_model and args.operator_state else nullcontext()
     write_receipt(partial, {**report, "status": "IN_PROGRESS"})
     try:
@@ -465,7 +586,10 @@ def main():
         report.update(status="FAILED", reason="checkout_changed_during_gate")
     write_receipt(args.output, report)
     partial.unlink()
-    print(json.dumps({"status": report["status"], **report["summary"]}, ensure_ascii=False))
+    summary = {"status": report["status"], "suite": report["suite"], **report["summary"]}
+    if package:
+        summary.update(round_mode=args.round_mode, arm=args.arm, counts_as_new_round=args.round_mode == "new")
+    print(json.dumps(summary, ensure_ascii=False))
     return {"VERIFIED": 0, "FAILED": 1, "BLOCKED": 2}[report["status"]]
 
 
