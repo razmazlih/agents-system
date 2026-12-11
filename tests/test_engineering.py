@@ -39,6 +39,7 @@ from orchestration.engineering import (Design, EngineeringRun, Implementation, _
                                        _wire_generated_script,
                                        _missing_static_ids, _restore_bound_outputs)
 from orchestration.reports import InvalidReport
+from orchestration.source_actions import source_signature
 
 
 BROWSER = {"server": "static", "entry": ".", "actions": [
@@ -1184,6 +1185,63 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(value not in content for value in values))
             self.assertIsNone(parse_server_append_form(goal + " Add editing and deletion."))
             self.assertIsNone(parse_server_append_form(goal + " Preserve entries after a server restart."))
+
+    async def test_long_browser_request_grounds_multiple_named_buttons_without_changing_the_results(self):
+        async def generate(**kwargs):
+            request = json.loads(kwargs["prompt"])
+            self.assertEqual(request["required_control_labels"], ["Basic", "Plus"])
+            self.assertIn("actions", kwargs["response_schema"]["properties"]["browser"]["properties"])
+            proposal = {"design": "Show the current plan", "browser": {"actions": [
+                ["expect_text_exact", "#summary", "No plan selected"],
+                ["click_expect_change", "#basic", "#summary", "Basic $8"],
+                ["click", "#plus"], ["expect_text_exact", "#summary", "Plus $15"],
+            ]}}
+            return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        goal = ("Build an interactive browser app for choosing a monthly subscription. Show Basic and Plus plans "
+                "at $8 and $15. Click Basic or click Plus to show its name and monthly price in the summary. "
+                "Start with no plan selected.")
+        plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        self.assertEqual([row["text"] for row in result["design"]["browser"]["actions"]],
+                         ["No plan selected", "Basic", "Basic $8", "Plus", "Plus $15"])
+
+    async def test_long_static_split_generates_behavior_before_the_stylesheet(self):
+        calls = []
+        sources = {"index.html": '<output id="result"></output><script src="app.js"></script>',
+                   "app.js": "document.querySelector('#result').textContent = 'Ready';",
+                   "app.css": "body { margin: 0; }"}
+
+        async def generate(**kwargs):
+            path = json.loads(kwargs["prompt"])["target_file"]
+            calls.append((path, kwargs["min_output_tokens"]))
+            return SimpleNamespace(text=sources[path], provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        runner = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        goal = "Build an interactive browser summary"
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        browser = dict(BROWSER, actions=[
+            {"type": "expect_text_exact", "selector": "#result", "text": str(index)} for index in range(9)
+        ])
+        design = Design.model_validate({"design": "Summary", "source_files": list(sources), "browser": browser}).model_dump()
+        await runner._implementation(plan.nodes[1], goal, design, {"files": [], "wheels": []}, budget, emit)
+        self.assertEqual([path for path, _ in calls], ["index.html", "app.js", "app.css"])
+        self.assertLess(calls[-1][1], calls[-2][1])
+        calls.clear()
+        legacy = {
+            "version": 1, "signature": source_signature(goal, design, None, ["index.html", "app.css", "app.js"]),
+            "files": {"index.html": sources["index.html"]}, "observation": None, "submitted": False,
+        }
+        await runner._implementation(plan.nodes[1], goal, design, {"files": [], "wheels": []}, budget, emit,
+                                     construction_state=legacy)
+        self.assertEqual([path for path, _ in calls], ["app.css", "app.js"])
 
     async def test_fresh_named_backend_uses_a_structured_browser_plan(self):
         async def generate(**kwargs):

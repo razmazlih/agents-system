@@ -222,14 +222,15 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
     targets = _changing_scenario_targets(normalized, requirements)
     actions = []
     buttons = {button for button, *_ in normalized}
-    captions = {}
+    captions = _captions_by_id(control_labels)
     if len(buttons) == len(control_labels) == 1:
         captions[next(iter(buttons))] = next(iter(control_labels))
     for index, (button, result, after, fields, also) in enumerate(normalized):
         actions.extend(["fill", field, value] for field, value in fields.items())
         target = targets.get(index, result)
-        if button in captions:
-            actions.append(["expect_text_exact", button, captions[button]])
+        caption = captions.get(button) or captions.get(button.casefold())
+        if caption is not None:
+            actions.append(["expect_text_exact", button, caption])
         actions.append(["click_expect_change", button, target, after if target == result else also[target]])
         if target != result:
             actions.append(["expect_text_exact", result, after])
@@ -386,6 +387,7 @@ _DESIGN_OUTPUT_TOKENS = 1800
 _PATCH_OUTPUT_TOKENS = 1400
 _DESIGN_MIN_OUTPUT = 864
 _SOURCE_MIN_OUTPUT = 1024
+_STYLESHEET_MIN_OUTPUT = 512
 _PATCH_MIN_OUTPUT = 512
 _BATCH_BROWSER_ACTIONS = 8
 _BASIC_BROWSER_SOURCES = ("index.html", "app.js", "app.css")
@@ -423,6 +425,7 @@ _CLI_REQUEST = re.compile(
 _BUILD_STACK = re.compile(
     r"\b(?:react|vue|angular|svelte|vite|typescript|npm|python|node(?:\.js)?|flask|django)\b|\.tsx?\b", re.I,
 )
+_NAMED_WEB_SOURCE = re.compile(r"\b[\w-]+\.(?:html?|css|m?js)\b", re.I)
 _RELOAD_FLOW = re.compile(rf"\bnavigate to (/[^\s,]{{0,120}}) and expect {_TEXT} in {_SELECTOR}", re.I)
 _PIXEL_WIDTH = re.compile(r"([0-9]{3,4})(?:\s*px)?", re.I)
 # Label syntax is deliberately limited to explicit UI nouns with adjacent quoted
@@ -436,7 +439,7 @@ _NAMED_CONTROL_LABELS = (
     re.compile(rf"(?<!\w)(?:{_CLICK_VERB}(?:\s+on)?|(?:יש )?ללחוץ על|לחצ(?:ו|י) על|לחץ על|בלחיצה על)"
                rf"\s+(?:the\s+)?{_QUOTED_LABEL}", re.I),
     re.compile(rf"(?i:\b{_CLICK_VERB}(?:\s+on)?\s+(?:the\s+)?){_TITLE_LABEL}"
-               r"(?=\s*(?:[,.;!?]|$)|(?i:\s+(?:and|then|to)\b))"),
+               r"(?=\s*(?:[,.;!?]|$)|(?i:\s+(?:and|or|then|to)\b))"),
     re.compile(rf"{_LABEL_NOUN}\s+(?:(?:named|called|labelled|labeled|בשם|עם הכיתוב)\s+)?{_QUOTED_LABEL}", re.I),
     re.compile(rf"{_QUOTED_LABEL}\s+{_LABEL_NOUN}", re.I),
     re.compile(rf"{_QUOTED_LABEL}\s*(?:and|,|ו)\s*{_QUOTED_LABEL}\s+{_CONTROL_NOUN}s\b", re.I),
@@ -720,27 +723,38 @@ def _literal_control_labels(goal):
             for match in pattern.finditer(goal) for label in match.groups() if label.strip()}
 
 
-def _ground_backend_button_checks(design, goal):
+def _captions_by_id(labels):
+    captions = {}
+    for label in labels:
+        selector = "#" + re.sub(r"\s+", "-", label.casefold())
+        if re.fullmatch(r"#[a-z][a-z0-9-]*", selector):
+            captions.setdefault(selector, []).append(label)
+    return {selector: values[0] for selector, values in captions.items() if len(values) == 1}
+
+
+def _ground_button_checks(design, goal):
     browser = design.get("browser") or {}
     actions = browser.get("actions")
-    labels = _literal_control_labels(goal)
-    if not isinstance(actions, list) or len(labels) != 1:
-        return design
-    label = next(iter(labels))
-    selector = "#" + re.sub(r"\s+", "-", label.casefold())
-    if not re.fullmatch(r"#[a-z][a-z0-9-]*", selector):
+    captions = _captions_by_id(_literal_control_labels(goal))
+    if not isinstance(actions, list) or not captions:
         return design
     grounded = []
     index = 0
     while index < len(actions):
         action = actions[index]
         following = actions[index + 1] if index + 1 < len(actions) else None
-        if (action == ["click", selector] and isinstance(following, list) and len(following) == 3
+        selector = action[1] if isinstance(action, list) and len(action) >= 2 and isinstance(action[1], str) else ""
+        label = captions.get(selector.casefold())
+        if (label and action == ["click", selector] and isinstance(following, list) and len(following) == 3
                 and following[0] == "expect_text_exact" and following[1] != selector and following[2]):
             grounded.extend((["expect_text_exact", selector, label],
                              ["click_expect_change", selector, *following[1:]]))
             index += 2
             continue
+        if label and len(action) == 4 and action[0] == "click_expect_change":
+            caption = ["expect_text_exact", selector, label]
+            if not grounded or grounded[-1] != caption:
+                grounded.append(caption)
         grounded.append(action)
         index += 1
     return dict(design, browser=dict(browser, actions=grounded))
@@ -1778,6 +1792,14 @@ class EngineeringRun:
                     prefer_scenarios or attempt == attempts and (invalid_model is not None or truncated_design)):
                 using_scenarios = True
                 system = _SCENARIO_DESIGN + notes
+                controls = data.get("required_control_labels", ())
+                if len(controls) > 1 and not _TEXT_ENTRY_REQUEST.search(data["requirements"]):
+                    system += (
+                        "\nUse one scenario per required control in the requested order. Use fields={} for "
+                        "buttons, omit also unless requested, and check the same result element when controls "
+                        "replace the same visible content. After is only the concrete displayed text. "
+                        "Choose example content for the user's actual subject."
+                    )
                 payload = json.dumps(self._compact_payload(data), ensure_ascii=False, separators=(",", ":"))
                 response_schema = _scenario_plan_schema()
                 correction = ""
@@ -2428,7 +2450,14 @@ class EngineeringRun:
                 file_design["browser"]["api_checks"] = browser["api_checks"]
         else:
             file_design["cli"] = cli
+        basic_static = not existing and not manifest and browser and browser["server"] == "static" and (
+            selected == set(_BASIC_BROWSER_SOURCES)
+        )
         paths = sorted(selected, key=lambda name: (not name.endswith((".html", ".htm")), name))
+        if basic_static:
+            legacy_signature = source_signature(goal, design, workspace.get("base"), paths)
+            if construction_state is None or construction_state.get("signature") != legacy_signature:
+                paths = sorted(paths, key=lambda name: name.endswith(".css"))
         retained = {row["path"]: row["content"] for row in sources or ()}
 
         async def generate_file(remaining, staged, observation, feedback):
@@ -2436,8 +2465,11 @@ class EngineeringRun:
             interfaces = [_file_interface({"path": name, "content": content}) for name, content in staged.items()]
             target_design = file_design
             file_system = _ONE_PROJECT_FILE
+            minimum = _SOURCE_MIN_OUTPUT
             if browser and browser["server"] == "static" and path.lower().endswith(".css"):
                 file_system = _STATIC_STYLESHEET
+                if basic_static:
+                    minimum = _STYLESHEET_MIN_OUTPUT
                 target_design = {**file_design, "browser": {key: browser[key] for key in (
                     "server", "entry"
                 ) if key in browser}}
@@ -2445,14 +2477,14 @@ class EngineeringRun:
             if sources:
                 file_data["existing_source"] = [row for row in sources if row["path"] == path]
             if "design" in target_design and not self._fits(
-                    step, file_system, file_data, 3600, _SOURCE_MIN_OUTPUT, budget, structured=False):
+                    step, file_system, file_data, 3600, minimum, budget, structured=False):
                 # The full user request and independently enforced browser
                 # contract stay intact when the generated prose does not fit.
                 file_data["design"] = {key: value for key, value in target_design.items() if key != "design"}
             original = file_data.get("existing_source", [])
             can_focus = bool(browser and browser["server"] == "static" and original)
             if tools_enabled and not feedback and self._fits(
-                    step, file_system, file_data, 3600, _SOURCE_MIN_OUTPUT, budget, structured=False):
+                    step, file_system, file_data, 3600, minimum, budget, structured=False):
                 action = await self._model_source_action(step, file_data, remaining, tuple(staged) + tuple(retained),
                                                          observation, budget, emit)
                 if action is not None:
@@ -2465,7 +2497,7 @@ class EngineeringRun:
             try:
                 proposal = await self._model(
                     step, file_system, file_data, Implementation, 3600, budget, emit,
-                    validate=validate_file_proposal, single_path=path, split_on_truncation=can_focus,
+                    validate=validate_file_proposal, single_path=path, split_on_truncation=can_focus, minimum=minimum,
                 )
             except (ProviderUnavailable, _ProposalTruncated) as error:
                 if not can_focus or (isinstance(error, ProviderUnavailable) and error.reason != "local_context"):
@@ -2688,7 +2720,8 @@ class EngineeringRun:
                 direct_plan = simple_append_plan(goal) or simple_counter_plan(goal)
             compact_browser = (not static and not workspace["files"] and not require_state
                                and (direct_plan or _INTERACTIVE_REQUEST.search(goal)) and not _BACKEND_SERVICE.search(goal)
-                               and not _CLI_REQUEST.search(goal) and not _BUILD_STACK.search(goal) and len(goal) <= 120
+                               and not _CLI_REQUEST.search(goal) and not _BUILD_STACK.search(goal)
+                               and (len(goal) <= 120 or _BROWSER_REQUEST.search(goal) and not _NAMED_WEB_SOURCE.search(goal))
                                and getattr(self.gateway, "uses_ollama", False) is True)
             if compact_browser and direct_plan is not None:
                 proposal = self._check_delivery_design(
@@ -2760,6 +2793,8 @@ class EngineeringRun:
             proposal = await self._model(step, system, {
                 "requirements": goal, "browser_test_date": date.today().isoformat(), "earlier_conversation": history,
                 **({"required_control_selectors": controls[:MAX_BROWSER_ACTIONS]} if controls else {}),
+                **({"required_control_labels": sorted(_literal_control_labels(goal))[:MAX_BROWSER_ACTIONS]}
+                   if compact_browser else {}),
                 **({"operator_checks": literal_actions[:MAX_BROWSER_ACTIONS]} if literal_actions else {}),
                 **({"required_conditional_results": conditional_results} if conditional_results else {}),
                 **({"numeric_result_selector": numeric_output} if numeric_output else {}),
@@ -2772,7 +2807,7 @@ class EngineeringRun:
                 **({"project_evidence": memory["items"]} if memory else {}),
             }, Design, _DESIGN_OUTPUT_TOKENS, budget, emit,
                                          validate=lambda value: self._check_delivery_design(
-                                             _ground_backend_button_checks(value, goal) if backend_runtime else value,
+                                             _ground_button_checks(value, goal) if backend_runtime or compact_browser else value,
                                              goal, require_state=require_state, manifest=manifest, entry=entry,
                                              compact_browser=compact_browser),
                                          minimum=_DESIGN_MIN_OUTPUT,
