@@ -27,7 +27,7 @@ def equivalent_output_precision(expected, observed):
     return None
 
 
-def _temperature(value, source, destination):
+def convert_temperature(value, source, destination):
     if source == "fahrenheit":
         value = (value - 32) * 5 / 9
     elif source == "kelvin":
@@ -69,7 +69,7 @@ def ground_temperature_actions(goal, actions):
     corrected = list(actions)
     for index, _, _, _, value, display in cases:
         precision = len(display["value"].partition(".")[2])
-        expected = _temperature(Decimal(value), source, destination)
+        expected = convert_temperature(Decimal(value), source, destination)
         rounded = expected.quantize(Decimal(1).scaleb(-precision), rounding=ROUND_HALF_UP)
         if Decimal(display["value"]) != rounded:
             corrected[index] = {**actions[index], "text": f"{rounded:.{precision}f}{display['suffix']}"}

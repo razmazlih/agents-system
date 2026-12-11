@@ -33,6 +33,7 @@ from orchestration.browser_choice import parse_monthly_choice
 from orchestration.browser_flashcards import parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_server_form import parse_server_append_form
+from orchestration.browser_temperature import parse_temperature_app
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
@@ -1257,9 +1258,37 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(parse_monthly_choice(goal + " Add checkout."))
         self.assertEqual(calls, [{"topic": "music theory", "count": 3}])
 
+    async def test_temperature_recipe_keeps_operator_examples_and_checks_unseen_input(self):
+        async def unexpected(**_kwargs):
+            raise AssertionError("A fully specified temperature converter needs no model call")
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=unexpected), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        for goal, results in (
+            ("Build an interactive temperature converter web app. Enter a Celsius value, click Convert, and "
+             "display the Fahrenheit value. Show 32 for 0, 212 for 100, and -40 for -40.",
+             ["32", "212", "-40", "54.5"]),
+            ("Create a temperature converter browser app. Enter a Fahrenheit value, click Calculate, and "
+             "show the Celsius value. Show 0 for 32 and 100 for 212.",
+             ["0", "100", "-10.83333333"]),
+        ):
+            plan = await runner.prepare(goal, [], "engineering", budget, emit)
+            design = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                               budget=budget, project="fixture", run_id="fixture", emit=emit)
+            actions = design["design"]["browser"]["actions"]
+            self.assertEqual([row["text"] for row in actions if row["type"] == "click_expect_change"], results)
+            source = await runner.execute_step(plan.nodes[1], plan=plan, goal=goal, context=[], prior={"design": design},
+                                               budget=budget, project="fixture", run_id="fixture", emit=emit)
+            self.assertEqual(source["source_method"], "temperature_compiler")
+            self.assertEqual({row["path"] for row in source["edits"]}, {"index.html", "app.js", "app.css"})
+            self.assertIsNone(parse_temperature_app(goal + " Add a history panel."))
+        self.assertIsNone(parse_temperature_app(goal.replace("100 for 212", "101 for 212")))
+
     async def test_long_static_split_generates_behavior_before_the_stylesheet(self):
         calls = []
-        sources = {"index.html": '<output id="result"></output><script src="app.js"></script>',
+        sources = {"index.html": ('<button id="convert">Convert</button><output id="result"></output>'
+                                  '<script src="app.js"></script>'),
                    "app.js": "document.querySelector('#result').textContent = 'Ready';",
                    "app.css": "body { margin: 0; }"}
 
@@ -1274,10 +1303,13 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         budget, emit = RunBudget(), lambda *_: None
         plan = await runner.prepare(goal, [], "engineering", budget, emit)
         browser = dict(BROWSER, actions=[
-            {"type": "expect_text_exact", "selector": "#result", "text": str(index)} for index in range(9)
+            {"type": "expect_text_exact", "selector": "#Convert", "text": "Convert"},
+            {"type": "click_expect_change", "selector": "#Convert", "result_selector": "#result", "text": "Ready"},
+            *({"type": "expect_text_exact", "selector": "#result", "text": str(index)} for index in range(7)),
         ])
         design = Design.model_validate({"design": "Summary", "source_files": list(sources), "browser": browser}).model_dump()
-        await runner._implementation(plan.nodes[1], goal, design, {"files": [], "wheels": []}, budget, emit)
+        edits = await runner._implementation(plan.nodes[1], goal, design, {"files": [], "wheels": []}, budget, emit)
+        self.assertIn('<button id="Convert">Convert</button>', edits[0]["content"])
         self.assertEqual([path for path, _ in calls], ["index.html", "app.js", "app.css"])
         self.assertLess(calls[-1][1], calls[-2][1])
         calls.clear()

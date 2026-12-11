@@ -21,12 +21,14 @@ from models.gateway import Gateway
 from models.providers import ProviderUnavailable
 from orchestration.browser_counter import simple_counter_plan
 from orchestration.browser_choice import parse_monthly_choice
+from orchestration.browser_control_binding import normalize_generated_button_ids
 from orchestration.browser_echo import ground_name_echo_actions
 from orchestration.browser_flashcards import DeckContent, parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
 from orchestration.browser_server_form import parse_server_append_form
+from orchestration.browser_temperature import parse_temperature_app
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -390,7 +392,12 @@ _PATCH_OUTPUT_TOKENS = 1400
 _DESIGN_MIN_OUTPUT = 864
 _SOURCE_MIN_OUTPUT = 1024
 _STYLESHEET_MIN_OUTPUT = 512
-_COMPILED_SOURCE_METHODS = {"server_form_compiler", "monthly_choice_compiler", "flashcard_compiler"}
+_COMPILED_STATIC_METHODS = {
+    "monthly_choice_compiler": parse_monthly_choice,
+    "temperature_compiler": parse_temperature_app,
+    "flashcard_compiler": parse_flashcards,
+}
+_COMPILED_SOURCE_METHODS = {"server_form_compiler", *_COMPILED_STATIC_METHODS}
 _PATCH_MIN_OUTPUT = 512
 _BATCH_BROWSER_ACTIONS = 8
 _BASIC_BROWSER_SOURCES = ("index.html", "app.js", "app.css")
@@ -2486,12 +2493,23 @@ class EngineeringRun:
                 file_data["design"] = {key: value for key, value in target_design.items() if key != "design"}
             original = file_data.get("existing_source", [])
             can_focus = bool(browser and browser["server"] == "static" and original)
+
+            def bind_page(action):
+                if (basic_static and path == "index.html" and action.get("action") == "write"
+                        and action.get("path") == path and isinstance(action.get("content"), str)):
+                    content = normalize_generated_button_ids(action["content"], browser["actions"], goal)
+                    if content != action["content"]:
+                        emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                           "reason": "Match the generated button ID to its checked caption"})
+                        return dict(action, content=content)
+                return action
+
             if tools_enabled and not feedback and self._fits(
                     step, file_system, file_data, 3600, minimum, budget, structured=False):
                 action = await self._model_source_action(step, file_data, remaining, tuple(staged) + tuple(retained),
                                                          observation, budget, emit)
                 if action is not None:
-                    return action
+                    return bind_page(action)
 
             def validate_file_proposal(proposal):
                 validate_python_edits(proposal["edits"])
@@ -2520,7 +2538,7 @@ class EngineeringRun:
                     ]},
                     minimum=_PATCH_MIN_OUTPUT,
                 )
-            return {"action": "write", **proposal["edits"][0]}
+            return bind_page({"action": "write", **proposal["edits"][0]})
 
         edits = await construct_source(
             paths, retained, signature=source_signature(goal, design, workspace.get("base"), paths),
@@ -2719,11 +2737,13 @@ class EngineeringRun:
             conditional_results = list(_conditional_browser_results(goal))[:MAX_BROWSER_ACTIONS]
             static = bool(manifest and not require_state)
             direct_plan = None
-            choice = flashcards = None
+            choice = temperature = flashcards = None
             if not (history or older or replies or controls or conditional_results or memory):
                 choice = parse_monthly_choice(goal)
+                temperature = parse_temperature_app(goal)
                 flashcards = parse_flashcards(goal)
-                direct_plan = choice.browser_plan() if choice else simple_append_plan(goal) or simple_counter_plan(goal)
+                direct = choice or temperature
+                direct_plan = direct.browser_plan() if direct else simple_append_plan(goal) or simple_counter_plan(goal)
             compact_browser = (not static and not workspace["files"] and not require_state
                                and (direct_plan or flashcards or _INTERACTIVE_REQUEST.search(goal))
                                and not _BACKEND_SERVICE.search(goal)
@@ -2739,6 +2759,8 @@ class EngineeringRun:
                 result = {"design": proposal, "workspace": workspace}
                 if choice:
                     result["source_method"] = "monthly_choice_compiler"
+                elif temperature:
+                    result["source_method"] = "temperature_compiler"
                 return result
             if compact_browser and flashcards:
                 def validate_deck(data):
@@ -2864,15 +2886,11 @@ class EngineeringRun:
                 emit("engineering.proposed", {"node_id": step.id, "files": 1})
                 return {"edits": [edit], "source_method": "server_form_compiler"}
             source_method = prior["design"].get("source_method")
-            if source_method in {"monthly_choice_compiler", "flashcard_compiler"}:
+            if source_method in _COMPILED_STATIC_METHODS:
                 if workspace["files"] or replies or construction_state is not None:
                     raise ExecutionError("conflict", "The saved browser plan no longer matches this build")
-                if source_method == "monthly_choice_compiler":
-                    recipe = parse_monthly_choice(goal)
-                    arguments = ()
-                else:
-                    recipe = parse_flashcards(goal)
-                    arguments = (prior["design"]["cards"],)
+                recipe = _COMPILED_STATIC_METHODS[source_method](goal)
+                arguments = (prior["design"]["cards"],) if source_method == "flashcard_compiler" else ()
                 if recipe is None or design != self._check_delivery_design(
                         Design.model_validate(recipe.browser_plan(*arguments)).model_dump(), goal,
                         require_state=False, manifest=(), entry=None, compact_browser=True):
