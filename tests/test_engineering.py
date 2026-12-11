@@ -1021,6 +1021,27 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                          ["Found X42", "Found M17"])
         self.assertEqual(len(calls), 3)
 
+    async def test_scenario_keeps_a_single_control_caption_from_the_current_request(self):
+        goal = "Build an interactive converter. Enter a value and click Convert."
+
+        def respond(payload):
+            scenario = "scenarios" in payload["format"]["required"]
+            proposal = ({"design": "Convert values", "scenarios": [
+                {"fields": {"#value": "23"}, "button": "#apply", "result": "#result", "after": "46"},
+            ]} if scenario else {"design": "Convert values", "browser": {
+                "actions": [["fill", "#value", "23"], ["click_expect_change", "#apply", "#result", "46"]],
+            }})
+            return httpx.Response(200, json=native(payload["model"], json.dumps(proposal)))
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, make_gateway(respond), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        self.assertEqual(result["design"]["browser"]["actions"][1],
+                         {"type": "expect_text_exact", "selector": "#apply", "text": "Convert"})
+
     def test_scenario_deduplicates_the_same_exact_result_without_losing_other_checks(self):
         scenario = {"button": "#apply", "result": "#count", "after": "1",
                     "also": {"#count": "1", "#label": "Added"}}

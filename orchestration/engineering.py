@@ -161,7 +161,7 @@ def _changing_scenario_targets(scenarios, requirements):
     return targets
 
 
-def _scenario_browser_proposal(raw, requirements=""):
+def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
     if not isinstance(raw, dict) or set(raw) != {"design", "scenarios"}:
         raise InvalidReport("Return a design and scenarios")
     scenarios = raw["scenarios"]
@@ -195,9 +195,15 @@ def _scenario_browser_proposal(raw, requirements=""):
                                                            if target != result}))
     targets = _changing_scenario_targets(normalized, requirements)
     actions = []
+    buttons = {button for button, *_ in normalized}
+    captions = {}
+    if len(buttons) == len(control_labels) == 1:
+        captions[next(iter(buttons))] = next(iter(control_labels))
     for index, (button, result, after, fields, also) in enumerate(normalized):
         actions.extend(["fill", field, value] for field, value in fields.items())
         target = targets.get(index, result)
+        if button in captions:
+            actions.append(["expect_text_exact", button, captions[button]])
         actions.append(["click_expect_change", button, target, after if target == result else also[target]])
         if target != result:
             actions.append(["expect_text_exact", result, after])
@@ -646,7 +652,11 @@ def _control_label(text):
 
 
 def _requested_control_labels(goal):
-    return {_control_label(label) for pattern in _NAMED_CONTROL_LABELS
+    return {_control_label(label) for label in _literal_control_labels(goal)}
+
+
+def _literal_control_labels(goal):
+    return {label.strip() for pattern in _NAMED_CONTROL_LABELS
             for match in pattern.finditer(goal) for label in match.groups() if label.strip()}
 
 
@@ -1472,7 +1482,9 @@ class EngineeringRun:
                     if single_path is None:
                         raw = read_object(reply.text, 100_000)
                         if using_scenarios:
-                            raw = _scenario_browser_proposal(raw, assertion_context)
+                            raw = _scenario_browser_proposal(
+                                raw, assertion_context, control_labels=_literal_control_labels(data.get("requirements", ""))
+                            )
                     else:
                         raw = _one_source_proposal(reply.text, single_path)
                     return validate(schema.model_validate(raw).model_dump())

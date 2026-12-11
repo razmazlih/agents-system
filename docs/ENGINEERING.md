@@ -42,6 +42,7 @@ For a short interactive static build, Relay can use its last planning attempt to
 For repeated additions to one list, the planner reuses the input and may check the count in the click and the exact item text as a child of the list. Plan validation rejects a checked click whose exact before and after values are identical.
 
 For a short form that explicitly requests text entry, Relay switches to scenarios immediately after a plan fails to prove an observable effect. A conflicting scenario gets the validation feedback on the remaining attempt within the same planning limit.
+When the user names one control and every scenario exercises that same control, the expanded plan checks the requested visible caption before each click.
 
 When a checked click succeeds and its next exact text assertion finds a missing generated element, Relay can repair the linked script using the original interaction and ordered assertions. The broker replays the same checks after the source change.
 
