@@ -995,6 +995,20 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             ["click_expect_change", "#apply", "#count", "1"], ["expect_text_exact", "#label", "Added"],
         ])
 
+    def test_scenario_instantiates_only_a_grounded_input_placeholder(self):
+        scenario = {"fields": {"#entry": "Copper tape"}, "button": "#add", "result": "#message",
+                    "after": "Added [Item]", "also": {"#added_item": "Copper tape"}}
+        raw = {"design": "Report the added item", "scenarios": [scenario]}
+        self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added Copper tape")
+        self.assertEqual(_scenario_browser_proposal(raw, "Display the literal [Item]")["browser"]["actions"][1][-1],
+                         "Added [Item]")
+        scenario["also"] = {"#message_copy": "Added Copper tape"}
+        self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added Copper tape")
+        scenario["also"] = {"#message": "Added [Item]", "#added_item": "Copper tape"}
+        self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added Copper tape")
+        scenario["also"] = {"#added_item": "Other text"}
+        self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added [Item]")
+
     def test_scenario_plan_rejects_invalid_or_conflicting_selectors(self):
         scenario = {"button": "#apply", "result": "#count", "after": "1"}
         for invalid in ({"button": "Apply"}, {"result": "#apply"}, {"fields": {"#apply": "1"}},
@@ -1011,6 +1025,22 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 design, "Build an interactive click counter", require_state=False,
                 manifest=(), entry=None, compact_browser=True,
             )
+
+    def test_compact_plan_must_exercise_requested_typing(self):
+        goal = "Build an interactive label log. Type a label and add it."
+        raw = {"design": "Add a label", "browser": dict(BROWSER, actions=[
+            ["click_expect_change", "#add", "#entries", "Shelf"],
+        ])}
+        def check():
+            return EngineeringRun._check_delivery_design(
+                Design.model_validate(raw).model_dump(), goal, require_state=False,
+                manifest=(), entry=None, compact_browser=True,
+            )
+
+        with self.assertRaisesRegex(InvalidReport, "requested typing needs a nonempty fill"):
+            check()
+        raw["browser"]["actions"].insert(0, ["fill", "#label", "Shelf"])
+        self.assertEqual(check()["browser"]["actions"][0]["text"], "Shelf")
 
     def test_compact_plan_rejects_duplicate_clicks_and_freezes_the_static_entry(self):
         goal = "Build an interactive signup list"
@@ -1104,6 +1134,33 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                "single_file": False, "build_outputs": []}
         with self.assertRaisesRegex(InvalidReport, "observable"):
             adapter._check_design(raw, goal)
+
+    async def test_scenario_retry_survives_a_truncated_second_design(self):
+        calls = []
+
+        async def generate(**kwargs):
+            calls.append(kwargs)
+            if len(calls) == 2:
+                raise ProviderUnavailable("Truncated design", reason="output_limit")
+            if len(calls) == 3:
+                self.assertIn("scenarios", kwargs["response_schema"]["required"])
+                proposal = {"design": "Store label", "scenarios": [
+                    {"button": "#add", "result": "#count", "after": "1", "fields": {"#entry": "Copper tape"}},
+                ]}
+            else:
+                proposal = {"design": "Store label", "browser": dict(BROWSER, actions=[["click", "#add"]])}
+            return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        goal = "Build an interactive list"
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        result = await adapter._model(plan.nodes[0], "Design the page", {"requirements": goal}, Design,
+                                      1800, budget, emit, validate=lambda value: adapter._check_design(value, goal),
+                                      scenario_retry=True)
+        self.assertEqual(result["browser"]["actions"][-1]["type"], "click_expect_change")
+        self.assertEqual(len(calls), 3)
 
     def test_button_effect_can_start_from_a_computed_result(self):
         goal = "Clicking #apply updates #result using the value in #input."
@@ -1609,6 +1666,20 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edits[0]["content"], "document.addEventListener('click', render);\n")
         self.assertEqual(_one_source_proposal("notes.txt", "notes.txt")["edits"][0]["content"], "notes.txt\n")
 
+    def test_source_proposal_extracts_the_requested_file_from_a_files_envelope(self):
+        html = '<input name="item">'
+        envelope = {"actions": [["click", "#wrong"]], "files": [
+            {"path": "index.html", "content": html}, {"path": "app.js", "content": "let count = 0;"},
+        ]}
+        self.assertEqual(_one_source_proposal(json.dumps(envelope), "index.html"),
+                         {"edits": [{"path": "index.html", "content": html}]})
+        envelope["files"].append({"path": "./index.html", "content": "<p>Duplicate</p>"})
+        with self.assertRaisesRegex(InvalidReport, "exactly one source proposal"):
+            _one_source_proposal(json.dumps(envelope), "index.html")
+        malformed = '{"files": [{"path": "index.html", "content": "<input>"},'
+        with self.assertRaisesRegex(InvalidReport, "valid file envelope"):
+            _one_source_proposal(malformed, "index.html")
+
     def test_source_proposal_selects_only_an_unambiguous_labeled_block(self):
         page = "```html\n<p>Example</p>\n```"
         script = "```javascript\nconst total = 0;\n```"
@@ -1921,6 +1992,41 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("Include these missing HTML IDs: total" in detail.get("reason", "")
                             for kind, detail in events if kind == "run.stage"))
 
+    async def test_generated_handler_is_rewritten_from_observed_input_and_frozen_ids(self):
+        source = "const control = document.getElementById('apply');"
+        script = {"path": "app.js", "content": source, "expected_sha256": None}
+        markup = {"path": "index.html",
+                  "content": '<input id="label"><button id="apply">Add</button><output id="count">0</output>',
+                  "expected_sha256": None}
+        action = {"type": "click_expect_change", "selector": "#apply", "result_selector": "#count", "text": "1"}
+        submitted = {"selector": "#label", "text": "Shelf labels"}
+        transition = {"action": action, "preceding_fills": [submitted], "observed_text": "0",
+                      "failure_reason": "text_unchanged"}
+        design = {"browser": dict(BROWSER, actions=[action]),
+                  "single_file": False, "source_files": ["app.js", "index.html"]}
+        failure = json.dumps({"browser": {"error": "browser_assertion_failed"}, "failed_actions": [transition]})
+        repaired = source + ("\nlet count = 0;\ncontrol.onclick = () => "
+                             "document.querySelector('#count').textContent = String(++count);")
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertEqual(data["target_file"], "app.js")
+            self.assertEqual(data["observed_failed_transition"], transition)
+            self.assertEqual(data["siblings"][0]["path"], "index.html")
+            self.assertFalse(kwargs["json_object"])
+            return SimpleNamespace(text=repaired, provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        adapter._fits = lambda *_args, **_kwargs: True
+        plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+        edits = await adapter._implementation(
+            plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+            lambda *_: None, previous=[script, markup], failure=failure, repair_round=1,
+        )
+        self.assertEqual(edits, [dict(script, content=repaired + "\n"), markup])
+        self.assertEqual(design["browser"]["actions"], [action])
+
     async def test_broken_new_script_can_be_regenerated_when_the_source_will_not_fit(self):
         design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js", "index.html"]}
         prior = [{"path": "app.js", "content": "function render() {", "expected_sha256": None},
@@ -2194,6 +2300,28 @@ class EngineeringApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(evidence["failed_actions"][0]["expected_in_control_value"])
         self.assertEqual(evidence["failed_actions"][0]["observed_text"], "")
         self.assertIn("Blank text and zero are different", evidence["exact_result_contract"])
+
+    def test_text_failure_reports_only_successful_fills_for_the_current_click(self):
+        actions = [
+            {"type": "fill", "selector": "#item", "text": "Previous"},
+            {"type": "click", "selector": "#add"},
+            {"type": "fill", "selector": "#item", "text": "Brush handles"},
+            {"type": "expect_text_exact", "selector": "#count", "text": "1"},
+            {"type": "click_expect_change", "selector": "#add", "result_selector": "#count", "text": "2"},
+            {"type": "fill", "selector": "#item", "text": "Unreached"},
+        ]
+        checks = [{"type": "http_status", "passed": True}] + [
+            {"type": action["type"], "passed": True} for action in actions[:4]
+        ] + [{"type": "click_expect_change", "passed": False, "failure_reason": "text_unchanged"},
+             {"type": "fill", "passed": False, "skipped": True}]
+        result = {"browser": {"error": "browser_assertion_failed", "viewports": [
+            {"width": 390, "status": 200, "document_width": 390, "checks": checks},
+        ]}}
+        evidence = json.loads(_repair_evidence(result, actions))
+        self.assertEqual(evidence["failed_actions"][0]["preceding_fills"],
+                         [{"selector": "#item", "text": "Brush handles"}])
+        self.assertEqual(evidence["failed_actions"][0]["action"], actions[4])
+        self.assertEqual(len(evidence["failed_actions"]), 1)
 
     def test_v2_conversation_rows_upgrade_without_reclassifying_legacy_work(self):
         with TemporaryDirectory() as tmp:
