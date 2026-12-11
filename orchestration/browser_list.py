@@ -167,9 +167,12 @@ def bind_append_submission(goal, failure, source):
                         source)
     if len(fields) != 1 or re.search(r"""\bonclick\b|\.addEventListener\s*\(\s*['"]click['"]""", source):
         return source
-    listener = rf"""\b{re.escape(fields[0])}\.addEventListener\(\s*['"]input['"]\s*,\s*([A-Za-z_$][\w$]*)\s*\)"""
+    listener = (
+        rf"""\b{re.escape(fields[0])}\.addEventListener\(\s*['"]input['"]\s*,\s*"""
+        r"(?=function\s*\(|[A-Za-z_$][\w$]*\s*\))"
+    )
     matches = list(re.finditer(listener, source))
     if len(matches) != 1:
         return source
     match = matches[0]
-    return source[:match.start()] + f"document.getElementById('add').addEventListener('click', {match[1]})" + source[match.end():]
+    return source[:match.start()] + "document.getElementById('add').addEventListener('click', " + source[match.end():]

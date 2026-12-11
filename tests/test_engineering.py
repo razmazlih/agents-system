@@ -1156,6 +1156,9 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                     "preceding_fills": [{"selector": "#value", "text": "Notebook"}]}]
         expected = source.replace("field.addEventListener('input'", "document.getElementById('add').addEventListener('click'")
         self.assertEqual(bind_append_submission(goal, failure, source), expected)
+        anonymous = source.replace("append);", "function() { append(field.value); });")
+        self.assertEqual(bind_append_submission(goal, failure, anonymous), anonymous.replace(
+            "field.addEventListener('input'", "document.getElementById('add').addEventListener('click'"))
         self.assertEqual(bind_append_submission(goal + " Preview changes while typing.", failure, source), source)
         both = source + "\nbutton.addEventListener('click', append);"
         self.assertEqual(bind_append_submission(goal, failure, both), both)
@@ -2301,7 +2304,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
     def test_unlinked_generated_script_is_connected_to_its_checked_control(self):
         browser = {"actions": [{"type": "click_expect_change", "selector": "#add",
                                 "result_selector": "#count", "text": "1"}]}
-        page = {"path": "index.html", "content": '<body><button id="add">Add</button></body>'}
+        page = {"path": "index.html", "content": '<body><input id="value"><button id="add">Add</button>'
+                                                  '<ul id="list"></ul><output id="count"></output></body>'}
         script = {"path": "app.js", "content": "document.getElementById('add').onclick = addItem;"}
         updated = _wire_generated_script([page, script], browser)
         self.assertEqual(updated, [dict(page, content=page["content"].replace(
@@ -2310,6 +2314,12 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_wire_generated_script(updated, browser), updated)
         unrelated = dict(script, content=script["content"].replace("'add'", "'close'"))
         self.assertEqual(_wire_generated_script([page, unrelated], browser), [page, unrelated])
+        append_io = dict(script, content="const field = document.getElementById('value');\n"
+                         "const list = document.getElementById('list');\n"
+                         "const count = document.getElementById('count');")
+        self.assertEqual(_wire_generated_script([page, append_io], browser), [page, append_io])
+        self.assertEqual(_wire_generated_script([page, append_io], browser, append_plan=True),
+                         [updated[0], append_io])
 
     def test_bad_selector_prefixes_in_generated_ids_preserve_the_handler(self):
         files = {"index.html": '<label for="#entry">Name</label><input id="#entry">'

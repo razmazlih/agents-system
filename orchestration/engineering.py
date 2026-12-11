@@ -1511,7 +1511,7 @@ def _repair_generated_list_submission(failure, target, candidate, actions, goal)
     return {"path": path, "content": edited} if edited != script else None
 
 
-def _wire_generated_script(edits, browser):
+def _wire_generated_script(edits, browser, *, append_plan=False):
     sources = {row["path"].removeprefix("./"): row for row in edits}
     page, script = (sources.get(path) for path in ("index.html", "app.js"))
     if not page or not script:
@@ -1523,9 +1523,14 @@ def _wire_generated_script(edits, browser):
     if len(tags) != 1:
         return edits
     references = set(_file_interface(script).get("references", ()))
-    if not any(re.fullmatch(_SELECTOR, action["selector"])
-               and {action["selector"], action["selector"][1:]} & references
-               for action in browser["actions"] if action["type"] in {"click", "click_expect_change"}):
+    control_wired = any(re.fullmatch(_SELECTOR, action["selector"])
+                        and {action["selector"], action["selector"][1:]} & references
+                        for action in browser["actions"] if action["type"] in {"click", "click_expect_change"})
+    append_ids = {"value", "list", "count"}
+    append_io = (append_plan and append_ids <= references and append_ids | {"add"} <= {
+        item["id"] for item in _file_interface(page).get("bindings", ()) if "id" in item
+    })
+    if not (control_wired or append_io):
         return edits
     offset = tags[0].start()
     return [{**row, "content": markup[:offset] + '<script src="app.js"></script>\n' + markup[offset:]}
@@ -1895,7 +1900,7 @@ class EngineeringRun:
             edits = proposal["edits"]
             if not existing and previous is None and not manifest and browser and browser["server"] == "static" and (
                     required == set(_BASIC_BROWSER_SOURCES) and not design["build_outputs"]):
-                edits = _wire_generated_script(edits, browser)
+                edits = _wire_generated_script(edits, browser, append_plan=simple_append_plan(goal) is not None)
                 if edits is not proposal["edits"]:
                     emit("run.stage", {"stage": "act", "node_id": step.id,
                                        "reason": "Link the generated script that implements the page's controls"})
