@@ -162,6 +162,44 @@ class PrivateServicePolicyTests(unittest.TestCase):
         self.upstream.close.assert_called_once()
         self.assertEqual(self.request()[0], 404)
 
+    def test_browser_delivery_is_isolated_from_other_publications_and_direct_navigation(self):
+        rendered = Mock(start_path="/board", deadline=time.monotonic() + 60, state_mode="lease", available=True)
+        rendered.request.return_value = (200, b"<h1>Board</h1>", "text/html")
+        published = self.service.publish(PROJECT, FILES, entry=None, service=rendered, service_browser=True)
+        target = urlsplit(published["preview_url"]).path
+        self.assertEqual(published["service"]["transport"], "browser_loopback")
+        status, wrapper, policy = self.request(target)
+        self.assertEqual(status, 200)
+        self.assertIn(b'sandbox="allow-scripts allow-same-origin allow-forms"', wrapper)
+        host = policy["Content-Security-Policy"].split("frame-src http://", 1)[1].split(";", 1)[0]
+        self.assertTrue(host.endswith(".localhost:12345"))
+        self.assertEqual(self.request("/board", Host=host, **{"Sec-Fetch-Dest": "document"})[0], 404)
+        self.assertEqual(self.request("/board", Host=host, **{"Sec-Fetch-Dest": "empty",
+                                                            "Sec-Fetch-Site": "cross-site"})[0], 404)
+        rendered.request.assert_not_called()
+        frame = {"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "cross-site", "Referer": "http://127.0.0.1:12345/"}
+        self.assertEqual(self.request("/board", Host=host, **{**frame, "Referer": "http://elsewhere.test/"})[0], 404)
+        self.assertEqual(self.request("/elsewhere", Host=host, **frame)[0], 404)
+        status, page, policy = self.request("/board", Host=host, **frame)
+        self.assertEqual((status, page, policy["Content-Type"]), (200, b"<h1>Board</h1>", "text/html; charset=utf-8"))
+        self.assertIn("connect-src 'self'", policy["Content-Security-Policy"])
+        self.assertIn("frame-ancestors http://127.0.0.1:12345", policy["Content-Security-Policy"])
+        rendered.request.assert_called_once_with("GET", "/board", b"", browser=True)
+        self.upstream.request.assert_not_called()
+        rendered.request.reset_mock()
+        rendered.request.return_value = (303, b"", "/board")
+        form = {"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "same-origin",
+                "Content-Type": "application/x-www-form-urlencoded", "Origin": f"http://{host}"}
+        self.assertEqual(self.request("/save", Host=host, method="POST", body=b"note=hello",
+                                      **{**form, "Origin": "http://elsewhere.test"})[0], 404)
+        rendered.request.assert_not_called()
+        status, _, headers = self.request("/save", Host=host, method="POST", body=b"note=hello", **form)
+        self.assertEqual((status, headers["Location"]), (303, "/board"))
+        rendered.request.assert_called_once_with("POST", "/save", b"note=hello", browser=True, form=True)
+        self.service.close()
+        self.assertEqual(self.request("/board", Host=host, **{"Sec-Fetch-Dest": "iframe",
+                                                            "Sec-Fetch-Site": "cross-site"})[0], 404)
+
     def test_reopen_refuses_a_different_image_or_dependency_bundle(self):
         with TemporaryDirectory() as directory:
             sandbox = SimpleNamespace(image="sha256:" + "b" * 64, start_private_service=Mock())

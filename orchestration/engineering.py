@@ -1,5 +1,6 @@
 """The software engineering strategy. Models propose source, the broker produces evidence."""
 
+import ast
 from dataclasses import dataclass, replace
 from datetime import date
 from html import unescape
@@ -7,6 +8,7 @@ from html.parser import HTMLParser
 import json
 from pathlib import PurePosixPath
 import re
+import sys
 from typing import Annotated
 
 from pydantic import Field, ValidationError
@@ -1010,6 +1012,50 @@ def _one_source_proposal(text, path):
     return {"edits": [{"path": path, "content": content}]}
 
 
+def _named_backend_runtime(goal):
+    runtimes = {match[1].casefold().split(".")[0] for match in _NAMED_BACKEND.finditer(goal)}
+    return next(iter(runtimes)) if len(runtimes) == 1 else None
+
+
+def _validate_python_proposal(content, *, local_modules, one_file):
+    try:
+        source = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError):
+        # The broker runs the normal syntax check.
+        return
+    if local_modules is not None:
+        undeclared = set()
+        for statement in source.body:
+            if isinstance(statement, ast.Import):
+                undeclared.update(alias.name.partition(".")[0] for alias in statement.names)
+            elif isinstance(statement, ast.ImportFrom) and statement.level == 0 and statement.module:
+                undeclared.add(statement.module.partition(".")[0])
+        undeclared -= sys.stdlib_module_names | local_modules
+        if undeclared:
+            raise InvalidReport("Avoid unavailable Python imports in this offline sandbox: " +
+                                ", ".join(sorted(undeclared)[:4]))
+    if not one_file:
+        return
+    for node in ast.walk(source):
+        if not isinstance(node, ast.Call) or not node.args or not isinstance(path := node.args[0], ast.Constant):
+            continue
+        if not isinstance(path.value, str) or not re.fullmatch(r"[\w./-]+\.html?", path.value, re.I):
+            continue
+        name = (node.func.id if isinstance(node.func, ast.Name) else
+                node.func.attr if isinstance(node.func, ast.Attribute) else None)
+        if name == "render_template":
+            break
+        if name == "open" and (isinstance(node.func, ast.Name)
+                               or isinstance(node.func.value, ast.Name) and node.func.value.id in {"io", "builtins"}):
+            mode = (node.args[1] if len(node.args) > 1 else
+                    next((arg.value for arg in node.keywords if arg.arg == "mode"), ast.Constant("r")))
+            if isinstance(mode, ast.Constant) and mode.value in ("r", "rb", "rt"):
+                break
+    else:
+        return
+    raise InvalidReport("Embed the HTML in the entry source; the one-file plan has no template files")
+
+
 def _python_entry_failure_excerpt(failure, entry, content):
     if not failure:
         return None
@@ -1697,6 +1743,12 @@ class EngineeringRun:
         browser = (data.get("design") or {}).get("browser") or {}
         if browser.get("server") in {"python", "node"}:
             notes.append(_SQLITE_STATE)
+            if browser.get("entry") and data.get("target_file") == browser["entry"]:
+                notes.append("Run the server entry in the foreground bound to 127.0.0.1:4173.")
+        workspace = data.get("workspace")
+        if browser.get("server") == "python" and workspace and workspace.get("wheels") == []:
+            notes.append("The offline sandbox has no approved Python wheels. Only the standard library and "
+                         "supplied project modules are available. Use http.server when the request allows it.")
         if data.get("allowed_source_files"):
             notes.append("The allowed_source_files list is exhaustive. Use those exact project paths.")
         if data.get("replies"):
@@ -1959,6 +2011,13 @@ class EngineeringRun:
             required.add("package.json")
             required.update(_NODE_SOURCE.findall(goal))
         required -= existing.keys()
+        implicit_single_entry = (
+            not existing and browser and browser["server"] in {"python", "node"}
+            and design.get("source_files") == [entry] and not design.get("build_outputs")
+            and getattr(self.gateway, "uses_ollama", False) is True
+            and _named_backend_runtime(goal) == browser["server"]
+        )
+        single_path = entry if design["single_file"] or implicit_single_entry else None
         data = {"requirements": goal, "design": design,
                 "required_source_files": sorted(required),
                 "workspace": self._model_workspace(workspace, excerpts=previous is None)}
@@ -1975,6 +2034,16 @@ class EngineeringRun:
                         failure_evidence=failure)
         read = {row["path"] for row in sources or ()} | {row["path"] for row in previous or ()}
 
+        def validate_python_edits(edits):
+            if existing or not browser or browser["server"] != "python":
+                return
+            local_modules = ({PurePosixPath(path).parts[0].removesuffix(".py") for path in required}
+                             if workspace["wheels"] == [] else None)
+            for edit in edits:
+                path = edit["path"].removeprefix("./")
+                if path.endswith(".py") and (local_modules is not None or path == single_path):
+                    _validate_python_proposal(edit["content"], local_modules=local_modules, one_file=path == single_path)
+
         def validate(proposal):
             paths = set()
             merged = {row["path"]: row for row in previous or ()}
@@ -1985,6 +2054,7 @@ class EngineeringRun:
                 if edits is not proposal["edits"]:
                     emit("run.stage", {"stage": "act", "node_id": step.id,
                                        "reason": "Link the generated script that implements the page's controls"})
+            validate_python_edits(edits)
             for edit in edits:
                 path = source_path(edit["path"].removeprefix("./"))
                 if manifest and (path not in manifest or not edit["content"].strip()):
@@ -2020,8 +2090,9 @@ class EngineeringRun:
                 raise InvalidReport("The repair must change the source that failed")
             return proposal
 
-        single_path = entry if design["single_file"] else None
         system = _SINGLE_FILE if single_path else _IMPLEMENT if previous is None else _REPAIR
+        if single_path and not existing:
+            system += "\nEmbed all page templates, styles and scripts in the entry. Do not load separate HTML files."
         if previous is not None:
             # Broker checks may have outlived the gateway's residency sample.
             # Refresh before sizing repair context so stale headroom alone
@@ -2381,10 +2452,15 @@ class EngineeringRun:
                                                          observation, budget, emit)
                 if action is not None:
                     return action
+
+            def validate_file_proposal(proposal):
+                validate_python_edits(proposal["edits"])
+                return proposal
+
             try:
                 proposal = await self._model(
                     step, file_system, file_data, Implementation, 3600, budget, emit,
-                    validate=lambda value: value, single_path=path, split_on_truncation=can_focus,
+                    validate=validate_file_proposal, single_path=path, split_on_truncation=can_focus,
                 )
             except (ProviderUnavailable, _ProposalTruncated) as error:
                 if not can_focus or (isinstance(error, ProviderUnavailable) and error.reason != "local_context"):
@@ -2613,11 +2689,10 @@ class EngineeringRun:
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})
                 return {"design": proposal, "workspace": workspace}
             numeric_output = _single_numeric_output(goal) if static else None
-            named_backends = {match[1].casefold().split(".")[0] for match in _NAMED_BACKEND.finditer(goal)}
             backend_runtime = None
-            if (len(named_backends) == 1 and not static and not workspace["files"] and not _CLI_REQUEST.search(goal)
+            if (not static and not workspace["files"] and not _CLI_REQUEST.search(goal)
                     and getattr(self.gateway, "uses_ollama", False) is True):
-                backend_runtime = next(iter(named_backends))
+                backend_runtime = _named_backend_runtime(goal)
             system = _STATIC_DESIGN if static or compact_browser else _DESIGN
             if compact_browser:
                 system += (f"\nFor a simple local page use source_files={json.dumps(_BASIC_BROWSER_SOURCES)} "

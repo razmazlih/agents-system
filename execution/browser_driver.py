@@ -574,6 +574,30 @@ def check_api(step, deadline):
     return observed
 
 
+def run_api(spec, result, deadline):
+    result["api_results"] = []
+    for step in spec["api_checks"]:
+        observed = check_api(step, deadline)
+        result["api_results"].append(observed)
+        if not observed["passed"]:
+            result["passed"] = False
+            result["error"] = "api_assertion_failed"
+            break
+
+
+def run_backend_api(spec):
+    result = {"passed": False, "viewports": [], "error": None, "screenshot": False,
+              "isolated_backend": True}
+    deadline = time.monotonic() + 25
+    try:
+        wait_for_server(None, deadline)
+        result["passed"] = True
+        run_api(spec, result, deadline)
+    except BrowserError as error:
+        result.update(passed=False, error=str(error))
+    return result
+
+
 def run(spec, isolated_backend):
     result = {"passed": False, "viewports": [], "error": None, "screenshot": False,
               "isolated_backend": isolated_backend}
@@ -604,14 +628,7 @@ def run(spec, isolated_backend):
         if not result["passed"]:
             result["error"] = "browser_assertion_failed"
         elif spec.get("api_checks"):
-            result["api_results"] = []
-            for step in spec["api_checks"]:
-                observed = check_api(step, deadline)
-                result["api_results"].append(observed)
-                if not observed["passed"]:
-                    result["passed"] = False
-                    result["error"] = "api_assertion_failed"
-                    break
+            run_api(spec, result, deadline)
     except BrowserError as error:
         result["error"] = str(error)
     except (OSError, ValueError, KeyError):
@@ -631,6 +648,8 @@ if __name__ == "__main__":
         if arguments["method"] != "GET":
             raise BrowserError("invalid_restore_probe")
         result = check_api(arguments, deadline)
+    elif sys.argv[2:] == ["verify-backend-api"]:
+        result = run_backend_api(arguments)
     else:
         result = run(arguments, sys.argv[2:] == ["attach-isolated-server"])
     print(json.dumps(result, allow_nan=False))

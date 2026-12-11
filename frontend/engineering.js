@@ -81,7 +81,7 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     try {
       const reopened = await api(workspacePath + "/links", "POST", undefined, signal, {localErrors: true});
       downloads.replaceChildren(...links(reopened));
-      notice.textContent = reopened.service
+      notice.textContent = reopened.service?.transport === "private_loopback"
         ? t("The private API is ready.", "ה־API הפרטי זמין.")
         : t("Links are ready.", "הקישורים זמינים.");
     } catch (error) {
@@ -97,10 +97,11 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     el("div", {class:"row"}, downloads, renew),
     retained ? workspaceFiles(workspacePath, signal) : null,
     notice,
-    delivery.service ? el("small", {class:"muted"}, t(
-      "The private API runs for a limited session on the execution host.",
-      "ה־API הפרטי פועל לזמן מוגבל במחשב שמריץ את שירות הביצוע.",
-    )) : null,
+    delivery.service ? el("small", {class:"muted"}, delivery.service.transport === "private_loopback"
+      ? t("The private API runs for a limited session on the execution host.",
+          "ה־API הפרטי פועל לזמן מוגבל במחשב שמריץ את שירות הביצוע.")
+      : t("The running app is available for a limited session.",
+          "האפליקציה זמינה לזמן מוגבל.")) : null,
     el("small", {class:"muted"}, t("Open on the computer running the execution service.",
       "הקישורים נפתחים במחשב שמריץ את שירות הביצוע.")));
 }

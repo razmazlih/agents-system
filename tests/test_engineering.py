@@ -1157,6 +1157,35 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(result["design"]["browser"]["actions"][-2]["type"], "navigate")
 
+    async def test_named_python_entry_retries_without_a_missing_template(self):
+        prompts = []
+
+        async def generate(**kwargs):
+            self.assertFalse(kwargs["json_object"])
+            self.assertIn("Do not load separate HTML files", kwargs["system"])
+            self.assertIn("no approved Python wheels", kwargs["system"])
+            prompts.append(kwargs["system"])
+            source = (
+                "import unapproved_module",
+                'page = render_template("guestbook.html")',
+                'page = "<h1>Guestbook</h1>"',
+            )[len(prompts) - 1]
+            return SimpleNamespace(text=source, provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        runner = EngineeringRun(None, SimpleNamespace(uses_ollama=True, generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        goal = "Build a guestbook with a Python HTTP server."
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        design = {"design": "Guestbook", "source_files": ["app.py"], "single_file": False,
+                  "browser": {"server": "python", "entry": "app.py", "actions": []}}
+        edits = await runner._implementation(plan.nodes[1], goal, design, {"files": [], "wheels": []}, budget, emit)
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("unapproved_module", prompts[1])
+        self.assertIn("the one-file plan has no template files", prompts[-1])
+        self.assertEqual([(row["path"], row["content"].strip()) for row in edits],
+                         [("app.py", 'page = "<h1>Guestbook</h1>"')])
+
     def test_python_startup_excerpt_uses_the_candidate_entry_and_failed_line(self):
         source = "import http.server\n" + "\n" * 20 + "server = wrong.Server()\n" + "\n" * 20 + "# unrelated"
         browser = {"error": "server_unavailable",

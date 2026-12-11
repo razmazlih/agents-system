@@ -631,7 +631,9 @@ class Broker:
         service = self._start_verified_service(project, snapshot, cancel, revision_scope)
         try:
             result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry,
-                                           screenshot=snapshot.screenshot, **({"service": service} if service else {}))
+                                           screenshot=snapshot.screenshot,
+                                           **({"service": service, "service_browser": service.browser_page}
+                                              if service else {}))
         except BaseException as error:
             if service is not None:
                 service.close(save=False)

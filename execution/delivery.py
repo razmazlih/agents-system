@@ -45,6 +45,8 @@ _PREVIEW_TYPES = {
     ".gif": "image/gif", ".ico": "image/x-icon", ".avif": "image/avif",
     ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf",
 }
+_SERVICE_BROWSER_TYPES = {value.partition(";")[0]: value for value in _PREVIEW_TYPES.values()}
+_SERVICE_BROWSER_TYPES["application/javascript"] = "text/javascript; charset=utf-8"
 _COMMON_HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -53,6 +55,7 @@ _COMMON_HEADERS = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), display-capture=()",
 }
 _DOWNLOAD_CSP = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; sandbox"
+_FORM_MEDIA = "application/x-www-form-urlencoded"
 
 
 def _safe_path(value):
@@ -99,6 +102,12 @@ class _Publication:
     entry: str | None
     screenshot: bool = False
     service: PrivateService | None = None
+    service_browser: bool = False
+
+
+def _service_host(token, port):
+    name = sha256(token.encode("ascii")).hexdigest()[:52]
+    return f"{name}.localhost:{port}"
 
 
 class _Listener(ThreadingHTTPServer):
@@ -146,9 +155,9 @@ class _Request(BaseHTTPRequestHandler):
         sizes = self.headers.get_all("Content-Length", ())
         if (len(sizes) != 1 or not re.fullmatch(r"[0-9]{1,5}", sizes[0])
                 or not 1 <= int(sizes[0]) <= REQUEST_LIMIT
-                or self.headers.get_all("Content-Type") != ["application/json"]
+                or self.headers.get_all("Content-Type") not in (["application/json"], [_FORM_MEDIA])
                 or "Transfer-Encoding" in self.headers):
-            self._write(400, b"Expected a bounded JSON request\n", {"Content-Security-Policy": _DOWNLOAD_CSP})
+            self._write(400, b"Expected a bounded request\n", {"Content-Security-Policy": _DOWNLOAD_CSP})
             return
         body = bytearray()
         deadline = time.monotonic() + 2
@@ -163,7 +172,7 @@ class _Request(BaseHTTPRequestHandler):
                     raise EOFError
                 body.extend(chunk)
         except (OSError, EOFError):
-            self._write(400, b"Incomplete JSON request\n", {"Content-Security-Policy": _DOWNLOAD_CSP})
+            self._write(400, b"Incomplete request\n", {"Content-Security-Policy": _DOWNLOAD_CSP})
             return
         self._serve(method="POST", body=bytes(body))
 
@@ -218,7 +227,7 @@ class DeliveryService:
         return {"artifact_id": publication.id, "bytes": len(publication.payload),
                 "sha256": sha256(publication.payload).hexdigest(), "expires_seconds": PREVIEW_SECONDS}
 
-    def publish(self, project, snapshot, entry="index.html", *, screenshot=None, service=None):
+    def publish(self, project, snapshot, entry="index.html", *, screenshot=None, service=None, service_browser=False):
         files = _snapshot_files(snapshot)
         if entry is not None and (not _safe_path(entry) or PurePosixPath(entry).suffix.lower() not in {".html", ".htm"}):
             raise ValueError("Preview entry must name a relative HTML document")
@@ -236,7 +245,8 @@ class DeliveryService:
             expires = min(expires, service.deadline)
         image = self._image(project, screenshot, expires) if screenshot is not None else None
         publication = _Publication(project, secrets.token_hex(16), expires,
-                                   _zip(files), preview, entry if entry in preview else None, service=service)
+                                   _zip(files), preview, entry if entry in preview else None,
+                                   service=service, service_browser=service_browser)
         origin, tokens = self._register(publication, image) if image else self._register(publication)
         token = tokens[0]
         result = {**self._receipt(publication), "files": len(files),
@@ -244,7 +254,8 @@ class DeliveryService:
                   "preview_url": f"{origin}/p/{token}/" if publication.entry or service else None}
         if service is not None:
             result["service"] = {
-                "status": "running", "transport": "private_loopback", "methods": ["GET", "POST"],
+                "status": "running", "transport": "browser_loopback" if service_browser else "private_loopback",
+                "methods": ["GET", "POST"],
                 "expires_seconds": max(0, int(expires - time.monotonic())), "runtime_state": service.state_mode,
             }
         if image:
@@ -292,14 +303,29 @@ class DeliveryService:
         missing = (404, b"Delivery unavailable\n", {"Content-Type": "text/plain; charset=utf-8",
                                                  "Content-Security-Policy": _DOWNLOAD_CSP})
         with self._lock:
-            if self._listener is None or headers.get_all("Host") != [f"127.0.0.1:{self._listener.server_port}"]:
+            if self._listener is None:
                 return missing
-            origin = f"http://127.0.0.1:{self._listener.server_port}"
+            port = self._listener.server_port
+            origin = f"http://127.0.0.1:{port}"
             if ("Transfer-Encoding" in headers or method not in {"GET", "HEAD", "POST"}
                     or method in {"GET", "HEAD"} and headers.get_all("Content-Length", ["0"]) != ["0"]):
                 return missing
             if len(target) > 2048:
                 return missing
+            self._purge(time.monotonic())
+            hosts = headers.get_all("Host")
+            if hosts != [f"127.0.0.1:{port}"]:
+                browser_service = next((item.service for token, item in self._publications.items()
+                                        if item.service_browser and hosts == [_service_host(token, port)]), None)
+            else:
+                browser_service = None
+            shared_host = hosts == [f"127.0.0.1:{port}"]
+        if not shared_host:
+            if browser_service is None:
+                return missing
+            return self._browser_service_response(browser_service, origin, f"http://{hosts[0]}",
+                                                  headers, method, target, body, missing)
+        with self._lock:
             try:
                 parsed = urlsplit(target)
                 if parsed.scheme or parsed.netloc or parsed.fragment:
@@ -311,7 +337,6 @@ class DeliveryService:
             if match is None:
                 return missing
             kind, token, name = match.groups()
-            self._purge(time.monotonic())
             item = self._publications.get(token)
             if item is None:
                 return missing
@@ -328,6 +353,11 @@ class DeliveryService:
         if kind == "p" and item.service is not None:
             if not item.service.available:
                 return missing
+            if item.service_browser and not name and method != "POST":
+                frame_origin = f"http://{_service_host(token, port)}"
+                start = escape(frame_origin + item.service.start_path, quote=True)
+                return self._preview_frame(start, frame_origin, "allow-scripts allow-same-origin allow-forms",
+                                           referrer_origin=True)
             if method == "HEAD":
                 return 405, b"", {"Allow": "GET, POST", "Content-Security-Policy": _DOWNLOAD_CSP}
             # Route by decoded token, but preserve percent-encoded upstream path
@@ -345,15 +375,7 @@ class DeliveryService:
         allowed = f"{origin}/p/{token}/content/"
         if name == "":
             entry = escape(quote(item.entry, safe="/"), quote=True)
-            outer = ('<!doctype html><html lang="en"><meta charset="utf-8">'
-                     '<meta name="viewport" content="width=device-width, initial-scale=1">'
-                     '<title>Relay local preview</title><style>body{margin:0}iframe{display:block;'
-                     'width:100%;height:100dvh;border:0}</style>'
-                     f'<iframe title="Generated project preview" sandbox="allow-scripts" src="content/{entry}">'
-                     '</iframe></html>').encode()
-            return 200, outer, {"Content-Type": "text/html; charset=utf-8",
-                                "Content-Security-Policy": ("default-src 'none'; style-src 'unsafe-inline'; "
-                                    f"frame-src {allowed}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")}
+            return self._preview_frame(f"content/{entry}", allowed, "allow-scripts")
         if not name.startswith("content/"):
             return missing
         asset = name[len("content/"):]
@@ -371,6 +393,68 @@ class DeliveryService:
             # ES modules and fonts in the opaque frame use its serialized null origin.
             headers["Access-Control-Allow-Origin"] = "null"
         return 200, payload, headers
+
+    @staticmethod
+    def _preview_frame(source, allowed, sandbox, *, referrer_origin=False):
+        referrer = ' referrerpolicy="origin"' if referrer_origin else ""
+        outer = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+                 '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                 '<title>Relay local preview</title><style>body{margin:0}iframe{display:block;'
+                 'width:100%;height:100dvh;border:0}</style>'
+                 f'<iframe title="Generated project preview" sandbox="{sandbox}" src="{source}"{referrer}>'
+                 '</iframe></html>').encode()
+        return 200, outer, {"Content-Type": "text/html; charset=utf-8",
+                            "Content-Security-Policy": ("default-src 'none'; style-src 'unsafe-inline'; "
+                                f"frame-src {allowed}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")}
+
+    @staticmethod
+    def _browser_service_response(service, parent, origin, headers, method, target, body, missing):
+        destination = headers.get("Sec-Fetch-Dest")
+        site = headers.get("Sec-Fetch-Site")
+        if (not service.available or method == "HEAD" or destination in {None, "document"}
+                or site != "same-origin" and not (
+                    site == "cross-site" and destination == "iframe" and method == "GET"
+                    and target == service.start_path and headers.get_all("Referer") == [parent + "/"]
+                )
+                or headers.get_all("Origin") not in (None, [origin])
+                or method == "POST" and headers.get_all("Origin") != [origin]):
+            return missing
+        form = method == "POST" and headers.get_all("Content-Type") == [_FORM_MEDIA]
+        try:
+            local_target(target)
+            if method == "POST":
+                if not 1 <= len(body) <= REQUEST_LIMIT:
+                    raise ValueError
+                if form and destination == "iframe":
+                    body.decode("ascii", errors="strict")
+                elif not form and headers.get_all("Content-Type") == ["application/json"]:
+                    validate_json(body)
+                else:
+                    raise ValueError
+        except (TypeError, ValueError, UnicodeError, RecursionError):
+            return missing
+        try:
+            status, payload, media = service.request(method, target, body, browser=True, **({"form": True} if form else {}))
+        except RuntimeError:
+            return 503, b"Private service unavailable\n", {"Content-Security-Policy": _DOWNLOAD_CSP}
+        if status == 303:
+            return status, b"", {"Location": local_target(media), "Content-Security-Policy": _DOWNLOAD_CSP}
+        content_type = _SERVICE_BROWSER_TYPES.get(media, "text/plain; charset=utf-8")
+        if media == "application/json":
+            content_type = "application/json"
+        if media == "text/html" and destination != "iframe":
+            return missing
+        return status, payload, {
+            "Content-Type": content_type,
+            "Referrer-Policy": "same-origin",
+            "Cross-Origin-Resource-Policy": "cross-origin" if destination == "iframe" else "same-origin",
+            "Content-Security-Policy": (
+                "default-src 'none'; sandbox allow-scripts allow-same-origin allow-forms; "
+                "script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+                f"img-src 'self' data:; font-src 'self'; frame-ancestors {parent}; "
+                "base-uri 'none'; form-action 'self'; connect-src 'self'; worker-src 'none'"
+            ),
+        }
 
     @staticmethod
     def _service_response(service, origin, headers, method, target, body, missing):
