@@ -2105,6 +2105,48 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(edits, [dict(script, content=repaired + "\n"), markup])
         self.assertEqual(design["browser"]["actions"], [action])
 
+    async def test_missing_dynamic_output_after_a_verified_click_routes_to_its_script(self):
+        script = {"path": "app.js", "content": "const add = document.getElementById('add');"}
+        markup = {"path": "index.html", "content": (
+            '<input id="entry"><button id="add">Add</button><output id="count">0</output>'
+            '<ul id="entries"></ul><script src="./app.js"></script>')}
+        click = {"type": "click_expect_change", "selector": "#add", "result_selector": "#count", "text": "1"}
+        exact = {"type": "expect_text_exact", "selector": "#entry-1", "text": "Shelf"}
+        browser = dict(BROWSER, actions=[click, exact])
+        design = {"browser": browser, "single_file": False, "source_files": ["app.js", "index.html"]}
+        viewport = {"width": 390, "status": 200, "document_width": 390, "checks": [
+            {"type": "http_status", "passed": True},
+            {"type": "click_expect_change", "passed": True},
+            {"type": "expect_text_exact", "passed": False, "failure_reason": "selector_missing"},
+        ]}
+        result = {"browser": {"error": "browser_assertion_failed", "viewports": [viewport]}}
+        failure = _repair_evidence(result, browser["actions"])
+        self.assertEqual(json.loads(failure)["failed_actions"][0]["verified_click"], click)
+        viewport["checks"][1]["passed"] = False
+        self.assertNotIn("verified_click", json.loads(_repair_evidence(result, browser["actions"]))["failed_actions"][1])
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertEqual(data["target_file"], "app.js")
+            self.assertEqual(data["missing_output_after_verified_click"]["action"], exact)
+            self.assertEqual(data["current_source"], script["content"])
+            self.assertEqual(data["browser_actions"], browser["actions"])
+            return SimpleNamespace(text="const nextId = index => 'entry-' + index;", provider="local",
+                                   model="fixture", simulated=False, input_tokens=1, output_tokens=1,
+                                   cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        adapter._fits = lambda *_args, **_kwargs: True
+        plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+        sources = [dict(row, expected_sha256=None) for row in (script, markup)]
+        edits = await adapter._implementation(
+            plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+            lambda *_: None, previous=sources, failure=failure,
+        )
+        self.assertIn("nextId", edits[0]["content"])
+        self.assertEqual(edits[1], sources[1])
+        self.assertEqual(browser["actions"], [click, exact])
+
     async def test_broken_new_script_can_be_regenerated_when_the_source_will_not_fit(self):
         design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js", "index.html"]}
         prior = [{"path": "app.js", "content": "function render() {", "expected_sha256": None},
