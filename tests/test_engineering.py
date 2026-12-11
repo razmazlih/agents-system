@@ -29,7 +29,8 @@ from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
-                                       _repair_evidence, _scenario_browser_proposal, _missing_static_ids, _restore_bound_outputs)
+                                       _repair_evidence, _scenario_browser_proposal, _initial_static_output,
+                                       _missing_static_ids, _restore_bound_outputs)
 from orchestration.reports import InvalidReport
 
 
@@ -2137,7 +2138,6 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                       "failure_reason": "text_unchanged"}
         design = {"browser": dict(BROWSER, actions=[action]),
                   "single_file": False, "source_files": ["app.js", "index.html"]}
-        failure = json.dumps({"browser": {"error": "browser_assertion_failed"}, "failed_actions": [transition]})
         repaired = source + ("\nlet count = 0;\ndocument.getElementById('apply').onclick = () => "
                              "document.querySelector('#count').textContent = String(++count);")
 
@@ -2147,18 +2147,58 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["observed_failed_transition"], transition)
             self.assertEqual(data["siblings"][0]["path"], "index.html")
             self.assertFalse(kwargs["json_object"])
+            if transition["observed_text"] == action["text"]:
+                self.assertEqual(data["current_source"], source)
+                self.assertIn("already had the exact expected text before the click", kwargs["system"])
+            else:
+                self.assertNotIn("current_source", data)
             return SimpleNamespace(text=repaired, provider="local", model="fixture", simulated=False,
                                    input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
 
         adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
         adapter._fits = lambda *_args, **_kwargs: True
         plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+        for observed in ("0", "1"):
+            transition["observed_text"] = observed
+            failure = json.dumps({"browser": {"error": "browser_assertion_failed"}, "failed_actions": [transition]})
+            edits = await adapter._implementation(
+                plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+                lambda *_: None, previous=[script, markup], failure=failure, repair_round=1,
+            )
+            self.assertEqual(edits, [dict(script, content=repaired + "\n"), markup])
+        self.assertEqual(design["browser"]["actions"], [action])
+
+    async def test_a_preset_result_in_new_markup_is_repaired_in_html(self):
+        script = {"path": "app.js", "content": "const convert = document.getElementById('convert');"}
+        markup = {"path": "index.html", "content": (
+            '<input id="value"><button id="convert">Convert</button><output id="result">32&#176;F</output>'
+            '<script src="./app.js"></script>')}
+        click = {"type": "click_expect_change", "selector": "#convert", "result_selector": "#result", "text": "32°F"}
+        transition = {"action": click, "preceding_fills": [{"selector": "#value", "text": "0"}],
+                      "observed_text": "32°F", "failure_reason": "text_unchanged"}
+        failure = json.dumps({"browser": {"error": "browser_assertion_failed"}, "failed_actions": [transition]})
+        self.assertEqual(_initial_static_output(markup["content"], transition), "#result")
+        self.assertIsNone(_initial_static_output(markup["content"], dict(transition, observed_text="33°F")))
+        fixed = markup["content"].replace("32&#176;F", "")
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertEqual(data["target_file"], "index.html")
+            self.assertEqual(data["preset_output_selector"], "#result")
+            return SimpleNamespace(text=fixed, provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        design = {"browser": dict(BROWSER, actions=[click]), "single_file": False,
+                  "source_files": ["app.js", "index.html"]}
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        adapter._fits = lambda *_args, **_kwargs: True
+        plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+        sources = [dict(row, expected_sha256=None) for row in (script, markup)]
         edits = await adapter._implementation(
             plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
-            lambda *_: None, previous=[script, markup], failure=failure, repair_round=1,
+            lambda *_: None, previous=sources, failure=failure,
         )
-        self.assertEqual(edits, [dict(script, content=repaired + "\n"), markup])
-        self.assertEqual(design["browser"]["actions"], [action])
+        self.assertEqual(edits, [sources[0], dict(sources[1], content=fixed + "\n")])
 
     async def test_missing_dynamic_output_after_a_verified_click_routes_to_its_script(self):
         script = {"path": "app.js", "content": "const add = document.getElementById('add');"}
