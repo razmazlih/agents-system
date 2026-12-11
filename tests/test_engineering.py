@@ -31,6 +31,7 @@ from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
                                        _align_generated_output_precision, _rebind_generated_output,
+                                       _repair_literal_selector_ids,
                                        _missing_static_ids, _restore_bound_outputs)
 from orchestration.reports import InvalidReport
 
@@ -2197,6 +2198,25 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(edits, [dict(script, content=repaired + "\n"), markup])
         self.assertEqual(design["browser"]["actions"], [action])
+
+    def test_bad_selector_prefixes_in_generated_ids_preserve_the_handler(self):
+        files = {"index.html": '<label for="#entry">Name</label><input id="#entry">'
+                               '<button id="#apply">Apply</button><output id="result"></output>'
+                               '<script src="./app.js"></script>',
+                 "app.js": "const entry = document.getElementById('#entry');\n"
+                           "const apply = document.getElementById('#apply');\n"
+                           "apply.onclick = () => document.querySelector('#result').textContent = 'Name: ' + entry.value;"}
+        actions = [{"type": "fill", "selector": "#entry", "text": "Liora"},
+                   {"type": "click_expect_change", "selector": "#apply", "text": "Name: Liora",
+                    "result_selector": "#result"}]
+        patched = _repair_literal_selector_ids("index.html", files, actions, "Create a name card", ["entry"])
+        self.assertEqual(patched, [
+            {"path": "index.html", "content": files["index.html"].replace('"#entry"', '"entry"').replace('"#apply"', '"apply"')},
+            {"path": "app.js", "content": files["app.js"].replace("'#entry'", "'entry'").replace("'#apply'", "'apply'")},
+        ])
+        self.assertEqual(_repair_literal_selector_ids("index.html", files, actions,
+                                                       'Use id="#entry" literally.', ["entry"]), [])
+        self.assertEqual(_repair_literal_selector_ids("index.html", files, actions, "Create a name card", ["other"]), [])
 
     def test_generated_output_repairs_keep_the_formula_and_frozen_assertions(self):
         files = {"index.html": '<button id="convert">Convert</button><output id="result"></output>'

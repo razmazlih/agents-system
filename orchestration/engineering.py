@@ -1424,6 +1424,33 @@ def _rebind_generated_output(failure, target, candidate, action_plan, goal):
     return [{"path": target, "content": markup}, {"path": script_path, "content": updated_script}, *styles]
 
 
+def _repair_literal_selector_ids(target, candidate, actions, goal, missing_ids):
+    """Fix IDs generated as literal CSS selectors, retaining the existing handler."""
+    markup = candidate[target]
+    bindings = _file_interface({"path": target, "content": markup}).get("bindings", ())
+    markup_ids = [binding["id"] for binding in bindings if "id" in binding]
+    plan_ids = {selector[1:] for action in actions for key in ("selector", "result_selector")
+                if re.fullmatch(_SELECTOR, selector := action.get(key, ""))}
+    corrected = {identifier for identifier in plan_ids
+                 if identifier not in markup_ids and markup_ids.count("#" + identifier) == 1
+                 and not re.search(rf"""\bid\s*=\s*(['"])#{re.escape(identifier)}\1""", goal)
+                 and not any(f"\\#{identifier}" in content for content in candidate.values())}
+    if not corrected.intersection(missing_ids):
+        return []
+    parent = PurePosixPath(target).parent
+    scripts = {str(parent / binding["src"]) for binding in bindings
+               if binding["tag"] == "script" and binding.get("src", "").endswith((".js", ".mjs"))}
+    patched = {path: candidate[path] for path in scripts if path in candidate}
+    for identifier in sorted(corrected):
+        pattern = rf"""(\s(?:id|for)\s*=\s*)(['"])#{re.escape(identifier)}\2"""
+        markup = re.sub(pattern, lambda match: match[1] + match[2] + identifier + match[2], markup)
+        lookup = rf"""(document\.getElementById\(\s*)(['"])#{re.escape(identifier)}\2"""
+        for path, script in patched.items():
+            patched[path] = re.sub(lookup, lambda match: match[1] + match[2] + identifier + match[2], script)
+    updated = {target: markup, **patched}
+    return [{"path": path, "content": content} for path, content in updated.items() if content != candidate[path]]
+
+
 def _align_generated_output_precision(failure, target, candidate, actions, goal):
     if (not _failed_only_browser_text(failure) or _operator_browser_actions(goal)
             or re.search(r"\b(?:decimals?|precision|round\w*|format\w*)\b|עיגול|דיוק", goal, re.I)):
@@ -1875,6 +1902,11 @@ class EngineeringRun:
                 static_path = str(PurePosixPath(entry) / "index.html")
                 if static_path in candidate and (missing := _missing_static_ids(failure, candidate[static_path])):
                     markup_target, missing_ids = static_path, missing
+                    if not existing and (normalized := _repair_literal_selector_ids(
+                            static_path, candidate, browser["actions"], goal, missing_ids)):
+                        emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                           "reason": "Normalize literal selector prefixes in generated IDs"})
+                        return validate({"edits": normalized})
                     if static_path not in existing and (updated := _restore_bound_outputs(
                             failure, static_path, candidate, missing_ids)):
                         emit("run.stage", {"stage": "correct", "node_id": step.id,
