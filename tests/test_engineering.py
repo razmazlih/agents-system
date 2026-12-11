@@ -29,7 +29,7 @@ from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
-                                       _repair_evidence, _scenario_browser_proposal)
+                                       _repair_evidence, _scenario_browser_proposal, _missing_static_ids, _restore_bound_outputs)
 from orchestration.reports import InvalidReport
 
 
@@ -987,6 +987,14 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                                                    "text": "Jacket"})
                 self.assertEqual(len(calls), 3)
 
+    def test_scenario_deduplicates_the_same_exact_result_without_losing_other_checks(self):
+        scenario = {"button": "#apply", "result": "#count", "after": "1",
+                    "also": {"#count": "1", "#label": "Added"}}
+        proposal = _scenario_browser_proposal({"design": "Record entries", "scenarios": [scenario]})
+        self.assertEqual(proposal["browser"]["actions"], [
+            ["click_expect_change", "#apply", "#count", "1"], ["expect_text_exact", "#label", "Added"],
+        ])
+
     def test_scenario_plan_rejects_invalid_or_conflicting_selectors(self):
         scenario = {"button": "#apply", "result": "#count", "after": "1"}
         for invalid in ({"button": "Apply"}, {"result": "#apply"}, {"fields": {"#apply": "1"}},
@@ -1852,6 +1860,66 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(len(requests), 1)
                 self.assertEqual(edits, [script, dict(markup, content=restored)])
+
+    def test_late_or_already_present_ids_do_not_imply_missing_markup(self):
+        page = '<button id="add">Add</button>' + '<p class="label">Label</p>' * 40 + '<output id="total">0</output>'
+        action = {"type": "click_expect_change", "selector": "#add", "result_selector": "#total", "text": "1"}
+        failure = {"failed_actions": [{"action": action, "failure_reason": "selector_missing"}]}
+        self.assertEqual(_missing_static_ids(json.dumps(failure), page), ())
+        failure["failed_actions"][0]["failure_reason"] = "text_mismatch"
+        self.assertEqual(_missing_static_ids(json.dumps(failure), '<button id="add">Add</button>'), ())
+
+    def test_missing_output_is_restored_only_for_a_linked_existing_text_binding(self):
+        action = {"type": "click_expect_change", "selector": "#add", "result_selector": "#total", "text": "77"}
+        evidence = json.dumps({"failed_actions": [{"action": action, "failure_reason": "selector_missing"}]})
+        page = '<body><button id="add">Add</button><script src="app.js"></script></body>'
+        script = "const totalOutput = document.getElementById('total');\ntotalOutput.textContent = count;"
+        candidate = {"index.html": page, "app.js": script}
+        repaired = _restore_bound_outputs(evidence, "index.html", candidate, ("total",))
+        self.assertIn('<output id="total" aria-live="polite"></output>', repaired)
+        self.assertNotIn("77", repaired)
+        self.assertLess(repaired.index('<output'), repaired.index('<script'))
+        for unbound in ({"index.html": page.replace("app.js", "other.js"), "app.js": script},
+                        {"index.html": page, "app.js": script.replace("textContent =", "textContent ==")}):
+            self.assertIsNone(_restore_bound_outputs(evidence, "index.html", unbound, ("total",)))
+
+    async def test_missing_static_result_routes_repair_to_served_markup(self):
+        script = {"path": "app.js", "content": "document.querySelector('#total');", "expected_sha256": None}
+        markup = {"path": "public/index.html", "content": '<button id="add">Add</button>', "expected_sha256": None}
+        action = {"type": "click_expect_change", "selector": "#add", "result_selector": "#total", "text": "1"}
+        design = {"browser": dict(BROWSER, entry="public", actions=[action]),
+                  "single_file": False, "source_files": ["app.js", "public/index.html"]}
+        failure = json.dumps({"browser": {"error": "browser_assertion_failed"},
+                              "failed_actions": [{"action": action, "failure_reason": "selector_missing"}]})
+        fixed = markup["content"] + '<output id="total">0</output>'
+
+        responses = iter((markup["content"] + "<p>Updated</p>", fixed))
+        events = []
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertEqual(data["target_file"], "public/index.html")
+            self.assertEqual(data["missing_ids_in_served_markup"], ["total"])
+            self.assertEqual(json.loads(data["failure_evidence"])["failed_actions"][0]["action"], action)
+            self.assertEqual(data["browser"], {"server": "static", "entry": "public"})
+            self.assertFalse(kwargs["json_object"])
+            self.assertEqual(data["siblings"][0]["path"], "app.js")
+            return SimpleNamespace(text=next(responses),
+                                   provider="local", model="fixture", simulated=False, input_tokens=1,
+                                   output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        adapter._fits = lambda *_args, **_kwargs: True
+        plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
+        edits = await adapter._implementation(
+            plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+            lambda kind, detail: events.append((kind, detail)), previous=[script, markup],
+            failure=failure, repair_round=1,
+        )
+        self.assertEqual(edits, [script, dict(markup, content=fixed + "\n")])
+        self.assertEqual(design["browser"]["actions"], [action])
+        self.assertTrue(any("Include these missing HTML IDs: total" in detail.get("reason", "")
+                            for kind, detail in events if kind == "run.stage"))
 
     async def test_broken_new_script_can_be_regenerated_when_the_source_will_not_fit(self):
         design = {"browser": BROWSER, "single_file": False, "source_files": ["app.js", "index.html"]}

@@ -37,7 +37,7 @@ Fresh interactive requests such as a calculator use browser verification by defa
 
 For a precise form check, write `fill #note with "Moss log", click #add, and expect "Moss log" in #entries`. To check persistence, add `navigate to / and expect "Moss log" in #entries`. Relay preserves this literal sequence when it freezes the browser plan.
 
-If a short interactive static plan is repeatedly rejected, Relay can ask for single-click scenarios instead of another action list. It expands each scenario into field fills, one checked click and exact text assertions. The expanded plan must pass the same validation before the broker can build and run it.
+If a short interactive static plan is repeatedly rejected, Relay can ask for single-click scenarios instead of another action list. It expands each scenario into field fills, one checked click and exact text assertions. The expanded plan must pass the same validation before the broker can build and run it. If an isolated check then finds a missing ID on the static entry page, Relay checks the served markup and prioritizes that file for repair when the ID is absent. When a linked script already writes the missing output, Relay can restore an empty output element for that binding. The broker still replays the full frozen plan.
 
 For a new static site with an explicit file list, a request such as `Enter a name in #name. Clicking #add appends it as an li in #entries.` adds an exact browser check of the appended item. The check uses the plan's sample input and runs alongside any separate count check.
 
