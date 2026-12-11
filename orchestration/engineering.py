@@ -1171,7 +1171,7 @@ class EngineeringRun:
             emit("run.stage", {"stage": "correct", "node_id": step.id, "reason": reason})
 
     @staticmethod
-    def _check_design(design, goal, *, manifest=(), entry=None):
+    def _check_design(design, goal, *, manifest=(), entry=None, check_static_plan=False):
         raw = dict(design["browser"]) if design.get("browser") is not None else None
         cli = design.get("cli")
         # Prefer the operator's bounded sequence to missing model coverage,
@@ -1201,7 +1201,7 @@ class EngineeringRun:
                 browser = BrowserCheck.model_validate(raw)
             except ValidationError as error:
                 raise InvalidReport("Invalid browser design: " + _proposal_feedback(error, BrowserCheck)) from None
-            if manifest and not operator_actions:
+            if (manifest or check_static_plan) and not operator_actions:
                 _check_static_assertion_consistency(browser.actions, goal)
             if not browser.api_checks and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"}
                                                   for action in browser.actions):
@@ -1252,12 +1252,17 @@ class EngineeringRun:
                 raise InvalidReport("Restart persistence requires an isolated Python or Node backend")
             design = dict(design, browser=dict(browser, require_service_state=True))
         browser = design.get("browser")
-        if compact_browser and browser is not None and browser.get("server", "static") == "static":
-            if set(design["source_files"]) <= set(_BASIC_BROWSER_SOURCES):
-                design = dict(design, source_files=list(_BASIC_BROWSER_SOURCES))
-        checked = cls._check_design(design, goal, manifest=manifest, entry=entry)
+        if compact_browser and browser is not None:
+            design = dict(design, browser=dict(browser, server="static", entry="."),
+                          source_files=list(_BASIC_BROWSER_SOURCES))
+        checked = cls._check_design(design, goal, manifest=manifest, entry=entry, check_static_plan=compact_browser)
         if compact_browser and (browser := checked["browser"]):
             actions = browser["actions"]
+            selectors = {action[key] for action in actions for key in ("selector", "result_selector") if key in action}
+            if any(selector.lstrip().startswith(("/", "xpath=")) or
+                   (re.fullmatch(r"[a-z]+(?:[A-Z0-9_][\w]*)", selector) and not re.fullmatch(r"h[1-6]", selector))
+                   for selector in selectors):
+                raise _BrowserBehavior("Use a CSS #id selector for named page elements, including the # prefix.")
             filled = {action["selector"] for action in actions if action["type"] == "fill"}
             clicked = {action["selector"] for action in actions if action["type"] in {"click", "click_expect_change"}}
             if filled & clicked:

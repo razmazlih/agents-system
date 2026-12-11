@@ -959,6 +959,32 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 manifest=(), entry=None, compact_browser=True,
             )
 
+    def test_compact_plan_rejects_duplicate_clicks_and_freezes_the_static_entry(self):
+        goal = "Build an interactive signup list"
+        plan = {"design": "Register a participant", "source_files": ["register.html"], "browser": {
+            "entry": "register.html",
+            "actions": [["fill", "#name", "Jordan"], ["click", "#add"],
+                        ["click_expect_change", "#add", "#total", "1"]],
+        }}
+
+        def check():
+            return EngineeringRun._check_delivery_design(
+                Design.model_validate(plan).model_dump(), goal, require_state=False,
+                manifest=(), entry=None, compact_browser=True,
+            )
+
+        with self.assertRaisesRegex(InvalidReport, "both click"):
+            check()
+        del plan["browser"]["actions"][1]
+        for invalid_selector in ("guestName", "//input[@id='name']"):
+            with self.subTest(selector=invalid_selector), self.assertRaisesRegex(InvalidReport, "CSS #id"):
+                plan["browser"]["actions"][0][1] = invalid_selector
+                check()
+        plan["browser"]["actions"][0][1] = "#name"
+        checked = check()
+        self.assertEqual(checked["browser"]["entry"], ".")
+        self.assertEqual(checked["source_files"], ["index.html", "app.js", "app.css"])
+
     async def test_website_design_fits_a_local_4096_token_window(self):
         history = [{"role": "user", "content": "יחידות " * 64}]
         for goal, source_files, context, structured_schema in (
