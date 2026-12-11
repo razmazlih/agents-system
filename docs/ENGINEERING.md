@@ -41,6 +41,8 @@ For a short interactive static build, Relay can use its last planning attempt to
 
 For repeated additions to one list, the planner reuses the input and may check the count in the click and the exact item text as a child of the list. Plan validation rejects a checked click whose exact before and after values are identical.
 
+For a short form that explicitly requests text entry, Relay switches to scenarios immediately after a plan fails to prove an observable effect. A conflicting scenario gets the validation feedback on the remaining attempt within the same planning limit.
+
 When a checked click succeeds and its next exact text assertion finds a missing generated element, Relay can repair the linked script using the original interaction and ordered assertions. The broker replays the same checks after the source change.
 
 If an isolated check finds a missing ID on the static entry page, Relay checks the served markup and prioritizes that file for repair when the ID is absent. When a linked script already writes the missing output, Relay can restore an empty output element for that binding. The broker still replays the full frozen plan. When a check reaches a previously missing result, Relay retains the repaired source at the same pass count. The next repair can use the values successfully entered immediately before the failed interaction and target the page's only linked script when the generated handler is missing.

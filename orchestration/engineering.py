@@ -187,7 +187,10 @@ def _scenario_browser_proposal(raw, requirements=""):
             raise InvalidReport("Keep the input fields, button and result separate")
         after = _resolve_scenario_text(after, fields, also, requirements)
         if result in also and _resolve_scenario_text(also[result], fields, also, requirements) != after:
-            raise InvalidReport("The extra assertion contradicts the checked result")
+            raise InvalidReport(
+                "The extra assertion contradicts the checked result. Put the entire exact output for that "
+                "element in after, including any submitted text it displays. Remove that selector from also"
+            )
         normalized.append((button, result, after, fields, {target: value for target, value in also.items()
                                                            if target != result}))
     targets = _changing_scenario_targets(normalized, requirements)
@@ -1409,9 +1412,11 @@ class EngineeringRun:
         alternate = None
         correction = ""
         using_scenarios = False
+        prefer_scenarios = False
         truncated_design = False
         for attempt in range(1, attempts + 1):
-            if scenario_retry and attempt == attempts and (invalid_model is not None or truncated_design):
+            if scenario_retry and not using_scenarios and (
+                    prefer_scenarios or attempt == attempts and (invalid_model is not None or truncated_design)):
                 using_scenarios = True
                 system = _SCENARIO_DESIGN + notes
                 payload = json.dumps(self._compact_payload(data), ensure_ascii=False, separators=(",", ":"))
@@ -1482,6 +1487,9 @@ class EngineeringRun:
                     if schema is Design:
                         category = (error.category if isinstance(error, _BrowserBehavior)
                                     else "proposal_schema" if isinstance(error, ValidationError) else "invalid_design")
+                        if (scenario_retry and not using_scenarios and category == "browser_effect_missing"
+                                and _TEXT_ENTRY_REQUEST.search(data.get("requirements", ""))):
+                            prefer_scenarios = True
                         emit("engineering.proposal_rejected", {"node_id": step.id, "category": category})
             if attempt == attempts:
                 raise InvalidReport("The engineering model did not return a valid proposal") from None

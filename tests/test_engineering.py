@@ -987,6 +987,40 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                                                    "text": "Jacket"})
                 self.assertEqual(len(calls), 3)
 
+    async def test_form_scenario_conflict_can_be_corrected_within_the_original_attempt_limit(self):
+        goal = "Build an interactive lookup form. Enter a reference and show it in the confirmation."
+        calls = []
+
+        def respond(payload):
+            calls.append(payload)
+            if len(calls) == 1:
+                proposal = {"design": "Look up references", "browser": {
+                    "actions": [["fill", "#ref", "X42"], ["click", "#find"],
+                                ["expect_text_exact", "#output", "X42"]],
+                }}
+            else:
+                self.assertIn("scenarios", payload["format"]["required"])
+                if len(calls) == 3:
+                    self.assertIn("including any submitted text", payload["messages"][0]["content"])
+                proposal = {"design": "Look up references", "scenarios": [
+                    {"fields": {"#ref": reference}, "button": "#find", "result": "#output",
+                     "after": "Found" if len(calls) == 2 else f"Found {reference}",
+                     "also": {"#output": reference} if len(calls) == 2 else {}}
+                    for reference in ("X42", "M17")
+                ]}
+            return httpx.Response(200, json=native(payload["model"], json.dumps(proposal)))
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, make_gateway(respond), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        actions = result["design"]["browser"]["actions"]
+        self.assertEqual([action["text"] for action in actions if action["type"] == "click_expect_change"],
+                         ["Found X42", "Found M17"])
+        self.assertEqual(len(calls), 3)
+
     def test_scenario_deduplicates_the_same_exact_result_without_losing_other_checks(self):
         scenario = {"button": "#apply", "result": "#count", "after": "1",
                     "also": {"#count": "1", "#label": "Added"}}
