@@ -147,6 +147,13 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
             return routing_error(503, "broker_unavailable", "The execution broker is unavailable")
         if mode not in strategies:
             return routing_error(403, "capability_denied", "The configured broker does not support this conversation mode")
+        if mode == "engineering":
+            try:
+                await broker.require_scoped_engineering(project)
+            except ExecutionError as error:
+                if error.code == "broker_upgrade_required":
+                    return routing_error(503, error.code, str(error))
+                return routing_error(503, "broker_unavailable", "Could not verify the execution broker.")
         if blocker == "workspace_required":
             try:
                 workspace = await repository_workspace(broker, project)

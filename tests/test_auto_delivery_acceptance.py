@@ -171,6 +171,52 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                                  [("intent", "fixture:local"), ("answer", "fixture:local")])
                 self.assertFalse(any(event["kind"] == "intent.classified" for event in events))
 
+    async def test_engineering_admission_requires_a_compatible_broker(self):
+        operations = []
+
+        class ObservedBroker(Broker):
+            legacy = False
+
+            def dispatch(self, project, operation, arguments, *, cancel=None):
+                operations.append(operation)
+                result = super().dispatch(project, operation, arguments, cancel=cancel)
+                if self.legacy and operation == "probe":
+                    result.pop("scoped_engineering", None)
+                return result
+
+        class LegacyBroker(ObservedBroker):
+            legacy = True
+
+        for broker in (LegacyBroker, ObservedBroker):
+            with self.subTest(broker=broker.__name__), TemporaryDirectory(dir="/tmp") as root:
+                operations.clear()
+                async with services(Path(root), None, broker_factory=broker, client_role="OPERATOR") as (api, _):
+                    path = "/api/projects/default/conversations"
+                    created = (await api.post(path, json={"title": "Broker admission"})).raise_for_status().json()
+                    chat = f"{path}/{created['id']}"
+                    request_id = "a" * 32
+                    response = await api.post(chat + "/messages", json={
+                        "prompt": "Build a static calculator website", "mode": "engineering",
+                        "strength": "medium", "request_id": request_id,
+                    })
+                    receipt = (await api.get(f"{chat}/messages/receipts/{request_id}")).raise_for_status().json()
+                    if broker.legacy:
+                        if response.status_code == 202:
+                            row, _ = await observe_run(api, f"{chat}/runs/{receipt['run_id']}", timeout=10)
+                            self.fail(f"An incompatible broker created a run: {row['status']}, {row['error']}")
+                        self.assertEqual(response.status_code, 503, response.text)
+                        self.assertEqual(response.json()["code"], "broker_upgrade_required")
+                        self.assertIsNone(receipt["run_id"])
+                        self.assertEqual(set(operations), {"probe"})
+                        saved = (await api.get(chat)).raise_for_status().json()
+                        self.assertEqual(saved["runs"], [])
+                        self.assertEqual(saved["messages"], [])
+                    else:
+                        self.assertEqual(response.status_code, 202, response.text)
+                        self.assertEqual(receipt["run_id"], response.json()["id"])
+                        await observe_run(api, f"{chat}/runs/{receipt['run_id']}", timeout=10)
+                        self.assertIn("engineering.inspect", operations)
+
     async def test_capability_report_distinguishes_legacy_scoped_broker(self):
         class LegacyBroker(Broker):
             def dispatch(self, project, operation, arguments, *, cancel=None):

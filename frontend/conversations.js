@@ -31,6 +31,8 @@ function routingFailure(code) {
     );
     case "broker_unavailable": return t("The execution broker is unavailable. Your draft is still here.",
       "שירות הביצוע אינו זמין. הטיוטה שלך עדיין כאן.");
+    case "broker_upgrade_required": return chatError({code}) + " " +
+      t("Your draft is still here.", "הטיוטה שלך עדיין כאן.");
     case "capability_denied": return t("The execution broker does not support this route. Your draft is still here.",
       "שירות הביצוע אינו תומך במסלול הזה. הטיוטה שלך עדיין כאן.");
     case "workspace_required": return t("Which repository should Relay change? Choose the project and repository mode.",

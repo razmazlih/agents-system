@@ -580,6 +580,14 @@ async (page) => {
   await blockedRoute.filter({hasText:"סביבת עבודה"}).waitFor();
   ensure(await message.inputValue() === siteRequest, "Blocked build lost the draft");
   ensure(!await dialog.isVisible(), "Missing execution configuration opened a generic error report");
+  await page.route("**/conversations/*/messages", route => route.fulfill({
+    status:503, json:{code:"broker_upgrade_required", execution_route:"engineering"},
+  }), {times:1});
+  await button("שליחת הודעה").click();
+  await page.getByText("יש להפעיל מחדש את שירות הביצוע המקומי מאותו עותק של Relay שממנו פועל השרת. הטיוטה שלך עדיין כאן.",
+    {exact:true}).waitFor();
+  ensure(await message.inputValue() === siteRequest, "An incompatible broker lost the draft");
+  ensure(!await dialog.isVisible(), "An incompatible broker opened a generic error report");
   await message.fill("6 * 7");
   const accepted = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith("/messages"));
