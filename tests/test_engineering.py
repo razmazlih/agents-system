@@ -29,6 +29,7 @@ from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.browser_counter import simple_counter_plan
+from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
@@ -1125,6 +1126,28 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(simple_counter_plan(goal + " Add an input for the step."))
         self.assertIsNone(simple_counter_plan(goal.replace("zero", "five")))
 
+    async def test_fresh_heading_server_checks_the_requested_text_without_inventing_controls(self):
+        async def unexpected(**_kwargs):
+            raise AssertionError("The literal heading does not require a model-authored plan")
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=unexpected), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        for runtime, entry in [("Python", "server.py"), ("Node.js", "server.js")]:
+            goal = f'Build a {runtime} web server that displays a web page with the heading "Salt and light".'
+            plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+            result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                               budget=budget, project="fixture", run_id="fixture", emit=emit)
+            self.assertEqual(result["design"]["source_files"], [entry])
+            self.assertEqual(result["design"]["browser"]["actions"], [
+                {"type": "expect_text_exact", "selector": "h1", "text": "Salt and light"},
+            ])
+            notes = runner._system_notes({"design": result["design"], "requirements": goal})
+            self.assertNotIn("RELAY_SERVICE_STATE", notes)
+        self.assertIsNone(server_heading_plan(goal + " Add a button that changes the theme."))
+        self.assertIsNone(server_heading_plan("Build a Python web server that renders a page with a heading "
+                                              "Hello and a form"))
+
     async def test_fresh_named_backend_uses_a_structured_browser_plan(self):
         async def generate(**kwargs):
             schema = kwargs["response_schema"]
@@ -2154,7 +2177,9 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
         plan = await adapter.prepare("Single-file server", [], "workflow", RunBudget(), lambda *_: None)
         code = await adapter._implementation(
-            plan.nodes[1], "Single-file server", {"single_file": True, "browser": {"server": "python", "entry": "app.py"}},
+            plan.nodes[1], "Single-file server", {"single_file": True, "browser": {
+                "server": "python", "entry": "app.py", "require_service_state": True,
+            }},
             {"files": [{"path": "app.py", "sha256": "a" * 64, "bytes": 5}], "wheels": []},
             RunBudget(), lambda *_: None,
         )
