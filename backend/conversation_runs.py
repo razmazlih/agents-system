@@ -41,7 +41,9 @@ _LOCAL_UNAVAILABLE = {
     "model_not_configured": "Configure the model served by the local inference engine.",
     "provider_authorization": "The local inference engine rejected Relay's credentials.",
     "local_context": "",
-    "local_resources": "The available models cannot run with the current context or available memory.",
+    "local_resources": "The available models could not start under the current local resource policy.",
+    "local_capability": "No available local model supports the requested capability.",
+    "local_deadline": "The available models' declared latency exceeds the remaining time.",
 }
 # Transient local conditions that a bounded retry can recover from. They keep
 # the actionable model_unavailable code but receive a specific operator message

@@ -334,6 +334,41 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         return await gateway.generate(agent="manager", system="Synthetic.", prompt="Fixture.",
                                       budget=RunBudget(), **kwargs)
 
+    async def test_no_route_reports_the_preflight_rejection_without_dispatch(self):
+        catalog = json.dumps([dict(name=LIGHT, capabilities=["conversation"], quality=100, latency_ms=60_000,
+                                   memory_mib=4_000, context_tokens=4096, available=True)])
+        calls = []
+
+        def handler(payload):
+            calls.append(payload["model"])
+            return httpx.Response(200, json=native(LIGHT))
+
+        for capability, available, timeout, output, reason in (
+            ("reasoning", 45_000, 120, 256, "local_capability"),
+            ("conversation", 45_000, 10, 256, "local_deadline"),
+            ("conversation", 45_000, 120, 4096, "local_context"),
+            ("conversation", 9_000, 120, 256, "local_resources"),
+        ):
+            with self.subTest(reason=reason):
+                gateway = make_gateway(handler, available=available, pinned_model=LIGHT,
+                                       env={"MODEL_LOCAL_CATALOG": catalog})
+                events = []
+                with self.assertRaises(ProviderUnavailable) as error:
+                    await gateway.generate(agent="manager", system="Synthetic.", prompt="Fixture.",
+                                           budget=RunBudget(timeout_seconds=timeout), max_output_tokens=output,
+                                           requirements=RouteRequest(capability), on_route=events.append)
+                self.assertEqual(error.exception.reason, reason)
+                self.assertEqual(_failure(error.exception)["code"], reason)
+                self.assertEqual([(event["phase"], event["failure_reason"], event["dispatched"])
+                                  for event in events], [("failed", reason, False)])
+                self.assertNotIn("model", events[0])
+        self.assertEqual(calls, [])
+        gateway = make_gateway(handler, pinned_model=LIGHT, env={"MODEL_LOCAL_CATALOG": catalog})
+        result = await gateway.generate(agent="manager", system="Synthetic.", prompt="Fixture.",
+                                        budget=RunBudget(timeout_seconds=120), max_output_tokens=256,
+                                        requirements=RouteRequest("conversation"))
+        self.assertEqual((result.text, calls), ("answer", [LIGHT]))
+
     async def test_oom_and_low_memory_route_to_light_model(self):
         requests = []
 
@@ -689,6 +724,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.directory = self.enterContext(tempfile.TemporaryDirectory())
         self.online = True
+        self.available_mib = 45_000
         self.details_available = True
         self.show_details = {"capabilities": ["completion", "thinking"]}
         self.model = "custom-chat:fixed"
@@ -735,7 +771,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         manager = ResourceManager(
             mode="auto", context_limit=8192, refresh_seconds=0,
             probe=lambda: Hardware("Darwin", "arm64", logical_cores=16, unified_memory=True,
-                                   ram_total_mib=65536, ram_available_mib=45000, thermal="nominal",
+                                   ram_total_mib=65536, ram_available_mib=self.available_mib, thermal="nominal",
                                    gpus=(GPU("fixture", "metal"),)),
             inventory=OllamaInventory("http://127.0.0.1:11434/v1", transport),
         )
@@ -984,6 +1020,24 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual([event["phase"] for event in events], ["planned", "queued", "failed"])
         self.assertFalse(events[-1]["dispatched"])
+
+    async def test_resource_loss_after_route_selection_is_reported_at_admission(self):
+        gateway = self.gateway(pinned_model=self.model)
+        events = []
+
+        def track(event):
+            events.append(event)
+            if event["phase"] == "queued":
+                self.available_mib = 9_000
+
+        with self.assertRaises(ProviderUnavailable) as rejected:
+            await self.ask(gateway, requirements=RouteRequest("analysis"), on_route=track)
+        self.assertEqual(rejected.exception.reason, "local_resources")
+        self.assertEqual(self.calls, [])
+        self.assertEqual([event["phase"] for event in events], ["planned", "queued", "failed"])
+        failed = events[-1]
+        self.assertEqual((failed["model"], failed["failure_reason"], failed["dispatched"]),
+                         (self.model, "local_resources", False))
 
     async def test_incomplete_structured_answer_after_thinking_retries_without_thinking(self):
         gateway = self.gateway(pinned_model=STRONG)

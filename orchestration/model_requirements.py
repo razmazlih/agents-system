@@ -15,9 +15,10 @@ _LANGUAGE = re.compile(
 )
 _DOMAINS = {"software_engineer": "software", "research": "research", "data_analyst": "data_analysis"}
 # The gateway already tried eligible routes. Revising an agent's assignment
-# cannot repair these shared service, host admission or configuration failures.
+# cannot repair these shared service, host admission, capability or timing failures.
 SHARED_MODEL_FAILURES = frozenset({
     "ollama_offline", "model_not_installed", "model_not_configured", "local_resources", "provider_authorization",
+    "local_capability", "local_deadline",
 })
 
 

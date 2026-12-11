@@ -754,7 +754,7 @@ class Gateway:
                 return await attempt(retry_output, (*reasons, "thinking_exhausted"), disable_thinking=True,
                                      fallback_reason="thinking_exhausted")
 
-    def _no_route(self, agent, requirements, input_bytes, fit_output):
+    def _no_route(self, agent, requirements, input_bytes, fit_output, deadline):
         if self.uses_ollama:
             inventory = self._model_inventory()
             if inventory.installed is None:
@@ -765,16 +765,25 @@ class Gateway:
             if not names or pin is not None and pin not in names:
                 return ProviderUnavailable("An installed Ollama chat model could not be confirmed.",
                                            reason="model_not_installed")
-            profiles = [profile for name in names if (pin is None or name == pin)
-                        and (profile := self._installed_profile(name)) is not None and self._available(profile)
-                        and self._supports_request(profile, requirements)]
-            if profiles and self._input_estimate("local", input_bytes) + fit_output > max(
-                    self._context_window(profile) for profile in profiles):
-                return ProviderUnavailable("The available context cannot fit the required input and minimum output.",
-                                           reason="local_context")
-            if requirements and requirements.requires_tools and not profiles:
+            available = [profile for name in names if (pin is None or name == pin)
+                         and (profile := self._installed_profile(name)) is not None and self._available(profile)]
+            supported = [profile for profile in available if self._supports_request(profile, requirements)]
+            if requirements and requirements.requires_tools and not supported:
                 return ProviderUnavailable("No installed model supports the required native tools.",
                                            reason="native_tools_unsupported")
+            if available and not supported:
+                return ProviderUnavailable("No available local model supports the requested capability.",
+                                           reason="local_capability")
+            required_context = self._input_estimate("local", input_bytes) + fit_output
+            context_fit = [profile for profile in supported if required_context <= self._context_window(profile)]
+            if supported and not context_fit:
+                return ProviderUnavailable("The available context cannot fit the required input and minimum output.",
+                                           reason="local_context")
+            remaining_ms = (deadline - time.monotonic()) * 1_000
+            if context_fit and all(profile.latency_ms is not None and profile.latency_ms > remaining_ms
+                                   for profile in context_fit):
+                return ProviderUnavailable("The available models' declared latency exceeds the remaining time.",
+                                           reason="local_deadline")
             return ProviderUnavailable("No installed Ollama model fits the operation and current resource limits.",
                                        reason="local_resources")
         if not self._catalog and not self._local_choice(agent):
@@ -795,7 +804,13 @@ class Gateway:
         routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
                                        min_output, tool_bytes)
         if not routes:
-            raise self._no_route(agent, requirements, required_bytes, floor if min_output is not None else max_output)
+            error = self._no_route(agent, requirements, required_bytes,
+                                   floor if min_output is not None else max_output, budget.deadline)
+            if self.uses_ollama and on_route is not None:
+                on_route({"provider": "local", "phase": "failed", "failure_reason": error.reason,
+                          "dispatched": False, "action": requirements.action if requirements else None,
+                          "simulated": self.uses_injected_transport})
+            raise error
         reasons = []
         attempts = 0
 

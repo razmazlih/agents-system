@@ -33,6 +33,8 @@ function routingReason(t, reason) {
     measured_fit: ["Measured performance", "ביצועים שנמדדו"],
     local_resources: ["Limited inference resources", "משאבי הסקה מוגבלים"],
     local_context: ["Context limit", "מגבלת חלון הקשר"],
+    local_capability: ["Requested capability unavailable", "היכולת המבוקשת אינה זמינה"],
+    local_deadline: ["Declared model latency exceeds time remaining", "זמן הריצה המוצהר של המודל חורג מהזמן שנותר"],
     out_of_memory: ["Insufficient memory", "זיכרון לא מספיק"],
     model_not_installed: ["Model unavailable", "המודל אינו זמין"],
     thinking_exhausted: ["Reasoning budget exhausted", "תקציב החשיבה מוצה"],
