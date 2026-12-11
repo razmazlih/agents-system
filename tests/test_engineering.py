@@ -25,7 +25,7 @@ from memory.store import CONVERSATION_SCHEMA, SCHEMA, SCHEMA_VERSION, Store
 from models import Gateway, ProviderUnavailable, RunBudget
 from models.hardware import OllamaInventory
 from models.resources import ResourceManager
-from tests.test_adaptive_gateway import LIGHT, native
+from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.engineering import Design, EngineeringRun, Implementation, _one_source_proposal, _repair_evidence
@@ -905,6 +905,44 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         design["browser"]["actions"] = actions * 4
         with self.assertRaisesRegex(InvalidReport, "Invalid browser design"):
             EngineeringRun._check_design(design, goal)
+
+    async def test_website_design_fits_a_local_4096_token_window(self):
+        history = [{"role": "user", "content": "יחידות " * 64}]
+        for goal, source_files, context, structured_schema in (
+            ("תבנה אתר לטבלת המרות", ["index.html"], history, False),
+            ("Build a unit converter. Use exactly index.html.", [], history, False),
+            ("Build a length converter. Use exactly index.html.", [], [], True),
+        ):
+            with self.subTest(goal=goal):
+                calls = []
+
+                def respond(payload):
+                    calls.append(payload)
+                    prompt = json.loads(payload["messages"][-1]["content"])
+                    self.assertEqual(prompt["requirements"], goal)
+                    self.assertEqual(payload["options"]["num_ctx"], 4096)
+                    self.assertGreaterEqual(payload["options"]["num_predict"], 864)
+                    self.assertEqual(isinstance(payload["format"], dict), structured_schema)
+                    proposal = {"design": "Convert centimeters to meters", "browser": {
+                        "actions": [["fill", "#cm", "300"], ["click", "#convert"],
+                                    ["expect_text_exact", "#result", "3"]],
+                    }}
+                    if source_files:
+                        proposal["source_files"] = source_files
+                        proposal["browser"].update(server="static", entry=".")
+                    return httpx.Response(200, json=native(payload["model"], json.dumps(proposal)))
+
+                broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+                runner = EngineeringRun(broker, make_gateway(respond), AgentRegistry.load())
+                budget = RunBudget()
+                emit = lambda *_: None
+                plan = await runner.prepare(goal, context, "engineering", budget, emit, strength="medium")
+                result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=context,
+                                                   prior={}, budget=budget, project="fixture", run_id="fixture",
+                                                   emit=emit)
+                self.assertEqual(result["design"]["source_files"], ["index.html"])
+                self.assertEqual(result["design"]["browser"]["actions"][-1]["text"], "3")
+                self.assertEqual(len(calls), 1)
 
     async def test_truncated_design_keeps_budget_and_can_use_compact_actions(self):
         actions = [["expect_text_exact", "#slot", "Open"], ["click", "#reserve"],
