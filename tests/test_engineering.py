@@ -28,6 +28,7 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
+from orchestration.browser_list import ground_append_scenarios
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
                                        _align_generated_output_precision, _rebind_generated_output,
@@ -662,10 +663,15 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             requests.append(request)
             self.assertIs(kwargs["budget"], budget)
             self.assertFalse(kwargs["json_object"])
-            self.assertEqual(request["design"]["browser"]["actions"], [
-                *[["fill", f"#field-{i}", str(i)] for i in range(7)],
-                ["click", "#save"], ["expect_text", "h1", "Verified"],
-            ])
+            browser_context = request["design"]["browser"]
+            if request["target_file"] == "styles.css":
+                self.assertNotIn("actions", browser_context)
+                self.assertIn("Each viewport is a separate width", kwargs["system"])
+            else:
+                self.assertEqual(browser_context["actions"], [
+                    *[["fill", f"#field-{i}", str(i)] for i in range(7)],
+                    ["click", "#save"], ["expect_text", "h1", "Verified"],
+                ])
             self.assertEqual(request["required_source_files"], sorted(sources))
             return SimpleNamespace(text=sources[request["target_file"]], provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
@@ -1078,6 +1084,28 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added Copper tape")
         scenario["also"] = {"#added_item": "Other text"}
         self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added [Item]")
+
+    def test_append_scenario_checks_submitted_items_and_uses_count_as_an_output(self):
+        goal = "Build an interactive packing list. Type items, add each to the visible list, and show the item count."
+        proposal = {"design": "Packing items", "scenarios": [
+            {"button": "#add", "result": "#entries", "fields": {"#item": "Jacket"},
+             "after": "Item 1", "also": {"#count": "1"}},
+            {"button": "#count", "result": "#count", "fields": {}, "after": "2", "also": {"#count": "2"}},
+            {"button": "#add", "result": "#entries", "fields": {"#item": "Sandals"},
+             "after": "Item 1, Item 2", "also": {"#list > li:nth-child(2)": "Sandals"}},
+            {"button": "#clear", "result": "#entries", "fields": {}, "after": ""},
+        ]}
+        grounded = ground_append_scenarios(proposal, goal)
+        self.assertEqual(_scenario_browser_proposal(grounded)["browser"]["actions"], [
+            ["fill", "#item", "Jacket"], ["click_expect_change", "#add", "#count", "1"],
+            ["expect_text_exact", "#entries li:nth-of-type(1)", "Jacket"],
+            ["fill", "#item", "Sandals"], ["click_expect_change", "#add", "#count", "2"],
+            ["expect_text_exact", "#entries li:nth-of-type(2)", "Sandals"],
+            ["expect_text_exact", "#entries li:nth-of-type(1)", "Jacket"],
+        ])
+        self.assertIs(ground_append_scenarios(proposal, goal + " Include a Count button."), proposal)
+        self.assertIs(ground_append_scenarios(proposal, goal + " Remove items too."), proposal)
+        self.assertIs(ground_append_scenarios(proposal, goal + " Include a way to empty it."), proposal)
 
     def test_scenario_plan_rejects_invalid_or_conflicting_selectors(self):
         scenario = {"button": "#apply", "result": "#count", "after": "1"}
