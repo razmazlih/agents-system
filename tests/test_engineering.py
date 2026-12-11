@@ -32,6 +32,7 @@ from orchestration.browser_counter import simple_counter_plan
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_flashcards import parse_flashcards
 from orchestration.browser_heading import server_heading_plan
+from orchestration.browser_markable_list import parse_markable_list
 from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_temperature_app
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
@@ -1309,6 +1310,33 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(parse_swatch_choice(goal + " Add editing controls."))
         self.assertIsNone(parse_swatch_choice(goal.replace("show Navy selected", "show Coral selected")))
 
+    async def test_markable_list_recipe_checks_isolated_row_changes_and_totals(self):
+        async def unexpected(**_kwargs):
+            raise AssertionError("A complete append-and-mark list compiles directly")
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=unexpected), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        goal = ("Create a reading checklist browser app. Enter a new book and click Add to add it to the list. "
+                "Each book has its own Read button that marks only that book as read. Show how many books are read "
+                "and keep both books visible when one is marked read. Start with an empty list.")
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        design = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        actions = design["design"]["browser"]["actions"]
+        self.assertEqual([row["text"] for row in actions if row["selector"] == "#packed-count"], ["0", "1", "2"])
+        first_mark = next(i for i, row in enumerate(actions) if row["type"] == "click_expect_change"
+                          and row["selector"] == "#items > li:nth-child(1) .mark")
+        self.assertEqual(actions[first_mark]["result_selector"], "#items > li:nth-child(1) .item-status")
+        self.assertEqual(actions[first_mark + 1]["text"], "Not read")
+        self.assertEqual([row["text"] for row in actions[first_mark + 3:first_mark + 5]],
+                         ["First book", "Second book"])
+        source = await runner.execute_step(plan.nodes[1], plan=plan, goal=goal, context=[], prior={"design": design},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        self.assertEqual(source["source_method"], "markable_list_compiler")
+        self.assertIsNone(parse_markable_list(goal + " Add editing and deletion."))
+        self.assertIsNone(parse_markable_list(goal.replace("books are read", "books are deleted")))
+
     def test_scenarios_drop_only_redundant_model_fills_into_literal_named_buttons(self):
         proposal = {"design": "Choose an option", "scenarios": [
             {"button": "#coral", "result": "#summary", "after": "Coral selected",
@@ -1321,6 +1349,23 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([action for action in actions if action[0] == "fill"], [["fill", "#note", "sample"]])
         with self.assertRaisesRegex(InvalidReport, "separate"):
             _scenario_browser_proposal(proposal, "Fill #coral explicitly", control_labels=labels)
+
+    def test_scenario_collapses_duplicate_text_child_without_discarding_requested_checks(self):
+        cases = {"design": "Convert length", "scenarios": [
+            {"button": "#convert", "result": "#output", "fields": {"#value": "1.25"}, "after": "125",
+             "also": {"#output > text": "125", "#unit": "cm"}},
+            {"button": "#convert", "result": "#output", "fields": {"#value": "0"}, "after": "0",
+             "also": {"#output > text": "0"}},
+        ]}
+        actions = _scenario_browser_proposal(cases, control_labels={"Convert"})["browser"]["actions"]
+        self.assertIn(["click_expect_change", "#convert", "#output", "125"], actions)
+        self.assertIn(["expect_text_exact", "#unit", "cm"], actions)
+        self.assertTrue(all("#output > text" not in action for action in actions))
+        with self.assertRaises(InvalidReport):
+            _scenario_browser_proposal(cases, "Check #output > text explicitly.")
+        cases["scenarios"][1]["also"]["#output > text"] = "100"
+        with self.assertRaises(InvalidReport):
+            _scenario_browser_proposal(cases)
 
     def test_explicit_unselected_start_cannot_use_a_recorded_choice_as_its_baseline(self):
         goal = ("Build an interactive browser page for recording a vote. Click Yes to show Yes recorded, "

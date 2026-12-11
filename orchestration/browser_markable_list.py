@@ -1,0 +1,93 @@
+"""Compile explicit append-and-mark checklists and their browser witnesses."""
+
+from dataclasses import dataclass
+import re
+
+
+_WORD = r"[a-z][a-z-]{1,22}"
+_CAPTION = r"[a-z][a-z -]{1,22}?"
+_MARKABLE_LIST = re.compile(
+    rf"\s*(?:build|create|make)\s+an?\s+(?:interactive\s+)?"
+    rf"(?P<title>[a-z][a-z -]{{0,35}}?)(?:checklist|list)\s+(?:web app|browser app|website)[.!]\s+"
+    rf"(?:enter|type)\s+a\s+new\s+(?P<item>{_WORD})\s+and\s+click\s+(?P<add>{_CAPTION})\s+"
+    rf"to\s+(?:append|add)\s+it\s+to\s+the\s+list[.!]\s+"
+    rf"each\s+(?P<row>{_WORD})\s+(?:needs|has)\s+its\s+own\s+(?P<mark>{_CAPTION})\s+button\s+"
+    rf"that\s+marks\s+only\s+that\s+(?P<marked_item>{_WORD})\s+as\s+(?P<status>{_WORD})[.!]\s+"
+    rf"show\s+how\s+many\s+(?P<plural>{_WORD})\s+are\s+(?P<counted>{_WORD})\s+"
+    rf"and\s+keep\s+both\s+(?P<visible>{_WORD})\s+visible\s+when\s+one\s+is\s+marked\s+"
+    rf"(?P<visible_status>{_WORD})[.!]\s+start\s+with\s+an\s+empty\s+list[.!]?\s*",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class MarkableListBrief:
+    title: str
+    item: str
+    add_label: str
+    mark_label: str
+    status: str
+
+    @property
+    def inactive(self):
+        return f"Not {self.status}"
+
+    @property
+    def active(self):
+        return self.status.capitalize()
+
+    def browser_plan(self):
+        first, second = ("Canvas pouch", "Travel journal") if self.item == "item" else (
+            f"First {self.item}", f"Second {self.item}",
+        )
+
+        def row(index, field):
+            return f"#items > li:nth-child({index}) .{field}"
+
+        return {
+            "design": f"Add {self.item} entries and mark each independently as {self.status}.",
+            "browser": {"actions": [
+                ["expect_text_exact", "#items", ""],
+                ["expect_text_exact", "#packed-count", "0"],
+                ["fill", "#item", first],
+                ["expect_text_exact", "#add", self.add_label],
+                ["click_expect_change", "#add", row(1, "item-name"), first],
+                ["expect_text_exact", row(1, "item-status"), self.inactive],
+                ["fill", "#item", second],
+                ["click_expect_change", "#add", row(2, "item-name"), second],
+                ["expect_text_exact", row(2, "item-status"), self.inactive],
+                ["expect_text_exact", row(1, "mark"), self.mark_label],
+                ["click_expect_change", row(1, "mark"), row(1, "item-status"), self.active],
+                ["expect_text_exact", row(2, "item-status"), self.inactive],
+                ["expect_text_exact", "#packed-count", "1"],
+                ["expect_text_exact", row(1, "item-name"), first],
+                ["expect_text_exact", row(2, "item-name"), second],
+                ["expect_text_exact", row(2, "mark"), self.mark_label],
+                ["click_expect_change", row(2, "mark"), row(2, "item-status"), self.active],
+                ["expect_text_exact", row(1, "item-status"), self.active],
+                ["expect_text_exact", "#packed-count", "2"],
+            ]},
+        }
+
+    def source(self):
+        from .browser_markable_list_source import render_markable_list_source
+
+        return render_markable_list_source(self.title, self.item.capitalize(), self.add_label, self.mark_label,
+                                           self.inactive, self.active, f"{self.active} count")
+
+
+def parse_markable_list(goal):
+    match = _MARKABLE_LIST.fullmatch(goal)
+    if not match:
+        return None
+    item, status = match["item"].casefold(), match["status"].casefold()
+    plural = item[:-1] + "ies" if item.endswith("y") and item[-2] not in "aeiou" else item + "s"
+    title = match["title"].strip()
+    if (not title or re.search(r"\b(?:and|with|using|plus)\b", title, re.I)
+            or {match["row"].casefold(), match["marked_item"].casefold()} != {item}
+            or {match["plural"].casefold(), match["visible"].casefold()} != {plural}
+            or match["counted"].casefold() != status
+            or match["visible_status"].casefold() not in {status, "done"}
+            or match["add"].casefold() == match["mark"].casefold()):
+        return None
+    return MarkableListBrief(title.capitalize() + " checklist", item, match["add"], match["mark"], status)

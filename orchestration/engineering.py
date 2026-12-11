@@ -26,6 +26,7 @@ from orchestration.browser_echo import ground_name_echo_actions
 from orchestration.browser_flashcards import DeckContent, parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
+from orchestration.browser_markable_list import parse_markable_list
 from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
 from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_temperature_app
@@ -215,6 +216,12 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
         fields, also = case.get("fields", {}), case.get("also", {})
         if not all(isinstance(value, str) and re.fullmatch(selector, value) for value in (button, result)):
             raise InvalidReport("Use CSS ID selectors for the button and result")
+        pseudo_text = f"{result} > text"
+        if (isinstance(after, str) and isinstance(also, dict) and pseudo_text not in requirements
+                and after and also.get(pseudo_text) == after):
+            # Some model plans repeat the exact result as a nonexistent text
+            # child. The assertion on the real result element still runs.
+            also = {key: value for key, value in also.items() if key != pseudo_text}
         if not isinstance(after, str) or not all(isinstance(mapping, dict) and all(
                 isinstance(key, str) and re.fullmatch(pattern, key) and isinstance(value, str)
                 for key, value in mapping.items())
@@ -403,6 +410,7 @@ _COMPILED_STATIC_METHODS = {
     "monthly_choice_compiler": parse_monthly_choice,
     "swatch_choice_compiler": parse_swatch_choice,
     "temperature_compiler": parse_temperature_app,
+    "markable_list_compiler": parse_markable_list,
     "flashcard_compiler": parse_flashcards,
 }
 _COMPILED_SOURCE_METHODS = {"server_form_compiler", *_COMPILED_STATIC_METHODS}
