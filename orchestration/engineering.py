@@ -17,6 +17,7 @@ from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, di
 from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
+from orchestration.browser_echo import ground_name_echo_actions
 from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
@@ -1721,7 +1722,7 @@ class EngineeringRun:
             if (manifest or check_static_plan) and not operator_actions:
                 if check_static_plan and browser.server == "static":
                     actions = [action.model_dump() for action in browser.actions]
-                    grounded = ground_temperature_actions(goal, actions)
+                    grounded = ground_name_echo_actions(goal, ground_temperature_actions(goal, actions))
                     if grounded != actions:
                         browser = BrowserCheck.model_validate(dict(browser.model_dump(), actions=grounded))
                 _check_static_assertion_consistency(browser.actions, goal)

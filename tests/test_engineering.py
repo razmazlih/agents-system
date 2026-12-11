@@ -1177,6 +1177,24 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 manifest=(), entry=None, compact_browser=True,
             )
 
+    def test_compact_name_echo_checks_the_value_actually_submitted(self):
+        raw = Design.model_validate({"design": "Show a name", "browser": dict(BROWSER, actions=[
+            ["fill", "#name", "Maya Chen"], ["click_expect_change", "#make", "#card", "Liora"],
+            ["fill", "#name", "Sasha"], ["click_expect_change", "#make", "#card", "Nora"],
+        ])}).model_dump()
+
+        def expected(goal):
+            checked = EngineeringRun._check_delivery_design(
+                raw, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+            return [action["text"] for action in checked["browser"]["actions"] if action["type"] == "click_expect_change"]
+
+        goal = "Build an interactive name badge. Enter a name and display it on the badge when submitted."
+        self.assertEqual(expected(goal), ["Maya Chen", "Sasha"])
+        self.assertEqual(expected(goal + " Use initials."), ["Liora", "Nora"])
+        self.assertEqual(expected(goal + " Include Liora as the initial example."), ["Liora", "Nora"])
+        self.assertEqual(expected("Build an interactive name generator."), ["Liora", "Nora"])
+
     def test_compact_conversion_corrects_wrong_numeric_fixtures_before_freezing(self):
         raw = Design.model_validate({"design": "Convert temperatures", "browser": dict(BROWSER, actions=[
             ["fill", "#value", "25"], ["click_expect_change", "#convert", "#result", "77.0 °F"],
