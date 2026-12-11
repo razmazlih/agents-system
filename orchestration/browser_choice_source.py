@@ -1,6 +1,7 @@
-"""Render a standalone monthly choice page with a fixed set of options."""
+"""Render standalone choice pages with a fixed set of options."""
 
 from html import escape
+import re
 
 
 _SCRIPT = """const choices = document.querySelectorAll(".option button");
@@ -12,8 +13,24 @@ for (const choice of choices) {
     selected?.setAttribute("aria-pressed", "false");
     choice.setAttribute("aria-pressed", "true");
     selected = choice;
-    summary.textContent = `${choice.textContent} — ${choice.dataset.amount} per month`;
+    showChoice(choice);
   });
+}
+"""
+
+_PRICE_SCRIPT = _SCRIPT + """
+function showChoice(choice) {
+  summary.textContent = `${choice.textContent} — ${choice.dataset.amount} per month`;
+}
+"""
+
+_SWATCH_SCRIPT = _SCRIPT + """
+const swatch = document.querySelector("#selected-swatch");
+
+function showChoice(choice) {
+  summary.textContent = choice.dataset.selection;
+  swatch.style.backgroundColor = choice.dataset.color;
+  swatch.hidden = false;
 }
 """
 
@@ -126,17 +143,42 @@ h1 {
 }
 """
 
+_SWATCH_STYLES = _STYLES + """
+.selection {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-block-start: 1.25rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  background: var(--summary);
+}
 
-def render_choice_source(title: str, options: tuple[tuple[str, str], ...], empty: str) -> dict[str, str]:
-    """Keep display data in the document so the shared script never parses HTML."""
-    choices = []
-    for index, (label, amount) in enumerate(options, 1):
-        label, amount = escape(label), escape(amount)
-        choices.append(f"""      <li class="option">
-        <button id="option-{index}" type="button" aria-pressed="false"
-                aria-describedby="price-{index}" data-amount="{amount}" dir="auto">{label}</button>
-        <span id="price-{index}" dir="auto">{amount} per month</span>
-      </li>""")
+.selection #summary {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+#selected-swatch {
+  flex: none;
+  inline-size: 2rem;
+  block-size: 2rem;
+  border: 1px solid var(--muted);
+  border-radius: 0.4rem;
+  background-color: transparent;
+}
+"""
+
+
+def _summary(empty):
+    return f'<output id="summary" aria-live="polite" aria-atomic="true" dir="auto">{escape(empty)}</output>'
+
+
+def _files(title, choices, result, script, styles):
     title = escape(title)
     items = "\n".join(choices)
     page = f"""<!doctype html>
@@ -154,9 +196,39 @@ def render_choice_source(title: str, options: tuple[tuple[str, str], ...], empty
     <ul class="options">
 {items}
     </ul>
-    <output id="summary" aria-live="polite" aria-atomic="true" dir="auto">{escape(empty)}</output>
+{result}
   </main>
 </body>
 </html>
 """
-    return {"index.html": page, "app.js": _SCRIPT, "app.css": _STYLES}
+    return {"index.html": page, "app.js": script, "app.css": styles}
+
+
+def render_choice_source(title: str, options: tuple[tuple[str, str], ...], empty: str) -> dict[str, str]:
+    """Render monthly prices and report the selected option and amount."""
+    choices = []
+    for index, (label, amount) in enumerate(options, 1):
+        label, amount = escape(label), escape(amount)
+        choices.append(f"""      <li class="option">
+        <button id="option-{index}" type="button" aria-pressed="false"
+                aria-describedby="price-{index}" data-amount="{amount}" dir="auto">{label}</button>
+        <span id="price-{index}" dir="auto">{amount} per month</span>
+      </li>""")
+    return _files(title, choices, "    " + _summary(empty), _PRICE_SCRIPT, _STYLES)
+
+
+def render_swatch_source(title: str, options: tuple[tuple[str, str, str], ...], empty: str) -> dict[str, str]:
+    """Render buttons that select a color and its accompanying text."""
+    choices = []
+    for index, (label, color, selection) in enumerate(options, 1):
+        if not re.fullmatch(r"#[0-9a-f]{6}", color):
+            raise ValueError("A swatch color must be lowercase #rrggbb")
+        choices.append(f"""      <li class="option">
+        <button id="option-{index}" type="button" aria-pressed="false" dir="auto"
+                data-color="{color}" data-selection="{escape(selection)}">{escape(label)}</button>
+      </li>""")
+    result = f"""    <div class="selection">
+      <span id="selected-swatch" aria-hidden="true" hidden></span>
+      {_summary(empty)}
+    </div>"""
+    return _files(title, choices, result, _SWATCH_SCRIPT, _SWATCH_STYLES)

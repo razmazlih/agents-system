@@ -29,7 +29,7 @@ from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.browser_counter import simple_counter_plan
-from orchestration.browser_choice import parse_monthly_choice
+from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_flashcards import parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_server_form import parse_server_append_form
@@ -1284,6 +1284,61 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual({row["path"] for row in source["edits"]}, {"index.html", "app.js", "app.css"})
             self.assertIsNone(parse_temperature_app(goal + " Add a history panel."))
         self.assertIsNone(parse_temperature_app(goal.replace("100 for 212", "101 for 212")))
+
+    async def test_swatch_recipe_checks_rendered_color_and_selection_text(self):
+        async def unexpected(**_kwargs):
+            raise AssertionError("The fully specified swatch selection should compile directly")
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=unexpected), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        goal = ("Build an interactive palette browser app. Show two swatches, labeled Coral and Navy. "
+                "Click Coral to show Coral selected, and click Navy to show Navy selected. "
+                "Show the selection as text and color. Start with no swatch selected.")
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        design = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        actions = design["design"]["browser"]["actions"]
+        self.assertEqual([row["color"] for row in actions if row["type"] == "expect_background_color"],
+                         ["#ff7f50", "#000080", "#ff7f50"])
+        self.assertEqual([row["text"] for row in actions if row["type"] == "click_expect_change"],
+                         ["Coral selected", "Navy selected", "Coral selected"])
+        source = await runner.execute_step(plan.nodes[1], plan=plan, goal=goal, context=[], prior={"design": design},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        self.assertEqual(source["source_method"], "swatch_choice_compiler")
+        self.assertIsNone(parse_swatch_choice(goal + " Add editing controls."))
+        self.assertIsNone(parse_swatch_choice(goal.replace("show Navy selected", "show Coral selected")))
+
+    def test_scenarios_drop_only_redundant_model_fills_into_literal_named_buttons(self):
+        proposal = {"design": "Choose an option", "scenarios": [
+            {"button": "#coral", "result": "#summary", "after": "Coral selected",
+             "fields": {"#coral": "Coral", "#navy": "Navy", "#note": "sample"}},
+            {"button": "#navy", "result": "#summary", "after": "Navy selected",
+             "fields": {"#navy": "Navy"}},
+        ]}
+        labels = ("Coral", "Navy")
+        actions = _scenario_browser_proposal(proposal, control_labels=labels)["browser"]["actions"]
+        self.assertEqual([action for action in actions if action[0] == "fill"], [["fill", "#note", "sample"]])
+        with self.assertRaisesRegex(InvalidReport, "separate"):
+            _scenario_browser_proposal(proposal, "Fill #coral explicitly", control_labels=labels)
+
+    def test_explicit_unselected_start_cannot_use_a_recorded_choice_as_its_baseline(self):
+        goal = ("Build an interactive browser page for recording a vote. Click Yes to show Yes recorded, "
+                "and click No to show No recorded. Start with no vote recorded.")
+        actions = [
+            ["expect_text_exact", "#summary", "No recorded"],
+            ["expect_text_exact", "#yes", "Yes"], ["click_expect_change", "#yes", "#summary", "Yes recorded"],
+            ["expect_text_exact", "#no", "No"], ["click_expect_change", "#no", "#summary", "No recorded"],
+        ]
+        def check():
+            proposal = Design.model_validate({"design": "Vote", "browser": {"actions": actions}}).model_dump()
+            return EngineeringRun._check_delivery_design(proposal, goal, require_state=False,
+                                                         manifest=(), entry=None, compact_browser=True)["browser"]["actions"]
+
+        self.assertEqual(check()[0], {"type": "expect_text_exact", "selector": "#summary",
+                                      "text": "No vote recorded"})
+        actions[0][-1] = ""
+        self.assertEqual(check()[0]["text"], "")
 
     async def test_long_static_split_generates_behavior_before_the_stylesheet(self):
         calls = []

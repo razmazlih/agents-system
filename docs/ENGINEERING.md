@@ -37,6 +37,8 @@ Fresh interactive requests such as a calculator use browser verification by defa
 
 An explicitly described interactive browser app can use the compact plan even with a longer brief, provided no custom source paths, backend or framework are specified. When a proposed button ID matches a caption explicitly named in the request, Relay checks the caption and the proposed behavior together.
 
+With one shared result element and an explicit unselected starting state, Relay checks the initial state before the first interaction. An already selected value cannot stand in for that baseline.
+
 When generating a new static page in separate files, Relay can resolve a unique case-only difference between a checked button ID and its matching visible caption before writing the script. Explicit user IDs and ambiguous markup are left to normal verification.
 
 For a precise form check, write `fill #note with "Moss log", click #add, and expect "Moss log" in #entries`. To check persistence, add `navigate to / and expect "Moss log" in #entries`. Relay preserves this literal sequence when it freezes the browser plan.
@@ -53,6 +55,8 @@ For a fresh Python or Node server requested to display a literal heading, Relay 
 For a fresh, explicit Python or Node form that appends messages or notes and retains them on page reload, Relay compiles a standalone server from the form specification and records `server_form_compiler` as the source method. The broker opens the real app, checks the initial empty list, submits two distinct entries in order, and reloads to confirm that both remain. Entries live in the running service session. Requests with additional behavior or persistence across server restarts use the general engineering path.
 
 For an explicit choice between two monthly plans, Relay derives the page and its checks from the named plans and prices. It verifies the initial unselected state, both choices, and a switch back. For a small flashcard brief with named navigation controls, the local model supplies the topic's questions and answers in a structured deck. Relay builds the page from those cards and checks initial display, every flip, forward navigation and return to the previous question before publishing.
+
+For a two-swatch palette with supported CSS color names and explicit selection text, the same choice flow verifies both the text transition and the visible swatch's computed, opaque RGB background. The color assertion uses a strict selector and six-digit RGB value.
 
 For an explicit temperature converter between Celsius, Fahrenheit and Kelvin, Relay checks the supplied examples against the unit formula. It verifies the initial blank result, the requested conversions and an additional fractional input before returning the running preview.
 If a newly generated list starts with all of the broker's submission fixtures despite the request calling for a fresh list, Relay can remove the uniquely matched literal startup calls and rerun the same checks. Explicitly requested starter entries are preserved.

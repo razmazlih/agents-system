@@ -110,6 +110,32 @@ class DeliveryTests(TestCase):
 
 
 class BrowserProtocolTests(TestCase):
+    def test_background_color_requires_canonical_hex_and_sanitized_receipt(self):
+        action = {"type": "expect_background_color", "selector": "#swatch", "color": "#155eef"}
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": [action]})
+        self.assertEqual(check.actions[0].model_dump(), action)
+        for update in ({"color": "#155EeF"}, {"color": "#15e"}, {"color": "rgba(21,94,239,1)"},
+                       {"color": "#155eef\n"}, {"color": "#155eef00"}, {"script": "doSomething()"}):
+            with self.subTest(update=update), self.assertRaises(ValidationError):
+                BrowserCheck.model_validate({"actions": [{**action, **update}]})
+
+        assertion = {"type": "expect_background_color", "passed": False, "failure_reason": "color_mismatch"}
+        report = {"passed": False, "error": "browser_assertion_failed", "screenshot": False,
+                  "isolated_backend": False, "viewports": [{
+                      "width": 390, "height": 800, "document_width": 390, "status": 200,
+                      "checks": [{"type": "http_status", "passed": True}, assertion,
+                                 {"type": "responsive", "passed": True}],
+                  }]}
+        run = Mock(exit_code=0, duration_ms=1, artifacts={}, stdout=json.dumps(report))
+        sandbox = Mock()
+        sandbox.run.return_value = run
+        receipt, _ = check_browser(sandbox, {"index.html": b"fixture"}, check)
+        self.assertEqual(receipt["viewports"][0]["checks"][1], assertion)
+        assertion["observed_text"] = "arbitrary CSS"
+        run.stdout = json.dumps(report)
+        receipt, _ = check_browser(sandbox, {"index.html": b"fixture"}, check)
+        self.assertEqual(receipt["error"], "invalid_browser_receipt")
+
     def test_local_action_rejects_unproven_success(self):
         action = {"type": "fill_click_read_number", "selector": "#bias", "text": "13",
                   "unchanged_selector": "#gain", "control_selector": "#sample",
@@ -426,6 +452,31 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_background_color_checks_live_rendering_and_rejects_label_only_or_hidden_matches(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        styles = b"div { width: 32px; height: 32px; background-color: #155eef; }"
+        markup = b'<link rel="stylesheet" href="style.css"><div id="swatch">#155eef</div>'
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": [
+            {"type": "expect_text_exact", "selector": "#swatch", "text": "#155eef"},
+            {"type": "expect_background_color", "selector": "#swatch", "color": "#155eef"},
+        ]})
+        cases = [
+            (markup, styles, None),
+            (markup, styles.replace(b"#155eef", b"#155eee"), "color_mismatch"),
+            (markup, styles.replace(b"#155eef", b"rgba(21, 94, 239, .5)"), "color_mismatch"),
+            (markup, styles + b" body { opacity: 0; }", "control_hidden"),
+            (markup, styles + b" #swatch { width: 0; }", "control_hidden"),
+            (markup + b'<div id="swatch"></div>', styles, "selector_ambiguous"),
+        ]
+        for html, css, reason in cases:
+            with self.subTest(reason=reason):
+                report, _ = check_browser(sandbox, {"index.html": html, "style.css": css}, check)
+                self.assertIs(report["passed"], reason is None, report)
+                assertion = report["viewports"][0]["checks"][2]
+                self.assertEqual(assertion.get("failure_reason"), reason)
+                self.assertNotIn("observed_text", assertion)
+
     def test_preview_rejects_missing_declared_list_item_even_when_count_changes(self):
         from orchestration.engineering import Design, EngineeringRun
 

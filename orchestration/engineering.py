@@ -20,7 +20,7 @@ from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
 from orchestration.browser_counter import simple_counter_plan
-from orchestration.browser_choice import parse_monthly_choice
+from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_control_binding import normalize_generated_button_ids
 from orchestration.browser_echo import ground_name_echo_actions
 from orchestration.browser_flashcards import DeckContent, parse_flashcards
@@ -203,6 +203,10 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
     normalized = []
     selector = r"#[A-Za-z][A-Za-z0-9_-]*"
     detail_selector = selector + r"(?:(?: > :nth-child| li:nth-of-type)\([1-9][0-9]?\))?"
+    named_captions = _captions_by_id(control_labels)
+    planned_buttons = {case["button"] for case in scenarios
+                       if isinstance(case, dict) and isinstance(case.get("button"), str)}
+    operator_ids = set(re.findall(_SELECTOR, requirements))
     for case in scenarios:
         required = {"button", "result", "after"}
         if not isinstance(case, dict) or not required <= case.keys() <= required | {"fields", "also"}:
@@ -216,6 +220,9 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
                 for key, value in mapping.items())
                 for mapping, pattern in ((fields, selector), (also, detail_selector))):
             raise InvalidReport("Use literal text values and CSS IDs for fields and assertions")
+        fields = {field: value for field, value in fields.items()
+                  if not (field in planned_buttons and field not in operator_ids and value
+                          and _control_label(value) == _control_label(named_captions.get(field.casefold(), "")))}
         if button == result or {button, result} & fields.keys():
             raise InvalidReport("Keep the input fields, button and result separate")
         after = _resolve_scenario_text(after, fields, also, requirements)
@@ -394,6 +401,7 @@ _SOURCE_MIN_OUTPUT = 1024
 _STYLESHEET_MIN_OUTPUT = 512
 _COMPILED_STATIC_METHODS = {
     "monthly_choice_compiler": parse_monthly_choice,
+    "swatch_choice_compiler": parse_swatch_choice,
     "temperature_compiler": parse_temperature_app,
     "flashcard_compiler": parse_flashcards,
 }
@@ -457,6 +465,9 @@ _NAMED_CONTROL_LABELS = (
                rf"\s+(?i:{_CONTROL_NOUN})\b"),
 )
 _ARIA_CONTROL = re.compile(r"""(?:button|input|\[role=(?:"button"|'button')\])?\[aria-label=(?P<quote>["'])(?P<label>[^\]\r\n]+)(?P=quote)\]""")
+_NO_INITIAL_CHOICE = re.compile(
+    r"\bstart with (no [a-z][a-z -]{0,36} (?:selected|chosen|recorded))(?=[.!?]|$)", re.I,
+)
 
 
 
@@ -495,6 +506,7 @@ def _design_actions(actions, manifest=(), numeric_output=None):
     fields = {
         "click": ("selector",), "navigate": ("path",), "fill": ("selector", "text"),
         "expect_text": ("selector", "text"), "expect_text_exact": ("selector", "text"),
+        "expect_background_color": ("selector", "color"),
         "click_expect_change": ("selector", "result_selector", "text"),
     }
     expanded = []
@@ -658,6 +670,8 @@ def _check_static_assertion_consistency(actions, goal):
         r"\b(?:twice|(?:\d+|two|three|four) times))\b|לחיצה כפולה|פעמיים", goal, re.IGNORECASE)
     for index, action in enumerate(actions):
         number = index + 1
+        if action.type == "expect_background_color":
+            continue
         if (action.type == "fill" and fixed_step and not input_requested
                 and explicit_selectors and action.selector not in explicit_selectors):
             raise _BrowserBehavior(f"Action {number} fills an unspecified input for a fixed step. "
@@ -768,6 +782,30 @@ def _ground_button_checks(design, goal):
         grounded.append(action)
         index += 1
     return dict(design, browser=dict(browser, actions=grounded))
+
+
+def _ground_initial_choice(browser, goal):
+    """Keep an explicitly requested unselected start in a single-result plan."""
+    match = _NO_INITIAL_CHOICE.search(goal)
+    if not match:
+        return browser
+    actions = browser.get("actions", ())
+    results = {action["result_selector"] for action in actions if action["type"] == "click_expect_change"}
+    if len(results) != 1:
+        return browser
+    result = next(iter(results))
+    expected = match[1]
+    boundary = next((i for i, action in enumerate(actions) if action["type"] in {
+        "click", "click_expect_change", "fill", "navigate", "fill_click_read_number",
+    }), len(actions))
+    initial = [action for action in actions[:boundary] if action.get("selector") == result
+               and action["type"] in {"expect_text_exact", "expect_text"}]
+    if any(action["type"] == "expect_text_exact" and _control_label(action["text"]).rstrip(".")
+           in {"", _control_label(expected)} for action in initial):
+        return browser
+    start = {"type": "expect_text_exact", "selector": result, "text": expected[0].upper() + expected[1:]}
+    return dict(browser, actions=[start, *(action for action in actions[:boundary] if action not in initial),
+                                  *actions[boundary:]])
 
 
 def _assertions_exclude_each_other(before, after):
@@ -926,7 +964,7 @@ def _check_browser_behavior(goal, browser, operator_actions):
         elif kind in {"click", "fill"}:
             pending = (kind, action["selector"], baseline)
             baseline = {}  # Observations before a preceding action are not fresh proof.
-        else:
+        elif kind in {"expect_text", "expect_text_exact"}:
             selector = action["selector"]
             if pending and _assertions_exclude_each_other(pending[2].get(selector), action):
                 operation, control, earlier = pending
@@ -1943,8 +1981,9 @@ class EngineeringRun:
                 if check_static_plan and browser.server == "static":
                     actions = [action.model_dump() for action in browser.actions]
                     grounded = ground_name_echo_actions(goal, ground_temperature_actions(goal, actions))
-                    if grounded != actions:
-                        browser = BrowserCheck.model_validate(dict(browser.model_dump(), actions=grounded))
+                    grounded_plan = _ground_initial_choice(dict(browser.model_dump(), actions=grounded), goal)
+                    if grounded_plan["actions"] != actions:
+                        browser = BrowserCheck.model_validate(grounded_plan)
                 _check_static_assertion_consistency(browser.actions, goal)
             if not browser.api_checks and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"}
                                                   for action in browser.actions):
@@ -2683,9 +2722,9 @@ class EngineeringRun:
                     "live_preview": bool((delivery or {}).get("preview_url")) and not waiting}
         if browser:
             actions = browser["actions"]
-            coverage.update(assertions=sum(action["type"].startswith("expect_text") or
+            coverage.update(assertions=sum(action["type"].startswith("expect_") or
                                            action["type"] == "click_expect_change" for action in actions),
-                            interactions=sum(not action["type"].startswith("expect_text") for action in actions))
+                            interactions=sum(not action["type"].startswith("expect_") for action in actions))
             if browser.get("api_checks"):
                 coverage["api_assertions"] = len(browser["api_checks"])
             if (evidence.get("browser") or {}).get("service_state") == "restored":
@@ -2737,13 +2776,16 @@ class EngineeringRun:
             conditional_results = list(_conditional_browser_results(goal))[:MAX_BROWSER_ACTIONS]
             static = bool(manifest and not require_state)
             direct_plan = None
-            choice = temperature = flashcards = None
+            direct_method = flashcards = None
             if not (history or older or replies or controls or conditional_results or memory):
-                choice = parse_monthly_choice(goal)
-                temperature = parse_temperature_app(goal)
                 flashcards = parse_flashcards(goal)
-                direct = choice or temperature
-                direct_plan = direct.browser_plan() if direct else simple_append_plan(goal) or simple_counter_plan(goal)
+                for method, parse in _COMPILED_STATIC_METHODS.items():
+                    if method != "flashcard_compiler" and (recipe := parse(goal)):
+                        direct_plan = recipe.browser_plan()
+                        direct_method = method
+                        break
+                if direct_plan is None:
+                    direct_plan = simple_append_plan(goal) or simple_counter_plan(goal)
             compact_browser = (not static and not workspace["files"] and not require_state
                                and (direct_plan or flashcards or _INTERACTIVE_REQUEST.search(goal))
                                and not _BACKEND_SERVICE.search(goal)
@@ -2757,10 +2799,8 @@ class EngineeringRun:
                 )
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})
                 result = {"design": proposal, "workspace": workspace}
-                if choice:
-                    result["source_method"] = "monthly_choice_compiler"
-                elif temperature:
-                    result["source_method"] = "temperature_compiler"
+                if direct_method:
+                    result["source_method"] = direct_method
                 return result
             if compact_browser and flashcards:
                 def validate_deck(data):
