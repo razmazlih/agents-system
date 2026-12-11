@@ -60,6 +60,8 @@ For a two-swatch palette with supported CSS color names and explicit selection t
 
 For an explicit temperature converter between Celsius, Fahrenheit and Kelvin, Relay checks the supplied examples against the unit formula. It verifies the initial blank result, the requested conversions and an additional fractional input before returning the running preview.
 
+For a fully specified two-button text-size app, Relay verifies the visible sample text and both sizes. Chromium checks the computed font size on the sample after each click, in addition to the numeric readout.
+
 For an explicit checklist that adds entries and marks each one independently, Relay compiles the list and checks two additions. It verifies that marking one entry leaves the other unmarked, both names stay visible, and the total changes correctly after each mark.
 If a newly generated list starts with all of the broker's submission fixtures despite the request calling for a fresh list, Relay can remove the uniquely matched literal startup calls and rerun the same checks. Explicitly requested starter entries are preserved.
 For a direct append plan, Relay can connect a generated script that already binds the field, list and count in the new page. If typing already changed the count before the checked click, Relay can reconnect an unambiguous input callback to the submit control. The broker still verifies the same click and list results.

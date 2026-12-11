@@ -64,6 +64,11 @@ class _BackgroundColor(_SelectorAction):
     color: Annotated[str, Field(min_length=7, max_length=7, pattern=r"^#[0-9a-f]{6}$")]
 
 
+class _FontSize(_SelectorAction):
+    type: Literal["expect_font_size"]
+    pixels: Annotated[int, Field(ge=1, le=256)]
+
+
 class _Text(_SelectorAction):
     type: Literal["fill", "expect_text", "expect_text_exact"]
     text: Annotated[str, Field(max_length=256)]
@@ -126,7 +131,7 @@ class _Navigate(Strict):
 
 
 Action = Annotated[
-    _Click | _Text | _ClickExpectChange | _FillClickReadNumber | _BackgroundColor | _Navigate,
+    _Click | _Text | _ClickExpectChange | _FillClickReadNumber | _BackgroundColor | _FontSize | _Navigate,
     Field(discriminator="type"),
 ]
 
@@ -234,7 +239,7 @@ class _InteractionObservation(Strict):
 
 class _BrowserAssertion(Strict):
     type: Literal["http_status", "click", "click_expect_change", "fill", "expect_text", "expect_text_exact",
-                  "expect_background_color", "navigate", "responsive", "fill_click_read_number"]
+                  "expect_background_color", "expect_font_size", "navigate", "responsive", "fill_click_read_number"]
     passed: bool
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
     observed_text: Annotated[str | None, Field(max_length=160, exclude_if=lambda value: value is None)] = None
@@ -246,7 +251,7 @@ class _BrowserAssertion(Strict):
         Literal["http_status", "wrong_document", "selector_invalid", "selector_missing", "text_mismatch",
                 "control_disabled", "control_hidden", "control_not_fillable", "value_rejected",
                 "page_unavailable", "text_unchanged", "selector_ambiguous", "control_not_clickable",
-                "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch"] | None,
+                "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch", "font_size_mismatch"] | None,
         Field(exclude_if=lambda value: value is None),
     ] = None
 
@@ -258,8 +263,10 @@ class _BrowserAssertion(Strict):
             raise ValueError("A failure reason requires a failed action that ran")
         if self.failure_reason == "color_mismatch" and self.type != "expect_background_color":
             raise ValueError("A color mismatch requires a color assertion")
-        if self.type == "expect_background_color" and self.observed_text is not None:
-            raise ValueError("A color assertion reports only a pass or a sanitized reason")
+        if self.failure_reason == "font_size_mismatch" and self.type != "expect_font_size":
+            raise ValueError("A font size mismatch requires a font size assertion")
+        if self.type in {"expect_background_color", "expect_font_size"} and self.observed_text is not None:
+            raise ValueError("A style assertion reports only a pass or a sanitized reason")
         if self.observation is not None and (self.type != "fill_click_read_number" or self.skipped):
             raise ValueError("An interaction observation requires a page interaction that ran")
         if self.type == "fill_click_read_number" and self.passed and self.observation is None:

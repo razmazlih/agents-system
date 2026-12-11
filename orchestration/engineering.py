@@ -20,6 +20,7 @@ from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
 from orchestration.browser_counter import simple_counter_plan
+from orchestration.browser_font_size import parse_font_size_app
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_control_binding import normalize_generated_button_ids
 from orchestration.browser_echo import ground_name_echo_actions
@@ -408,6 +409,7 @@ _SOURCE_MIN_OUTPUT = 1024
 _STYLESHEET_MIN_OUTPUT = 512
 _COMPILED_STATIC_METHODS = {
     "monthly_choice_compiler": parse_monthly_choice,
+    "font_size_compiler": parse_font_size_app,
     "swatch_choice_compiler": parse_swatch_choice,
     "temperature_compiler": parse_temperature_app,
     "markable_list_compiler": parse_markable_list,
@@ -516,6 +518,7 @@ def _design_actions(actions, manifest=(), numeric_output=None):
         "click": ("selector",), "navigate": ("path",), "fill": ("selector", "text"),
         "expect_text": ("selector", "text"), "expect_text_exact": ("selector", "text"),
         "expect_background_color": ("selector", "color"),
+        "expect_font_size": ("selector", "pixels"),
         "click_expect_change": ("selector", "result_selector", "text"),
     }
     expanded = []
@@ -679,7 +682,7 @@ def _check_static_assertion_consistency(actions, goal):
         r"\b(?:twice|(?:\d+|two|three|four) times))\b|לחיצה כפולה|פעמיים", goal, re.IGNORECASE)
     for index, action in enumerate(actions):
         number = index + 1
-        if action.type == "expect_background_color":
+        if action.type in {"expect_background_color", "expect_font_size"}:
             continue
         if (action.type == "fill" and fixed_step and not input_requested
                 and explicit_selectors and action.selector not in explicit_selectors):

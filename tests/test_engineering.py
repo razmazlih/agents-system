@@ -1290,6 +1290,24 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(parse_monthly_choice(goal + " Add checkout."))
         self.assertEqual(calls, [{"topic": "music theory", "count": 3}])
 
+    def test_font_size_recipe_preserves_requested_copy_and_verifies_rendered_changes(self):
+        from orchestration.browser_font_size import parse_font_size_app
+
+        goal = ("בנה אפליקציית אינטרנט אינטראקטיבית לשינוי גודל הטקסט. הצג את המילים בדיקת תצוגה. "
+                "לחץ על כפתור הרחבה כדי להגדיל את הטקסט ולהציג את הגודל 28, "
+                "ולחץ על כפתור צמצום כדי להקטין אותו ולהציג את הגודל 13.")
+        brief = parse_font_size_app(goal)
+        checked = EngineeringRun._check_delivery_design(
+            Design.model_validate(brief.browser_plan()).model_dump(), goal, require_state=False,
+            manifest=(), entry=None, compact_browser=True,
+        )
+        self.assertEqual([row["pixels"] for row in checked["browser"]["actions"]
+                          if row["type"] == "expect_font_size"], [28, 13, 28])
+        self.assertIn('lang="he" dir="rtl"', brief.source()["index.html"])
+        self.assertIn("בדיקת תצוגה", brief.source()["index.html"])
+        self.assertIsNone(parse_font_size_app(goal + " הוסף גם מחוון."))
+        self.assertIsNone(parse_font_size_app(goal.replace("13", "36")))
+
     async def test_temperature_recipe_keeps_operator_examples_and_checks_unseen_input(self):
         async def unexpected(**_kwargs):
             raise AssertionError("A fully specified temperature converter needs no model call")

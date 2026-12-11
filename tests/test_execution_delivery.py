@@ -452,6 +452,36 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_font_size_checks_computed_rendering_instead_of_the_number_label(self):
+        from orchestration.browser_font_size import parse_font_size_app
+        from orchestration.engineering import Design
+
+        brief = parse_font_size_app(
+            'Build an interactive browser app to change text size. Show "Preview text". '
+            'Click "Expand" to enlarge the text to 30px, and click "Shrink" to shrink it to 14px.'
+        )
+        plan = Design.model_validate(brief.browser_plan())
+        from orchestration.engineering import _design_actions
+
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": _design_actions(plan.browser["actions"])})
+        sources = {path: text.encode() for path, text in brief.source().items()}
+        script = sources["app.js"]
+        no_style = script.replace(b'    sample.style.fontSize = button.dataset.size + "px";\n', b"")
+        variants = (
+            (sources, True),
+            ({**sources, "app.js": no_style}, False),
+            ({**sources, "app.css": sources["app.css"] + b" main { opacity: 0 }"}, False),
+        )
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        for candidate, passed in variants:
+            with self.subTest(passed=passed, changed=sorted(k for k in sources if candidate[k] != sources[k])):
+                report, _ = check_browser(sandbox, candidate, check)
+                self.assertIs(report["passed"], passed, report)
+                if not passed:
+                    self.assertTrue(any(check.get("failure_reason") in {"font_size_mismatch", "control_hidden"}
+                                        for check in report["viewports"][0]["checks"]), report)
+
     def test_background_color_checks_live_rendering_and_rejects_label_only_or_hidden_matches(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
                                    socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))

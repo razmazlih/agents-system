@@ -216,17 +216,21 @@ class Chrome:
             if (location.origin !== ORIGIN) return 'wrong_document';
             let element;
             try {
-                if (ACTION.type === 'expect_background_color') {
+                if (ACTION.type === 'expect_background_color' || ACTION.type === 'expect_font_size') {
                     const elements = document.querySelectorAll(ACTION.selector);
                     if (!elements.length) return 'selector_missing';
                     if (elements.length !== 1) return 'selector_ambiguous';
-                    const swatch = elements[0];
-                    const {width, height} = swatch.getBoundingClientRect();
-                    if (width <= 0 || height <= 0 || !swatch.checkVisibility({
+                    const styled = elements[0];
+                    const {width, height} = styled.getBoundingClientRect();
+                    if (width <= 0 || height <= 0 || !styled.checkVisibility({
                         opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
                     })) return 'control_hidden';
+                    const style = getComputedStyle(styled);
+                    if (ACTION.type === 'expect_font_size') {
+                        return style.fontSize === ACTION.pixels + 'px' || 'font_size_mismatch';
+                    }
                     const channels = [1, 3, 5].map(start => Number.parseInt(ACTION.color.slice(start, start + 2), 16));
-                    return getComputedStyle(swatch).backgroundColor === 'rgb(' + channels.join(', ') + ')'
+                    return style.backgroundColor === 'rgb(' + channels.join(', ') + ')'
                         || 'color_mismatch';
                 }
                 element = document.querySelector(ACTION.selector);
