@@ -8,9 +8,27 @@ export function engineeringRequest(project, endpoint, operation, args, signal, a
 }
 
 function previewLink(record) {
-  return brokerLink(record.preview_url, "p", record.service?.transport === "private_loopback"
-    ? t("Open private API", "פתיחת API פרטי")
-    : t("Open local preview", "פתיחת תצוגה מקומית"));
+  const service = record.service;
+  const label = service?.status === "waiting_for_capacity"
+    ? t("Check preview status", "בדיקת מצב התצוגה")
+    : service?.transport === "private_loopback"
+      ? t("Open private API", "פתיחת API פרטי")
+      : t("Open local preview", "פתיחת תצוגה מקומית");
+  return brokerLink(record.preview_url, "p", label);
+}
+
+function waitingForPreview(service) {
+  return service?.status === "waiting_for_capacity"
+    ? t("The preview is waiting for an available runtime.", "התצוגה ממתינה למשאבי הרצה פנויים.")
+    : "";
+}
+
+function serviceDescription(service) {
+  if (!service) return "";
+  return waitingForPreview(service) || (service.transport === "private_loopback"
+    ? t("The private API runs for a limited session on the execution host.",
+      "ה־API הפרטי פועל לזמן מוגבל במחשב שמריץ את שירות הביצוע.")
+    : t("The running app is available for a limited session.", "האפליקציה זמינה לזמן מוגבל."));
 }
 
 function workspaceFiles(path, signal) {
@@ -75,15 +93,20 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
   const retained = delivery.revision && workspacePath;
   const downloads = el("span", { class: "row" }, existing);
   const notice = el("small", { class: "muted", role: "status", hidden: true });
+  const serviceNote = el("small", { class: "muted", role: "status", hidden: !delivery.service },
+    serviceDescription(delivery.service));
   const renew = retained ? button(delivery.service
     ? t("Reopen service", "פתיחה מחדש של השירות") : t("Renew links", "חידוש קישורים"), async () => {
     renew.disabled = true;
     try {
       const reopened = await api(workspacePath + "/links", "POST", undefined, signal, {localErrors: true});
       downloads.replaceChildren(...links(reopened));
-      notice.textContent = reopened.service?.transport === "private_loopback"
-        ? t("The private API is ready.", "ה־API הפרטי זמין.")
-        : t("Links are ready.", "הקישורים זמינים.");
+      serviceNote.textContent = serviceDescription(reopened.service);
+      serviceNote.hidden = !reopened.service;
+      notice.textContent = waitingForPreview(reopened.service) ? ""
+        : reopened.service?.transport === "private_loopback"
+          ? t("The private API is ready.", "ה־API הפרטי זמין.")
+          : t("Links are ready.", "הקישורים זמינים.");
     } catch (error) {
       if (!signal?.aborted) notice.textContent = chatError(error);
     } finally {
@@ -97,11 +120,7 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     el("div", {class:"row"}, downloads, renew),
     retained ? workspaceFiles(workspacePath, signal) : null,
     notice,
-    delivery.service ? el("small", {class:"muted"}, delivery.service.transport === "private_loopback"
-      ? t("The private API runs for a limited session on the execution host.",
-          "ה־API הפרטי פועל לזמן מוגבל במחשב שמריץ את שירות הביצוע.")
-      : t("The running app is available for a limited session.",
-          "האפליקציה זמינה לזמן מוגבל.")) : null,
+    serviceNote,
     el("small", {class:"muted"}, t("Open on the computer running the execution service.",
       "הקישורים נפתחים במחשב שמריץ את שירות הביצוע.")));
 }
@@ -146,12 +165,14 @@ export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
     delivery ? el("p", { dir: "ltr" }, delivery.source_sha256) : null,
   );
   if (!withDeliveryLinks || !delivery) return sandbox;
+  const waiting = waitingForPreview(delivery.service);
   return el("section", { class: "plan-criteria" },
     el("h3", {}, t("Engineering delivery", "מסירת הפרויקט")),
     el("div", { class: "row" },
       previewLink(delivery),
       brokerLink(delivery.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
       screenshot),
+    waiting ? el("small", {class: "muted", role: "status"}, waiting) : null,
     el("small", { class: "muted" }, t(
       "Links are available on the broker’s machine until they expire.",
       "הקישורים זמינים במחשב שמריץ את מתווך הביצוע עד שפג תוקפם.",

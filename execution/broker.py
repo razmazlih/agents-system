@@ -22,7 +22,7 @@ from pydantic import Field, ValidationError
 
 from .dependencies import ApprovedDependencies
 from .development_cache import DevelopmentCache
-from .delivery import PREVIEW_SECONDS
+from .delivery import DeferredService, PREVIEW_SECONDS
 from .engineering_revisions import EngineeringRevision, EngineeringRevisions
 from .engineering_checks import CliCheck
 from .source_index import dependencies as inspect_dependencies, search
@@ -585,7 +585,8 @@ class Broker:
             if record.deadline <= now:
                 del self._tickets[key]
 
-    def _start_verified_service(self, project, snapshot, cancel, revision_scope=None):
+    def _start_verified_service(self, project, snapshot, cancel, revision_scope=None, *,
+                                lifetime=PREVIEW_SECONDS, expires_at=None):
         from .browser import BrowserCheck
         from .development import selected_wheels
         from .sandbox import SandboxError
@@ -615,7 +616,9 @@ class Broker:
                 options = {"state": self._engineering_revisions.read_service_state(*keys),
                            "checkpoint": lambda state: self._engineering_revisions.save_service_state(*keys, state),
                            "finished": lambda fd=lease: os.close(fd)}
-            service = self.sandbox.start_private_service(snapshot.delivered, browser, lifetime=PREVIEW_SECONDS,
+            if expires_at is not None:
+                options["expires_at"] = expires_at
+            service = self.sandbox.start_private_service(snapshot.delivered, browser, lifetime=lifetime,
                                                          cancel=cancel, wheels=wheels or None, **options)
             lease = None  # The live service owns the exact revision fence.
             return service
@@ -628,11 +631,18 @@ class Broker:
     def _publish_snapshot(self, project, snapshot, cancel=None, revision_scope=None):
         if self.delivery is None:
             raise ExecutionError("delivery_unavailable", "The broker’s project delivery service is disabled.")
-        service = self._start_verified_service(project, snapshot, cancel, revision_scope)
+        try:
+            service = self._start_verified_service(project, snapshot, cancel, revision_scope)
+        except ExecutionError as error:
+            if error.code != "service_capacity":
+                raise
+            service = DeferredService(lambda lifetime, expires_at: self._start_verified_service(
+                project, snapshot, None, revision_scope, lifetime=lifetime, expires_at=expires_at,
+            ))
         try:
             result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry,
                                            screenshot=snapshot.screenshot,
-                                           **({"service": service, "service_browser": service.browser_page}
+                                           **({"service": service, "service_browser": getattr(service, "browser_page", False)}
                                               if service else {}))
         except BaseException as error:
             if service is not None:
@@ -650,8 +660,11 @@ class Broker:
         key = (project, conversation, revision)
         if key in self._engineering_publications:
             cached = self._engineering_publications[key][1]
-            if "service" not in cached or self.delivery.private_link_available(cached["preview_url"]):
+            if "service" not in cached:
                 return cached
+            status = self.delivery.private_link_status(cached["preview_url"])
+            if status is not None:
+                return dict(cached, service=status)
         result = dict(self._publish_snapshot(project, snapshot, cancel, (conversation, revision)),
                       revision=revision, parent_revision=snapshot.parent)
         expires = result.get("service", {}).get("expires_seconds", PREVIEW_SECONDS)

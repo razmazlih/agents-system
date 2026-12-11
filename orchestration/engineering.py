@@ -2613,7 +2613,11 @@ class EngineeringRun:
     @staticmethod
     def _result(plan, goal, design, evidence, *, delivery=None, simulated=False, earlier_checks=None):
         he = bool(re.search(r"[\u0590-\u05ff]", goal))
-        if delivery and delivery.get("preview_url"):
+        waiting = (delivery or {}).get("service", {}).get("status") == "waiting_for_capacity"
+        if waiting:
+            answer = ("התוצר עבר את הבדיקות וזמין להורדה. התצוגה ממתינה למקום פנוי להרצת השרת." if he else
+                      "The build passed its checks and is ready to download. The preview is waiting for a runtime slot.")
+        elif delivery and delivery.get("preview_url"):
             answer = ("התוצר נבדק בסביבת הבידוד וזמין לפתיחה ולהורדה." if he else
                       "The deliverable passed its sandbox checks and is ready to open and download.")
         elif delivery:
@@ -2623,7 +2627,7 @@ class EngineeringRun:
             answer = "הבדיקות עברו על הגרסה הקיימת." if he else "The existing revision passed its checks."
         browser, cli = design.get("browser"), design.get("cli")
         coverage = {"profile": "browser" if browser else "cli" if cli else "suite",
-                    "live_preview": bool((delivery or {}).get("preview_url"))}
+                    "live_preview": bool((delivery or {}).get("preview_url")) and not waiting}
         if browser:
             actions = browser["actions"]
             coverage.update(assertions=sum(action["type"].startswith("expect_text") or

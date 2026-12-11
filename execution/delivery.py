@@ -18,6 +18,7 @@ from urllib.parse import quote, unquote, urlsplit
 from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 from .private_service import REQUEST_LIMIT, PrivateService, local_target, validate_json
+from .protocol import ExecutionError
 
 
 def preview_content_policy(allowed, frame_origin):
@@ -33,6 +34,7 @@ MAX_FILE_BYTES = 256 * 1024
 MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024
 MAX_PUBLICATIONS = 12
 PREVIEW_SECONDS = 15 * 60
+DEFERRED_PREVIEW_SECONDS = 2 * PREVIEW_SECONDS
 _ALLOWED_HIDDEN = {".dockerignore", ".editorconfig", ".env.example", ".flake8", ".gitattributes", ".github",
                    ".gitignore", ".prettierignore", ".prettierrc", ".prettierrc.json", ".stylelintrc", ".stylelintrc.json"}
 _CREDENTIAL_NAMES = {"secrets", "tokens", "id_rsa", "id_ed25519"}
@@ -101,8 +103,54 @@ class _Publication:
     preview: dict[str, bytes]
     entry: str | None
     screenshot: bool = False
-    service: PrivateService | None = None
+    service: PrivateService | DeferredService | None = None
     service_browser: bool = False
+
+
+class DeferredService:
+    """Own a verified service publication before a sandbox slot is available."""
+
+    def __init__(self, start):
+        self._start = start
+        self.deadline = time.monotonic() + DEFERRED_PREVIEW_SECONDS
+        self.service = None
+        self._closed = False
+        self._lock = Lock()
+
+    @property
+    def available(self):
+        return (not self._closed and time.monotonic() < self.deadline
+                and (self.service is None or self.service.available))
+
+    def activate(self):
+        if not self._lock.acquire(blocking=False):
+            return None
+        try:
+            if not self.available or self.service is not None:
+                return self.service if self.available else None
+            lifetime = min(PREVIEW_SECONDS, int(self.deadline - time.monotonic()))
+            if lifetime < 1:
+                return None
+            try:
+                service = self._start(lifetime, self.deadline)
+            except ExecutionError as error:
+                if error.code == "service_capacity":
+                    return None
+                self._closed = True
+                raise
+            if not self.available:
+                service.close(save=False)
+                return None
+            self.service = service
+            return service
+        finally:
+            self._lock.release()
+
+    def close(self, *, save=True):
+        with self._lock:
+            self._closed = True
+            if self.service is not None:
+                self.service.close(save=save)
 
 
 def _service_host(token, port):
@@ -241,7 +289,9 @@ class DeliveryService:
                         and PurePosixPath(name).suffix.lower() in _PREVIEW_TYPES):
                     preview[name] = data
         expires = time.monotonic() + PREVIEW_SECONDS
-        if service is not None:
+        if isinstance(service, DeferredService):
+            expires = service.deadline
+        elif service is not None:
             expires = min(expires, service.deadline)
         image = self._image(project, screenshot, expires) if screenshot is not None else None
         publication = _Publication(project, secrets.token_hex(16), expires,
@@ -253,11 +303,9 @@ class DeliveryService:
                   "download_url": f"{origin}/d/{token}/project.zip",
                   "preview_url": f"{origin}/p/{token}/" if publication.entry or service else None}
         if service is not None:
-            result["service"] = {
-                "status": "running", "transport": "browser_loopback" if service_browser else "private_loopback",
-                "methods": ["GET", "POST"],
-                "expires_seconds": max(0, int(expires - time.monotonic())), "runtime_state": service.state_mode,
-            }
+            result["service"] = self._service_status(publication)
+            if isinstance(service, DeferredService):
+                result["expires_seconds"] = result["service"]["expires_seconds"]
         if image:
             result["screenshot"] = self._image_receipt(origin, tokens[1], image)
         return result
@@ -276,14 +324,37 @@ class DeliveryService:
         origin, (token,) = self._register(publication)
         return self._image_receipt(origin, token, publication)
 
-    def private_link_available(self, url):
+    @staticmethod
+    def _service_status(item):
+        pending = isinstance(item.service, DeferredService)
+        service = item.service.service if pending else item.service
+        browser = service.browser_page if pending and service else item.service_browser
+        expires = min(item.expires, service.deadline) if service else item.expires
+        return {
+            "status": "running" if service else "waiting_for_capacity",
+            "transport": "browser_loopback" if browser else "private_loopback",
+            "methods": ["GET", "POST"],
+            "expires_seconds": max(0, int(expires - time.monotonic())),
+            "runtime_state": service.state_mode if service else "pending",
+        }
+
+    def private_link_status(self, url):
         path = urlsplit(url).path
         match = re.fullmatch(r"/p/([A-Za-z0-9_-]{43})/", path)
         if match is None:
-            return False
+            return None
         with self._lock:
             item = self._publications.get(match[1])
-            return bool(item and item.service and item.service.available)
+            if item and time.monotonic() < item.expires and item.service and item.service.available:
+                return self._service_status(item)
+        return None
+
+    @staticmethod
+    def _browser_runtime(item):
+        if isinstance(item.service, DeferredService):
+            service = item.service.service
+            return service if service and service.browser_page and item.service.available else None
+        return item.service if item.service_browser else None
 
     def close(self):
         with self._lock:
@@ -315,8 +386,8 @@ class DeliveryService:
             self._purge(time.monotonic())
             hosts = headers.get_all("Host")
             if hosts != [f"127.0.0.1:{port}"]:
-                browser_service = next((item.service for token, item in self._publications.items()
-                                        if item.service_browser and hosts == [_service_host(token, port)]), None)
+                browser_service = next((self._browser_runtime(item) for token, item in self._publications.items()
+                                        if hosts == [_service_host(token, port)]), None)
             else:
                 browser_service = None
             shared_host = hosts == [f"127.0.0.1:{port}"]
@@ -351,11 +422,35 @@ class DeliveryService:
             return 200, item.payload, {"Content-Type": "image/png", "Content-Security-Policy": _DOWNLOAD_CSP,
                                       "Content-Disposition": "attachment; filename=relay-preview.png"}
         if kind == "p" and item.service is not None:
-            if not item.service.available:
+            service = item.service
+            if not service.available:
                 return missing
-            if item.service_browser and not name and method != "POST":
+            if isinstance(service, DeferredService):
+                if service.service is None:
+                    destination = headers.get("Sec-Fetch-Dest")
+                    cross_site = headers.get("Sec-Fetch-Site") == "cross-site"
+                    if (method != "GET" or parsed.path != f"/p/{token}/" or parsed.query
+                            or destination not in (None, "document")
+                            or cross_site and not (destination == "document" and headers.get("Sec-Fetch-User") == "?1")
+                            or headers.get_all("Origin") not in (None, [origin])):
+                        return missing
+                    try:
+                        active = service.activate()
+                    except (ExecutionError, RuntimeError):
+                        return 503, b"Preview could not start. Reopen it in Relay.\n", {
+                            "Content-Type": "text/plain; charset=utf-8", "Content-Security-Policy": _DOWNLOAD_CSP,
+                        }
+                    if active is None:
+                        return self._waiting_page()
+                else:
+                    active = service.service
+                service = active
+                service_browser = service.browser_page
+            else:
+                service_browser = item.service_browser
+            if service_browser and not name and method != "POST":
                 frame_origin = f"http://{_service_host(token, port)}"
-                start = escape(frame_origin + item.service.start_path, quote=True)
+                start = escape(frame_origin + service.start_path, quote=True)
                 return self._preview_frame(start, frame_origin, "allow-scripts allow-same-origin allow-forms",
                                            referrer_origin=True)
             if method == "HEAD":
@@ -366,10 +461,10 @@ class DeliveryService:
             if not parsed.path.startswith(prefix):
                 return missing
             target = parsed.path[len(prefix):]
-            target = "/" + target if target else item.service.start_path
+            target = "/" + target if target else service.start_path
             if parsed.query:
                 target = target.partition("?")[0] + "?" + parsed.query
-            return self._service_response(item.service, origin, headers, method, target, body, missing)
+            return self._service_response(service, origin, headers, method, target, body, missing)
         if kind != "p" or item.entry is None or method == "POST":
             return missing
         allowed = f"{origin}/p/{token}/content/"
@@ -393,6 +488,16 @@ class DeliveryService:
             # ES modules and fonts in the opaque frame use its serialized null origin.
             headers["Access-Control-Allow-Origin"] = "null"
         return 200, payload, headers
+
+    @staticmethod
+    def _waiting_page():
+        payload = (b'<!doctype html><html lang="en"><meta charset="utf-8">'
+                   b'<meta name="viewport" content="width=device-width, initial-scale=1">'
+                   b'<meta http-equiv="refresh" content="5"><title>Waiting for preview</title>'
+                   b'<h1>Waiting for a preview slot</h1>'
+                   b'<p>The build passed verification. This page retries every five seconds.</p></html>')
+        return 503, payload, {"Content-Type": "text/html; charset=utf-8", "Retry-After": "5",
+                              "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"}
 
     @staticmethod
     def _preview_frame(source, allowed, sandbox, *, referrer_origin=False):

@@ -636,7 +636,7 @@ class ContainerSandbox:
         return code
 
     def start_private_service(self, files, browser, *, lifetime, cancel=None, wheels=None,
-                              state=None, checkpoint=None, finished=None):
+                              state=None, checkpoint=None, finished=None, expires_at=None):
         """Start a verified source entry with access through the fixed HTTP bridge."""
         from .browser import BrowserCheck
 
@@ -653,6 +653,8 @@ class ContainerSandbox:
             raise _fail("service_capacity", "The private service process limit has been reached")
         name = "relay-service-" + uuid.uuid4().hex
         deadline = time.monotonic() + 18
+        if expires_at is not None:
+            deadline = min(deadline, expires_at)
         cleanup_deadline = deadline + lifetime + 20
         service = None
         cleanup_uncertain = False
@@ -674,7 +676,10 @@ class ContainerSandbox:
                     if wheels and self._install_wheels(env, name, deadline, cancel, wheels):
                         raise _fail("dependency_install_failed", "Offline wheel installation failed")
                     self._launch_backend(env, name, deadline, cancel, browser, wheels=wheels, state=state)
-                    handle = PrivateService(self, name, path, time.monotonic() + lifetime,
+                    expires = time.monotonic() + lifetime
+                    if expires_at is not None:
+                        expires = min(expires, expires_at)
+                    handle = PrivateService(self, name, path, expires,
                                             release, checkpoint, cleanup_deadline,
                                             durable_writes=browser.require_service_state)
                     while time.monotonic() < deadline:

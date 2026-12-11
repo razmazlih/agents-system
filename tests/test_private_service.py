@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from execution.broker import Broker
 from execution.browser import BrowserCheck, check_browser
-from execution.delivery import DeliveryService
+from execution.delivery import PREVIEW_SECONDS, DeferredService, DeliveryService
 from execution.engineering_revisions import EngineeringRevision, EngineeringRevisions
 from execution.private_service import PrivateService, local_target
 from execution.protocol import ExecutionError, fingerprint
@@ -137,6 +137,36 @@ class PrivateServicePolicyTests(unittest.TestCase):
         self.assertEqual(self.request(self.target + "api/%2e%2e")[0], 400)
         self.assertEqual(self.request(method="HEAD")[0], 405)
         self.upstream.request.assert_not_called()
+
+    def test_deferred_service_keeps_bundle_and_retries_only_from_its_preview(self):
+        active = Mock(start_path="/", deadline=time.monotonic() + 60, state_mode="lease",
+                      available=True, browser_page=True)
+        start = Mock(side_effect=[ExecutionError("service_capacity", "Busy"), active])
+        pending = DeferredService(start)
+        result = self.service.publish(PROJECT, FILES, entry=None, service=pending)
+        target = urlsplit(result["preview_url"]).path
+        self.assertEqual(result["service"]["status"], "waiting_for_capacity")
+        self.assertGreater(result["service"]["expires_seconds"], PREVIEW_SECONDS)
+        self.assertEqual(self.request(urlsplit(result["download_url"]).path)[0], 200)
+        self.assertEqual(self.request(target, method="POST", body=b"{}")[0], 404)
+        self.assertEqual(self.request(target, **{"Sec-Fetch-Site": "cross-site"})[0], 404)
+        self.assertEqual(self.request(target, **{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Dest": "empty"})[0], 404)
+        start.assert_not_called()
+        status, body, headers = self.request(target, **{
+            "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document", "Sec-Fetch-User": "?1",
+        })
+        self.assertEqual((status, headers["Retry-After"]), (503, "5"))
+        self.assertIn(b"passed verification", body)
+        self.assertEqual(self.service.private_link_status(result["preview_url"])["status"], "waiting_for_capacity")
+        status, body, _ = self.request(target)
+        self.assertEqual(status, 200)
+        self.assertIn(b"Generated project preview", body)
+        self.assertEqual(self.service.private_link_status(result["preview_url"])["transport"], "browser_loopback")
+        self.assertEqual(self.request(target)[0], 200)
+        self.assertEqual(start.call_count, 2)
+        start.assert_called_with(PREVIEW_SECONDS, pending.deadline)
+        self.service.close()
+        active.close.assert_called_once_with(save=True)
 
     def test_post_passes_valid_json_only_to_token_bound_api(self):
         media = {"Content-Type": "application/json"}
@@ -298,6 +328,43 @@ class PrivateServicePolicyTests(unittest.TestCase):
 
 @unittest.skipUnless(IMAGE, "set a full preinstalled image ID to qualify the enforcing OCI lifecycle")
 class PrivateServiceOCITests(unittest.TestCase):
+    def test_third_verified_service_reuses_its_link_when_capacity_frees(self):
+        sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
+        with TemporaryDirectory(prefix="relay-private-capacity-") as directory:
+            delivery = DeliveryService()
+            self.addCleanup(delivery.close)
+            broker = Broker(Path(directory), sandbox, delivery)
+            records = []
+            for letter in "abc":
+                scope = {"conversation": letter * 32, "fresh": True}
+                source = broker.dispatch(PROJECT, "engineering.inspect", scope)
+                checked = broker.dispatch(PROJECT, "engineering.verify", {
+                    **scope, "base": source["base"], "browser": NODE_CHECK,
+                    "edits": [{"path": name, "content": data.decode(), "expected_sha256": None}
+                              for name, data in NODE_FILES.items()],
+                })
+                self.assertTrue(checked["ok"], checked.get("browser"))
+                records.append(broker.dispatch(PROJECT, "engineering.deliver", {
+                    "conversation": scope["conversation"], "ticket": checked["ticket"],
+                }))
+            first, second, third = records
+            self.assertEqual([row["service"]["status"] for row in records],
+                             ["running", "running", "waiting_for_capacity"])
+            with httpx.Client(trust_env=False, timeout=8) as http:
+                self.assertEqual(http.get(third["download_url"]).status_code, 200)
+                self.assertEqual(http.get(third["preview_url"]).status_code, 503)
+                self.assertEqual(http.get(second["preview_url"]).json(), {"requests": 0})
+                # Release our own test fixture, leaving the other live service intact.
+                first_token = urlsplit(first["preview_url"]).path.split("/")[2]
+                delivery._publications[first_token].service.close()
+                self.assertEqual(http.get(third["preview_url"]).json(), {"requests": 0})
+                self.assertEqual(http.get(second["preview_url"]).json(), {"requests": 0})
+            reopened = broker.dispatch(PROJECT, "engineering.reopen", {
+                "conversation": "c" * 32, "revision": third["revision"],
+            })
+            self.assertEqual(reopened["preview_url"], third["preview_url"])
+            self.assertEqual(reopened["service"]["status"], "running")
+
     def test_compiled_server_forms_render_two_submissions_after_reload(self):
         sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
         for goal in (
