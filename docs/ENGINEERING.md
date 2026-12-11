@@ -35,6 +35,8 @@ The completed run provides **Open verified project files**, **Download project Z
 
 For a precise form check, write `fill #note with "Moss log", click #add, and expect "Moss log" in #entries`. To check persistence, add `navigate to / and expect "Moss log" in #entries`. Relay preserves this literal sequence when it freezes the browser plan.
 
+For a new static site with an explicit file list, a request such as `Enter a name in #name. Clicking #add appends it as an li in #entries.` adds an exact browser check of the appended item. The check uses the plan's sample input and runs alongside any separate count check.
+
 The broker defaults to disabled. The production Compose application has no broker or engine socket mount. An absent runtime, wrong image, unavailable kernel limit, validation error or failed check prevents verified publication. Mock remains useful for the task desk and infrastructure tests. An engineering run requires a real local inference route with OpenAI-compatible JSON mode. Set the existing task token and deadline controls based on the models you have measured.
 
 ## Work with existing projects

@@ -205,6 +205,12 @@ _NAMED_CLICK = re.compile(rf"\b(?:click(?:s|ed|ing)?|press(?:es|ed|ing)?|tap(?:s
                           rf"\s+(?:on\s+)?{_SELECTOR}(?![A-Za-z0-9_-])", re.I)
 _SELECTOR_EFFECT = re.compile(rf"{_SELECTOR}\s+(?:adds|removes|deletes|clears|resets|toggles|"
                               r"enables|disables|submits|saves|appends)\b", re.I)
+_APPEND_LIST_ITEM = re.compile(
+    rf"\benter\s+[^.!?;#]{{1,100}}\s+in\s+{_SELECTOR}\s*[.!?;]\s*"
+    rf"(?:click(?:ing)?|press(?:ing)?|tap(?:ping)?)\s+(?:on\s+)?{_SELECTOR}\s+"
+    rf"appends\s+it\s+as\s+an?\s+(?:li|<li>)\s+in\s+{_SELECTOR}(?![\w-])",
+    re.I,
+)
 _INTERACTIVE_REQUEST = re.compile(
     r"(?<!non-)\binteractive\b|\bwhen (?:the user |I )?(?:clicks?|press(?:es)?|taps?|selects?)\b"
     r"|אינטראקטיבי(?:ת|ים|ות)?|בלחיצה על|כשלוחצים על|אחרי לחיצה על|כשבוחרים", re.I,
@@ -371,6 +377,37 @@ def _check_numeric_clicks(actions, controls, result):
             checked.append(click)
             index += 1
     return checked
+
+
+def _check_appended_items(browser, goal):
+    """Verify a declared list item using the plan's own input and click."""
+    contracts = dict.fromkeys(_APPEND_LIST_ITEM.findall(goal))
+    if not contracts:
+        return browser
+    data = browser.model_dump()
+    actions = data["actions"]
+    for field, control, container in contracts:
+        sample = ""
+        for index, action in enumerate(actions):
+            if action["type"] == "navigate":
+                sample = ""
+            elif action["type"] == "fill" and action["selector"] == field:
+                sample = action["text"].strip()
+            elif (sample and action["type"] in {"click", "click_expect_change"}
+                  and action["selector"] == control):
+                check = {"type": "expect_text_exact", "selector": f"{container} li:last-child", "text": sample}
+                after = index + 1
+                if check in actions[after:after + 1]:
+                    break
+                if len(actions) >= MAX_BROWSER_ACTIONS:
+                    raise _BrowserBehavior("Leave room for an exact check of the appended list item",
+                                           category="browser_contract")
+                actions.insert(after, check)
+                break
+        else:
+            raise _BrowserBehavior(f"Fill {field} with an item name before clicking {control}",
+                                   category="browser_contract")
+    return BrowserCheck.model_validate(data)
 
 
 def _check_static_assertion_consistency(actions, goal):
@@ -1153,6 +1190,8 @@ class EngineeringRun:
             _check_browser_behavior(goal, data, operator_actions)
             browser = BrowserCheck.model_validate(data)
             _check_static_assertion_consistency(browser.actions, goal)
+        if manifest and browser and not operator_actions:
+            browser = _check_appended_items(browser, goal)
         if design["single_file"] and (not browser or browser.server == "static"):
             raise InvalidReport("Use single_file only for a self-contained backend server")
         try:

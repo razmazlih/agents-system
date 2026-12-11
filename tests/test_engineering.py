@@ -998,6 +998,29 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             EngineeringRun._check_design(raw, goal + " #sum shows a value as an integer.",
                                          manifest=("index.html",), entry=".")
 
+    def test_static_plan_checks_the_declared_item_as_well_as_the_count(self):
+        goal = ("Enter a seed name in #seed. Clicking #plant appends it as an li in #bed. "
+                "#tally displays the number of seedlings as an integer.")
+        actions = [
+            ["fill", "#seed", "Basil"],
+            ["click_expect_change", "#plant", "1"],
+        ]
+
+        def check(actions):
+            raw = Design(design="Verify the planting board", browser={"actions": actions}).model_dump()
+            return EngineeringRun._check_design(
+                raw, goal, manifest=("index.html",), entry=".")["browser"]["actions"]
+
+        result = check(actions)
+        self.assertEqual(result[1]["result_selector"], "#tally")
+        self.assertEqual(result[2:], [
+            {"type": "expect_text_exact", "selector": "#bed li:last-child", "text": "Basil"},
+        ])
+        self.assertEqual(check(actions + [["expect_text_exact", "#bed li:last-child", "Basil"]]), result)
+        self.assertEqual(check([actions[0], ["click", "#plant"], ["expect_text_exact", "#tally", "1"]]), result)
+        with self.assertRaisesRegex(InvalidReport, "Fill #seed"):
+            check([["fill", "#unrelated", "Basil"], actions[1]])
+
     def test_static_plan_keeps_explicit_repeated_clicks(self):
         goal = "Click #unlock twice to display Ready."
         design = Design(design="Verify repeated click", browser={"actions": [

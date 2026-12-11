@@ -426,6 +426,49 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_preview_rejects_missing_declared_list_item_even_when_count_changes(self):
+        from orchestration.engineering import Design, EngineeringRun
+
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        goal = ("Enter a variety in #variety. Clicking #sow appends it as an li in #tray. "
+                "Clicking #harvest removes the first seedling. #total shows the tray size as an integer.")
+        actions = [
+            {"type": "fill", "selector": "#variety", "text": "Mint"},
+            {"type": "click_expect_change", "selector": "#sow", "result_selector": "#total", "text": "1"},
+            {"type": "fill", "selector": "#variety", "text": "Thyme"},
+            {"type": "click_expect_change", "selector": "#sow", "result_selector": "#total", "text": "2"},
+            {"type": "click_expect_change", "selector": "#harvest", "result_selector": "#total", "text": "1"},
+        ]
+        plan = EngineeringRun._check_design(
+            Design(design="Verify planting and harvesting", browser={"actions": actions}).model_dump(),
+            goal, manifest=("index.html", "app.js"), entry=".")
+        markup = (b'<input id="variety"><button id="sow">Sow</button><button id="harvest">Harvest</button>'
+                  b'<ul id="tray"></ul><output id="total">0</output><script type="module" src="app.js"></script>')
+        script = b"""
+const tray = document.querySelector('#tray');
+const total = document.querySelector('#total');
+document.querySelector('#sow').onclick = () => {
+    const item = document.createElement('ITEM_TAG');
+    item.textContent = document.querySelector('#variety').value;
+    tray.append(item);
+    total.textContent = tray.children.length;
+};
+document.querySelector('#harvest').onclick = () => {
+    tray.firstElementChild?.remove();
+    total.textContent = tray.children.length;
+};
+"""
+        for tag, passed in ((b"span", False), (b"li", True)):
+            with self.subTest(tag=tag):
+                report, _ = check_browser(sandbox, {"index.html": markup, "app.js": script.replace(b"ITEM_TAG", tag)},
+                                          BrowserCheck.model_validate(plan["browser"]))
+                self.assertIs(report["passed"], passed, report)
+                for viewport in report["viewports"]:
+                    self.assertTrue(viewport["checks"][2]["passed"])
+                    if not passed:
+                        self.assertEqual(viewport["checks"][3]["failure_reason"], "selector_missing")
+
     def test_preview_rejects_wrong_conditional_output(self):
         from orchestration.engineering import EngineeringRun
 
