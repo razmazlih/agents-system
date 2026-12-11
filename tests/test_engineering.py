@@ -33,7 +33,7 @@ from orchestration.browser_list import bind_append_submission, ground_append_sce
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
                                        _align_generated_output_precision, _rebind_generated_output,
-                                       _repair_literal_selector_ids,
+                                       _python_entry_failure_excerpt, _repair_literal_selector_ids,
                                        _wire_generated_script,
                                        _missing_static_ids, _restore_bound_outputs)
 from orchestration.reports import InvalidReport
@@ -1124,6 +1124,49 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("fill", {action["type"] for action in steps})
         self.assertIsNone(simple_counter_plan(goal + " Add an input for the step."))
         self.assertIsNone(simple_counter_plan(goal.replace("zero", "five")))
+
+    async def test_fresh_named_backend_uses_a_structured_browser_plan(self):
+        async def generate(**kwargs):
+            schema = kwargs["response_schema"]
+            browser = schema["properties"]["browser"]
+            self.assertEqual(browser["properties"]["server"]["enum"], ["python"])
+            self.assertIn("entry", browser["required"])
+            self.assertIn("source_files", schema["required"])
+            self.assertLessEqual(len(json.dumps(schema, separators=(",", ":")).encode()), 4096)
+            proposal = {"design": "Save a message and display it after reload", "source_files": ["app.py"],
+                        "single_file": True, "browser": {"server": "python", "entry": "app.py", "actions": [
+                            ["fill", "#message", "Hello"], ["click", "#save"],
+                            ["expect_text_exact", "#result", "Hello"],
+                            ["navigate", "/"], ["expect_text_exact", "#result", "Hello"],
+                        ]}}
+            return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        goal = "Build a page with a Python HTTP server. Fill a message, click Save, and show it after reload."
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        self.assertEqual(result["design"]["source_files"], ["app.py"])
+        self.assertEqual(result["design"]["browser"]["server"], "python")
+        self.assertEqual(result["design"]["browser"]["actions"][1:3], [
+            {"type": "expect_text_exact", "selector": "#save", "text": "Save"},
+            {"type": "click_expect_change", "selector": "#save", "result_selector": "#result", "text": "Hello"},
+        ])
+        self.assertEqual(result["design"]["browser"]["actions"][-2]["type"], "navigate")
+
+    def test_python_startup_excerpt_uses_the_candidate_entry_and_failed_line(self):
+        source = "import http.server\n" + "\n" * 20 + "server = wrong.Server()\n" + "\n" * 20 + "# unrelated"
+        browser = {"error": "server_unavailable",
+                   "backend_log_excerpt": '  File "/tmp/relay-app/project/app.py", line 22, in <module>\n'
+                                          'AttributeError: missing Server'}
+        excerpt = _python_entry_failure_excerpt(json.dumps({"browser": browser}), "app.py", source)
+        self.assertEqual(excerpt["imports"], ["import http.server"])
+        self.assertIn("server = wrong.Server()", excerpt["near_failed_line"])
+        self.assertNotIn("# unrelated", excerpt["near_failed_line"])
+        self.assertIsNone(_python_entry_failure_excerpt(json.dumps({"browser": browser}), "other.py", source))
 
     def test_append_scenario_checks_submitted_items_and_uses_count_as_an_output(self):
         goal = "Build an interactive packing list. Type items, add each to the visible list, and show the item count."
