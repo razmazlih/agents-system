@@ -29,6 +29,8 @@ from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.browser_counter import simple_counter_plan
+from orchestration.browser_choice import parse_monthly_choice
+from orchestration.browser_flashcards import parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
@@ -1204,12 +1206,56 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         budget, emit = RunBudget(), lambda *_: None
         goal = ("Build an interactive browser app for choosing a monthly subscription. Show Basic and Plus plans "
                 "at $8 and $15. Click Basic or click Plus to show its name and monthly price in the summary. "
-                "Start with no plan selected.")
+                "Start with no plan selected. Use a responsive layout.")
         plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
         result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
                                            budget=budget, project="fixture", run_id="fixture", emit=emit)
         self.assertEqual([row["text"] for row in result["design"]["browser"]["actions"]],
                          ["No plan selected", "Basic", "Basic $8", "Plus", "Plus $15"])
+
+    async def test_compiled_choices_and_flashcards_use_the_same_verified_content(self):
+        texts = [
+            {"question": "How many beats are in a measure of 3/4?", "answer": "Three"},
+            {"question": "What lowers a note by one semitone?", "answer": "A flat"},
+            {"question": "What is the opposite of forte?", "answer": "Piano"},
+        ]
+        calls = []
+
+        async def generate(**kwargs):
+            calls.append(json.loads(kwargs["prompt"]))
+            self.assertIn("cards", kwargs["response_schema"]["required"])
+            return SimpleNamespace(text=json.dumps({"cards": texts}), provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        for goal, method, first, last in (
+            ("Build an interactive browser app to choose a monthly plan. Show Solo and Team plans at €7 "
+             "and €18. Click Solo or click Team to display its name and monthly price in the summary. "
+             "Start with no plan selected.", "monthly_choice_compiler", "No plan selected", "Solo — €7 per month"),
+            ("Build an interactive flashcard web app with three cards about music theory. Start with a question, "
+             "click Flip to reveal its answer, click Next to show the next question, and click Previous to "
+             "return to the previous question.", "flashcard_compiler", texts[0]["question"], texts[1]["question"]),
+        ):
+            plan = await runner.prepare(goal, [], "engineering", budget, emit)
+            result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                               budget=budget, project="fixture", run_id="fixture", emit=emit)
+            actions = result["design"]["browser"]["actions"]
+            self.assertEqual((actions[0]["text"], actions[-1]["text"]), (first, last))
+            source = await runner.execute_step(plan.nodes[1], plan=plan, goal=goal, context=[], prior={"design": result},
+                                               budget=budget, project="fixture", run_id="fixture", emit=emit)
+            self.assertEqual(source["source_method"], method)
+            self.assertEqual({row["path"] for row in source["edits"]}, {"index.html", "app.js", "app.css"})
+            content = "".join(row["content"] for row in source["edits"])
+            self.assertIn(first, content)
+            if method == "flashcard_compiler":
+                self.assertTrue(all(row["answer"] in content for row in texts))
+                self.assertIsNone(parse_flashcards(goal + " Add editing and shuffle."))
+            else:
+                self.assertIn("€18", content)
+                self.assertIsNone(parse_monthly_choice(goal + " Add checkout."))
+        self.assertEqual(calls, [{"topic": "music theory", "count": 3}])
 
     async def test_long_static_split_generates_behavior_before_the_stylesheet(self):
         calls = []

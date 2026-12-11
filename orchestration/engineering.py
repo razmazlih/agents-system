@@ -20,7 +20,9 @@ from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
 from orchestration.browser_counter import simple_counter_plan
+from orchestration.browser_choice import parse_monthly_choice
 from orchestration.browser_echo import ground_name_echo_actions
+from orchestration.browser_flashcards import DeckContent, parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
@@ -388,6 +390,7 @@ _PATCH_OUTPUT_TOKENS = 1400
 _DESIGN_MIN_OUTPUT = 864
 _SOURCE_MIN_OUTPUT = 1024
 _STYLESHEET_MIN_OUTPUT = 512
+_COMPILED_SOURCE_METHODS = {"server_form_compiler", "monthly_choice_compiler", "flashcard_compiler"}
 _PATCH_MIN_OUTPUT = 512
 _BATCH_BROWSER_ACTIONS = 8
 _BASIC_BROWSER_SOURCES = ("index.html", "app.js", "app.css")
@@ -2716,10 +2719,14 @@ class EngineeringRun:
             conditional_results = list(_conditional_browser_results(goal))[:MAX_BROWSER_ACTIONS]
             static = bool(manifest and not require_state)
             direct_plan = None
+            choice = flashcards = None
             if not (history or older or replies or controls or conditional_results or memory):
-                direct_plan = simple_append_plan(goal) or simple_counter_plan(goal)
+                choice = parse_monthly_choice(goal)
+                flashcards = parse_flashcards(goal)
+                direct_plan = choice.browser_plan() if choice else simple_append_plan(goal) or simple_counter_plan(goal)
             compact_browser = (not static and not workspace["files"] and not require_state
-                               and (direct_plan or _INTERACTIVE_REQUEST.search(goal)) and not _BACKEND_SERVICE.search(goal)
+                               and (direct_plan or flashcards or _INTERACTIVE_REQUEST.search(goal))
+                               and not _BACKEND_SERVICE.search(goal)
                                and not _CLI_REQUEST.search(goal) and not _BUILD_STACK.search(goal)
                                and (len(goal) <= 120 or _BROWSER_REQUEST.search(goal) and not _NAMED_WEB_SOURCE.search(goal))
                                and getattr(self.gateway, "uses_ollama", False) is True)
@@ -2729,7 +2736,31 @@ class EngineeringRun:
                     require_state=False, manifest=(), entry=None, compact_browser=True,
                 )
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})
-                return {"design": proposal, "workspace": workspace}
+                result = {"design": proposal, "workspace": workspace}
+                if choice:
+                    result["source_method"] = "monthly_choice_compiler"
+                return result
+            if compact_browser and flashcards:
+                def validate_deck(data):
+                    cards = [(row["question"].strip(), row["answer"].strip()) for row in data["cards"]]
+                    texts = [text.casefold() for pair in cards for text in pair]
+                    if (len(cards) != flashcards.count or not all(texts) or len(set(texts)) != len(texts)):
+                        raise InvalidReport("Return the requested number of cards with distinct questions and answers")
+                    return cards
+
+                cards = await self._model(
+                    step, "Return concise flashcards on the requested topic. Use accurate, distinct questions "
+                    "and answers. The app already implements navigation. Return only card text in JSON.",
+                    {"topic": flashcards.topic, "count": flashcards.count}, DeckContent, 1200, budget, emit,
+                    validate=validate_deck, minimum=320, attempts=2, response_schema=DeckContent.model_json_schema(),
+                )
+                proposal = self._check_delivery_design(
+                    Design.model_validate(flashcards.browser_plan(cards)).model_dump(), goal,
+                    require_state=False, manifest=(), entry=None, compact_browser=True,
+                )
+                emit("engineering.designed", {"node_id": step.id, "steps": 0})
+                return {"design": proposal, "workspace": workspace, "cards": cards,
+                        "source_method": "flashcard_compiler"}
             numeric_output = _single_numeric_output(goal) if static else None
             backend_runtime = None
             if (not static and not workspace["files"] and not _CLI_REQUEST.search(goal)
@@ -2832,6 +2863,25 @@ class EngineeringRun:
                 edit = SourceEdit(path=form.entry, content=form.source(), expected_sha256=None).model_dump()
                 emit("engineering.proposed", {"node_id": step.id, "files": 1})
                 return {"edits": [edit], "source_method": "server_form_compiler"}
+            source_method = prior["design"].get("source_method")
+            if source_method in {"monthly_choice_compiler", "flashcard_compiler"}:
+                if workspace["files"] or replies or construction_state is not None:
+                    raise ExecutionError("conflict", "The saved browser plan no longer matches this build")
+                if source_method == "monthly_choice_compiler":
+                    recipe = parse_monthly_choice(goal)
+                    arguments = ()
+                else:
+                    recipe = parse_flashcards(goal)
+                    arguments = (prior["design"]["cards"],)
+                if recipe is None or design != self._check_delivery_design(
+                        Design.model_validate(recipe.browser_plan(*arguments)).model_dump(), goal,
+                        require_state=False, manifest=(), entry=None, compact_browser=True):
+                    raise ExecutionError("conflict", "The saved browser source does not match its design")
+                files = recipe.source(*arguments)
+                edits = [SourceEdit(path=path, content=content, expected_sha256=None).model_dump()
+                         for path, content in files.items()]
+                emit("engineering.proposed", {"node_id": step.id, "files": len(edits)})
+                return {"edits": edits, "source_method": source_method}
             sources = await self._sources(project, scope, workspace, design)
             edits = await self._implementation(
                 step, goal, design, workspace, budget, emit, replies=replies, sources=sources,
@@ -2870,9 +2920,9 @@ class EngineeringRun:
                 blocker=self._failed_verification, failure_text=lambda result: _repair_evidence(result, actions),
                 emit=emit, node_id=step.id, state=repair_state, persist=persist_repair,
             )
-            if (implementation.get("source_method") == "server_form_compiler"
+            if (implementation.get("source_method") in _COMPILED_SOURCE_METHODS
                     and implementation["edits"] == verified["edits"]):
-                verified["source_method"] = "server_form_compiler"
+                verified["source_method"] = implementation["source_method"]
             return verified
         verified = prior["verification"]
         evidence = verified["evidence"]
@@ -2897,6 +2947,6 @@ class EngineeringRun:
         result = self._result(plan, goal, design, evidence, delivery=delivery,
                               simulated=getattr(self.gateway, "_transport", None) is not None,
                               earlier_checks=workspace.get("verification"))
-        if verified.get("source_method") == "server_form_compiler":
-            result["engineering"]["source_method"] = "server_form_compiler"
+        if verified.get("source_method") in _COMPILED_SOURCE_METHODS:
+            result["engineering"]["source_method"] = verified["source_method"]
         return result
