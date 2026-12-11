@@ -68,7 +68,9 @@ Actions: ["fill",selector,text], ["click",selector], ["navigate","/"],
 ["click_expect_change",control_selector,result_selector,expected_after].
 The page is open; navigate only if required, on a local path. For each requested control, click_expect_change
 reads current text, clicks once and verifies the new exact text. Supply only the after value. Do not double-click.
-Fill only needed inputs. For explicit initial states assert exact text. For no-op boundaries click then assert.
+Fill only needed inputs. Reuse the same field selector for successive entries into the same form.
+Use distinct fields only when the requirements call for separate inputs. Omit unrequested controls.
+For explicit initial states assert exact text. For no-op boundaries click then assert.
 Compute sequential results from prior actions. Expected text has no markup or invented separators.
 For numbers use the actual numeric selector. For lists with a separate count, use the count in the change
 action and check item text/order separately. For named controls use aria-label or assert exact caption.
@@ -81,8 +83,10 @@ Shape: {"design":"...", "scenarios":[{"fields":{"#field":"input"},
 The page is open. For a form use e.g. fields {"#value":"Sample"}, button "#submit", result "#output", after "Sample".
 For button-only operations use fields {}. After and also values are exact visible text.
 Include an input and a visible output check for every requested input-driven operation. Reuse fields for successive entries.
-Each button is clicked once. The result must change.
-Use separate selectors in also to check individual outputs, including the displayed text of added list items.
+Each scenario clicks once. Use the same result selector across submissions to the same output.
+For a list with a count, use the count as result and check the new item in also. For example,
+result "#count", after "2", also {"#entries > :nth-child(2)":"Mugs"}.
+Use a distinct selector for each extra assertion. Do not repeat the result selector in also.
 Omit unrequested controls and features."""
 
 
@@ -116,7 +120,11 @@ def _resolve_scenario_text(text, fields, also, requirements):
             value for target, value in also.items()
             if value in submitted and ("_" + target[1:].casefold().replace("-", "_")).endswith("_" + marker)
         }
-        values |= {value for value in submitted if text.replace(placeholder, value) in also.values()}
+        for value in submitted:
+            rendered = text.replace(placeholder, value)
+            if any(rendered == confirmed or (confirmed != value and rendered.endswith(": " + confirmed))
+                   for confirmed in also.values() if confirmed):
+                values.add(value)
         return next(iter(values)) if len(values) == 1 else placeholder
 
     return re.sub(r"\[([A-Za-z][A-Za-z0-9 _-]{0,30})\]", resolve, text)
@@ -161,6 +169,7 @@ def _scenario_browser_proposal(raw, requirements=""):
         raise InvalidReport("Return a bounded list of single-click scenarios")
     normalized = []
     selector = r"#[A-Za-z][A-Za-z0-9_-]*"
+    detail_selector = selector + r"(?: > :nth-child\([1-9][0-9]?\))?"
     for case in scenarios:
         required = {"button", "result", "after"}
         if not isinstance(case, dict) or not required <= case.keys() <= required | {"fields", "also"}:
@@ -170,9 +179,9 @@ def _scenario_browser_proposal(raw, requirements=""):
         if not all(isinstance(value, str) and re.fullmatch(selector, value) for value in (button, result)):
             raise InvalidReport("Use CSS ID selectors for the button and result")
         if not isinstance(after, str) or not all(isinstance(mapping, dict) and all(
-                isinstance(key, str) and re.fullmatch(selector, key) and isinstance(value, str)
+                isinstance(key, str) and re.fullmatch(pattern, key) and isinstance(value, str)
                 for key, value in mapping.items())
-                for mapping in (fields, also)):
+                for mapping, pattern in ((fields, selector), (also, detail_selector))):
             raise InvalidReport("Use literal text values and CSS IDs for fields and assertions")
         if button == result or {button, result} & fields.keys():
             raise InvalidReport("Keep the input fields, button and result separate")
@@ -574,6 +583,13 @@ def _check_static_assertion_consistency(actions, goal):
                                    category="browser_unspecified_input")
         if action.type == "click_expect_change":
             check = {"type": "expect_text_exact", "selector": action.result_selector, "text": action.text}
+            before = observations.get(action.result_selector, ())
+            if any(prior["type"] == "expect_text_exact" and prior["text"] == action.text for _, prior in before):
+                raise _BrowserBehavior(
+                    f"Action {number} expects a change on {action.result_selector} but repeats its exact current text. "
+                    "Use the actual new result, or a plain click and assertion if the operation leaves it unchanged.",
+                    category="browser_state_conflict",
+                )
             if (not operator_repeats and previous_plain_click
                     and previous_plain_click[1] == action.selector
                     and not any(_assertions_exclude_each_other(prior, check)

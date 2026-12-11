@@ -1004,6 +1004,9 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                          "Added [Item]")
         scenario["also"] = {"#message_copy": "Added Copper tape"}
         self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added Copper tape")
+        scenario["after"] = "Receipt: Added [Item]"
+        self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Receipt: Added Copper tape")
+        scenario["after"] = "Added [Item]"
         scenario["also"] = {"#message": "Added [Item]", "#added_item": "Copper tape"}
         self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added Copper tape")
         scenario["also"] = {"#added_item": "Other text"}
@@ -1015,6 +1018,16 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                         {"also": {"#count": "2"}}, {"after": 1}):
             with self.subTest(invalid=invalid), self.assertRaises(InvalidReport):
                 _scenario_browser_proposal({"design": "Update count", "scenarios": [scenario | invalid]})
+
+    def test_scenario_checks_each_appended_item_under_the_same_list(self):
+        scenarios = [
+            {"button": "#apply", "result": "#count", "after": str(number),
+             "fields": {"#label": value}, "also": {f"#labels > :nth-child({number})": value}}
+            for number, value in enumerate(("Tape", "Brush"), 1)
+        ]
+        actions = _scenario_browser_proposal({"design": "Record entries", "scenarios": scenarios})["browser"]["actions"]
+        self.assertEqual(actions[2], ["expect_text_exact", "#labels > :nth-child(1)", "Tape"])
+        self.assertEqual(actions[5], ["expect_text_exact", "#labels > :nth-child(2)", "Brush"])
 
     def test_scenario_checks_changes_on_a_grounded_witness_and_keeps_the_acknowledgement(self):
         def request(fields, expected):
@@ -1085,6 +1098,17 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         actions[-1][-1] = "Shelf, Cabinet"
         actions.insert(-1, ["fill", "#label", "Cabinet"])
         check()
+
+    def test_compact_plan_rejects_a_checked_click_with_the_same_exact_before_and_after(self):
+        design = Design.model_validate({"design": "Track entries", "browser": dict(BROWSER, actions=[
+            ["expect_text_exact", "#entries", "Shelf"],
+            ["click_expect_change", "#clear", "#entries", "Shelf"],
+        ])}).model_dump()
+        with self.assertRaisesRegex(InvalidReport, "repeats its exact current text"):
+            EngineeringRun._check_delivery_design(
+                design, "Build an interactive list", require_state=False,
+                manifest=(), entry=None, compact_browser=True,
+            )
 
     def test_compact_plan_rejects_duplicate_clicks_and_freezes_the_static_entry(self):
         goal = "Build an interactive signup list"
