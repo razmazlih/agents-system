@@ -1794,6 +1794,59 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results("Build an interactive converter from Celsius to Fahrenheit. " + literal),
                          ["-4.0 °F"])
 
+    def test_syntax_repair_uses_node_diagnostic_for_trailing_html_only(self):
+        from orchestration.engineering import _strip_appended_html
+
+        prefix = "const total = 3;\n"
+        document = "<!DOCTYPE html>\n<html><body>Sample</body></html>\n"
+        receipt = {"commands": [{"argv": ["node", "--check", "app.js"], "exit_code": 1,
+                                 "error_excerpt": "/workspace/app.js:2\n<!DOCTYPE html>\n^\n\n"
+                                                  "SyntaxError: Unexpected token '<'"}]}
+        self.assertEqual(_strip_appended_html(json.dumps(receipt), "app.js", prefix + document), prefix)
+        self.assertIsNone(_strip_appended_html(json.dumps(receipt), "app.js", prefix + document + "console.log(total);"))
+        self.assertIsNone(_strip_appended_html(json.dumps(receipt), "app.js", "const html = `\n" + document + "`;"))
+        self.assertIsNone(_strip_appended_html(json.dumps(receipt), "other.js", prefix + document))
+
+    def test_generated_output_repair_preserves_a_duplicate_visible_text_assertion(self):
+        files = {
+            "index.html": '<button id="go">Apply</button><p id="total_text"></p><script src="app.js"></script>',
+            "app.js": "const output = document.getElementById('total_text'); output.textContent = '3';",
+        }
+        click = {"type": "click_expect_change", "selector": "#go", "result_selector": "#total", "text": "3"}
+        exact = {"type": "expect_text_exact", "selector": "#total_text", "text": "3"}
+        failure = json.dumps({"failed_actions": [{"action": click, "failure_reason": "selector_missing"}]})
+        repaired = _rebind_generated_output(failure, "index.html", files, [click, exact], "Apply the count")
+        self.assertEqual(repaired, [{"path": "index.html", "content": files["index.html"].replace(
+            '<p id="total_text"></p>', '<div id="total"><p id="total_text"></p></div>')}])
+        self.assertEqual(_rebind_generated_output(
+            failure, "index.html", files, [click, {**exact, "text": "4"}], "Apply the count"), [])
+        self.assertEqual(_rebind_generated_output(failure, "index.html", files, [click, exact], "Use #total"), [])
+
+    def test_generated_submit_repair_removes_only_duplicate_render_bindings(self):
+        from orchestration.browser_submit_repair import defer_generated_input_updates
+
+        goal = "Build an interactive calculator. Enter price and quantity, click Calculate, and show the total."
+        script = """const price = document.getElementById('price');
+const quantity = document.querySelector('#quantity');
+const submit = document.getElementById('submit');
+price.addEventListener('input', render);
+quantity.addEventListener('change', render);
+price.addEventListener('input', validate);
+submit.addEventListener('click', render);
+function render() { output.textContent = price.value * quantity.value; }
+"""
+        evidence = {
+            "action": {"selector": "#submit", "result_selector": "#total", "text": "12"},
+            "preceding_fills": [{"selector": "#price", "text": "3"}, {"selector": "#quantity", "text": "4"}],
+            "failure_reason": "text_unchanged", "observed_text": "12",
+        }
+        changed = defer_generated_input_updates(script, evidence, goal)
+        self.assertEqual(changed, script.replace("price.addEventListener('input', render);\n", "")
+                         .replace("quantity.addEventListener('change', render);\n", ""))
+        self.assertIsNone(defer_generated_input_updates(script, evidence, goal + " Also update live while typing."))
+        self.assertIsNone(defer_generated_input_updates(script, {**evidence, "observed_text": "11"}, goal))
+        self.assertIsNone(defer_generated_input_updates(changed, evidence, goal))
+
     def test_compact_length_plan_uses_independent_exact_conversion(self):
         def results(goal, first, second, suffix=""):
             raw = Design.model_validate({"design": "Convert lengths", "browser": dict(BROWSER, actions=[

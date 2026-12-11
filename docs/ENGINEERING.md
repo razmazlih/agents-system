@@ -76,6 +76,8 @@ For a request that directly displays the entered name, Relay binds repeated bare
 
 When a checked click succeeds and its next exact text assertion finds a missing generated element, Relay can repair the linked script using the original interaction and ordered assertions. The broker replays the same checks after the source change.
 If a submitted result already shows the exact expected text before the click, Relay checks whether the new page's HTML prefilled that output before asking the model to repair it. If the HTML has no matching preset, repair can inspect the current script alongside the observed values. The original checks still govern delivery.
+For a newly generated numeric form with an explicit submit interaction, Relay can remove duplicate input-event registrations of the same submit handler when the expected result already appears before the click. It preserves explicitly requested live updates and reruns the original browser checks. A shared text result can retain both checked selectors if their exact assertions agree. If Node rejects a separate HTML document appended to a new script, Relay can discard that trailing document at the reported line and rerun verification.
+
 For a newly generated static page with one unambiguous text output, Relay can reconnect its markup, script and stylesheet to the frozen result selector. If an exact numeric check differs only in decimal places and the generated handler has one matching fixed-precision assignment, Relay can align that assignment and replay the same checks.
 When generated HTML uses a CSS selector such as `#name` as the literal ID, Relay repairs that ID and matching label and script lookups together. The original handler and frozen check are preserved.
 

@@ -28,6 +28,7 @@ from orchestration.browser_flashcards import DeckContent, parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_markable_list import parse_markable_list
+from orchestration.browser_submit_repair import defer_generated_input_updates
 from orchestration.browser_quantities import equivalent_output_precision, ground_conversion_actions, output_precision
 from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_temperature_app
@@ -1173,6 +1174,30 @@ def _failed_javascript_syntax(failure):
     return None
 
 
+
+def _strip_appended_html(failure, target, source):
+    """Remove a separate trailing document only at the Node syntax error line."""
+    for row in json.loads(failure).get("commands", ()):
+        if row["argv"] != ["node", "--check", target] or not row["exit_code"]:
+            continue
+        excerpt = row.get("error_excerpt", "")
+        match = re.search(
+            rf"(?:^|\n)/workspace/{re.escape(target)}:(\d+)\n[ \t]*<!doctype html>[^\n]*\n"
+            r"[^\n]*\n(?:\n)?SyntaxError: Unexpected token '<'",
+            excerpt, re.I,
+        )
+        if match is None:
+            continue
+        lines = source.splitlines(keepends=True)
+        index = int(match[1]) - 1
+        if index <= 0 or index >= len(lines):
+            continue
+        tail = "".join(lines[index:]).strip()
+        if re.fullmatch(r"<!doctype html>\s*<html\b[\s\S]*</html>\s*", tail, re.I):
+            return "".join(lines[:index]).rstrip() + "\n"
+    return None
+
+
 def _failed_only_browser_text(failure):
     if not failure:
         return False
@@ -1391,7 +1416,7 @@ def _repair_evidence(result, actions):
         if "tests" in command:
             record["tests"] = command["tests"]
         if command["exit_code"]:
-            record["error_excerpt"] = (command.get("stderr") or command.get("stdout") or "")[-1200:]
+            record["error_excerpt"] = (command.get("error_excerpt") or command.get("stderr") or command.get("stdout") or "")[-1200:]
         evidence["commands"].append(record)
     browser = result.get("browser")
     if browser is not None:
@@ -1608,15 +1633,38 @@ def _rebind_generated_output(failure, target, candidate, action_plan, goal):
     old_id = next(iter(outputs))
     old_selector = "#" + old_id
     id_reference = re.compile(rf"(?<![\w-]){re.escape(old_selector)}(?![\w-])")
-    if (ids.count(old_id) != 1 or old_selector in goal
-            or any(old_selector in action.get(key, "") for action in action_plan for key in ("selector", "result_selector"))
-            or any(id_reference.search(text) for path, text in candidate.items() if not path.endswith(".css"))):
+    if ids.count(old_id) != 1 or old_selector in goal:
         return []
     tag = next(binding["tag"] for binding in bindings if binding.get("id") == old_id)
     if tag not in {"output", "div", "span", "p"}:
         return []
     escaped = re.escape(old_id)
     expected_id = expected[1:]
+    if any(id_reference.search(action.get(key, "")) for action in action_plan
+           for key in ("selector", "result_selector")):
+        if expected in goal:
+            return []
+        # A separate assertion can reference the same visible text. Retain both
+        # IDs and their checks by wrapping the unique text-only output.
+        for index, action in enumerate(action_plan):
+            if action.get("result_selector") == expected:
+                if (action["type"] != "click_expect_change" or action["selector"] != control
+                        or index + 1 == len(action_plan)
+                        or action_plan[index + 1] != {
+                            "type": "expect_text_exact", "selector": old_selector, "text": action["text"],
+                        }):
+                    return []
+            if any(id_reference.search(action.get(key, "")) for key in ("selector", "result_selector")):
+                previous = action_plan[index - 1] if index else {}
+                if (action["type"] != "expect_text_exact" or action["selector"] != old_selector
+                        or previous.get("result_selector") != expected or previous.get("text") != action["text"]):
+                    return []
+        leaf = rf"""<{tag}\b[^<>]*?\s+id\s*=\s*(['"]){escaped}\1[^<>]*>[^<>]*</{tag}\s*>"""
+        wrapper = "div" if tag in {"div", "p"} else "span"
+        markup, count = re.subn(leaf, lambda match: f'<{wrapper} id="{expected_id}">{match[0]}</{wrapper}>', html)
+        return [{"path": target, "content": markup}] if count == 1 else []
+    if any(id_reference.search(text) for path, text in candidate.items() if not path.endswith(".css")):
+        return []
     markup, markup_count = re.subn(
         rf"""(<{tag}\b[^<>]*?\s+id\s*=\s*)(['"]){escaped}\2""",
         lambda match: match[1] + match[2] + expected_id + match[2], html,
@@ -2306,6 +2354,11 @@ class EngineeringRun:
                         target = matches[0]
                         already_expected = (transition and transition.get("failure_reason") == "text_unchanged"
                                             and transition.get("observed_text") == transition["action"]["text"])
+                        if already_expected and not dynamic_output and (deferred := defer_generated_input_updates(
+                                candidate[target], transition, goal)):
+                            emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                               "reason": "Keep result updates on the requested submit control"})
+                            return validate({"edits": [{"path": target, "content": deferred}]})
                         rewrite = {"requirements": goal, "target_file": target,
                                    **({"missing_output_after_verified_click": dynamic_output,
                                        "current_source": candidate[target], "browser_actions": browser["actions"]}
@@ -2350,6 +2403,10 @@ class EngineeringRun:
                                     raise
                 target = _failed_javascript_syntax(failure)
                 if browser and target and target in required and any(row["path"] == target for row in candidates):
+                    if target not in existing and (stripped := _strip_appended_html(failure, target, candidate[target])):
+                        emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                           "reason": "Remove a trailing HTML document rejected by the JavaScript parser"})
+                        return validate({"edits": [{"path": target, "content": stripped}]})
                     # A newly generated file that does not parse has no complete
                     # source to preserve. Keep the sibling files and their contracts.
                     focused = {
