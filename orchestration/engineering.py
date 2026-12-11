@@ -17,6 +17,7 @@ from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, di
 from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
+from orchestration.browser_counter import simple_counter_plan
 from orchestration.browser_echo import ground_name_echo_actions
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_quantities import equivalent_output_precision, ground_temperature_actions, output_precision
@@ -2496,15 +2497,16 @@ class EngineeringRun:
             literal_actions = _operator_browser_actions(goal) if manifest else ()
             conditional_results = list(_conditional_browser_results(goal))[:MAX_BROWSER_ACTIONS]
             static = bool(manifest and not require_state)
-            append_plan = simple_append_plan(goal) if not (history or older or replies or controls or
-                                                           conditional_results or memory) else None
+            direct_plan = None
+            if not (history or older or replies or controls or conditional_results or memory):
+                direct_plan = simple_append_plan(goal) or simple_counter_plan(goal)
             compact_browser = (not static and not workspace["files"] and not require_state
-                               and (append_plan or _INTERACTIVE_REQUEST.search(goal)) and not _BACKEND_SERVICE.search(goal)
+                               and (direct_plan or _INTERACTIVE_REQUEST.search(goal)) and not _BACKEND_SERVICE.search(goal)
                                and not _CLI_REQUEST.search(goal) and not _BUILD_STACK.search(goal) and len(goal) <= 120
                                and getattr(self.gateway, "uses_ollama", False) is True)
-            if compact_browser and append_plan is not None:
+            if compact_browser and direct_plan is not None:
                 proposal = self._check_delivery_design(
-                    Design.model_validate(append_plan).model_dump(), goal,
+                    Design.model_validate(direct_plan).model_dump(), goal,
                     require_state=False, manifest=(), entry=None, compact_browser=True,
                 )
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})

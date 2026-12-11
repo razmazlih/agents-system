@@ -28,6 +28,7 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
+from orchestration.browser_counter import simple_counter_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
@@ -1103,6 +1104,26 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(actions[-2:], [actions[2], actions[5]])
         self.assertIsNone(simple_append_plan(goal + " Add a way to move entries."))
         self.assertIsNone(simple_append_plan(goal + " Use #count as the output."))
+
+    async def test_fresh_counter_checks_initial_score_increment_and_reset_without_a_model_draft(self):
+        async def unexpected(**_kwargs):
+            raise AssertionError("The complete counter brief should use its direct plan")
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=unexpected), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        goal = "Build an interactive score counter with Increase and Reset buttons. Start at zero."
+        plan = await runner.prepare(goal, [], "engineering", budget, emit, strength="medium")
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit)
+        steps = result["design"]["browser"]["actions"]
+        self.assertEqual(steps[0], {"type": "expect_text_exact", "selector": "#count", "text": "0"})
+        self.assertEqual([(action["selector"], action["text"]) for action in steps
+                          if action["type"] == "click_expect_change"],
+                         [("#increment", "1"), ("#increment", "2"), ("#reset", "0"), ("#increment", "1")])
+        self.assertNotIn("fill", {action["type"] for action in steps})
+        self.assertIsNone(simple_counter_plan(goal + " Add an input for the step."))
+        self.assertIsNone(simple_counter_plan(goal.replace("zero", "five")))
 
     def test_append_scenario_checks_submitted_items_and_uses_count_as_an_output(self):
         goal = "Build an interactive packing list. Type items, add each to the visible list, and show the item count."
