@@ -752,6 +752,80 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                          ["fill", "click", "expect_text", "navigate", "expect_text"])
         self.assertEqual(plan["browser"]["actions"][0], {"type": "fill", "selector": "#new", "text": "proof"})
 
+    def test_browser_checks_require_explicit_conditional_result(self):
+        normal = [
+            {"type": "fill", "selector": "#amount", "text": "4"},
+            {"type": "click_expect_change", "selector": "#calculate", "result_selector": "#result", "text": "3"},
+        ]
+        boundary = {"type": "fill", "selector": "#amount", "text": "0"}
+        click = {"type": "click", "selector": "#calculate"}
+        exact = {"type": "expect_text_exact", "selector": "#result", "text": "×"}
+        goals = (
+            'Clicking #calculate updates #result. If #amount equals 0, show only "×" in #result.',
+            "Clicking #calculate updates #result. אם הכמות היא 0, הצג ב־#result רק ×.",
+        )
+        for goal in goals:
+            def check(actions):
+                design = {"browser": dict(BROWSER, actions=normal + actions),
+                          "single_file": False, "build_outputs": []}
+                return EngineeringRun._check_design(design, goal)["browser"]["actions"]
+
+            for incomplete in (
+                [], [boundary, click, dict(exact, text="∞")], [boundary, click, dict(exact, selector="#other")],
+                [dict(boundary, text="1"), click, exact], [boundary, exact],
+            ):
+                with self.subTest(goal=goal, incomplete=incomplete), self.assertRaisesRegex(InvalidReport, "exact text"):
+                    check(incomplete)
+            self.assertEqual(check([boundary, click, exact]), normal + [boundary, click, exact])
+            checked_click = {"type": "click_expect_change", "selector": "#calculate",
+                             "result_selector": "#result", "text": "×"}
+            self.assertEqual(check([boundary, checked_click]), normal + [boundary, checked_click])
+
+    def test_conditional_capacity_uses_declared_per_unit_field(self):
+        goal = ("Enter the workload in #quantity and jobs per batch in #per-batch. "
+                "Clicking #run updates #result. If capacity is 0, show only \"Unavailable\" in #result.")
+        actions = [
+            {"type": "fill", "selector": "#quantity", "text": "5"},
+            {"type": "fill", "selector": "#per-batch", "text": "2"},
+            {"type": "click_expect_change", "selector": "#run", "result_selector": "#result", "text": "3"},
+            {"type": "fill", "selector": "#per-batch", "text": "0"},
+            {"type": "click", "selector": "#run"},
+            {"type": "expect_text_exact", "selector": "#result", "text": "Unavailable"},
+        ]
+
+        def check(actions):
+            design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+            return EngineeringRun._check_design(design, goal)["browser"]["actions"]
+
+        wrong = actions[:3] + [dict(actions[3], selector="#quantity")] + actions[4:]
+        confounded = actions[:4] + [dict(actions[3], selector="#quantity")] + actions[4:]
+        for invalid in (wrong, confounded):
+            with self.assertRaisesRegex(InvalidReport, "Fill #per-batch"):
+                check(invalid)
+        self.assertEqual(check(actions), actions)
+
+    def test_static_numeric_click_samples_the_named_result_before_clicking(self):
+        goal = ("Clicking #estimate shows the average as a number with two decimals in #answer. "
+                "Show a dash for an empty input.")
+        normal = [["fill", "#input", "5"], ["click", "#estimate"], ["expect_text_exact", "#answer", "2.50"]]
+        boundary = [["fill", "#input", ""], ["click", "#estimate"], ["expect_text_exact", "#answer", "—"]]
+
+        def check(actions):
+            design = Design(design="Calculate and render the average", browser={"actions": actions}).model_dump()
+            return EngineeringRun._check_design(design, goal, manifest=("index.html",), entry=".")["browser"]["actions"]
+
+        expected = check([normal[0], ["click_expect_change", "#estimate", "2.50"], *boundary])
+        self.assertEqual(expected[1], {
+            "type": "click_expect_change", "selector": "#estimate", "result_selector": "#answer", "text": "2.50",
+        })
+        self.assertEqual(check(normal + boundary), expected)
+        self.assertEqual(expected[3:], [
+            {"type": "click", "selector": "#estimate"},
+            {"type": "expect_text_exact", "selector": "#answer", "text": "—"},
+        ])
+        with self.assertRaisesRegex(InvalidReport, "observable"):
+            check([*normal[:2], ["expect_text_exact", "h1", "2.50"], *boundary])
+
     def test_explicit_browser_contract_retains_all_operator_checks_in_order(self):
         design = {"browser": BROWSER, "single_file": False, "build_outputs": []}
         goal = ('Fill #label with "Sample", click #apply, and expect "Sample" in #output. '

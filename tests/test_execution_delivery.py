@@ -400,6 +400,36 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_preview_rejects_wrong_conditional_output(self):
+        from orchestration.engineering import EngineeringRun
+
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        goal = 'Clicking #apply updates #result. If #quantity equals 0, show only "Unavailable" in #result.'
+        browser = {"actions": [
+            {"type": "fill", "selector": "#quantity", "text": "5"},
+            {"type": "click_expect_change", "selector": "#apply", "result_selector": "#result", "text": "10"},
+            {"type": "fill", "selector": "#quantity", "text": "0"},
+            {"type": "click", "selector": "#apply"},
+            {"type": "expect_text_exact", "selector": "#result", "text": "Unavailable"},
+        ]}
+        plan = EngineeringRun._check_design(
+            {"browser": browser, "single_file": False, "build_outputs": []}, goal)
+        check = BrowserCheck.model_validate(plan["browser"])
+        markup = (b'<input id="quantity" type="number"><button id="apply">Apply</button>'
+                  b'<output id="result"></output><script type="module" src="app.js"></script>')
+        for zero_text, passed in (("0", False), ("Unavailable", True)):
+            script = (b'document.querySelector("#apply").onclick = () => {'
+                      b'const quantity = Number(document.querySelector("#quantity").value);'
+                      b'document.querySelector("#result").textContent = quantity ? quantity * 2 : '
+                      + repr(zero_text).encode() + b'; };')
+            with self.subTest(zero_text=zero_text):
+                report, _ = check_browser(sandbox, {"index.html": markup, "app.js": script}, check)
+                self.assertIs(report["passed"], passed, report)
+                for viewport in report["viewports"]:
+                    self.assertTrue(viewport["checks"][2]["passed"])
+                    self.assertIs(viewport["checks"][5]["passed"], passed)
+
     def test_preview_denies_storage_while_guarded_module_updates_once(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
                                    socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))

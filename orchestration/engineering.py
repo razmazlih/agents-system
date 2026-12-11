@@ -338,14 +338,39 @@ def _has_operator_sequence(actions, expected):
 
 
 def _declared_numeric_outputs(goal):
-    return set(re.findall(
-        r"(#[\w-]+)\s+(?:shows?|displays?|renders?|reports?)\b[^.!?;#]{0,96}"
-        r"\bas an? (?:integer|number)\b", goal, re.IGNORECASE))
+    matches = re.finditer(
+        rf"{_SELECTOR}\s+(?:shows?|displays?|renders?|reports?)\b[^.!?;#]{{0,96}}?"
+        rf"\bas an? (?:integer|number)\b(?:[^.!?;#]{{0,72}}?\bin\s+{_SELECTOR})?",
+        goal, re.IGNORECASE,
+    )
+    return {match[2] or match[1] for match in matches}
 
 
 def _single_numeric_output(goal):
     outputs = _declared_numeric_outputs(goal)
     return next(iter(outputs)) if len(outputs) == 1 else None
+
+
+def _check_numeric_clicks(actions, controls, result):
+    """Add a live pre-click sample without replacing an exact postcondition."""
+    converted = {action["selector"] for action in actions if action["type"] == "click_expect_change"}
+    checked = []
+    index = 0
+    while index < len(actions):
+        click = actions[index]
+        exact = actions[index + 1] if index + 1 < len(actions) else {}
+        if (click["type"] == "click" and click["selector"] in controls - converted
+                and click["selector"] != result and exact.get("type") == "expect_text_exact"
+                and exact["selector"] == result and re.fullmatch(r"[+-]?\d+(?:\.\d+)?", exact["text"])
+                and (not checked or checked[-1] != exact)):
+            checked.append({"type": "click_expect_change", "selector": click["selector"],
+                            "result_selector": result, "text": exact["text"]})
+            converted.add(click["selector"])
+            index += 2
+        else:
+            checked.append(click)
+            index += 1
+    return checked
 
 
 def _check_static_assertion_consistency(actions, goal):
@@ -443,6 +468,76 @@ def _requested_control_selectors(goal):
     return set(_NAMED_CLICK.findall(goal)) | set(_SELECTOR_EFFECT.findall(goal))
 
 
+# Only infer checks from explicit numeric equality and an exact literal paired
+# with a result ID. Unstructured descriptions still go through model planning.
+_CONDITIONAL_RESULT = re.compile(
+    rf"(?:\b(?:if|when)\b|(?<!\w)אם)\s+(?P<condition>[^,;.!?\n]{{1,100}}?)"
+    rf"\s*(?:=|\bis\b|\bequals\b|\bהיא\b|\bהוא\b)\s*(?P<value>[+-]?[0-9]+),\s*"
+    rf"(?:show|display|render|הצג)\s+(?:(?:only|exactly|רק|בדיוק)\s+)?"
+    rf"(?:(?:in|ב[־-]?)\s*(?P<first>{_SELECTOR[1:-1]})\s+(?:only\s+|exactly\s+|רק\s+|בדיוק\s+)?)?"
+    rf"(?P<text>{_QUOTED_LABEL}|[^\w\s.,;:!?])"
+    rf"(?:\s+(?:in|ב[־-]?)\s*(?P<last>{_SELECTOR[1:-1]}))?(?=\s*(?:[.,;!?]|$))",
+    re.IGNORECASE,
+)
+
+
+def _conditional_browser_results(goal):
+    selectors = set(re.findall(_SELECTOR, goal))
+    for match in _CONDITIONAL_RESULT.finditer(goal):
+        result = match["first"] or match["last"]
+        if not result:
+            continue
+        condition = match["condition"]
+        fields = set(re.findall(_SELECTOR, condition))
+        if not fields:
+            names = set(re.findall(r"[^\W_]+", condition.casefold()))
+            fields = {selector for selector in selectors - {result} if selector[1:].casefold() in names}
+            # Capacity can be specified as an amount per unit. Ground that
+            # reading only when the request supplies a unique matching ID.
+            if not fields and names & {"capacity", "קיבולת", "הקיבולת"}:
+                fields = {selector for selector in selectors - {result}
+                          if re.search(r"(?:^#|[-_])(?:capacity(?:$|[-_])|per[-_])", selector, re.I)}
+        if len(fields) <= 1:
+            literal = match["text"]
+            yield {"field": next(iter(fields), None), "value": match["value"], "result": result,
+                   "text": literal[1:-1] if len(literal) > 1 else literal}
+
+
+def _has_conditional_result(actions, requirement, controls):
+    field = requirement["field"]
+    if field is None:
+        filled = {action["selector"] for action in actions if action["type"] == "fill"}
+        if len(filled) != 1:
+            return False
+        field = next(iter(filled))
+    inputs = {}
+    normal_inputs = {}
+    clicked = False
+    for action in actions:
+        kind = action["type"]
+        if kind == "navigate":
+            inputs.clear()
+            normal_inputs.clear()
+            clicked = False
+        elif kind == "fill":
+            inputs[action["selector"]] = action["text"]
+            clicked = False
+        elif kind in {"click", "click_expect_change"}:
+            control = action["selector"]
+            others = {selector: text for selector, text in inputs.items() if selector != field}
+            if field in inputs and inputs[field] != requirement["value"]:
+                normal_inputs[control] = others
+            clicked = (inputs.get(field) == requirement["value"] and (not controls or control in controls)
+                       and (not others or normal_inputs.get(control) == others))
+            if clicked and kind == "click_expect_change" and action["result_selector"] == requirement["result"] \
+                    and action["text"] == requirement["text"]:
+                return True
+        elif clicked and kind == "expect_text_exact" and action["selector"] == requirement["result"] \
+                and action["text"] == requirement["text"]:
+            return True
+    return False
+
+
 def _check_browser_behavior(goal, browser, operator_actions):
     def record_label(control, caption):
         aria = _ARIA_CONTROL.fullmatch(control)
@@ -453,8 +548,9 @@ def _check_browser_behavior(goal, browser, operator_actions):
 
     named = _requested_control_selectors(goal)
     labels = _requested_control_labels(goal)
+    conditional_results = tuple(_conditional_browser_results(goal))
     if browser is None:
-        if operator_actions or named or labels:
+        if operator_actions or named or labels or conditional_results:
             raise _BrowserBehavior("Use a browser design for the explicit operator browser workflow")
         return
 
@@ -462,6 +558,15 @@ def _check_browser_behavior(goal, browser, operator_actions):
     if operator_actions and not _has_operator_sequence(actions, operator_actions):
         raise _BrowserBehavior("The browser plan omits part of the explicit operator checks",
                                category="browser_contract")
+    for requirement in conditional_results:
+        if not _has_conditional_result(actions, requirement, named):
+            field = requirement["field"] or "the input named in the condition"
+            raise _BrowserBehavior(
+                f"Fill {field} with {requirement['value']!r}, operate the control, and check "
+                f"exact text {requirement['text']!r} in {requirement['result']}. For multiple inputs, "
+                "start with ordinary valid inputs and change only the field in the condition.",
+                category="browser_contract",
+            )
     if not named and not labels and not _INTERACTIVE_REQUEST.search(goal):
         return
 
@@ -1037,7 +1142,17 @@ class EngineeringRun:
                 raise InvalidReport("Add a browser text assertion or an isolated backend API check")
             if not browser.require_responsive or min(browser.viewports) > 480 or max(browser.viewports) < 1024:
                 raise InvalidReport("Enable browser.require_responsive and include a viewport at most 480 and one at least 1024")
-        _check_browser_behavior(goal, browser.model_dump() if browser else None, operator_actions)
+        try:
+            _check_browser_behavior(goal, browser.model_dump() if browser else None, operator_actions)
+        except _BrowserBehavior as error:
+            result = _single_numeric_output(goal) if manifest and not operator_actions else None
+            if not browser or not result or error.category != "browser_effect_missing":
+                raise
+            data = browser.model_dump()
+            data["actions"] = _check_numeric_clicks(data["actions"], _requested_control_selectors(goal), result)
+            _check_browser_behavior(goal, data, operator_actions)
+            browser = BrowserCheck.model_validate(data)
+            _check_static_assertion_consistency(browser.actions, goal)
         if design["single_file"] and (not browser or browser.server == "static"):
             raise InvalidReport("Use single_file only for a self-contained backend server")
         try:
@@ -1509,6 +1624,7 @@ class EngineeringRun:
             require_state = self._requires_service_state(goal, workspace.get("verification"))
             controls = sorted(_requested_control_selectors(goal))
             literal_actions = _operator_browser_actions(goal) if manifest else ()
+            conditional_results = list(_conditional_browser_results(goal))[:MAX_BROWSER_ACTIONS]
             static = bool(manifest and not require_state)
             numeric_output = _single_numeric_output(goal) if static else None
             system = _STATIC_DESIGN if static else _DESIGN
@@ -1519,10 +1635,17 @@ class EngineeringRun:
                 system += ("\nThe short change action checks numeric_result_selector. Supply just the control "
                            "and its expected numeric text. Use separate exact assertions for item text and order. "
                            "For controls that change other outputs, use an exact before check, click and exact after check.")
+            if conditional_results:
+                system += ("\nFor each required_conditional_results entry, fill its field with value, "
+                           "resolve the named input if field is empty, use the requested control once, "
+                           "then assert exact text in result. "
+                           "For a form with multiple inputs, first exercise the same control with ordinary valid "
+                           "inputs, then change only the field in the condition.")
             proposal = await self._model(step, system, {
                 "requirements": goal, "browser_test_date": date.today().isoformat(), "earlier_conversation": history,
                 **({"required_control_selectors": controls[:MAX_BROWSER_ACTIONS]} if controls else {}),
                 **({"operator_checks": literal_actions[:MAX_BROWSER_ACTIONS]} if literal_actions else {}),
+                **({"required_conditional_results": conditional_results} if conditional_results else {}),
                 **({"numeric_result_selector": numeric_output} if numeric_output else {}),
                 **({"require_service_state": True} if require_state else {}),
                 **({"allowed_source_files": list(manifest), "static_entry": entry} if manifest else {}),

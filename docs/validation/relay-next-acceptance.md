@@ -11,6 +11,8 @@ The public cohort contains 20 synthetic tasks in Hebrew and English. Every promp
 
 The initial target is at least 18 passes among all 20 scored tasks, with zero claimed deliveries or verified candidates that fail independent grading. A finished turn that lacks a verified outcome is counted separately. Partial selections are diagnostic. This is a public synthetic cohort whose cases were authored separately from the runtime modules. A later private cohort is required to substantiate performance on unseen tasks.
 
+Static browser plans preserve the declared numeric result selector. A generated click followed by an exact numeric assertion on that result can use the broker's live before-and-after check. For supported explicit numeric conditions with literal output, the plan also exercises the condition and checks the exact rendered text. If multiple inputs are filled, the scenario holds the other inputs constant from an ordinary trial using the same control. The independent browser grader still checks the delivered bytes with its own input values.
+
 ## Run the cohort
 
 Use the native virtual environment, a running loopback Ollama instance and, for development cases, an already installed enforcing execution image with Chromium. Pick the full model and image digests before the comparison. The evaluator stops admission when the concurrent model, memory, power or thermal checks deny access. It starts one isolated case at a time.
