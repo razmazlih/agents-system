@@ -85,6 +85,30 @@ class DeliveryTests(TestCase):
             self.assertEqual(self.response("/content/index.html", dest="iframe")[0], 404)
         self.assertNotEqual(urlsplit(urls[0]).netloc, urlsplit(urls[1]).netloc)
 
+    def test_retained_storage_origin_survives_renewal_but_old_asset_token_does_not(self):
+        files = {"index.html": b"<h1>Verified app</h1>"}
+
+        def open_preview(scope):
+            result = self.service.publish("project", files, isolated_storage=True, storage_scope=scope)
+            wrapper = self.response(result["preview_url"])[1]
+            return result["preview_url"], re.search(rb'src="([^"]+)"', wrapper)[1].decode()
+
+        old_wrapper, old_asset = open_preview("retained-project-chat-revision")
+        old_token = urlsplit(old_wrapper).path.split("/")[2]
+        deadline = self.service._publications[old_token].expires
+        with patch.object(delivery.time, "monotonic", return_value=deadline + 1):
+            fresh_wrapper, fresh_asset = open_preview("retained-project-chat-revision")
+            _, other_asset = open_preview("other-project-chat-revision")
+            host = urlsplit(fresh_asset).netloc
+            self.assertEqual(host, urlsplit(old_asset).netloc)
+            self.assertNotEqual(host, urlsplit(other_asset).netloc)
+            self.assertNotEqual(old_wrapper, fresh_wrapper)
+            self.assertEqual(self.response(old_wrapper)[0], 404)
+            self.assertEqual(self.response(old_asset, host=host, dest="iframe")[0], 404)
+            self.assertEqual(self.response(fresh_asset, host=host, dest="iframe")[0], 200)
+            self.assertEqual(self.response(other_asset, host=host, dest="iframe")[0], 404)
+            self.assertEqual(self.response(fresh_asset, host=urlsplit(other_asset).netloc, dest="iframe")[0], 404)
+
     def test_denies_wrong_host_invalid_paths_and_expired_links(self):
         result = self.service.publish("project", {"index.html": b"test"})
         base = result["preview_url"]

@@ -107,6 +107,7 @@ class _Publication:
     service: PrivateService | DeferredService | None = None
     service_browser: bool = False
     isolated_storage: bool = False
+    storage_scope: str | None = None
 
 
 class DeferredService:
@@ -278,7 +279,7 @@ class DeliveryService:
                 "sha256": sha256(publication.payload).hexdigest(), "expires_seconds": PREVIEW_SECONDS}
 
     def publish(self, project, snapshot, entry="index.html", *, screenshot=None, service=None,
-                service_browser=False, isolated_storage=False):
+                service_browser=False, isolated_storage=False, storage_scope=None):
         files = _snapshot_files(snapshot)
         if entry is not None and (not _safe_path(entry) or PurePosixPath(entry).suffix.lower() not in {".html", ".htm"}):
             raise ValueError("Preview entry must name a relative HTML document")
@@ -300,7 +301,7 @@ class DeliveryService:
         publication = _Publication(project, secrets.token_hex(16), expires,
                                    _zip(files), preview, entry if entry in preview else None,
                                    service=service, service_browser=service_browser,
-                                   isolated_storage=isolated_storage and service is None)
+                                   isolated_storage=isolated_storage and service is None, storage_scope=storage_scope)
         origin, tokens = self._register(publication, image) if image else self._register(publication)
         token = tokens[0]
         result = {**self._receipt(publication), "files": len(files),
@@ -390,15 +391,25 @@ class DeliveryService:
             self._purge(time.monotonic())
             hosts = headers.get_all("Host")
             shared_host = hosts == [f"127.0.0.1:{port}"]
-            separate = None if shared_host else next(
-                (item for token, item in self._publications.items() if hosts == [_service_host(token, port)]), None,
-            )
+            separate = None
+            storage_token = None
+            if not shared_host:
+                storage_target = re.match(r"^/([A-Za-z0-9_-]{43})/content/", target)
+                if storage_target:
+                    token = storage_target[1]
+                    item = self._publications.get(token)
+                    if (item and item.isolated_storage and item.entry
+                            and hosts == [_service_host(item.storage_scope or token, port)]):
+                        separate, storage_token = item, token
+                if separate is None:
+                    separate = next((item for token, item in self._publications.items()
+                                     if not item.isolated_storage and hosts == [_service_host(token, port)]), None)
         if not shared_host:
             if separate is None:
                 return missing
             child_origin = f"http://{hosts[0]}"
-            if separate.isolated_storage and separate.entry:
-                return self._storage_asset(separate, origin, child_origin, headers, method, target, missing)
+            if storage_token:
+                return self._storage_asset(separate, origin, child_origin, storage_token, headers, method, target, missing)
             browser_service = self._browser_runtime(separate)
             if browser_service is None:
                 return missing
@@ -478,7 +489,7 @@ class DeliveryService:
         if item.isolated_storage:
             if name:
                 return missing
-            allowed = f"http://{_service_host(token, port)}/content/"
+            allowed = f"http://{_service_host(item.storage_scope or token, port)}/{token}/content/"
             entry = escape(quote(item.entry, safe="/"), quote=True)
             return self._preview_frame(allowed + entry, allowed, "allow-scripts allow-same-origin")
         allowed = f"{origin}/p/{token}/content/"
@@ -504,7 +515,7 @@ class DeliveryService:
         return 200, payload, headers
 
     @staticmethod
-    def _storage_asset(item, parent, child_origin, headers, method, target, missing):
+    def _storage_asset(item, parent, child_origin, token, headers, method, target, missing):
         if method not in {"GET", "HEAD"}:
             return missing
         try:
@@ -512,9 +523,10 @@ class DeliveryService:
             path = unquote(parsed.path, errors="strict")
         except (UnicodeError, ValueError):
             return missing
-        if parsed.scheme or parsed.netloc or parsed.fragment or not path.startswith("/content/"):
+        prefix = f"/{token}/content/"
+        if parsed.scheme or parsed.netloc or parsed.fragment or not path.startswith(prefix):
             return missing
-        asset = path.removeprefix("/content/")
+        asset = path.removeprefix(prefix)
         payload = item.preview.get(asset)
         if payload is None:
             return missing
@@ -526,7 +538,7 @@ class DeliveryService:
             "Content-Type": content_type,
             "Cross-Origin-Resource-Policy": "cross-origin" if html else "same-origin",
             "Content-Security-Policy": preview_content_policy(
-                f"{child_origin}/content/", parent, isolated_storage=True,
+                f"{child_origin}{prefix}", parent, isolated_storage=True,
             ),
         }
 

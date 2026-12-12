@@ -640,10 +640,16 @@ class Broker:
             service = DeferredService(lambda lifetime, expires_at: self._start_verified_service(
                 project, snapshot, None, revision_scope, lifetime=lifetime, expires_at=expires_at,
             ))
+        storage = {}
+        if observes_page_reload(snapshot.checks.get("browser")):
+            storage["isolated_storage"] = True
+            if revision_scope is not None:
+                conversation, revision = revision_scope
+                binding = json.dumps([project, conversation, revision], separators=(",", ":"), ensure_ascii=True)
+                storage["storage_scope"] = digest(binding.encode("ascii"))
         try:
             result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry,
-                                           screenshot=snapshot.screenshot,
-                                           **({"isolated_storage": True} if observes_page_reload(snapshot.checks.get("browser")) else {}),
+                                           screenshot=snapshot.screenshot, **storage,
                                            **({"service": service, "service_browser": getattr(service, "browser_page", False)}
                                               if service else {}))
         except BaseException as error:
