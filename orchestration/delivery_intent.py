@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import re
 
 from execution.protocol import ExecutionError
+from orchestration.browser_revision_edits import footer_addition
 from orchestration.reports import InvalidReport
 from orchestration.source_actions import standalone_manifest
 
@@ -186,6 +187,7 @@ class DeliveryIntent:
     follows_project_work: bool = False
     explicit_managed_edit: bool = False
     reference_only: bool = False
+    artifact_scope_needed: bool = False
 
 
 def _directive(prompt):
@@ -223,6 +225,8 @@ def delivery_intent(prompt):
     line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
     if _REPOSITORY_EDIT.match(line) and (repository or _REPO.search(_QUOTES.sub("", line))):
         return DeliveryIntent(mode="repository")
+    if footer_addition(text):
+        return DeliveryIntent(follows_project_work=True, artifact_scope_needed=True)
     if _INLINE_CODE_REQUEST.match(line) and not repository:
         explicit = _QUOTES.sub("", directive)
         if _CODE_BLOCK_REPLY.search(explicit) and not _CODE_DELIVERY_SCOPE.search(directive):

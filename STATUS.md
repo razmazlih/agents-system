@@ -100,6 +100,8 @@ Browser release `a24debe` preserved 125 conversations and kept all five frozen b
 
 A Hebrew follow-up asking for a literal footer on the existing market page failed in model-driven revision. A supported additive footer request now edits only the selected retained HTML revision and appends an exact footer check to the prior browser checks. Chromium rejected the original market source for the missing footer, then accepted the added footer along with all previously verified content and layout.
 
+The first live retry went to ordinary conversation instead of the revision path and claimed the footer had been added without producing an artifact. Explicit footer additions now select the retained artifact's execution mode before model classification. With no retained artifact, the API requests the original conversation instead of starting a revision.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

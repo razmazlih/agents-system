@@ -143,6 +143,8 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         return routing_error(503, blocker, selected.detail)
     if blocker == "intent_unclear":
         return routing_error(422, blocker, "Specify whether Relay should build, edit or test software, or only describe it.")
+    if blocker == "prior_delivery_unavailable":
+        return routing_error(422, blocker, "Open the conversation that contains the page you want to edit.")
     route = None
     if mode in EXECUTION_MODES:
         broker = request.app.state.execution_broker

@@ -251,10 +251,17 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
         context = {"artifact": {"mode": "engineering"}, "recent": []}
         for prompt, expected in (("Add search to the existing app", "engineering"),
+                                 ('באותו עמוד, הוסף כותרת תחתונה עם הטקסט "להתראות בשוק ביום חמישי". '
+                                  'שמור על הכותרות, התוכן וכיוון העברית הקיימים.', "engineering"),
                                  ("Add a field to the CRM", "application")):
             decision = await select_strategy(ConversationMessage(prompt=prompt), context,
                                              gateway=None, capacity=None, limits=None)
             self.assertEqual((decision.mode, decision.intent), (expected, "edit"), prompt)
+        unbound = await select_strategy(
+            ConversationMessage(prompt='Add a footer with the text "See you soon".'),
+            {"artifact": None, "recent": []}, gateway=None, capacity=None, limits=None,
+        )
+        self.assertEqual(unbound.blocker, "prior_delivery_unavailable")
 
     async def test_auto_and_manual_checks_preserve_a_no_edit_instruction(self):
         from backend.schemas import ConversationMessage
