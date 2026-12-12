@@ -244,7 +244,7 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
-    def test_native_faq_checks_both_disclosures_and_independent_state(self):
+    async def test_native_faq_checks_both_disclosures_and_independent_state(self):
         goal = ('Create a responsive web FAQ for a repair cafe. Use native details and summary controls, '
                 'with both answers collapsed initially. The questions should be "Do I need to book?" and '
                 '"What should I bring?". The answers should be "Walk-ins are welcome." and "Bring the item.". '
@@ -257,6 +257,16 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(brief.source()), {"index.html", "app.css"})
         self.assertNotIn(" open", brief.source()["index.html"])
         self.assertIsNone(parse_native_faq(goal.replace("leave the other unchanged", "close the other")))
+        generate = AsyncMock(side_effect=AssertionError("The recognized FAQ should use the compiler"))
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "a" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate, uses_ollama=True), AgentRegistry.load())
+        budget = RunBudget()
+        plan = await runner.prepare(goal, [], "engineering", budget, lambda *_: None)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="one", run_id="fixture", emit=lambda *_: None)
+        self.assertEqual(result["source_method"], "native_faq_compiler")
+        self.assertEqual(result["design"]["source_files"], ["index.html", "app.css"])
+        generate.assert_not_awaited()
 
     def test_hebrew_literal_page_requires_hebrew_language_and_rtl(self):
         goal = ('בנה אתר רספונסיבי לסטודיו לקרמיקה. כותרת העמוד צריכה להיות בית החומר. '
