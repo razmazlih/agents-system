@@ -22,6 +22,12 @@ A paired Gemma check recovered two build tasks that previously failed during des
 
 The pinned Mac cohort on runtime `de88367` verified 18 of 20 with zero false successes, zero blocks and all 15 prior passes retained. The three new passes were temperature conversion, the packing tally and the archival-mode continuation. Two static plans remain intermittent. Hosted CI, final independent review and the independent workload remain open. [Validation evidence](docs/validation/relay-execution-stability-2026-12-10.md)
 
+## Local verified build delivery · 2026-12-12
+
+The local workbench and broker run `1d07b3f`. Three new Auto builds returned verified SQLite preview links while no backend containers were running. Opening one link started exactly one runtime. An unopened interactive backend preview has no runtime allocation. SQLite restart verification and the 1,502-test Linux offline suite passed on this revision.
+
+The unchanged public Gemma 4 12B cohort on `1d07b3f` verified 14 of 20 cases in its initial run. Two builds failed and local resource admission blocked four continuation cases. All four blocked cases verified in a separate retry after host memory recovered. Neither run produced a false success. The 18-of-20 full-cohort threshold, independent workload and hosted checks remain open for this revision.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
