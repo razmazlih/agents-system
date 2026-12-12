@@ -110,6 +110,8 @@ The live tool-library FAQ failed in design. Explicit requests for two initially 
 
 The live tool-library FAQ delivered on `6639500` and passed keyboard and pointer checks in Chrome at 360 and 1280 pixels. A separate phrasing with “web FAQ” failed because the recognized compiler still depended on an additional browser keyword. Registered browser compilers now enter the compact static path on their own recognized brief.
 
+Release `7de6902` preserved all 130 existing conversations during the app-only update. The repair café request delivered through live Auto. Independent Chrome checks confirmed both live FAQ previews at 360 and 1280 pixels, including keyboard and pointer operation. The release passed 1,527 Linux offline tests with six skips and all five unchanged build scenarios.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
