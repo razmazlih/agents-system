@@ -56,6 +56,8 @@ The local workbench was upgraded to `e13e1b2`, preserving 96 conversation IDs. I
 
 A direct English build brief exposed an intent-routing conflict when it included both click instructions and an explicit HTML manifest. The local workbench now runs `f149445`, which treats an explicit build with a declared manifest as source delivery while preserving interactions explicitly scoped to an existing page. The reverse conversion delivered through both isolated Auto and live Auto. Chrome displayed 37.00 for 98.6 Fahrenheit. The app-only routing update preserved 98 conversation IDs.
 
+The next candidate handles declared reading-time division with integer ceiling and a declared first-in, first-out queue with an exact integer count. Their plans check distinct operands, rounding and invalid rates, and queue order across insertions and removals. With Gemma 3 4B at 4,096 tokens, all five frozen build cases verified with the unchanged independent grader and no false successes. The full 20-case gate and broader independent workload remain open.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

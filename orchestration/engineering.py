@@ -21,6 +21,7 @@ from models.gateway import Gateway
 from models.providers import ProviderUnavailable
 from orchestration.browser_counter import explicit_counter_plan, simple_counter_plan
 from orchestration.browser_division import explicit_division_plan, parse_division
+from orchestration.browser_queue import parse_declared_queue
 from orchestration.browser_entry_totals import parse_entry_totals
 from orchestration.browser_font_size import parse_font_size_app
 from orchestration.browser_revision_edits import background_change, edit_background, edit_heading, heading_change
@@ -491,6 +492,7 @@ _HEADING_EDIT_METHOD = "verified_heading_edit"
 _DECLARED_SOURCE_METHODS = {
     "declared_division_compiler": parse_division,
     "declared_temperature_compiler": parse_declared_temperature,
+    "declared_queue_compiler": parse_declared_queue,
 }
 _COMPILED_SOURCE_METHODS = {
     "server_form_compiler", _HEADING_EDIT_METHOD, *_DECLARED_SOURCE_METHODS, *_COMPILED_STATIC_METHODS,

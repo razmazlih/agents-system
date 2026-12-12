@@ -30,6 +30,7 @@ from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.browser_counter import explicit_counter_plan, simple_counter_plan
 from orchestration.browser_division import explicit_division_plan, parse_division
+from orchestration.browser_queue import parse_declared_queue
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_flashcards import parse_flashcards
 from orchestration.browser_heading import server_heading_plan
@@ -2654,6 +2655,37 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertIn('src="scale.js"', files["index.html"])
         self.assertIn('querySelector("#answer")', files["scale.js"])
         self.assertIsNone(parse_declared_temperature(goal + " Keep a history.", manifest=tuple(files)))
+
+    def test_reading_time_checks_whole_and_fractional_minutes_and_invalid_rate(self):
+        goal = ("Build an interactive reading time calculator. Enter the word count in #length and words per "
+                "minute in #speed. Click #measure to show only the minutes rounded up in #duration. "
+                "Use exactly index.html.")
+        recipe = parse_division(goal, {"#measure"}, manifest=("index.html",))
+        actions = recipe.browser_plan()["browser"]["actions"]
+        self.assertEqual([row[-1] for row in actions if row[0] == "click_expect_change"], ["4", "2", "3", ""])
+        self.assertIn(["fill", "#speed", "0"], actions)
+        self.assertIn('id="duration"', recipe.source(("index.html",))["index.html"])
+        self.assertIsNone(parse_division(goal.replace("rounded up", "rounded down"), manifest=("index.html",)))
+        self.assertIsNone(parse_division(goal + " Save each reading estimate.", manifest=("index.html",)))
+
+    def test_declared_queue_checks_insertion_order_and_empty_boundary(self):
+        goal = ("Build an interactive event queue. Enter a ticket name in #ticket. "
+                "Clicking #submit appends it as an li in #waiting. Clicking #done removes the first ticket; "
+                "#remaining shows the current queue length as an integer. Start with no tickets. "
+                "Use exactly index.html, event.js and event.css.")
+        manifest = ("index.html", "event.js", "event.css")
+        recipe = parse_declared_queue(goal, {"#submit", "#done"}, manifest=manifest)
+        checked = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan()).model_dump(), goal,
+            require_state=False, manifest=manifest, entry=".",
+        )
+        actions = checked["browser"]["actions"]
+        self.assertEqual(actions[12]["selector"], "#waiting > li:first-child")
+        self.assertEqual(actions[-2:], [{"type": "click", "selector": "#done"},
+                                        {"type": "expect_text_exact", "selector": "#remaining", "text": "0"}])
+        self.assertEqual(set(recipe.source(manifest)), set(manifest))
+        self.assertIsNone(parse_declared_queue(goal.replace("first ticket", "last ticket"), manifest=manifest))
+        self.assertIsNone(parse_declared_queue(goal + " Retain the tickets after reloading.", manifest=manifest))
 
     async def test_truncated_design_keeps_budget_and_can_use_compact_actions(self):
         actions = [["expect_text_exact", "#slot", "Open"], ["click", "#reserve"],
