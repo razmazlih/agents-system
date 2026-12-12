@@ -90,6 +90,8 @@ Browser-only release `08dbcb4` preserved 116 conversations. Fresh live studio an
 
 Browser-only release `454a0e5` preserved 119 conversations. A fresh live bookshop turn delivered after literal content repair. Chrome independently verified the bookshop, studio and two-section art-fair headings and text at mobile and desktop widths. PR #40 includes the semantic check and landmark repair.
 
+A fresh Hebrew studio request failed on the full design route. Explicit Hebrew read-only briefs now ground the requested content and check the declared Hebrew language and right-to-left direction. The repair declares UTF-8 when a generated page omits or misdeclares it. Chromium rejected the original studio files at both widths when Hebrew was decoded incorrectly, then accepted the repaired title and encoding. A separate Hebrew market build delivered a preview in isolated Auto.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

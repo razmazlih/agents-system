@@ -243,6 +243,21 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    def test_hebrew_literal_page_requires_hebrew_language_and_rtl(self):
+        goal = ('בנה אתר רספונסיבי לסטודיו לקרמיקה. כותרת העמוד צריכה להיות בית החומר. '
+                'הוסף מקטע שכותרתו סדנאות קרמיקה. הצג את הטקסט "פתוח בשבת 10:00–14:00". '
+                'הצג את העמוד בעברית מימין לשמאל.')
+        actions = literal_page_plan(goal)["browser"]["actions"]
+        self.assertEqual(actions[0], ["expect_text_exact", 'html[lang|="he"][dir="rtl"] h1', "בית החומר"])
+        self.assertIn(["expect_text_exact", 'main h2[data-relay-section="1"]', "סדנאות קרמיקה"], actions)
+        self.assertIn(["expect_text", "main", "פתוח בשבת 10:00–14:00"], actions)
+        repaired = repair_literal_page_content(goal, '<html lang="en" dir=ltr data-app="studio">'
+                                              '<head></head><body><main>סדנאות קרמיקה</main></body></html>')
+        self.assertIn('<html data-app="studio" lang="he" dir="rtl">', repaired)
+        self.assertIn('<meta charset="utf-8">', repaired)
+        self.assertIn('<h1>בית החומר</h1>', repaired)
+        self.assertIn('<h2 data-relay-section="1">סדנאות קרמיקה</h2>', repaired)
+
     def test_literal_content_plan_preserves_requested_text_and_hours(self):
         goal = ('Create a responsive website for a bookshop. The page title should be Paper Current. '
                 'Show the hours Friday 09:00–13:00. Add a section titled Weekend Reading. '
