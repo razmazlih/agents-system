@@ -26,9 +26,10 @@ from .development_cache import DevelopmentCache
 from .delivery import DeferredService, DeliveryCapacityError, PREVIEW_SECONDS
 from .engineering_revisions import EngineeringRevision, EngineeringRevisions
 from .engineering_checks import CliCheck
+from .engineering_explore import ProbeAction, explore, require_visible, visible_sources
 from .source_index import dependencies as inspect_dependencies, search
 from .protocol import (
-    Candidate, Envelope, ExecutionError, FRAME_LIMIT, MAX_PROJECT_BYTES, SCOPED_ENGINEERING, Strict, VERSION,
+    Candidate, ENGINEERING_EXPLORE, Envelope, ExecutionError, FRAME_LIMIT, MAX_PROJECT_BYTES, SCOPED_ENGINEERING, Strict, VERSION,
     apply_edits, digest, encode, fingerprint, source_path, source_revision,
 )
 
@@ -62,6 +63,12 @@ class InspectEngineering(EngineeringScope):
 class ReadEngineering(EngineeringScope):
     base: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     paths: list[str] = Field(default_factory=list, max_length=8)
+
+
+class ExploreEngineering(Candidate, EngineeringScope):
+    worktree: None = None
+    fresh: bool = False
+    action: ProbeAction
 
 
 class DeliverEngineering(Strict):
@@ -163,7 +170,8 @@ class Broker:
         if operation == "probe":
             return {"version": VERSION, "profile": "managed_apps_only" if self.managed_apps_only else "full",
                     "strategies": ["application"] if self.managed_apps_only else ["engineering", "repository", "application"],
-                    **({} if self.managed_apps_only else {"scoped_engineering": SCOPED_ENGINEERING})}
+                    **({} if self.managed_apps_only else {"scoped_engineering": SCOPED_ENGINEERING,
+                                                         "engineering_explore": ENGINEERING_EXPLORE})}
         if operation == "checkout.status":
             if args:
                 raise ExecutionError("invalid_arguments", "Checkout availability takes no arguments")
@@ -334,9 +342,13 @@ class Broker:
             plan = development.inspect(files, cache, self.sandbox)
             wheels = {} if value.fresh else development.selected_wheels(files, cache, self.sandbox, deps, inspection=plan)
             result = dict(self._inspect(files, wheels), development=development.agent_summary(plan))
+            if value.worktree is None:
+                result["engineering_explore"] = ENGINEERING_EXPLORE
             if snapshot:
                 result.update(revision=value.revision, verification=snapshot.checks)
             return result
+        if operation == "engineering.explore":
+            return explore(self, project, workspace, cache, deps, ExploreEngineering.model_validate(args), cancel)
         if operation == "engineering.source":
             value = ReadEngineering.model_validate(args)
             value.validate_binding()
@@ -347,7 +359,7 @@ class Broker:
             wheels = development.selected_wheels(files, cache, self.sandbox, deps)
             if self._base(files, wheels) != value.base:
                 raise ExecutionError("conflict", "Source files or approved dependencies changed during the run")
-            return self._engineering_source(files, value.paths)
+            return self._engineering_source(visible_sources(files), value.paths)
         if operation == "engineering.verify":
             value = Verify.model_validate(args)
             value.validate_binding(value.worktree, fresh=value.fresh)
@@ -359,6 +371,9 @@ class Broker:
             if self._base(files, wheels) != value.base:
                 raise ExecutionError("conflict", "Source files or approved dependencies changed during the run")
             candidate = apply_edits(files, value.edits)
+            require_visible(files)
+            if value.edits:
+                require_visible(candidate)
             if not value.test_only and candidate == files:
                 raise ExecutionError("unchanged_source", "The proposed changes did not modify the source.")
             if "requirements.lock" in candidate:
@@ -426,8 +441,9 @@ class Broker:
 
     def _inspect(self, files, wheels):
         manifest = []
+        visible = visible_sources(files)
         remaining = 6000
-        for name, data in sorted(files.items()):
+        for name, data in sorted(visible.items()):
             row = {"path": name, "sha256": digest(data), "bytes": len(data)}
             if remaining > 0:
                 preview = data[:min(1200, remaining)]
@@ -438,8 +454,8 @@ class Broker:
                     pass
             manifest.append(row)
         return {"base": self._base(files, wheels), "files": manifest, "wheels": list(wheels),
-                "symbols": search(files, "*", "symbol")["matches"][:24],
-                "dependencies": inspect_dependencies(files)["manifests"][:8]}
+                "symbols": search(visible, "*", "symbol")["matches"][:24],
+                "dependencies": inspect_dependencies(visible)["manifests"][:8]}
 
     @staticmethod
     def _command_receipt(argv, result):
@@ -450,7 +466,7 @@ class Broker:
 
     def _verify(self, project, sources, raw_browser, build_outputs, wheels, cancel, *, cli=None,
                 test_only=False, expected_delivery=None, conversation=None, revision=None, browser_replays=()):
-        from .browser import BrowserCheck
+        from .browser import BrowserCheck, MAX_BROWSER_ACTIONS
         from .development import _test_counts
 
         browser = BrowserCheck.model_validate(raw_browser) if raw_browser is not None else None
@@ -458,9 +474,13 @@ class Broker:
                 or browser and not browser.api_checks
                 and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"} for action in browser.actions)):
             raise ExecutionError("checks_unavailable", "A behavioral browser or CLI verification plan is required")
-        if len(browser_replays) > 2:
-            raise ExecutionError("limit", "Too many retained browser replays for one verified revision.")
         replays = [BrowserCheck.model_validate(raw) for raw in browser_replays]
+        # Budget the actual viewport checks. Multiple short replays can share the
+        # existing capacity of two full plans, within the same overall deadline.
+        replay_checks = sum(len(check.viewports) * (1 + len(check.actions) + int(check.require_responsive))
+                            for check in replays)
+        if replay_checks > 2 * 3 * (MAX_BROWSER_ACTIONS + 2):  # Two full plans at three widths each.
+            raise ExecutionError("limit", "Retained browser checks exceed the verification budget.")
         if replays and (browser is None or browser.server != "static" or any(
             prior.server != "static" or prior.entry != browser.entry for prior in replays
         )):
@@ -481,8 +501,9 @@ class Broker:
                     discover += ("-s", next(iter(roots)))
                 test_commands.append(discover)
         scripts = [path for path in sorted(files) if path.endswith((".js", ".mjs", ".cjs"))]
-        if len(scripts) > 8:
-            raise ExecutionError("limit", "Candidate has too many JavaScript files for this verification profile")
+        # Check every script under the project file cap and shared deadline. Keep
+        # aggregate successful syntax logs bounded while retaining failure details.
+        syntax_log_limit = min(4000, 32000 // max(1, len(scripts)))
         commands.extend(("node", "--check", path) for path in scripts)
         try:
             package = json.loads(files.get("package.json", b"{}"))
@@ -510,6 +531,9 @@ class Broker:
                             "error": "Requested build outputs are missing or unsafe"}
                 raise
             receipts.append(self._command_receipt(argv, result))
+            if argv[:2] == ("node", "--check") and not result.exit_code:
+                for stream in ("stdout", "stderr"):
+                    receipts[-1][stream] = receipts[-1][stream][-syntax_log_limit:]
             if result.exit_code:
                 return {"ok": False, "commands": receipts, "browser": None,
                         **({"error": "dependency_install_failed"}

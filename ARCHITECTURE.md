@@ -1,5 +1,15 @@
 # Architecture
 
+## Adaptive execution in conversation runs
+
+`backend/strategy_routing.py` resolves the goal against the current conversation. Exact answers can avoid inference. For ambiguous software requests an optional local classification schema must fit the selected route. Labels never grant capabilities. The conversation worker preserves the original user depth, token ledger, scheduler and project scope.
+
+Engineering plan v4 negotiates `engineering_explore=1`. Its design checkpoint can hold an initial action instead of a full plan. `engineering_actions.develop` uses the same journal as other `run_actions` adapters. The worker checkpoints the normalized pending action before dispatch and records observed results before choosing again. A cursor binds project, conversation, source and dependency revision, run, requirements, depth, inventory and any frozen checks. The old plan readers remain available for interrupted runs. A complete plan can still take the batch or per-file path.
+
+The runner can solicit independent advice from ranked roles within the strategy, hardware and remaining budget. Only the main adapter issues draft actions. A separate design call for draft-first work gets the request, relevant user turns, paths and structural locators. Application validation freezes the behavioral contract. `candidate_loop.verify_candidates` selects the best observed repair point. Verification and delivery stay separate. The broker checks the archive, retained revision and publication claims. [Details](docs/ENGINEERING.md#adaptive-drafts)
+
+Repository mode can inspect before supplying a plan and earns additional steps for new source coverage and changes within hard ceilings. Managed apps keep descriptor validation and their own adoption policy. Both use the gateway's request sizing and bounded project excerpts. Outcome lessons record permitted facts from durable runs. Their default model-context permission is off.
+
 Relay runs the Single Machine workbench and native Ollama on an Apple Silicon MacBook. Linux CI and OCI execution have separate runtime and isolation requirements. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 ## Single Machine

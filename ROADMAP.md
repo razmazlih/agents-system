@@ -1,5 +1,9 @@
 # Implementation roadmap
 
+## Adaptive execution
+
+Scoped draft actions, shorter structured requests and receipt-based repair are implemented. The next gate is reliable completion on new tasks, particularly browser builds. The [adaptive execution report](docs/validation/adaptive-execution-2026-12-12.md) records the failed independent qualification and successful Chrome exercise. Broader tool profiles still require separate isolation and authorization review.
+
 ## Deployment target
 
 Relay targets an Apple Silicon MacBook with native Ollama and Metal. Linux runs the full offline CI suite and provides a separate enforcing OCI lane. [Mac acceptance](docs/MAC_ACCEPTANCE.md)

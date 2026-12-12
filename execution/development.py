@@ -141,7 +141,7 @@ def _diagnostic(result, packages):
     return "command_failed"
 
 
-def _run(broker, files, cache, plan, request, cancel):
+def _run(broker, files, cache, plan, request, cancel, *, observe_output=None):
     action = request.action
     if action not in plan["actions"] or request.expect_text is not None and action != "serve":
         raise ExecutionError("capability_denied", "Select an action supported by this environment")
@@ -167,6 +167,8 @@ def _run(broker, files, cache, plan, request, cancel):
         result = broker.sandbox.run_development(files, argv, timeout=timeout, cancel=cancel,
                                                 wheels=wheels if argv[0] == "python" else None)
         step = {"argv": list(argv), "exit_code": result.exit_code, "duration_ms": result.duration_ms}
+        if observe_output:
+            step.update(observe_output(result))
         receipt["steps"].append(step)
         ok = result.exit_code == 0
         if action == "test":

@@ -69,6 +69,8 @@ def parse_delivery_decision(text):
     # Some local models echo the description of the build label.
     if intent == "build a working product":
         intent = "build"
+    if isinstance(intent, str) and isinstance(target, str):
+        intent, target = intent.strip().lower(), target.strip().lower()
     if not isinstance(intent, str) or not isinstance(target, str) or target not in _TARGETS.get(intent, ()):
         raise InvalidReport("Unsupported delivery intent or target")
     return intent, target
@@ -110,10 +112,22 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
         route = action_route("structured", prompt, strength=strength, action="intent", complexity="routine",
                              domain="software", structured=True, reasoning=False)
         async with asyncio.timeout(timeout), capacity.slots:
+            # Bind the vocabulary at sampling time on capable local engines.
+            # The paired intent/target and authority checks below remain mandatory.
+            schema = {"type": "object", "properties": {
+                "intent": {"type": "string", "enum": sorted(_TARGETS)},
+                "target": {"type": "string", "enum": sorted(set().union(*_TARGETS.values()))}},
+                "required": ["intent", "target"], "additionalProperties": False}
+            options = {}
+            if isinstance(gateway, Gateway) and gateway.uses_ollama:
+                await gateway.refresh_local_models()
+                if gateway.request_output_limit("software_engineer", route, len((_CLASSIFY + serialized).encode()),
+                                                96, budget, minimum=96, response_schema=schema):
+                    options["response_schema"] = schema
             response = await gateway.generate(
                 agent="software_engineer", system=_CLASSIFY, prompt=serialized,
                 allow_external=False, budget=budget, json_object=True, max_output_tokens=96,
-                requirements=route, on_route=route_event(emit, "intent", "software_engineer"),
+                requirements=route, on_route=route_event(emit, "intent", "software_engineer"), **options,
             )
         if response.provider != "local" or response.truncated or response.cost_usd != 0:
             raise InvalidReport("Incomplete or unapproved intent response")

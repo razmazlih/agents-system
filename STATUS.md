@@ -1,5 +1,9 @@
 # Status
 
+## Adaptive execution · 2026-12-12
+
+The candidate supports incremental engineering in Auto and progress-based repository work. The release gate remains open. In the second independently held intake, both `544bfe0` and `139f157` verified 9 of 20 tasks against a threshold of 18. A separate Chrome exercise verified both the initial website and the retained edit. See the [validation report](docs/validation/adaptive-execution-2026-12-12.md) for the failed first intake and the limits of these observations.
+
 **Current deployment target.** Relay Single Machine on an Apple Silicon MacBook with native Ollama. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. Earlier Ubuntu/NVIDIA results describe legacy server deployments. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 ## Local page interaction in Auto · 2026-12-11

@@ -1,0 +1,445 @@
+"""Adaptive construction, scope, interruption and end-to-end Auto conversation controls."""
+
+import asyncio
+from copy import deepcopy
+from dataclasses import replace
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+import httpx
+
+from agents import AgentRegistry
+from execution.protocol import ExecutionError, digest, fingerprint
+from execution.source_index import source_excerpt
+from models import Gateway, RunBudget
+from orchestration.engineering import EngineeringRun, EngineeringPlan
+from orchestration.engineering_actions import InspectedEdit, develop
+from orchestration.model_requirements import engineering_memory
+from orchestration.reports import InvalidReport
+from scripts.accept_development import services
+from scripts.accept_repository_model import observe_run
+
+
+BASE = "c" * 64
+SCOPE = {"conversation": "f" * 32, "fresh": True}
+
+
+class WorkTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.records, self.events, self.calls = [], [], []
+
+        async def probe(project, op, args):
+            self.assertEqual((project, op), ("home", "engineering.explore"))
+            self.assertEqual(args["base"], BASE)
+            self.calls.append(args)
+            return {"ok": True, "base": BASE, "action": args["action"]["name"], "candidate_revision": "b" * 64}
+
+        self.probe = probe
+        self.broker = SimpleNamespace(call=AsyncMock(side_effect=probe))
+
+    async def work(self, *actions, state=None, **options):
+        async def propose(_):
+            return next(iterator)
+        iterator = iter(actions)
+        return await develop(
+            workspace=options.pop("workspace", {"base": BASE, "files": []}), scope=SCOPE, project="home",
+            goal="Synthetic editor", broker=self.broker, propose=propose, emit=lambda *args: self.events.append(args),
+            node_id="implementation", persist=lambda row: self.records.append(deepcopy(row)), state=state, **options)
+
+    async def test_interruption_restores_revised_candidate(self):
+        put = {"action": "write", "path": "main.js", "content": "let n=1;"}
+        change = {"action": "patch", "path": "main.js", "old": "n=1", "new": "n=2"}
+
+        async def interrupt(project, op, args):
+            if args["action"]["name"] == "build":
+                raise asyncio.CancelledError
+            return await self.probe(project, op, args)
+
+        self.broker.call.side_effect = interrupt
+        with self.assertRaises(asyncio.CancelledError):
+            await self.work(put, change, {"action": "build"})
+        checkpoint = self.records[-1]
+        self.assertEqual(checkpoint["action_engine"]["pending"], {"action": "build"})
+        self.broker.call.side_effect = self.probe
+        with self.assertRaisesRegex(ExecutionError, "contract"):
+            await self.work(state=deepcopy(checkpoint), contract={"changed": True})
+        result = await self.work({"action": "submit"}, state=checkpoint)
+        self.assertEqual([args["action"]["name"] for args in self.calls], ["inspect", "inspect", "build"])
+        self.assertEqual(result, [{"path": "main.js", "expected_sha256": None, "content": "let n=2;"}])
+
+    async def test_partial_read_cannot_authorize_replacement(self):
+        content = "א" * 1888 + "tail"
+        sha = digest(content.encode())
+        workspace = {"base": BASE, "files": [{"path": "a.js", "sha256": sha}]}
+
+        async def paged(project, op, args):
+            row = await self.probe(project, op, args)
+            if row["action"] == "read":
+                row.update(source_excerpt("a.js", content, args["action"]["offset"], 1000))
+            return row
+
+        self.broker.call.side_effect = paged
+        read = {"action": "read", "path": "a.js"}
+        result = await self.work(read, {"action": "write", "path": "a.js", "content": "invalid"},
+                                 dict(read, offset=1000),
+                                 {"action": "patch", "path": "a.js", "old": "tail", "new": "done"},
+                                 {"action": "submit"}, workspace=workspace)
+        self.assertEqual(result[0]["content"], content[:-4] + "done")
+        self.assertEqual(result[0]["expected_sha256"], sha)
+        self.assertEqual(len(self.calls), 3)
+        self.assertIn("read_entire_file_before_edit", [row.get("reason") for _, row in self.events])
+
+        self.calls.clear()
+        revised = await self.work(
+            read, dict(read, offset=500), dict(read, offset=1000), dict(read, offset=1446),
+            {"action": "patch", "path": "a.js", "old": "tail", "new": "updated"},
+            {"action": "submit"}, workspace=workspace, read_fits=lambda row, _: len(row["content"]) <= 500)
+        self.assertEqual(revised[0]["content"], content[:-4] + "updated")
+        self.assertEqual(len(self.calls), 5)
+
+    async def test_new_read_evidence_allows_recovery_without_repeating_identical_dispatches(self):
+        source = "export const label = 'start';"
+        workspace = {"base": BASE, "files": [{"path": "label.js", "sha256": digest(source.encode())}]}
+
+        async def observe(project, op, args):
+            result = await self.probe(project, op, args)
+            if result["action"] == "read":
+                read = args["action"]
+                result.update(source_excerpt("label.js", source, read["offset"], read["limit"]))
+            return result
+
+        self.broker.call.side_effect = observe
+        bad = {"action": "patch", "path": "label.js"}
+        read = {"action": "read", "path": "label.js"}
+        edit = {"action": "patch", "path": "label.js", "old": "start", "new": "end"}
+        result = await self.work(bad, read, bad, edit, {"action": "submit"}, workspace=workspace)
+        self.assertEqual(result[0]["content"], source.replace("start", "end"))
+        with self.assertRaisesRegex(InvalidReport, "invalid_edit_fields"):
+            await self.work(dict(read, limit=10), bad, dict(read, limit=5), bad, workspace=workspace)
+        self.assertEqual(self.records[-1]["partial"]["label.js"], source[:10])
+
+    async def test_cannot_invent_approval_scope_or_ticket(self):
+        for forged in ({"action": "deliver"}, {"action": "build", "fresh": True},
+                       {"action": "write", "path": "x", "content": "z", "approved": True}):
+            with self.assertRaises(InvalidReport):
+                await self.work(forged, forged)
+        with self.assertRaises(ExecutionError):
+            await self.work({"action": "write", "path": "extra.js", "content": "x"}, manifest=["index.html"])
+        self.broker.call.assert_not_awaited()
+
+    async def test_mismatched_observation_and_legacy_plan(self):
+        self.broker.call.side_effect = None
+        self.broker.call.return_value = {"action": "build", "base": "a" * 64, "ok": True}
+        with self.assertRaisesRegex(ExecutionError, "Mismatched"):
+            await self.work({"action": "build"})
+        for strength in (None, "deep"):
+            plan = EngineeringPlan(strength)
+            self.assertEqual(EngineeringPlan.parse(plan.as_data(), strength=strength).as_data(), plan.as_data())
+
+    async def test_only_inspection_source_delivered_in_full_can_authorize_a_direct_edit(self):
+        source = 'print("ראשון")'
+        path = "intro.py"
+        sha = digest(source.encode())
+        edit = {"action": "patch", "path": path, "old": "ראשון", "new": "שני"}
+        for excerpt, fits, inspect_first, direct in (
+            (source, True, False, True), (source[:-1], True, False, False),
+            (source.replace("א", "ב"), True, False, False), (source, False, False, False),
+            (source, True, True, False),
+        ):
+            with self.subTest(excerpt=excerpt, fits=fits, inspect_first=inspect_first):
+                self.calls.clear()
+                manifest = [dict(path=path, bytes=len(source.encode()), sha256=sha, excerpt=excerpt)]
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                runner._fits = lambda step, system, data, *args: (
+                    "inspected_source" not in data or (fits and not (inspect_first and self.calls)))
+                choices = [edit, {"action": "submit"}] if direct else [edit, edit, {"action": "submit"}]
+                if inspect_first:
+                    choices.insert(0, {"action": "inspect"})
+                runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(row), model="fixture")
+                                                          for row in choices])
+
+                async def observe(project, op, args):
+                    result = await self.probe(project, op, args)
+                    if result["action"] == "read":
+                        result.update(source_excerpt(path, source, 0, 1000))
+                    return result
+
+                self.broker.call.side_effect = observe
+                result = await runner._work(EngineeringPlan().nodes[1], "Update a greeting",
+                                            {"base": BASE, "files": manifest}, SCOPE, "home", "run",
+                                            RunBudget(24000), lambda *args: None, context=[], replies=None,
+                                            memory=None, state=None, persist=None)
+                self.assertEqual(result["edits"][0]["expected_sha256"], sha)
+                self.assertEqual(self.calls[int(inspect_first)]["action"]["name"], "inspect" if direct else "read")
+                first = json.loads(runner._generate.await_args_list[0].args[2])
+                self.assertEqual(first.get("inspected_source"), {path: source} if direct or inspect_first else None)
+                if inspect_first:
+                    self.assertNotIn("inspected_source", json.loads(runner._generate.await_args_list[1].args[2]))
+
+    async def test_team_route_uses_available_schema_then_can_start_an_incremental_draft(self):
+        plan = EngineeringPlan(adaptive=True)
+        broker = SimpleNamespace(call=AsyncMock(return_value={
+            "base": BASE, "files": [], "wheels": [], "engineering_explore": 1,
+        }))
+        gateway = SimpleNamespace(uses_ollama=True)
+        runner = EngineeringRun(broker, gateway, AgentRegistry.load())
+        goal = "Build a portfolio website. Use exactly public/index.html, public/palette.css and scripts/main.js."
+
+        async def start():
+            with patch("orchestration.engineering.route_goal", return_value=SimpleNamespace(mode="workflow")):
+                return await runner.execute_step(
+                    plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=RunBudget(24000),
+                    project="home", run_id="run", emit=lambda *args: self.events.append(args),
+                    conversation=SCOPE["conversation"], intent="build")
+
+        runner._generate = AsyncMock(return_value=SimpleNamespace(
+            text='{"design": "missing checks"}', model="local", output_tokens=10))
+        fallback = await start()
+        self.assertTrue(fallback["adaptive"])
+        self.assertEqual(fallback["design"], {})
+        self.assertEqual(runner._generate.await_count, 2)
+        self.assertIn("browser", runner._generate.await_args_list[0].kwargs["response_schema"]["required"])
+        runner._generate = AsyncMock(return_value=SimpleNamespace(
+            text=json.dumps({"design": "Show the title", "browser": {
+                "actions": [["expect_text_exact", "h1", "Gallery"]]}}), model="local", output_tokens=20))
+        accepted = await start()
+        self.assertEqual(accepted["design"]["browser"]["entry"], "public")
+        runner._generate.assert_awaited_once()
+        self.assertTrue(all(c.args[1] == "engineering.inspect" for c in broker.call.await_args_list))
+
+    async def test_compact_checks_inherit_a_retained_entry_and_reject_a_different_one(self):
+        plan = EngineeringPlan(adaptive=True)
+        runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        source = {"path": "public/index.html", "content": "<h1>Library</h1>"}
+        workspace = {"base": BASE, "files": [{"path": source["path"], "sha256": "a" * 64}],
+                     "verification": {"browser": {"server": "static", "entry": "public"}}}
+
+        async def revise(**options):
+            response = {"design": "Check heading", "browser": {
+                "actions": [["expect_text_exact", "h1", "Library"]], **options}}
+            runner._generate = AsyncMock(return_value=SimpleNamespace(
+                text=json.dumps(response), model="local", output_tokens=30))
+            with patch("orchestration.engineering.develop", AsyncMock(return_value=[source])):
+                return await runner._work(plan.nodes[1], "Revise the title", workspace, SCOPE, "home", "run",
+                                          RunBudget(24000), lambda *args: None, context=[], replies=None,
+                                          memory=None, state=None, persist=None)
+
+        contract = (await revise())["contract"]
+        self.assertEqual(contract["browser"]["entry"], "public")
+        self.assertTrue(contract["replay_previous_browser"])
+        self.assertIn("browser", runner._generate.await_args.kwargs["response_schema"]["required"])
+        with self.assertRaises(InvalidReport):
+            await revise(entry=".")
+
+    async def test_anchor_recovery_sends_one_verified_source_and_omits_unrelated_bodies(self):
+        original, other = "let score = 12;", "let unrelated = 42;"
+        files = [dict(path=name, bytes=len(body), sha256=digest(body.encode()), excerpt=body)
+                 for name, body in (("score.js", original), ("other.js", other))]
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        runner._fits = lambda *args: True
+        runner._advice = AsyncMock(return_value=[])
+        runner._model = AsyncMock(return_value={"steps": []})
+        choices = [{"action": "patch", "path": "score.js", "old": "absent", "new": "14"},
+                   {"action": "write", "path": "score.js", "content": "let score = 14;"}, {"action": "submit"}]
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(row), model="fixture")
+                                                  for row in choices])
+        await runner._work(EngineeringPlan().nodes[1], "Update the score", {"base": BASE, "files": files},
+                           SCOPE, "home", "run", RunBudget(24000), lambda *args: None,
+                           context=[], replies=None, memory=None, state=None, persist=None)
+        correction = runner._generate.await_args_list[1].args[2]
+        self.assertEqual(correction.count(original), 1)
+        self.assertNotIn(other, correction)
+        self.assertEqual([call["action"]["name"] for call in self.calls], ["inspect"])
+
+    async def test_rejected_inspection_edit_leaves_no_coverage_for_a_different_decision(self):
+        original = "export const size = 12;"
+        workspace = {"base": BASE, "files": [{"path": "unit.js", "sha256": digest(original.encode())}]}
+        patch = {"action": "patch", "path": "unit.js"}
+        replace = {"action": "write", "path": "unit.js", "content": "export const size = 16;"}
+        for rejected in (patch, dict(patch, old="absent", new="replacement")):
+            with self.subTest(rejected=rejected):
+                self.records.clear()
+                with self.assertRaisesRegex(InvalidReport, "read_entire_file_before_edit"):
+                    await self.work(InspectedEdit(rejected, original), replace, replace, workspace=workspace)
+                self.assertTrue(all(not s["read"] for s in self.records))
+                self.assertEqual(self.calls, [])
+        with self.assertRaisesRegex(ExecutionError, "does not match"):
+            await self.work(InspectedEdit(replace, "stale"), workspace=workspace)
+
+    async def test_budget_reserves_checks_after_full_draft_reread_but_not_partial_evidence(self):
+        source = 'print("sample")'
+        for complete in (True, False):
+            with self.subTest(complete=complete):
+                budget = RunBudget(24000, timeout_seconds=60)
+                budget.limit_calls(5)
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                decisions = iter([{"action": "write", "path": "report.py", "content": source},
+                                  {"action": "read", "path": "report.py"}, {"action": "submit"}])
+
+                async def decide(*args, **kwargs):
+                    budget.calls += 1
+                    return SimpleNamespace(text=json.dumps(next(decisions)), model="fixture")
+
+                async def observe(project, op, args):
+                    result = await self.probe(project, op, args)
+                    if result["action"] == "read":
+                        result.update(path="report.py", offset=0, content=source if complete else source[:4],
+                                      next_offset=None if complete else 4)
+                    return result
+
+                self.broker.call.side_effect = observe
+                runner._generate = decide
+                await runner._work(EngineeringPlan().nodes[1], "Produce a short report", {"base": BASE, "files": []},
+                                   SCOPE, "home", "run", budget, lambda *args: None, context=[], replies=None,
+                                   memory=None, state=None, persist=None)
+                self.assertEqual(budget.calls, 2 if complete else 3)
+                runner._model.assert_awaited_once()
+
+    async def test_frozen_inventory_cannot_be_dropped_by_submitting_or_repairing(self):
+        put = {"action": "write", "path": "entry.js", "content": "let x = 1"}
+        submit = {"action": "submit"}
+        with self.assertRaises(InvalidReport):
+            await self.work(put, submit, submit, required=["entry.js", "helper.js"])
+        with self.assertRaises(ExecutionError):
+            await self.work(dict(put, path="second.js"), manifest=["entry.js"],
+                            previous=[{"path": "entry.js", "content": "let x = 0"}])
+        self.assertEqual(len(await self.work(
+            {**put, "continue": True}, dict(put, path="helper.js"),
+            contract={"source_files": ["entry.js", "helper.js"]}, failure="diagnostic",
+            previous=[{"path": "entry.js", "content": "let x = 0"}],
+        )), 2)
+        repaired = await self.work(submit, put, contract={"source_files": ["entry.js"]},
+                                   failure="original failed", previous=[{"path": "entry.js", "content": "let x = 0"}])
+        self.assertEqual(repaired[0]["content"], "let x = 1")
+        self.assertIn("repair_before_resubmitting", [row.get("reason") for _, row in self.events])
+
+    async def test_no_missing_or_failed_browser_replays_and_large_evidence(self):
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        receipts = [{"id": str(i).zfill(32), "argv": ["node", "--check", f"file{i}.js"],
+                     "duration_ms": 2, "exit_code": 0} for i in range(160)]
+        self.broker.call.side_effect = None
+        async def verify(replays):
+            self.broker.call.return_value = {
+                "ok": True, "browser": {"passed": True}, "browser_replays": replays, "commands": receipts,
+                "source_sha256": BASE, "ticket": "a" * 32}
+            return await runner._verify("home", EngineeringPlan().nodes[2], BASE, [],
+                                        {"browser": {"entry": "."}, "replay_previous_browser": True},
+                                        lambda _, d: self.events.append(d), retained_replays=1)
+
+        passed = {"passed": True}
+        for missing in ([], [passed], [passed, {"passed": False}]):
+            with self.assertRaises(ExecutionError):
+                await verify(missing)
+        result = await verify([passed, passed])
+        self.assertEqual(result["commands"], receipts)
+        self.assertEqual(self.events[-1]["command_count"], len(receipts))
+        self.assertLess(len(json.dumps(self.events[-1]).encode()), 16384)
+
+    def test_attribution_excludes_repository_mirrors_and_credentials(self):
+        memory = engineering_memory({"method": "lexical", "items": [
+            {"reference": "memory:" + "a" * 32 + "@1", "category": "repository", "excerpt": "mirror"},
+            {"reference": "memory:" + "b" * 32 + "@1", "excerpt": "token=internal"},
+            {"reference": "memory:" + "c" * 32 + "@3", "excerpt": "safe", "source": "not public"},
+        ]})
+        self.assertEqual(memory["items"], [{"id": "c" * 32, "revision": 3, "excerpt": "safe",
+                                            "reference": "memory:" + "c" * 32 + "@3",
+                                            "title": "memory:" + "c" * 32 + "@3"}])
+        live = dict(revision=3, status="active", conflict=False, model_context=True, category="decision", content="safe")
+        self.assertEqual(engineering_memory(memory, lookup=lambda _: live), memory)
+        for change in (dict(model_context=False), dict(revision=4), dict(conflict=True), dict(status="stale")):
+            self.assertFalse(engineering_memory(memory, lookup=lambda _: live | change)["items"])
+        self.assertFalse(engineering_memory(memory, lookup={}.__getitem__)["items"])
+        for marker in ("סיסמה", "Cookie", "API key"):
+            current = dict(live, content=marker + ": fixture\n" + "." * 4096 + "safe")
+            self.assertFalse(engineering_memory(memory, lookup=lambda _: current)["items"])
+
+    async def test_light_work_skips_advice_and_specialists_cannot_call_tools(self):
+        runner = EngineeringRun(self.broker, SimpleNamespace(resources=SimpleNamespace(parallelism=2)),
+                                AgentRegistry.load())
+        runner._generate = AsyncMock(return_value=SimpleNamespace(text="Inspect the boundary"))
+        for strength in ("weak", "deep"):
+            step = replace(EngineeringPlan().nodes[1], strength=strength)
+            advice = await runner._advice(step, "1. Build a server\n2. Test a database", RunBudget(), lambda *_: None)
+            self.assertEqual(len(advice), 2 if strength == "deep" else 0)
+        self.broker.call.assert_not_awaited()
+
+
+class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_incomplete_design_can_probe_revise_and_verify_without_leaking_observations(self):
+        goal = "Build a Python CLI script named answer.py that prints the number 81."
+        source = "print(9**2)"
+        observed = []
+        checks = []
+
+        class Commands:
+            def run(self, files, argv, **options):
+                if files == {"answer.py": b"print(missing)"} and argv == ("python", "answer.py"):
+                    return SimpleNamespace(exit_code=1, stderr="NameError: missing", stdout="", duration_ms=1)
+                if files["answer.py"] not in (source.encode(), b"print(9*2)") or argv not in (
+                    ("python", "answer.py"), ("python", "-m", "compileall", "-q", ".")
+                ):
+                    raise AssertionError("Unexpected source or command")
+                stdout = "81" if files["answer.py"] == source.encode() else "18"
+                return SimpleNamespace(exit_code=0, stderr="", stdout=stdout, duration_ms=1, artifacts={})
+
+        proposals = iter([
+            {"action": "write", "path": "answer.py", "content": "print(missing)"},
+            {"action": "cli", "runtime": "python", "entry": "answer.py"},
+            {"action": "patch", "path": "answer.py", "old": "missing", "new": "9*2"},
+            {"action": "submit"},
+            {"action": "patch", "path": "answer.py", "old": "9*2", "new": "9**2"},
+        ])
+
+        def send(request):
+            messages = json.loads(request.content)["messages"]
+            payload = json.loads(messages[-1]["content"])
+            if messages[0]["content"].startswith("Software delivery intent"):
+                answer = {"intent": "build", "target": "source"}
+            elif "browser_test_date" in payload:
+                if "interface" in payload:
+                    checks.append(payload)
+                    self.assertNotIn("missing", str(payload))
+                    self.assertNotIn(source, str(payload))
+                    answer = {"design": "Check the requested stdout", "cli": {
+                        "runtime": "python", "entry": "answer.py", "stdout_contains": "81"}}
+                else:
+                    answer = {"design": "An incomplete proposal"}
+            else:
+                observed.append(payload["observation"])
+                if "failure_evidence" in payload:
+                    self.assertIn("cli_assertion_failed", payload["failure_evidence"])
+                    self.assertEqual(payload["frozen_checks"]["stdout_contains"], "81")
+                answer = next(proposals)
+            return httpx.Response(200, json={"model": "fixture:local", "choices": [
+                {"message": {"content": json.dumps(answer)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 150, "completion_tokens": 30}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(send))
+        with TemporaryDirectory(dir="/tmp") as root, patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with services(Path(root), Commands(), client_role="OPERATOR") as (api, publication):
+                route = "/api/projects/default/conversations"
+                created = (await api.post(route, json={"title": "Adaptive"})).raise_for_status().json()
+                chat = f"{route}/{created['id']}"
+                response = await api.post(chat + "/messages", json={"prompt": goal, "mode": "auto"})
+                row, events = await observe_run(api, f"{chat}/runs/{response.raise_for_status().json()['id']}",
+                                                timeout=12)
+                self.assertEqual(row["status"], "completed", (row.get("error"), observed))
+                self.assertEqual(observed[2]["stderr"], "NameError: missing")
+                self.assertEqual(row["result"]["delivery"]["source_sha256"], fingerprint({"answer.py": source.encode()}))
+                self.assertEqual(row["result"]["delivery"]["download_url"], publication.last_url)
+                self.assertTrue(row["result"]["simulated"])
+                self.assertEqual([e["detail"]["action"] for e in events if e["kind"] == "engineering.observed"],
+                                 ["write", "cli", "write", "write"])
+                self.assertEqual(len(checks), 1)
+                self.assertEqual([e["detail"]["ok"] for e in events if e["kind"] == "engineering.checked"],
+                                 [False, True])

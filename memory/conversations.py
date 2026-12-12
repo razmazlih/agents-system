@@ -611,11 +611,24 @@ class ConversationStore:
             self._event(run_id, "node.started", {"node_id": node_id, "agent": agent, "attempt": row["attempts"]})
             return row["attempts"]
 
+    def _pack_run_payload(self, run_id, data):
+        # A verified engineering node can contain the edited files and one
+        # receipt per script. Reuse the construction limit only for those runs.
+        try:
+            return packed(data, maximum=131_072)
+        except ValueError as error:
+            if str(error) != "JSON payload exceeds limit" or not self._db.execute("""
+                SELECT 1 FROM conversation_runs WHERE id=? AND
+                (json_extract(plan,'$.strategy')='engineering' OR json_extract(plan,'$.mode')='engineering')
+            """, (run_id,)).fetchone():
+                raise
+        return packed(data, maximum=MAX_CONSTRUCTION_CURSOR_BYTES)
+
     def checkpoint(self, run_id, node_id, agent, data, *, event="node.completed"):
         with self._store._write():
             update = self._db.execute("""
                 UPDATE conversation_run_steps SET checkpoint=? WHERE run_id=? AND node_id=? AND checkpoint IS NULL
-            """, (packed(data, maximum=131_072), run_id, node_id))
+            """, (self._pack_run_payload(run_id, data), run_id, node_id))
             if not update.rowcount:
                 raise RuntimeError("Run checkpoint could not be published")
             if event:
@@ -656,7 +669,7 @@ class ConversationStore:
         """Commit the resumable cursor and corresponding resource usage together."""
         # A software cursor retains both source edits and the observed checks.
         maximum = MAX_ENGINEERING_CURSOR_BYTES if strategy == "engineering" else 131_072
-        if strategy == "engineering" and slot == "engineering_build":
+        if strategy == "engineering" and slot in {"engineering_build", "engineering_repair"}:
             maximum = MAX_CONSTRUCTION_CURSOR_BYTES
         try:
             cursor = packed(state, maximum=maximum)
@@ -719,7 +732,7 @@ class ConversationStore:
             self._event(run_id, "run.stage", {"stage": "complete"})
         self._db.execute("""
             UPDATE conversation_runs SET status=?,result=?,error=?,usage=?,updated_at=? WHERE id=?
-        """, (status, packed(result, maximum=131_072) if result is not None else None,
+        """, (status, self._pack_run_payload(run_id, result) if result is not None else None,
               packed(error) if error is not None else None, packed(usage, maximum=4096), timestamp, run_id))
         self._event(run_id, "run.status", {"status": status})
         self._touch(row["conversation"], timestamp)
@@ -765,7 +778,7 @@ class ConversationStore:
                 (delivery.get("service") or {}).get("status") not in {"waiting_for_capacity", "ready_to_start"}
             )
             self._db.execute("UPDATE conversation_runs SET result=?,updated_at=? WHERE id=?",
-                             (packed(result, maximum=131_072), now(), run_id))
+                             (self._pack_run_payload(run_id, result), now(), run_id))
             self._event(run_id, "engineering.delivered", {
                 "node_id": "delivery", "source_sha256": delivery["source_sha256"],
             })

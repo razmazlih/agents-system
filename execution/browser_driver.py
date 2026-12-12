@@ -510,6 +510,20 @@ class Chrome:
         return self.evaluate("document.querySelector(" + json.dumps(selector, ensure_ascii=True)
                              + ")?.textContent?.trim().slice(0, 160) ?? null")
 
+    def probe_text(self, selector):
+        # Read rendered text only in the isolated world. Never inspect control values or page JS.
+        script = """((origin, selector) => {
+            if (location.origin !== origin) return null;
+            const matches = document.querySelectorAll(selector);
+            if (matches.length !== 1) return null;
+            const element = matches[0];
+            if (!(element instanceof HTMLElement) || element.closest('input,textarea,select,option')
+                || !element.checkVisibility({opacityProperty: true, visibilityProperty: true,
+                                             contentVisibilityAuto: true})) return null;
+            return element.innerText.trim().slice(0, 240).toWellFormed();
+        })"""
+        return self.evaluate(script + "(" + json.dumps(ORIGIN) + ", " + json.dumps(selector) + ")")
+
     def expected_in_control_value(self, step):
         # Report only that the existing predicate matches a different DOM
         # channel. Never return a form value as diagnostic content.
@@ -602,7 +616,12 @@ def run_viewport(executable, width, spec, deadline, *, screenshot):
                 checks.append({"type": "responsive", "passed": isinstance(width_css, int) and width_css <= width + 1})
             if screenshot:
                 chrome.screenshot()
-            return {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}
+            row = {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}
+            if "observe_selector" in spec and all(check["passed"] for check in checks):
+                text = chrome.probe_text(spec["observe_selector"])
+                if isinstance(text, str):
+                    row["probe_text"] = text
+            return row
         finally:
             chrome.close()
 

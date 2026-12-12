@@ -25,7 +25,7 @@ CHAT = ROOT + "/conversations"
 
 class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
     @asynccontextmanager
-    async def system(self, responses, *, managed_only=False, repository_catalog=None):
+    async def system(self, responses, *, managed_only=False, repository_catalog=None, gateway=None):
         config = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
         config.update(MODEL_PROVIDER="local", MODEL_LOCAL_NAME="fixture-model",
                       MODEL_LOCAL_URL="http://127.0.0.1:11434/v1", MODEL_FALLBACK="",
@@ -36,7 +36,7 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             spec = responses[len(observed) - 1]
             return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(spec)}}],
                                              "usage": {"prompt_tokens": 50, "completion_tokens": 300}})
-        gateway = Gateway(Settings.from_env(config), transport=httpx.MockTransport(reply))
+        gateway = gateway or Gateway(Settings.from_env(config), transport=httpx.MockTransport(reply))
         with TemporaryDirectory() as temp, patch("backend.app.Gateway.from_env", return_value=gateway):
             factory = partial(Broker, managed_apps_only=managed_only, repository_catalog=repository_catalog)
             async with repository_api(Path(temp), None, config, broker_factory=factory) as client:
@@ -155,6 +155,30 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(result["revision"])
             self.assertEqual(result["candidates"], [])
             self.assertEqual(result["status"], "stopped")
+
+    async def test_changed_failure_allows_targeted_repair_on_small_pinned_context(self):
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        observed = []
+        responses = iter(("[]", '{"bad":true}', json.dumps(SPEC, ensure_ascii=False)))
+
+        def respond(payload):
+            observed.append(payload)
+            return httpx.Response(200, json=native(payload["model"], next(responses)))
+
+        gateway = make_gateway(respond, pinned_model=LIGHT)
+        async with self.system([], gateway=gateway) as (client, _, _):
+            chat = CHAT + "/" + (await client.post(CHAT, json={"title": "Bounded"})).json()["id"]
+            run = await self.submit(client, chat, "צור יישום לניהול מלאי הציוד.")
+            self.assertEqual(run["status"], "completed", run.get("error"))
+            self.assertEqual(run["result"]["completion"]["status"], "review_required")
+            self.assertTrue(run["result"]["simulated"])
+            self.assertEqual(run["usage"]["calls"], 3)
+            self.assertEqual([json.loads(row["messages"][-1]["content"])["validation_error"]
+                              for row in observed], [None, "invalid_json", "invalid_spec"])
+            self.assertTrue(all(row["model"] == LIGHT and 512 <= row["options"]["num_predict"] < 4096
+                                for row in observed))
+            self.assertNotIn('"bad":true', str(observed))
 
     async def test_restricted_broker_advertises_only_supported_engine_before_generation(self):
         async with self.system([SPEC], managed_only=True) as (client, observed, _):

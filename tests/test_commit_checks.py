@@ -101,6 +101,16 @@ class LocalCommitChecks(unittest.TestCase):
 
 
 class MacPushChecks(unittest.TestCase):
+    def test_desktop_omitted_volumes_still_requires_image_identity_and_valid_config(self):
+        from scripts.mac_snapshot import volume_free_image
+
+        image = "sha256:" + "d" * 64
+        for data, allowed in ((image + " null", True), (image + " {}", True), (image, False),
+                              (image + ' {"/mnt":{}}', False), (image + " false", False),
+                              ("sha256:" + "e" * 64 + " null", False)):
+            with self.subTest(data=data):
+                self.assertEqual(volume_free_image(lambda *args: data, image), allowed)
+
     def test_signed_result_is_bound_to_commit_image_expiry_and_operator(self):
         from scripts import mac_receipt as receipt
         from unittest.mock import patch

@@ -4,6 +4,10 @@
 
 ## Software execution
 
+- [x] Allow scoped incremental drafts, retained reads, diagnostic probes and verification-driven repair through Auto.
+- [x] Compare clean Auto revisions with sealed evaluation and record both paired outcomes. [Evidence](docs/validation/adaptive-execution-2026-12-12.md)
+- [ ] Qualify the adaptive runtime on unseen tasks. Investigate build completion, missing provenance and pre-dispatch failures with new public controls. Keep the original sealed scores and independent threshold.
+
 - [x] Connect a bounded action loop to ordinary software construction, managed staging, project notes, research leads and reviewed automation steps.
 - [x] Add native Ollama action proposals and keep broker-side scope validation on both protocols.
 - [x] Bind explicit Auto interactions to an approved static import or retained preview and verify the live numeric result. [Focused validation](docs/validation/local-page-auto-2026-12-11.md)

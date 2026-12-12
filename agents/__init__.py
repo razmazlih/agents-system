@@ -25,6 +25,7 @@ class Agent:
     delegates: tuple[str, ...]
     model: str
     max_output_tokens: int
+    max_edit_tokens: int | None = None
 
     def affinity(self, text: str, *, keyword_boundary_weight: int = 0) -> int:
         folded = text.casefold()
@@ -44,7 +45,8 @@ class Agent:
             "model": self.model,
             "tools": list(self.tools),
             "permissions": ["read shared project notes"] if self.tools else [],
-            "limits": {"max_output_tokens": self.max_output_tokens},
+            "limits": {"max_output_tokens": self.max_output_tokens,
+                       **({"max_edit_tokens": self.max_edit_tokens} if self.max_edit_tokens is not None else {})},
             "memory_scope": "project/shared" if self.tools else "task/worker_reports",
             "output_format": _REPORT,
             "delegates": list(self.delegates),
@@ -93,6 +95,9 @@ def _read_profiles(path: Path) -> list[Agent]:
         cap = row.get("max_output_tokens", 512)
         if type(cap) is not int or not 256 <= cap <= 2048:
             raise ValueError("Agent output limit must be between 256 and 2048 tokens")
+        edit_cap = row.get("max_edit_tokens")
+        if edit_cap is not None and (type(edit_cap) is not int or not 256 <= edit_cap <= 2048):
+            raise ValueError("Agent edit limit must be between 256 and 2048 tokens")
         route = _text(row.get("model", agent_id), "model routing key", 48)
         if not _PROFILE_ID.fullmatch(route):
             raise ValueError("Invalid model routing key")
@@ -101,7 +106,7 @@ def _read_profiles(path: Path) -> list[Agent]:
             role=_text(row.get("role"), "role", 2000), tools=tools,
             keywords=_strings(row.get("keywords", []), "keywords", 80),
             delegates=_strings(row.get("delegates", []), "delegates", 48),
-            model=route, max_output_tokens=cap,
+            model=route, max_output_tokens=cap, max_edit_tokens=edit_cap,
         ))
     return profiles
 

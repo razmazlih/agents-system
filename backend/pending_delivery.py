@@ -13,7 +13,7 @@ _BATCH_SIZE = 8
 _WAIT_CODES = {"delivery_capacity", "delivery_unavailable", "broker_unavailable"}
 
 
-async def reopen_delivery(broker, store, project, conversation, run_id, expected):
+async def reopen_delivery(broker, store, project, conversation, run_id, expected, *, memory=None):
     result = await broker.call(project, "engineering.reopen", {
         "conversation": conversation, "revision": expected["revision"],
     })
@@ -22,10 +22,17 @@ async def reopen_delivery(broker, store, project, conversation, run_id, expected
         raise ExecutionError("digest_mismatch", "The restored artifact differs from the delivered revision.")
     if expected.get("status") == "waiting_for_delivery":
         store.resolve_delivery(project, conversation, run_id, result)
+        if memory is not None:
+            try:
+                run = store.run(project, conversation, run_id)
+                if ((run.get("result") or {}).get("completion") or {}).get("status") == "verified":
+                    memory.record_outcome(run, result=run["result"])
+            except (sqlite3.Error, KeyError, ValueError, TypeError):
+                logger.warning("Could not record the optional delivery lesson for %s", run_id)
     return result
 
 
-async def publish_pending_deliveries(broker, store):
+async def publish_pending_deliveries(broker, store, *, memory=None):
     """Process small batches outside the conversation and model schedulers."""
     cursor = 0
     while True:
@@ -41,7 +48,7 @@ async def publish_pending_deliveries(broker, store):
         for row in rows:
             try:
                 await reopen_delivery(broker, store, row["project"], row["conversation"],
-                                      row["id"], row["delivery"])
+                                      row["id"], row["delivery"], memory=memory)
             except ExecutionError as error:
                 if error.code in _WAIT_CODES:
                     # Try the same revision next time. No resource was reserved.
