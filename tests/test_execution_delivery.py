@@ -2,12 +2,15 @@ from email.message import Message
 from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, call, patch
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 import json
 import re
+import socket
+from pathlib import Path
 import os
 
 from pydantic import ValidationError
@@ -156,6 +159,39 @@ class DeliveryTests(TestCase):
         self.assertEqual(self.response(paired["preview_url"])[0], 200)
         self.assertEqual(self.response(paired["download_url"])[0], 200)
         self.assertEqual(self.response(paired["screenshot"]["screenshot_url"])[1], png)
+
+
+class DeliveryPortTests(TestCase):
+    def test_retained_preview_port_survives_listener_restart_and_never_silently_moves(self):
+        files = {"index.html": b"<h1>Stored work</h1>"}
+        with TemporaryDirectory() as folder:
+            port_file = Path(folder) / "preview-port"
+            service = delivery.DeliveryService(port_file=port_file)
+            try:
+                first = service.publish("project", files, isolated_storage=True, storage_scope="app")
+                port = urlsplit(first["preview_url"]).port
+                self.assertEqual(int(port_file.read_text()), port)
+            finally:
+                service.close()
+
+            with socket.socket() as occupied:
+                occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                occupied.bind(("127.0.0.1", port))
+                occupied.listen()
+                service = delivery.DeliveryService(port_file=port_file)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "bind the retained"):
+                        service.publish("project", files)
+                finally:
+                    service.close()
+
+            service = delivery.DeliveryService(port_file=port_file)
+            try:
+                reopened = service.publish("project", files, isolated_storage=True, storage_scope="app")
+                self.assertEqual(urlsplit(reopened["preview_url"]).port, port)
+                self.assertNotEqual(reopened["preview_url"], first["preview_url"])
+            finally:
+                service.close()
 
 
 class BrowserProtocolTests(TestCase):

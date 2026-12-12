@@ -843,7 +843,11 @@ def main():
     parser.add_argument("--repository-catalog", type=Path, help="Operator-managed directory of per-project bare Git mirrors")
     parser.add_argument("--compose-tls-dir", type=Path, help="Private server TLS directory for Docker Desktop")
     parser.add_argument("--compose-tls-port", type=int, default=18782, help="Mac loopback-only Compose broker port")
+    parser.add_argument("--preview-port", type=int, default=0,
+                        help="Initial loopback preview port. By default the broker chooses and retains one.")
     args = parser.parse_args()
+    if not 0 <= args.preview_port <= 65535:
+        parser.error("--preview-port must be between 0 and 65535")
     compose_tls = None
     if args.compose_tls_dir is not None:
         if (args.managed_apps_only or sys.platform != "darwin" or not 1 <= args.compose_tls_port <= 65535
@@ -859,7 +863,7 @@ def main():
     if args.managed_apps_only and (os.geteuid() == 0 or not hasattr(os, "pidfd_open")):
         parser.error("--managed-apps-only requires a non-root Linux broker with pidfd support")
     os.umask(0o077)
-    delivery = DeliveryService()
+    delivery = DeliveryService(port_file=args.root / "preview-port", port=args.preview_port)
     try:
         sandbox = None
         if args.image is not None:

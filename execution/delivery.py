@@ -7,10 +7,12 @@ from hashlib import sha256
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
+import os
 import re
 import secrets
 import stat
+from tempfile import NamedTemporaryFile
 from threading import BoundedSemaphore, Lock, Thread
 import time
 import unicodedata
@@ -165,10 +167,10 @@ class _Listener(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 8
 
-    def __init__(self, service):
+    def __init__(self, service, port=0):
         self.service = service
         self.slots = BoundedSemaphore(8)
-        super().__init__(("127.0.0.1", 0), _Request)
+        super().__init__(("127.0.0.1", port), _Request)
 
     def get_request(self):
         connection, address = super().get_request()
@@ -246,7 +248,11 @@ class _Request(BaseHTTPRequestHandler):
 class DeliveryService:
     """The trusted host broker owns ephemeral links and bounded source receipts."""
 
-    def __init__(self):
+    def __init__(self, *, port_file=None, port=0):
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("Invalid loopback preview port")
+        self._port_file = Path(port_file) if port_file is not None else None
+        self._port = port
         self._lock = Lock()
         self._publications: dict[str, _Publication] = {}
         self._listener = None
@@ -258,6 +264,45 @@ class DeliveryService:
         for token in expired:
             del self._publications[token]
 
+    def _start_listener(self):
+        path = self._port_file
+        port = self._port
+        stored = False
+        if path is not None:
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                raise RuntimeError("Could not read the retained local preview port") from None
+            else:
+                with os.fdopen(fd, "rb") as receipt:
+                    info = os.fstat(receipt.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                        raise RuntimeError("Invalid preview port file")
+                    value = receipt.read(7)
+                if not re.fullmatch(rb"[1-9][0-9]{0,4}\n", value) or int(value) > 65535:
+                    raise RuntimeError("Invalid preview port file")
+                if port and port != int(value):
+                    raise RuntimeError("The configured preview port differs from the retained port")
+                port = int(value)
+                stored = True
+        try:
+            listener = _Listener(self, port) if port else _Listener(self)
+        except OSError:
+            raise RuntimeError("Could not bind the retained local preview port") from None
+        try:
+            if path is not None and not stored:
+                with NamedTemporaryFile(dir=path.parent) as receipt:
+                    receipt.write(f"{listener.server_port}\n".encode("ascii"))
+                    receipt.flush()
+                    os.fsync(receipt.fileno())
+                    os.link(receipt.name, path)
+        except BaseException:
+            listener.server_close()
+            raise
+        return listener
+
     def _register(self, *publications):
         with self._lock:
             if self._closed:
@@ -266,7 +311,7 @@ class DeliveryService:
             if len(self._publications) + len(publications) > MAX_PUBLICATIONS:
                 raise RuntimeError("Project delivery link limit reached")
             if self._listener is None:
-                self._listener = _Listener(self)
+                self._listener = self._start_listener()
                 self._thread = Thread(target=self._listener.serve_forever, daemon=True, name="relay-preview")
                 self._thread.start()
             tokens = tuple(secrets.token_urlsafe(32) for _ in publications)
