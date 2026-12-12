@@ -43,7 +43,7 @@ from orchestration.browser_page_content import literal_page_plan, repair_literal
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
-                                       _repair_generated_width,
+                                       _repair_generated_layout,
                                        _align_generated_output_precision, _rebind_generated_output,
                                        _python_entry_failure_excerpt, _repair_literal_selector_ids,
                                        _wire_generated_script,
@@ -309,12 +309,18 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                                 "viewports": [{"failed_checks": ["responsive"]}, {"failed_checks": []}]}}
         files = {"index.html": "<main>Example</main>", "app.js": "const ready = true;",
                  "app.css": "main { width: 100%; padding: 20px; }"}
-        repaired = _repair_generated_width(json.dumps(evidence), files, "Build a phone-friendly page.")
+        repaired = _repair_generated_layout(json.dumps(evidence), files, "Build a phone-friendly page.")
         self.assertEqual(repaired["path"], "app.css")
         self.assertTrue(repaired["content"].startswith(files["app.css"]))
         self.assertIn("box-sizing: border-box", repaired["content"])
+        evidence["browser"]["viewports"][0]["failed_checks"].append("expect_direction")
+        evidence["failed_actions"] = [{"action": {"type": "expect_direction", "selector": "body", "direction": "rtl"},
+                                       "failure_reason": "direction_mismatch"}]
+        repaired = _repair_generated_layout(json.dumps(evidence), files, "Build a phone-friendly page in RTL.")
+        self.assertIn('html[dir="rtl"] body, html[dir="rtl"] main { direction: rtl; }', repaired["content"])
+        self.assertIn("box-sizing: border-box", repaired["content"])
         evidence["browser"]["viewports"][1]["failed_checks"] = ["click_expect_change"]
-        self.assertIsNone(_repair_generated_width(json.dumps(evidence), files, "Build a phone-friendly page."))
+        self.assertIsNone(_repair_generated_layout(json.dumps(evidence), files, "Build a phone-friendly page."))
 
     def test_explicit_text_transform_plan_has_exact_outputs_for_each_input(self):
         for goal, label, outputs in [

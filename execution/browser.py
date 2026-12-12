@@ -69,6 +69,11 @@ class _FontSize(_SelectorAction):
     pixels: Annotated[int, Field(ge=1, le=256)]
 
 
+class _TextDirection(_SelectorAction):
+    type: Literal["expect_direction"]
+    direction: Literal["ltr", "rtl"]
+
+
 class _Text(_SelectorAction):
     type: Literal["fill", "type_text", "expect_text", "expect_text_exact"]
     text: Annotated[str, Field(max_length=256)]
@@ -144,7 +149,7 @@ class _Navigate(Strict):
 
 
 Action = Annotated[
-    _Click | _Text | _ClickExpectChange | _FillClickReadNumber | _BackgroundColor | _FontSize | _Navigate,
+    _Click | _Text | _ClickExpectChange | _FillClickReadNumber | _BackgroundColor | _FontSize | _TextDirection | _Navigate,
     Field(discriminator="type"),
 ]
 
@@ -252,7 +257,8 @@ class _InteractionObservation(Strict):
 
 class _BrowserAssertion(Strict):
     type: Literal["http_status", "click", "click_expect_change", "fill", "type_text", "expect_text", "expect_text_exact",
-                  "expect_background_color", "expect_font_size", "navigate", "responsive", "fill_click_read_number"]
+                  "expect_background_color", "expect_font_size", "expect_direction", "navigate", "responsive",
+                  "fill_click_read_number"]
     passed: bool
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
     observed_text: Annotated[str | None, Field(max_length=160, exclude_if=lambda value: value is None)] = None
@@ -264,7 +270,8 @@ class _BrowserAssertion(Strict):
         Literal["http_status", "wrong_document", "selector_invalid", "selector_missing", "text_mismatch",
                 "control_disabled", "control_hidden", "control_not_fillable", "value_rejected",
                 "page_unavailable", "text_unchanged", "selector_ambiguous", "control_not_clickable",
-                "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch", "font_size_mismatch"] | None,
+                "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch",
+                "font_size_mismatch", "direction_mismatch"] | None,
         Field(exclude_if=lambda value: value is None),
     ] = None
 
