@@ -81,18 +81,40 @@ def _checked(raw, state, existing, manifest, required):
     return {"action": "write", "path": path, "content": content, **({"continue": True} if keep_editing else {})}
 
 
+def inspected_sources(workspace, state):
+    """Reuse only complete, visible source already returned by the broker."""
+    complete = {}
+    cached = sum(len(t.encode()) for field in ("partial", "read") for t in state[field].values())
+    remaining = min(3000, 60000 - cached)
+    for row in workspace["files"]:
+        if any(row["path"] in state[key] for key in ("files", "read", "partial")):
+            continue
+        excerpt = row.get("excerpt")
+        if not isinstance(excerpt, str):
+            continue
+        raw = excerpt.encode()
+        if len(raw) <= remaining and len(raw) == row.get("bytes") and digest(raw) == row["sha256"]:
+            complete[row["path"]] = excerpt
+            remaining -= len(raw)
+    return complete
+
+
 def _record_read(state, observation, existing):
     path = observation["path"]
     if path not in existing or path in state["files"]:
         return
     if observation["sha256"] != existing[path]:
         raise ExecutionError("conflict", "The source changed during the read")
+    if path in state["read"]:
+        return
     prefix = state["partial"].get(path, "")
     if observation["offset"] == 0:
         prefix = ""
     if len(prefix) != observation["offset"]:
         return
     text = prefix + observation["content"]
+    if observation["next_offset"] is not None and len(text) <= len(state["partial"].get(path, "")):
+        return
     total = sum(len(v.encode()) for part in ("partial", "read") for k, v in state[part].items() if k != path)
     if total + len(text.encode()) > 60000:
         # Never treat a truncated window as permission to replace an existing file.
@@ -199,10 +221,16 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
         emit("engineering.observed", {"node_id": node_id, "action": name, "ok": result["ok"],
                                       "files": len(files)})
 
+    def coverage(current):
+        # Only contiguous, broker-bound progress counts. Reading the same
+        # prefix or changing the wording of a proposal does not extend it.
+        return {**{p: len(text) for p, text in current["partial"].items()},
+                **{p: "complete" for p in current["read"]}}
+
     await run_actions(
         state=state, propose=choose, validate=validate, execute=apply,
         revision=lambda s: action_key(base, s["files"]), finished=lambda s: s["submitted"],
         emit=emit, node_id=node_id, persist=persist, max_actions=MAX_DECISIONS,
-        recover=lambda error, _: getattr(error, "reason", "invalid_action"),
+        recover=lambda error, _: getattr(error, "reason", "invalid_action"), recovery_evidence=coverage,
     )
     return edits(state["files"])

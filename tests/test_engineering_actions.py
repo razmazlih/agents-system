@@ -101,6 +101,27 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(revised[0]["content"], content[:-4] + "updated")
         self.assertEqual(len(self.calls), 5)
 
+    async def test_new_read_evidence_allows_recovery_without_repeating_identical_dispatches(self):
+        source = "export const label = 'start';"
+        workspace = {"base": BASE, "files": [{"path": "label.js", "sha256": digest(source.encode())}]}
+
+        async def observe(project, op, args):
+            result = await self.probe(project, op, args)
+            if result["action"] == "read":
+                read = args["action"]
+                result.update(source_excerpt("label.js", source, read["offset"], read["limit"]))
+            return result
+
+        self.broker.call.side_effect = observe
+        bad = {"action": "patch", "path": "label.js"}
+        read = {"action": "read", "path": "label.js"}
+        edit = {"action": "patch", "path": "label.js", "old": "start", "new": "end"}
+        result = await self.work(bad, read, bad, edit, {"action": "submit"}, workspace=workspace)
+        self.assertEqual(result[0]["content"], source.replace("start", "end"))
+        with self.assertRaisesRegex(InvalidReport, "invalid_edit_fields"):
+            await self.work(dict(read, limit=10), bad, dict(read, limit=5), bad, workspace=workspace)
+        self.assertEqual(self.records[-1]["partial"]["label.js"], source[:10])
+
     async def test_cannot_invent_approval_scope_or_ticket(self):
         for forged in ({"action": "deliver"}, {"action": "build", "fresh": True},
                        {"action": "write", "path": "x", "content": "z", "approved": True}):
@@ -118,6 +139,48 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         for strength in (None, "deep"):
             plan = EngineeringPlan(strength)
             self.assertEqual(EngineeringPlan.parse(plan.as_data(), strength=strength).as_data(), plan.as_data())
+
+    async def test_only_inspection_source_delivered_in_full_can_authorize_a_direct_edit(self):
+        source = 'print("ראשון")'
+        path = "intro.py"
+        sha = digest(source.encode())
+        edit = {"action": "patch", "path": path, "old": "ראשון", "new": "שני"}
+        for excerpt, fits, inspect_first, direct in (
+            (source, True, False, True), (source[:-1], True, False, False),
+            (source.replace("א", "ב"), True, False, False), (source, False, False, False),
+            (source, True, True, False),
+        ):
+            with self.subTest(excerpt=excerpt, fits=fits, inspect_first=inspect_first):
+                self.calls.clear()
+                manifest = [dict(path=path, bytes=len(source.encode()), sha256=sha, excerpt=excerpt)]
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                runner._fits = lambda step, system, data, *args: (
+                    "inspected_source" not in data or (fits and not (inspect_first and self.calls)))
+                choices = [edit, {"action": "submit"}] if direct else [edit, edit, {"action": "submit"}]
+                if inspect_first:
+                    choices.insert(0, {"action": "inspect"})
+                runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(row), model="fixture")
+                                                          for row in choices])
+
+                async def observe(project, op, args):
+                    result = await self.probe(project, op, args)
+                    if result["action"] == "read":
+                        result.update(source_excerpt(path, source, 0, 1000))
+                    return result
+
+                self.broker.call.side_effect = observe
+                result = await runner._work(EngineeringPlan().nodes[1], "Update a greeting",
+                                            {"base": BASE, "files": manifest}, SCOPE, "home", "run",
+                                            RunBudget(24000), lambda *args: None, context=[], replies=None,
+                                            memory=None, state=None, persist=None)
+                self.assertEqual(result["edits"][0]["expected_sha256"], sha)
+                self.assertEqual(self.calls[int(inspect_first)]["action"]["name"], "inspect" if direct else "read")
+                first = json.loads(runner._generate.await_args_list[0].args[2])
+                self.assertEqual(first.get("inspected_source"), {path: source} if direct or inspect_first else None)
+                if inspect_first:
+                    self.assertNotIn("inspected_source", json.loads(runner._generate.await_args_list[1].args[2]))
 
     async def test_budget_reserves_checks_after_full_draft_reread_but_not_partial_evidence(self):
         source = 'print("sample")'

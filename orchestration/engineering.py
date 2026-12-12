@@ -65,7 +65,7 @@ from orchestration.planning import EngineLimits, InvalidTask
 from orchestration.auto_routing import route_goal, warrants_deliberation
 from strategy_contract import DynamicStrategy
 from orchestration.source_actions import construct_source, source_signature, standalone_manifest
-from orchestration.engineering_actions import Correction, develop
+from orchestration.engineering_actions import Correction, develop, inspected_sources
 from orchestration.action_engine import action_key
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS
 from orchestration.repository_agent import development_summary
@@ -3874,9 +3874,12 @@ class EngineeringRun:
                 data["project_evidence"] = memory_items
             if failure:
                 data["failure_evidence"] = failure
-            if (failure and observation is None) or (known and current["files"]):
+            if (failure and observation is None) or (known and (current["files"] or current["read"])):
                 excerpts = {}
-                for name, text in sorted(current["files"].items(), key=lambda pair: len(pair[1])):
+                sources = {**current["read"], **current["files"]}
+                for name, text in sorted(sources.items(), key=lambda pair: (pair[0] not in current["files"], len(pair[1]))):
+                    if (observation or {}).get("path") == name and observation.get("content") == text:
+                        continue
                     if sum(len(value.encode()) for value in excerpts.values()) + len(text.encode()) > 2200:
                         break
                     excerpts[name] = text
@@ -3889,9 +3892,16 @@ class EngineeringRun:
                 data["advice"] = current["advice"]
             instructions = system
             response_schema = None
+            if inspected := inspected_sources(workspace, current):
+                data["inspected_source"] = inspected
+            if known:
+                instructions += ('\nComplete files in inspected_source or current_source are already read. '
+                                 'You can edit them directly. Draft paths already contain your latest edits.')
+            if journal["feedback"] == "invalid_action":
+                instructions += ('\nThe previous response could not be decoded. Return one JSON object only. '
+                                 'Use exactly one action and one path per edit. Escape quotes and newlines in content.')
             if known and current["files"] and not failure:
-                instructions += ('\nYour edits in current_source are already applied. Inspect any related unread '
-                                 'sources before editing them. Submit when ready for checks.')
+                instructions += '\nInspect any related unread sources before editing them. Submit when ready for checks.'
             history = current["history"]
             if (len(history) >= 2 and history[-1]["action"] == "write" and history[-1] == history[-2]):
                 instructions += ('\nYou rewrote the same file without testing. Change strategy. Read a related file, '
@@ -3915,7 +3925,7 @@ class EngineeringRun:
                             response_schema = schema
             if not self._fits(step, instructions, data, 3600, 256, budget):
                 for optional in ("history", "project_evidence", "advice", "draft_interfaces", "earlier_user_turns",
-                                 "current_source"):
+                                 "inspected_source", "current_source"):
                     data.pop(optional, None)
                 data["existing"] = known[:12]
                 if contract:
@@ -3938,6 +3948,12 @@ class EngineeringRun:
             raw = read_object(reply.text, 100_000)
             if raw.keys() == {"path", "content"}:
                 raw = {"action": "write", **raw}
+            # Reuse inspection only for this edit's target in the actual
+            # dispatched prompt. Unrelated previews grant no future coverage.
+            target = raw.get("path")
+            if (raw.get("action") in ("write", "patch") and isinstance(target, str)
+                    and target in data.get("inspected_source", {})):
+                current["read"][target] = data["inspected_source"][target]
             return raw
 
         edits = await develop(

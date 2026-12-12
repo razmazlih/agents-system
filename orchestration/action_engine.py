@@ -33,7 +33,7 @@ def stage_action(journal, revision, action):
 
 
 async def run_actions(*, state, propose, validate, execute, revision, finished, persist, emit, node_id, max_actions,
-                      recover=None):
+                      recover=None, recovery_evidence=None):
     """Drive an adapter until its acceptance condition or the action budget is reached.
 
     The adapter owns authorization, state transitions and completion evidence.
@@ -69,7 +69,10 @@ async def run_actions(*, state, propose, validate, execute, revision, finished, 
                 # Do not reset the decision budget on a format repair. A changed
                 # diagnostic can justify another correction, a cycle cannot.
                 if recover:
-                    key = action_key(revision(state), reason)
+                    # New evidence may make a failed proposal repairable.
+                    # It never grants a second dispatch of an identical action.
+                    evidence = recovery_evidence(state) if recovery_evidence else None
+                    key = action_key(revision(state), [reason, evidence] if evidence else reason)
                     rejected = journal.setdefault("rejected", [])
                     if key in rejected:
                         raise
