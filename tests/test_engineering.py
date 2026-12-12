@@ -38,6 +38,7 @@ from orchestration.browser_markable_list import parse_markable_list
 from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_declared_temperature, parse_temperature_app
 from orchestration.browser_text_transform import explicit_text_transform_plan
+from orchestration.browser_seeded_search import parse_seeded_search
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
@@ -241,6 +242,20 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    def test_seeded_search_plan_checks_order_filter_empty_and_reset(self):
+        goal = ("Create an interactive web app with an art supply list containing Sketch Pad, Ink Bottle, and Canvas. "
+                "Type a search term into the filter box and click Find to display only matching entries. "
+                "A Reset button must restore all three entries.")
+        brief = parse_seeded_search(goal)
+        self.assertIsNotNone(brief)
+        actions = brief.browser_plan()["browser"]["actions"]
+        self.assertEqual([action[1:] for action in actions if action[0] == "click_expect_change"], [
+            ["#filter", "#items", "Sketch Pad"], ["#clear", "#items", "Sketch Pad\nInk Bottle\nCanvas"],
+            ["#filter", "#items", ""], ["#clear", "#items", "Sketch Pad\nInk Bottle\nCanvas"],
+        ])
+        self.assertIsNone(parse_seeded_search(goal.replace("three entries", "two entries")))
+        self.assertIsNone(parse_seeded_search(goal + " Persist saved items."))
+
     def test_layout_only_repair_keeps_interaction_source(self):
         evidence = {"browser": {"viewports": [{"failed_checks": ["responsive"]}, {"failed_checks": []}]}}
         files = {"index.html": "<main>Example</main>", "app.js": "const ready = true;",

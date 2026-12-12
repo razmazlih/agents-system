@@ -74,6 +74,8 @@ Fresh live text-reversal and packing-filter requests failed before implementatio
 
 The local workbench runs browser-only release `dabcbdb` from the last live base, preserving 107 existing conversation IDs and excluding the repository experiments. The unchanged build group verified 5 of 5 with no false successes. Fresh live Auto chats delivered both text reversal and uppercase conversion using Gemma 3 4B. Chrome verified each link with new inputs, including Hebrew and accented Latin text, at 360 and 1280 pixels.
 
+Explicit seeded search lists now build through a bounded template that preserves the supplied items and control labels. The browser checks the entire ordered list initially and after clearing it, plus a matching query and a no-match query. Packing and art-supply lists delivered HTTP 200 previews in isolated Auto chats. Chromium rejected two altered copies in which filtering left the list unchanged or resetting left the list filtered.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
