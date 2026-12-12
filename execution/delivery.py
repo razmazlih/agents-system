@@ -28,7 +28,7 @@ def preview_content_policy(allowed, frame_origin, *, isolated_storage=False):
     return (f"default-src 'none'; sandbox {sandbox}; "
             f"script-src 'unsafe-inline' {allowed}; style-src 'unsafe-inline' {allowed}; "
             f"img-src {allowed} data:; font-src {allowed}; frame-ancestors {frame_origin}; "
-            "base-uri 'none'; form-action 'none'; connect-src 'none'")
+            "base-uri 'none'; form-action 'none'; connect-src 'none'; worker-src 'none'")
 
 
 MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024

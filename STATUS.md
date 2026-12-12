@@ -126,6 +126,8 @@ The routing follow-up treats a request to acknowledge a future convention as dis
 
 Release `ef80a92` passed the Linux offline suite with six skips and preserved all 131 existing conversations during the local update. Live Auto answered a future-convention request without creating a repository action or artifact. Both expired FAQ links were reopened with the same revisions and source and archive digests. Independent Chrome checks verified both refreshed previews at 360 and 1280 pixels.
 
+The PR #40 comparison matched Gemma 4 12B, an 8,192-token context, seed, request budgets, execution image and public evaluator between `54a1cde` and `ef80a92`. Both checkouts independently passed all five repair and all five continuation cases without resource denials or false successes. The separately frozen browser workload did not pass. The general AI path failed to produce reviewable deliveries for a text utility and a persistent board, so the continuation could not be graded. The experimental planning changes remain outside the release branch.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

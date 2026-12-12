@@ -95,7 +95,7 @@ _DISCUSSION = re.compile(
 )
 _ACKNOWLEDGE_FUTURE = re.compile(
     r"\b(?:for future reference|for (?:a|the) (?:future|next) (?:update|revision)|for later)\b"
-    r"[\s\S]*?(?:[.!?]\s+|\n\s*)(?:please\s+)?(?:just\s+)?"
+    r"[^.!?\n]*(?:[.!?]\s+|\n\s*)(?:please\s+)?(?:just\s+)?"
     r"acknowledge(?:\s+\w+){0,5}[.!]?\s*$",
     re.I,
 )
