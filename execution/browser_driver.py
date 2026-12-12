@@ -252,6 +252,9 @@ class Chrome:
                 throw error;
             }
             if (!element) return 'selector_missing';
+            if (ACTION.type === 'expect_direction') {
+                return getComputedStyle(element).direction === ACTION.direction || 'direction_mismatch';
+            }
             if (ACTION.type === 'expect_text') return element.textContent.includes(ACTION.text) || 'text_mismatch';
             if (ACTION.type === 'expect_text_exact') return exactText(element, ACTION.text) === ACTION.text || 'text_mismatch';
             if (ACTION.type === 'click') {

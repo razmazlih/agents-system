@@ -94,6 +94,8 @@ A fresh Hebrew studio request failed on the full design route. Explicit Hebrew r
 
 Release `4ce6062` preserved 121 conversations and delivered two live Hebrew previews. Independent Chrome checks found no overflow for the studio, but the market page scrolled to 364 pixels at a 360-pixel viewport and omitted mobile viewport metadata. Literal page plans now check 360, 390 and 1280 pixels and require a device-width viewport declaration. A replay of the actual market files confirmed that metadata alone was insufficient and the layout repair eliminated the overflow at all three widths.
 
+Release `fef8763` preserved 123 conversations and delivered both Hebrew previews. Chrome found that the market stylesheet overrode the document's RTL declaration. The verifier now measures the computed direction of the body and main content. Replaying the original market files failed at 360, 390 and 1280 pixels and passed at all three after the stylesheet repair.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

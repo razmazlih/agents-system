@@ -59,6 +59,8 @@ def literal_page_plan(goal):
     actions.extend(["expect_text_exact", _section_selector(number), text]
                    for number, text in enumerate(headings, 1))
     actions.extend(["expect_text", "main", text] for text in details)
+    if _RTL.search(goal):
+        actions.extend([["expect_direction", "body", "rtl"], ["expect_direction", "main", "rtl"]])
     return {
         "design": ("Render the requested title as the main heading and the literal page content inside main. "
                    "Use h2 for each requested section heading and set the data-relay-section attribute from its check. "

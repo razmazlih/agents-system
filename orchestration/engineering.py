@@ -634,6 +634,7 @@ _COMPACT_ACTION_FIELDS = {
     "expect_text": ("selector", "text"), "expect_text_exact": ("selector", "text"),
     "expect_background_color": ("selector", "color"),
     "expect_font_size": ("selector", "pixels"),
+    "expect_direction": ("selector", "direction"),
     "click_expect_change": ("selector", "result_selector", "text"),
 }
 
@@ -1743,8 +1744,8 @@ def _failed_static_reload(failure, path):
                  if (row.get("verified_before_reload") or {}).get("path") == path), None)
 
 
-def _repair_generated_width(failure, candidate, goal):
-    if not failure or re.search(r"\b(?:content-box|box-sizing)\b", goal, re.I):
+def _repair_generated_layout(failure, candidate, goal):
+    if not failure:
         return None
     try:
         evidence = json.loads(failure)
@@ -1752,19 +1753,33 @@ def _repair_generated_width(failure, candidate, goal):
         return None
     browser = evidence.get("browser") or {}
     failed = {check for viewport in browser.get("viewports", ()) for check in viewport["failed_checks"]}
-    if failed != {"responsive"} or browser.get("error") not in {None, "browser_assertion_failed"} or any(
+    if not failed or failed - {"responsive", "expect_direction"} or browser.get("error") not in {
+        None, "browser_assertion_failed",
+    } or any(
         command["exit_code"] for command in evidence.get("commands", ())
     ):
         return None
+    rules = []
+    if "responsive" in failed and not re.search(r"\b(?:content-box|box-sizing)\b", goal, re.I):
+        rules.append("*, *::before, *::after { box-sizing: border-box; }")
+    if "expect_direction" in failed:
+        direction_failures = [
+            item for item in evidence.get("failed_actions", ()) if item["action"]["type"] == "expect_direction"
+        ]
+        if direction_failures and all(
+            item["failure_reason"] == "direction_mismatch" and item["action"]["direction"] == "rtl"
+            and item["action"]["selector"] in {"body", "main"} for item in direction_failures
+        ):
+            rules.append('html[dir="rtl"] body, html[dir="rtl"] main { direction: rtl; }')
     stylesheets = [path for path in candidate if PurePosixPath(path).suffix.lower() == ".css"]
     if len(stylesheets) != 1:
         return None
     path, = stylesheets
-    rule = "*, *::before, *::after { box-sizing: border-box; }"
     content = candidate[path]
-    if rule in content:
+    additions = [rule for rule in rules if rule not in content]
+    if not additions:
         return None
-    return {"path": path, "content": content.rstrip() + "\n\n" + rule + "\n"}
+    return {"path": path, "content": content.rstrip() + "\n\n" + "\n".join(additions) + "\n"}
 
 
 def _missing_output_after_verified_click(failure):
@@ -2654,10 +2669,10 @@ class EngineeringRun:
             if (browser and browser["server"] == "static" and not design.get("build_outputs")
                     and browser.get("path", "/") in {"/", "/index.html"}
                     and not any(action["type"] == "navigate" for action in browser.get("actions", ()))):
-                if not existing and (width_repair := _repair_generated_width(failure, candidate, goal)):
+                if not existing and (layout_repair := _repair_generated_layout(failure, candidate, goal)):
                     emit("run.stage", {"stage": "correct", "node_id": step.id,
-                                       "reason": "Include generated padding and borders in responsive element widths"})
-                    return validate({"edits": [width_repair]})
+                                       "reason": "Repair the observed layout or text direction in the stylesheet"})
+                    return validate({"edits": [layout_repair]})
                 static_path = str(PurePosixPath(entry) / "index.html")
                 if (not existing and static_path in candidate and _failed_only_browser_text(failure, allow_responsive=True)
                         and (page_content := literal_page_plan(goal))
