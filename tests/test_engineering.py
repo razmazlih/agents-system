@@ -276,7 +276,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(parse_seeded_search(goal + " Persist saved items."))
 
     def test_layout_only_repair_keeps_interaction_source(self):
-        evidence = {"browser": {"viewports": [{"failed_checks": ["responsive"]}, {"failed_checks": []}]}}
+        evidence = {"browser": {"error": "browser_assertion_failed",
+                                "viewports": [{"failed_checks": ["responsive"]}, {"failed_checks": []}]}}
         files = {"index.html": "<main>Example</main>", "app.js": "const ready = true;",
                  "app.css": "main { width: 100%; padding: 20px; }"}
         repaired = _repair_generated_width(json.dumps(evidence), files, "Build a phone-friendly page.")

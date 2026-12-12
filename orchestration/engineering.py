@@ -1751,7 +1751,7 @@ def _repair_generated_width(failure, candidate, goal):
         return None
     browser = evidence.get("browser") or {}
     failed = {check for viewport in browser.get("viewports", ()) for check in viewport["failed_checks"]}
-    if failed != {"responsive"} or browser.get("error") or any(
+    if failed != {"responsive"} or browser.get("error") not in {None, "browser_assertion_failed"} or any(
         command["exit_code"] for command in evidence.get("commands", ())
     ):
         return None
