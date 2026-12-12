@@ -1,6 +1,7 @@
 """Iterative, disposable engineering work. Only the verifier can authorize a delivery."""
 
 import json
+from dataclasses import dataclass
 
 from pydantic import ValidationError
 
@@ -19,6 +20,13 @@ _EDITS = {"write": {"path", "content"}, "patch": {"path", "old", "new"}}
 MAX_DECISIONS = 48
 
 
+@dataclass(frozen=True)
+class InspectedEdit:
+    """One proposal with full broker source from that model invocation only."""
+    action: dict
+    source: str
+
+
 class Correction(InvalidReport):
     def __init__(self, reason):
         self.reason = reason
@@ -26,6 +34,9 @@ class Correction(InvalidReport):
 
 
 def _checked(raw, state, existing, manifest, required):
+    offered = None
+    if isinstance(raw, InspectedEdit):
+        offered, raw = raw.source, raw.action
     if not isinstance(raw, dict) or not isinstance(raw.get("action"), str):
         raise Correction("choose_one_action")
     name = raw["action"]
@@ -60,11 +71,14 @@ def _checked(raw, state, existing, manifest, required):
     path = source_path(raw["path"])
     if manifest and path not in manifest:
         raise ExecutionError("scope_denied", "The edit is outside the requested source inventory")
-    if path in existing and path not in state["files"] and path not in state["read"]:
+    if offered is not None and (path in state["files"] or path in state["read"]
+                                or digest(offered.encode()) != existing.get(path)):
+        raise ExecutionError("conflict", "Inspected source does not match the candidate")
+    original = state["files"].get(path, state["read"].get(path, offered))
+    if path in existing and original is None:
         state["needs_read"] = path
         raise Correction("read_entire_file_before_edit")
     if name == "patch":
-        original = state["files"].get(path, state["read"].get(path))
         if original is None or not raw["old"] or original.count(raw["old"]) != 1:
             state["failed_patch"] = path
             raise Correction("use_unique_existing_anchor")
@@ -73,11 +87,14 @@ def _checked(raw, state, existing, manifest, required):
         content = raw["content"]
     if not content.strip() or "\0" in content or len(content) > 32000:
         raise Correction("invalid_source_size")
-    if content == state["files"].get(path, state["read"].get(path)):
+    if content == original:
         raise Correction("unchanged_source")
     files = {**state["files"], path: content}
     if len(files) > 24 or sum(len(v.encode()) for v in files.values()) > 60000:
         raise ExecutionError("limit", "Source changes exceed the engineering limit")
+    if offered is not None:
+        # Only the validated pending write needs this source across a restart.
+        state["read"][path] = offered
     return {"action": "write", "path": path, "content": content, **({"continue": True} if keep_editing else {})}
 
 

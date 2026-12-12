@@ -17,7 +17,7 @@ from execution.protocol import ExecutionError, digest, fingerprint
 from execution.source_index import source_excerpt
 from models import Gateway, RunBudget
 from orchestration.engineering import EngineeringRun, EngineeringPlan
-from orchestration.engineering_actions import develop
+from orchestration.engineering_actions import InspectedEdit, develop
 from orchestration.model_requirements import engineering_memory
 from orchestration.reports import InvalidReport
 from scripts.accept_development import services
@@ -181,6 +181,21 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(first.get("inspected_source"), {path: source} if direct or inspect_first else None)
                 if inspect_first:
                     self.assertNotIn("inspected_source", json.loads(runner._generate.await_args_list[1].args[2]))
+
+    async def test_rejected_inspection_edit_leaves_no_coverage_for_a_different_decision(self):
+        original = "export const size = 12;"
+        workspace = {"base": BASE, "files": [{"path": "unit.js", "sha256": digest(original.encode())}]}
+        patch = {"action": "patch", "path": "unit.js"}
+        replace = {"action": "write", "path": "unit.js", "content": "export const size = 16;"}
+        for rejected in (patch, dict(patch, old="absent", new="replacement")):
+            with self.subTest(rejected=rejected):
+                self.records.clear()
+                with self.assertRaisesRegex(InvalidReport, "read_entire_file_before_edit"):
+                    await self.work(InspectedEdit(rejected, original), replace, replace, workspace=workspace)
+                self.assertTrue(all(not s["read"] for s in self.records))
+                self.assertEqual(self.calls, [])
+        with self.assertRaisesRegex(ExecutionError, "does not match"):
+            await self.work(InspectedEdit(replace, "stale"), workspace=workspace)
 
     async def test_budget_reserves_checks_after_full_draft_reread_but_not_partial_evidence(self):
         source = 'print("sample")'

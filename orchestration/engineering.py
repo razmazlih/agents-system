@@ -65,7 +65,7 @@ from orchestration.planning import EngineLimits, InvalidTask
 from orchestration.auto_routing import route_goal, warrants_deliberation
 from strategy_contract import DynamicStrategy
 from orchestration.source_actions import construct_source, source_signature, standalone_manifest
-from orchestration.engineering_actions import Correction, develop, inspected_sources
+from orchestration.engineering_actions import Correction, InspectedEdit, develop, inspected_sources
 from orchestration.action_engine import action_key
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS
 from orchestration.repository_agent import development_summary
@@ -3909,7 +3909,7 @@ class EngineeringRun:
             if (path := current.get("failed_patch")) and journal["feedback"] == "use_unique_existing_anchor":
                 instructions += ('\nYour patch did not match exactly once. Use write with the complete updated file '
                                  'if it fits. Preserve unrelated content. Otherwise read a smaller unique anchor first.')
-                full = current["files"].get(path, current["read"].get(path))
+                full = current["files"].get(path, current["read"].get(path, data.get("inspected_source", {}).get(path)))
                 replacement = {**data, "observation": {"path": path, "content": full}}
                 if full and self._fits(step, instructions, replacement, 3600, 256, budget):
                     data = replacement
@@ -3953,7 +3953,7 @@ class EngineeringRun:
             target = raw.get("path")
             if (raw.get("action") in ("write", "patch") and isinstance(target, str)
                     and target in data.get("inspected_source", {})):
-                current["read"][target] = data["inspected_source"][target]
+                return InspectedEdit(raw, data["inspected_source"][target])
             return raw
 
         edits = await develop(
