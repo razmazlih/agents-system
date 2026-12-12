@@ -102,6 +102,8 @@ A Hebrew follow-up asking for a literal footer on the existing market page faile
 
 The first live retry went to ordinary conversation instead of the revision path and claimed the footer had been added without producing an artifact. Explicit footer additions now select the retained artifact's execution mode before model classification. With no retained artifact, the API requests the original conversation instead of starting a revision.
 
+Release `5b4e174` preserved 127 conversations and verified all five unchanged build cases. Resending the failed Hebrew request in the original market conversation delivered a child revision. Chrome verified the prior revision and the new footer revision at 360 and 1280 pixels, including the same headings, content and RTL behavior.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
