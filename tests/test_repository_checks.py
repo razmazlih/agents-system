@@ -55,6 +55,27 @@ class RepositoryChecks(unittest.TestCase):
     def call(self, name, **args):
         return self.broker.dispatch("sample", "repository." + name, args)
 
+    def test_behavior_probe_cannot_adopt_without_a_distinguishing_baseline(self):
+        behavior = {"path": "arithmetic.py", "function": "midpoint", "examples": [
+            {"arguments": [2, 4], "expected": 3}, {"arguments": [4, 6], "expected": 5},
+        ]}
+        summaries = iter([OK, OK.replace("Ran 1 test", "Ran 2 tests"), OK.replace("Ran 1 test", "Ran 2 tests")])
+
+        def result():
+            self.result.stderr = next(summaries)
+
+        self.command_hook = result
+        receipt = self.call("verify", **self.args, behavior=behavior)
+        self.assertFalse(receipt["ok"])
+        self.assertNotIn("adoption", receipt)
+        self.assertEqual(receipt["diagnostic"], "behavior_not_distinguishing")
+        self.assertEqual(len(self.calls), 3)
+        original, candidate = (call[0] for call in self.calls[1:])
+        self.assertEqual(original["test_relay_behavior_probe.py"], candidate["test_relay_behavior_probe.py"])
+        self.assertEqual(original["arithmetic.py"], SOURCE.encode())
+        self.assertIn(b"return (left + right) / 2", candidate["arithmetic.py"])
+        self.assertNotIn("test_relay_behavior_probe.py", self.calls[0][0])
+
     def test_manifest_text_symbol_dependency_and_diff_are_scoped_to_candidate(self):
         self.assertEqual([row["path"] for row in self.inspect["files"]], ["arithmetic.py"])
         self.assertEqual(self.inspect["editable_paths"], ["arithmetic.py"])

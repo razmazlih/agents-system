@@ -146,6 +146,8 @@ Model actions can propose source and browser assertions. The broker validates th
 
 The semantic classifier returns an allowlisted intent and target. It receives bounded user context and has no tool access. The API binds prior artifacts from completed runs in the authenticated project and conversation. The broker independently checks that scope, revision digests and resource limits. Retained files are private, and authenticated operators can request fresh short-lived download and preview links to the same verified bytes. A check-only turn cannot publish or edit. Repository and application adoption, dependency acquisition and installation retain their existing approval checks. [Engineering runtime and limits](docs/ENGINEERING.md)
 
+The repository verifier accepts optional bounded literal input and expected-return examples for an edited public Python module in an imported project. The broker compiles and validates a fixed unittest probe and runs it against separate original and candidate snapshots in the offline sandbox. The original tests remain required, and probe files are excluded from adoption. The verifier measures the behavior specified by the examples. It does not establish that their expectations were correctly derived from the operator's request.
+
 Within an operator-selected repository projection, bounded read evidence may include supported public dependencies outside the edit profile. Evaluation bodies and reserved paths stay outside model reads. Evidence includes source revision, path, character range and digest. Repository checks retain structured public failure locations from bounded output.
 
 ## Managed application boundary

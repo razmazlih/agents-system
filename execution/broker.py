@@ -259,6 +259,8 @@ class Broker:
             dependency_view = development.LockedDependencies(workspace, cache, self.sandbox, deps)
             sandbox = self.sandbox
             if operation == "repository.verify" and checkout.context():
+                if args.get("behavior") is not None:
+                    raise ExecutionError("checks_unavailable", "Separate behavior checks require an imported Python repository")
                 sandbox = CheckoutSandbox(checkout, sandbox)
             if operation in {"repository.review", "repository.adopt"}:
                 checkout.assert_current_review(args)

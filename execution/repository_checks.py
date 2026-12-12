@@ -13,6 +13,7 @@ from .repository_edits import (
     editable_sources, eligible_source_path, is_public_test_path, prepare_repository_edits, readable_sources, visible_sources,
 )
 from . import repository_node
+from .repository_behavior import PythonBehaviorCheck, behavior_snapshots
 from .repository_edits import NODE_SUFFIXES, new_test_allowed, node_test_path
 from .source_index import dependencies, search, source_excerpt
 from .workspace import _bounded_diff
@@ -37,6 +38,10 @@ class RepositoryQuery(RepositoryCandidate):
     query: str | None = Field(default=None, min_length=1, max_length=160)
     offset: int = Field(default=0, ge=0, le=262144)
     limit: int = Field(default=4000, ge=1, le=4000)
+
+
+class RepositoryVerification(RepositoryCandidate):
+    behavior: PythonBehaviorCheck | None = None
 
 
 class RepositoryProof(Strict):
@@ -376,7 +381,7 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
     base = source_revision(original, wheels)
     if operation == "repository.inspect":
         return inspect(original, base, args, framework=framework)
-    schema = RepositoryQuery if operation == "repository.explore" else RepositoryCandidate
+    schema = RepositoryQuery if operation == "repository.explore" else RepositoryVerification
     value = schema.model_validate(args)
     if value.base != base:
         raise ExecutionError("conflict", "Source or approved dependencies changed after inspection")
@@ -390,6 +395,11 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
     candidate_revision = source_revision(candidate, wheels)
     if operation == "repository.explore":
         return dict(explore(original, candidate, value, framework=framework), candidate_revision=candidate_revision)
+    probes = None
+    if value.behavior is not None:
+        if framework or any(repository_node.possible_test(name) for name in original):
+            raise ExecutionError("checks_unavailable", "Separate behavior checks require a Python unittest repository")
+        probes = behavior_snapshots(value.behavior, original, candidate, {edit["path"] for edit in value.edits})
     if (not framework and any(edit["path"].endswith(".py") for edit in value.edits)
             and not any(is_public_test_path(name) for name in original)):
         raise ExecutionError("checks_unavailable", "Python changes require existing public Python unittest files")
@@ -399,6 +409,15 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
         result = sandbox.verify_framework(framework, candidate)
     else:
         result = verify(sandbox, candidate, wheels, cancel)
+    if result["ok"] and probes is not None:
+        baseline, proposed = (_verify_python(sandbox, snapshot, wheels, cancel) for snapshot in probes)
+        counts = baseline["tests"]
+        distinguishes = (baseline["diagnostic"] == "tests_failed" and not counts["skipped"]
+                         and counts["failures"] + counts["errors"] > 0)
+        result["behavior"] = {"passed": distinguishes and proposed["ok"], "distinguishes_base": distinguishes,
+                              "examples": len(value.behavior.examples)}
+        if not result["behavior"]["passed"]:
+            result.update(ok=False, diagnostic="behavior_failed" if distinguishes else "behavior_not_distinguishing")
     wheels = dependency_cache.wheels()
     if source_revision(workspace.snapshot(), wheels) != base:
         raise ExecutionError("conflict", "Source or approved dependencies changed during verification")
