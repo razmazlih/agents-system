@@ -365,6 +365,52 @@ class PrivateServiceOCITests(unittest.TestCase):
             self.assertEqual(reopened["preview_url"], third["preview_url"])
             self.assertEqual(reopened["service"]["status"], "running")
 
+    def test_unopened_interactive_previews_leave_runtime_slots_available(self):
+        sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
+        goal = ("Build a browser app with a Python backend using SQLite. Start with no bookmarks. "
+                "Let me enter a bookmark name and click Save. "
+                "List the saved names and keep them after the server restarts.")
+        form = parse_server_append_form(goal)
+        design = EngineeringRun._check_delivery_design(
+            Design.model_validate(form.browser_plan()).model_dump(), goal, require_state=True,
+            manifest=(), entry=None,
+        )
+        with TemporaryDirectory(prefix="relay-interactive-capacity-") as directory:
+            delivery = DeliveryService()
+            self.addCleanup(delivery.close)
+            broker = Broker(Path(directory), sandbox, delivery)
+            records = []
+            with patch.object(sandbox, "start_private_service", wraps=sandbox.start_private_service) as launch:
+                for letter in "abc":
+                    scope = {"conversation": letter * 32, "fresh": True}
+                    workspace = broker.dispatch(PROJECT, "engineering.inspect", scope)
+                    checked = broker.dispatch(PROJECT, "engineering.verify", {
+                        **scope, "base": workspace["base"], "browser": {**design["browser"], "viewports": [390]},
+                        "edits": [{"path": form.entry, "content": form.source(), "expected_sha256": None}],
+                    })
+                    self.assertTrue(checked["ok"], checked.get("browser"))
+                    records.append(broker.dispatch(PROJECT, "engineering.deliver", {
+                        "conversation": scope["conversation"], "ticket": checked["ticket"],
+                    }))
+                first, second, third = records
+                self.assertEqual([record["service"]["status"] for record in records], ["ready_to_start"] * 3)
+                self.assertEqual(launch.call_count, 0)
+                self.assertEqual(third["service"]["transport"], "browser_loopback")
+                with httpx.Client(trust_env=False, timeout=10) as http:
+                    self.assertEqual(http.get(third["download_url"]).status_code, 200)
+                    self.assertEqual(http.head(third["preview_url"]).status_code, 404)
+                    self.assertEqual(launch.call_count, 0)
+                    for record in (first, second):
+                        self.assertIn("<iframe", http.get(record["preview_url"]).raise_for_status().text)
+                    self.assertEqual(http.get(third["preview_url"]).status_code, 503)
+                    self.assertEqual(delivery.private_link_status(third["preview_url"])["status"],
+                                     "waiting_for_capacity")
+                    token = urlsplit(first["preview_url"]).path.split("/")[2]
+                    delivery._publications[token].service.close()
+                    self.assertIn("<iframe", http.get(third["preview_url"]).raise_for_status().text)
+                    self.assertEqual(delivery.private_link_status(third["preview_url"])["status"], "running")
+                    self.assertEqual(http.get(second["preview_url"]).status_code, 200)
+
     def test_compiled_server_forms_render_two_submissions_after_reload(self):
         sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
         for goal in (

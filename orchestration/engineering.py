@@ -3136,7 +3136,8 @@ class EngineeringRun:
     def _result(plan, goal, design, evidence, *, delivery=None, simulated=False, earlier_checks=None,
                 replaced_background=False):
         he = bool(re.search(r"[\u0590-\u05ff]", goal))
-        waiting = (delivery or {}).get("service", {}).get("status") == "waiting_for_capacity"
+        service_status = (delivery or {}).get("service", {}).get("status")
+        waiting = service_status == "waiting_for_capacity"
         pending = (delivery or {}).get("status") == "waiting_for_delivery"
         if pending:
             answer = ("התוצר עבר את הבדיקות ונשמר. הקישורים יופיעו כאן כשיתפנה מקום." if he else
@@ -3144,6 +3145,9 @@ class EngineeringRun:
         elif waiting:
             answer = ("התוצר עבר את הבדיקות וזמין להורדה. התצוגה ממתינה למקום פנוי להרצת השרת." if he else
                       "The build passed its checks and is ready to download. The preview is waiting for a runtime slot.")
+        elif service_status == "ready_to_start":
+            answer = ("התוצר עבר את הבדיקות. פתיחת התצוגה תפעיל את השרת." if he else
+                      "The build passed its checks. Opening the preview starts its server.")
         elif delivery and delivery.get("preview_url"):
             answer = ("התוצר נבדק בסביבת הבידוד וזמין לפתיחה ולהורדה." if he else
                       "The deliverable passed its sandbox checks and is ready to open and download.")
@@ -3154,7 +3158,8 @@ class EngineeringRun:
             answer = "הבדיקות עברו על הגרסה הקיימת." if he else "The existing revision passed its checks."
         browser, cli = design.get("browser"), design.get("cli")
         coverage = {"profile": "browser" if browser else "cli" if cli else "suite",
-                    "live_preview": bool((delivery or {}).get("preview_url")) and not waiting}
+                    "live_preview": bool((delivery or {}).get("preview_url"))
+                    and service_status not in {"waiting_for_capacity", "ready_to_start"}}
         if browser:
             actions = browser["actions"]
             coverage.update(assertions=sum(action["type"].startswith("expect_") or

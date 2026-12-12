@@ -129,8 +129,9 @@ class DeliveryCapacityError(ExecutionError):
 class DeferredService:
     """Own a verified service publication before a sandbox slot is available."""
 
-    def __init__(self, start):
+    def __init__(self, start, *, on_open=False):
         self._start = start
+        self.waiting_for_capacity = not on_open
         self.deadline = time.monotonic() + DEFERRED_PREVIEW_SECONDS
         self.service = None
         self._closed = False
@@ -154,6 +155,7 @@ class DeferredService:
                 service = self._start(lifetime, self.deadline)
             except ExecutionError as error:
                 if error.code == "service_capacity":
+                    self.waiting_for_capacity = True
                     return None
                 self._closed = True
                 raise
@@ -403,7 +405,8 @@ class DeliveryService:
         browser = service.browser_page if pending and service else item.service_browser
         expires = min(item.expires, service.deadline) if service else item.expires
         return {
-            "status": "running" if service else "waiting_for_capacity",
+            "status": ("running" if service else
+                       "waiting_for_capacity" if item.service.waiting_for_capacity else "ready_to_start"),
             "transport": "browser_loopback" if browser else "private_loopback",
             "methods": ["GET", "POST"],
             "expires_seconds": max(0, int(expires - time.monotonic())),

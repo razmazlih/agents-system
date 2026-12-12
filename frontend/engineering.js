@@ -29,6 +29,9 @@ function waitingForPreview(service) {
 
 function serviceDescription(service) {
   if (!service) return "";
+  if (service.status === "ready_to_start") return t(
+    "Opening the preview starts its server.", "פתיחת התצוגה מפעילה את השרת.",
+  );
   return waitingForPreview(service) || (service.transport === "private_loopback"
     ? t("The private API runs for a limited session on the execution host.",
       "ה־API הפרטי פועל לזמן מוגבל במחשב שמריץ את שירות הביצוע.")

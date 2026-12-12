@@ -762,7 +762,7 @@ class ConversationStore:
                 if criterion["id"] == "delivery" and criterion["status"] == "pending":
                     criterion["status"] = "passed"
             result["engineering"]["coverage"]["live_preview"] = bool(delivery.get("preview_url")) and (
-                (delivery.get("service") or {}).get("status") != "waiting_for_capacity"
+                (delivery.get("service") or {}).get("status") not in {"waiting_for_capacity", "ready_to_start"}
             )
             self._db.execute("UPDATE conversation_runs SET result=?,updated_at=? WHERE id=?",
                              (packed(result, maximum=131_072), now(), run_id))

@@ -632,14 +632,24 @@ class Broker:
     def _publish_snapshot(self, project, snapshot, cancel=None, revision_scope=None):
         if self.delivery is None:
             raise ExecutionError("delivery_unavailable", "The broker’s project delivery service is disabled.")
-        try:
-            service = self._start_verified_service(project, snapshot, cancel, revision_scope)
-        except ExecutionError as error:
-            if error.code != "service_capacity":
-                raise
-            service = DeferredService(lambda lifetime, expires_at: self._start_verified_service(
+        def defer(*, on_open=False):
+            return DeferredService(lambda lifetime, expires_at: self._start_verified_service(
                 project, snapshot, None, revision_scope, lifetime=lifetime, expires_at=expires_at,
-            ))
+            ), on_open=on_open)
+
+        actions = (snapshot.checks.get("browser") or {}).get("actions", ())
+        browser_preview = bool(revision_scope and snapshot.checks.get("service") and any(
+            action["type"] in {"click", "click_expect_change", "fill", "type_text"} for action in actions
+        ))
+        if browser_preview:
+            service = defer(on_open=True)
+        else:
+            try:
+                service = self._start_verified_service(project, snapshot, cancel, revision_scope)
+            except ExecutionError as error:
+                if error.code != "service_capacity":
+                    raise
+                service = defer()
         storage = {}
         if observes_page_reload(snapshot.checks.get("browser")):
             storage["isolated_storage"] = True
@@ -650,7 +660,7 @@ class Broker:
         try:
             result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry,
                                            screenshot=snapshot.screenshot, **storage,
-                                           **({"service": service, "service_browser": getattr(service, "browser_page", False)}
+                                           **({"service": service, "service_browser": browser_preview or getattr(service, "browser_page", False)}
                                               if service else {}))
         except BaseException as error:
             if service is not None:
