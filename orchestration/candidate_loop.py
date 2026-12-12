@@ -28,17 +28,28 @@ def check_progress(result):
     behavioral += sum(passed is True for passed in cli.get("files", {}).values()) + (cli.get("stdout") is True)
     commands = result.get("commands", ())
     if browser or cli:
-        return 2, behavioral
+        # A check can reach the target and observe its text without matching.
+        # Preserve that repair when equally many checks pass, so a later
+        # attempt can address the behavior instead of recreating the control.
+        observed_failures = sum(
+            1 + (check.get("type") == "click_expect_change" and check["failure_reason"] == "text_mismatch")
+            for viewport in browser.get("viewports", ())
+            for check in viewport.get("checks", ())
+            if check.get("passed") is False and not check.get("skipped")
+            and check.get("failure_reason") in {"text_mismatch", "text_unchanged"}
+            and isinstance(check.get("observed_text"), str)
+        )
+        return 2, behavioral, observed_failures
     if commands:
-        return 1, sum(command["exit_code"] == 0 for command in commands)
-    return 0, 0
+        return 1, sum(command["exit_code"] == 0 for command in commands), 0
+    return 0, 0, 0
 
 
 async def verify_candidates(edits, *, base, verify, repair, blocker, failure_text, emit, node_id,
                             state=None, persist=None):
     """Keep the staged source and failure evidence across a transient interruption."""
     if state is None:
-        state = {"version": 1, "base": base, "edits": edits, "checked": [], "best": [-1, -1],
+        state = {"version": 1, "base": base, "edits": edits, "checked": [], "best": [-1, -1, 0],
                  "non_improving": 0, "failure": None}
     elif (state.get("version") != 1 or state.get("base") != base
           or not all(isinstance(item, str) and re.fullmatch(r"[a-f0-9]{64}", item)
@@ -46,6 +57,8 @@ async def verify_candidates(edits, *, base, verify, repair, blocker, failure_tex
         raise ExecutionError("conflict", "The saved candidate does not match the current source base")
     # Persisted state belongs to the caller. Update it only after the operation settles.
     state = dict(state, checked=list(state["checked"]))
+    if len(state["best"]) == 2:
+        state["best"] = [*state["best"], 0]
 
     def save():
         if persist is not None:

@@ -44,6 +44,37 @@ class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
             await self.run_loop(verify, AsyncMock(return_value=candidate("original")), [])
         self.assertEqual(verify.await_count, 1)
 
+    async def test_observed_result_keeps_the_repair_when_pass_count_is_unchanged(self):
+        missing = failed(2)
+        missing["browser"]["viewports"][0]["checks"][-1]["failure_reason"] = "selector_missing"
+        visible = failed(2)
+        visible["browser"]["viewports"][0]["checks"][-1].update(
+            failure_reason="text_unchanged", observed_text="",
+        )
+        verify = AsyncMock(side_effect=[missing, visible, {"ok": True}])
+        repair = AsyncMock(side_effect=[candidate("restored output"), candidate("working output")])
+        checkpoints = []
+        result = await self.run_loop(verify, repair, checkpoints)
+        self.assertEqual(result["edits"], candidate("working output"))
+        self.assertEqual(repair.await_args_list[1].args,
+                         (candidate("restored output"), str(visible["browser"]), 1))
+        self.assertEqual(checkpoints[-2]["best"], [2, 2, 1])
+
+    async def test_changed_result_retains_behavior_for_a_remaining_text_mismatch(self):
+        unchanged = failed(2)
+        changed = failed(2)
+        unchanged["browser"]["viewports"][0]["checks"][-1].update(
+            type="click_expect_change", failure_reason="text_unchanged", observed_text="",
+        )
+        changed["browser"]["viewports"][0]["checks"][-1].update(
+            type="click_expect_change", failure_reason="text_mismatch", observed_text="Total items: 1",
+        )
+        verify = AsyncMock(side_effect=[unchanged, changed, {"ok": True}])
+        repair = AsyncMock(side_effect=[candidate("working handler"), candidate("matching result")])
+        await self.run_loop(verify, repair, [])
+        self.assertEqual(repair.await_args_list[1].args,
+                         (candidate("working handler"), str(changed["browser"]), 1))
+
     async def test_resumes_after_staging_a_repair_without_regenerating_or_rechecking(self):
         failure = failed(0)
         verify = AsyncMock(side_effect=[failure, ExecutionError("broker_unavailable", "interrupted")])

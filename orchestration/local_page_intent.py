@@ -2,7 +2,7 @@
 
 import re
 
-from orchestration.delivery_intent import _directive
+from orchestration.delivery_intent import _directive, delivery_intent
 
 
 _REF = r"""(?:the\s+)?(`?#[A-Za-z_][A-Za-z0-9_-]{0,79}`?|"[^"\r\n]{1,120}"|“[^”\r\n]{1,120}”|'[^'\r\n]{1,120}'|‘[^’\r\n]{1,120}’)(?![\w-])"""
@@ -85,6 +85,8 @@ def local_page_intent(prompt):
     directive, _ = _directive(text[scope.end():] if scope else text)
     if (_DISCUSS.match(directive) or _NO_ACTION.search(text)
             or not _CLICK_REQUEST.search(text)):
+        return None
+    if scope is None and delivery_intent(text).mode == "engineering":
         return None
     has_page = bool(_PAGE.search(text))
     if len(text) > 4096:

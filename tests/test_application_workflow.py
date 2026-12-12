@@ -93,6 +93,11 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
                                  ("Build a responsive standalone recipe-scaling website. Don't write any files.", None),
                                  ("Build a website. Do not create any files.", None),
                                  ("Fix the import bug in this repository", "repository"),
+                                 ("The label in my repository comes out blank. Please fix the label formatter.", "repository"),
+                                 ("התווית בריפו נעלמת. תקן את פונקציית העיצוב.", "repository"),
+                                 ("The label in my repository comes out blank. Explain the cause.", None),
+                                 ('The label in my repository comes out blank. "Fix the formatter" is an example.', None),
+                                 ("The label in my repository comes out blank. Fix it, but do not edit files.", None),
                                  ("תקן את הבדיקה במאגר הקוד הזה", "repository"),
                                  ("Explain how to create a website", None),
                                  ("Create a website plan", None),
@@ -111,6 +116,12 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(delivery_intent(prompt).mode, expected or "auto", prompt)
         self.assertTrue(delivery_intent("Add an equipment field").follows_project_work)
         self.assertFalse(delivery_intent("Add 12 and 24").follows_project_work)
+        future = "For future reference, show weights in kilograms. Please acknowledge the display rule."
+        self.assertTrue(delivery_intent(future).discussion)
+        self.assertFalse(delivery_intent(future + " Update the formatter in this repository now.").discussion)
+        self.assertFalse(delivery_intent("The formatter is broken. Fix it. " + future).discussion)
+        self.assertFalse(delivery_intent("For future reference, show weights in kilograms. "
+                                         "Build a simple website now. Please acknowledge the display rule.").discussion)
 
     async def test_automatic_managed_request_uses_discovered_strategy_and_keeps_adoption_pending(self):
         revised = dict(SPEC, fields=[*SPEC["fields"], {"key": "location", "label": "מיקום", "type": "text", "required": False}])
@@ -209,7 +220,7 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
                 own = await open_chat("catalog-demo")
                 other = await open_chat("catalog-other")
-                prompt = {"prompt": "Fix the failing test."}
+                prompt = {"prompt": "The test fails in my repository. Please fix the failing test."}
                 before = await client.post(own + "/messages", json=prompt)
                 self.assertEqual(before.json()["code"], "workspace_required")
                 await action(client, "checkout.attach", {"commit": commit, "source": "sample"},
@@ -251,10 +262,17 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
         context = {"artifact": {"mode": "engineering"}, "recent": []}
         for prompt, expected in (("Add search to the existing app", "engineering"),
+                                 ('באותו עמוד, הוסף כותרת תחתונה עם הטקסט "להתראות בשוק ביום חמישי". '
+                                  'שמור על הכותרות, התוכן וכיוון העברית הקיימים.', "engineering"),
                                  ("Add a field to the CRM", "application")):
             decision = await select_strategy(ConversationMessage(prompt=prompt), context,
                                              gateway=None, capacity=None, limits=None)
             self.assertEqual((decision.mode, decision.intent), (expected, "edit"), prompt)
+        unbound = await select_strategy(
+            ConversationMessage(prompt='Add a footer with the text "See you soon".'),
+            {"artifact": None, "recent": []}, gateway=None, capacity=None, limits=None,
+        )
+        self.assertEqual(unbound.blocker, "prior_delivery_unavailable")
 
     async def test_auto_and_manual_checks_preserve_a_no_edit_instruction(self):
         from backend.schemas import ConversationMessage

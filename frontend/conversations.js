@@ -1374,7 +1374,9 @@ export function conversationsPage(
             const routeLabel = projectRunLabel(runRecord.strategy, projectName);
             if (routeLabel) {
               let artifact;
-              if (runRecord.status === "completed" && delivery)
+              if (completion === "waiting_for_delivery")
+                artifact = t("Project verified", "הפרויקט אומת");
+              else if (runRecord.status === "completed" && delivery)
                 artifact = t("Verified ZIP", "קובץ ZIP מאומת");
               else if (completion === "verified_checks")
                 artifact = t("Tests passed", "הבדיקות עברו");

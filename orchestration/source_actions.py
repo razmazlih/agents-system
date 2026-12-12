@@ -18,6 +18,8 @@ _WEB_FILENAME = re.compile(
     r"(?=$|[\s,;:!?)]|\.(?![\w./]))", re.I,
 )
 _FILES_JOIN = re.compile(r"\s*(?:,\s*(?:and\s+|ו[-־]\s*)?|and\s+|ו[-־]\s*)", re.I)
+_STANDALONE_BROWSER_FILE = r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:html|css|js)"
+DECLARED_BROWSER_FILES = rf"{_STANDALONE_BROWSER_FILE}(?:{_FILES_JOIN.pattern}{_STANDALONE_BROWSER_FILE})*"
 
 
 def standalone_manifest(goal):

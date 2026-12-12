@@ -20,9 +20,10 @@ from typing import Annotated
 
 from pydantic import Field, ValidationError
 
+from .browser import observes_page_reload
 from .dependencies import ApprovedDependencies
 from .development_cache import DevelopmentCache
-from .delivery import PREVIEW_SECONDS
+from .delivery import DeferredService, DeliveryCapacityError, PREVIEW_SECONDS
 from .engineering_revisions import EngineeringRevision, EngineeringRevisions
 from .engineering_checks import CliCheck
 from .source_index import dependencies as inspect_dependencies, search
@@ -73,6 +74,7 @@ class Verify(Candidate, EngineeringScope):
     cli: CliCheck | None = None
     test_only: bool = False
     fresh: bool = False
+    replay_previous_browser: bool = False
     build_outputs: list[str] = Field(default_factory=list, max_length=8)
 
 
@@ -363,13 +365,22 @@ class Broker:
                 wheels = development.selected_wheels(candidate, cache, self.sandbox, deps)
             browser, cli, build_outputs = value.browser, value.cli, value.build_outputs
             expected_delivery = None
+            browser_replays = list(snapshot.checks.get("browser_replays", ())) if snapshot else []
+            if value.replay_previous_browser:
+                if not snapshot or value.test_only or not browser or browser.get("server", "static") != "static":
+                    raise ExecutionError("invalid_arguments", "Replay requires an edited retained static preview.")
+                prior_browser = snapshot.checks.get("browser") or {}
+                if prior_browser.get("server") != "static":
+                    raise ExecutionError("invalid_arguments", "Replay requires a retained static browser plan.")
+                browser_replays.append(prior_browser)
             if snapshot is not None and value.test_only:
                 browser, cli, build_outputs = (snapshot.checks[key] for key in ("browser", "cli", "build_outputs"))
                 cli = CliCheck.model_validate(cli) if cli else None
                 expected_delivery = fingerprint(snapshot.delivered)
             return self._verify(project, candidate, browser, build_outputs, wheels, cancel,
                                 cli=cli, test_only=value.test_only, expected_delivery=expected_delivery,
-                                conversation=value.conversation, revision=value.revision)
+                                conversation=value.conversation, revision=value.revision,
+                                browser_replays=browser_replays)
         raise ExecutionError("capability_denied", "The execution capability is unavailable")
 
     def _inspect_snapshot(self, project, args, cancel):
@@ -438,7 +449,7 @@ class Broker:
                 **({"failure_stage": result.failure_stage} if getattr(result, "failure_stage", None) else {})}
 
     def _verify(self, project, sources, raw_browser, build_outputs, wheels, cancel, *, cli=None,
-                test_only=False, expected_delivery=None, conversation=None, revision=None):
+                test_only=False, expected_delivery=None, conversation=None, revision=None, browser_replays=()):
         from .browser import BrowserCheck
         from .development import _test_counts
 
@@ -447,6 +458,13 @@ class Broker:
                 or browser and not browser.api_checks
                 and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"} for action in browser.actions)):
             raise ExecutionError("checks_unavailable", "A behavioral browser or CLI verification plan is required")
+        if len(browser_replays) > 2:
+            raise ExecutionError("limit", "Too many retained browser replays for one verified revision.")
+        replays = [BrowserCheck.model_validate(raw) for raw in browser_replays]
+        if replays and (browser is None or browser.server != "static" or any(
+            prior.server != "static" or prior.entry != browser.entry for prior in replays
+        )):
+            raise ExecutionError("invalid_arguments", "Retained checks must serve the same static entry.")
         files = dict(sources)
         outputs = tuple(source_path(path) for path in build_outputs)
         if (len(set(outputs)) != len(outputs) or any(not path.startswith("dist/") for path in outputs)
@@ -512,7 +530,18 @@ class Broker:
         source_sha256 = fingerprint(files)
         if expected_delivery is not None and source_sha256 != expected_delivery:
             return dict(response, ok=False, error="rebuilt_digest_mismatch")
+        prior_results = []
         if browser:
+            for prior in replays:
+                result, _ = self.browser(self.sandbox, files, prior, wheels=None, cancel=cancel,
+                                         timeout=self._check_timeout(deadline, 35))
+                prior_results.append(result)
+                if not result["passed"]:
+                    return dict(response, ok=False, error="retained_browser_replay_failed",
+                                browser_replays=prior_results,
+                                failed_replay_actions=[action.model_dump() for action in prior.actions])
+            if prior_results:
+                response["browser_replays"] = prior_results
             browser_result, screenshot = self.browser(
                 self.sandbox, files, browser, wheels=(wheels or None) if browser.server == "python" else None,
                 cancel=cancel, timeout=self._check_timeout(deadline, 35),
@@ -528,6 +557,8 @@ class Broker:
         if not test_only:
             checks = {"browser": browser.model_dump() if browser else None,
                       "cli": cli.model_dump() if cli else None, "build_outputs": build_outputs}
+            if replays:
+                checks["browser_replays"] = [prior.model_dump() for prior in replays]
             if (browser and browser.server != "static" and browser_result.get("isolated_backend") is True
                     and callable(getattr(self.sandbox, "start_private_service", None))):
                 checks["service"] = {"image": self.sandbox.image,
@@ -585,7 +616,8 @@ class Broker:
             if record.deadline <= now:
                 del self._tickets[key]
 
-    def _start_verified_service(self, project, snapshot, cancel, revision_scope=None):
+    def _start_verified_service(self, project, snapshot, cancel, revision_scope=None, *,
+                                lifetime=PREVIEW_SECONDS, expires_at=None):
         from .browser import BrowserCheck
         from .development import selected_wheels
         from .sandbox import SandboxError
@@ -615,7 +647,9 @@ class Broker:
                 options = {"state": self._engineering_revisions.read_service_state(*keys),
                            "checkpoint": lambda state: self._engineering_revisions.save_service_state(*keys, state),
                            "finished": lambda fd=lease: os.close(fd)}
-            service = self.sandbox.start_private_service(snapshot.delivered, browser, lifetime=PREVIEW_SECONDS,
+            if expires_at is not None:
+                options["expires_at"] = expires_at
+            service = self.sandbox.start_private_service(snapshot.delivered, browser, lifetime=lifetime,
                                                          cancel=cancel, wheels=wheels or None, **options)
             lease = None  # The live service owns the exact revision fence.
             return service
@@ -628,19 +662,48 @@ class Broker:
     def _publish_snapshot(self, project, snapshot, cancel=None, revision_scope=None):
         if self.delivery is None:
             raise ExecutionError("delivery_unavailable", "The broker’s project delivery service is disabled.")
-        service = self._start_verified_service(project, snapshot, cancel, revision_scope)
+        def defer(*, on_open=False):
+            return DeferredService(lambda lifetime, expires_at: self._start_verified_service(
+                project, snapshot, None, revision_scope, lifetime=lifetime, expires_at=expires_at,
+            ), on_open=on_open)
+
+        actions = (snapshot.checks.get("browser") or {}).get("actions", ())
+        browser_preview = bool(revision_scope and snapshot.checks.get("service") and any(
+            action["type"] in {"click", "set_checked", "click_expect_change", "fill", "type_text"} for action in actions
+        ))
+        if browser_preview:
+            service = defer(on_open=True)
+        else:
+            try:
+                service = self._start_verified_service(project, snapshot, cancel, revision_scope)
+            except ExecutionError as error:
+                if error.code != "service_capacity":
+                    raise
+                service = defer()
+        storage = {}
+        if any(observes_page_reload(check) for check in
+               [snapshot.checks.get("browser"), *snapshot.checks.get("browser_replays", [])]):
+            storage["isolated_storage"] = True
+            if revision_scope is not None:
+                conversation, revision = revision_scope
+                binding = json.dumps([project, conversation, revision], separators=(",", ":"), ensure_ascii=True)
+                storage["storage_scope"] = digest(binding.encode("ascii"))
         try:
             result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry,
-                                           screenshot=snapshot.screenshot, **({"service": service} if service else {}))
+                                           screenshot=snapshot.screenshot, **storage,
+                                           **({"service": service, "service_browser": browser_preview or getattr(service, "browser_page", False)}
+                                              if service else {}))
         except BaseException as error:
             if service is not None:
                 service.close(save=False)
+            if isinstance(error, DeliveryCapacityError):
+                raise
             if isinstance(error, RuntimeError):
                 raise ExecutionError("delivery_unavailable", "The local preview and download service is busy or unavailable.") from None
             raise
         return dict(result, source_sha256=fingerprint(snapshot.delivered))
 
-    def _publish_revision(self, project, conversation, revision, snapshot, cancel=None):
+    def _publish_revision(self, project, conversation, revision, snapshot, cancel=None, *, allow_wait=False):
         now = time.monotonic()
         for key, (deadline, _) in list(self._engineering_publications.items()):
             if deadline <= now:
@@ -648,10 +711,20 @@ class Broker:
         key = (project, conversation, revision)
         if key in self._engineering_publications:
             cached = self._engineering_publications[key][1]
-            if "service" not in cached or self.delivery.private_link_available(cached["preview_url"]):
+            if "service" not in cached:
                 return cached
-        result = dict(self._publish_snapshot(project, snapshot, cancel, (conversation, revision)),
-                      revision=revision, parent_revision=snapshot.parent)
+            status = self.delivery.private_link_status(cached["preview_url"])
+            if status is not None:
+                return dict(cached, service=status)
+        try:
+            result = self._publish_snapshot(project, snapshot, cancel, (conversation, revision))
+        except DeliveryCapacityError as error:
+            if not allow_wait or error.receipt is None:
+                raise
+            # Keep only the retained revision and its identity. The pending receipt holds no slot.
+            return dict(error.receipt, revision=revision, parent_revision=snapshot.parent,
+                        source_sha256=fingerprint(snapshot.delivered))
+        result = dict(result, revision=revision, parent_revision=snapshot.parent)
         expires = result.get("service", {}).get("expires_seconds", PREVIEW_SECONDS)
         self._engineering_publications[key] = (time.monotonic() + expires, result)
         return result
@@ -671,7 +744,7 @@ class Broker:
             else:
                 revision = self._engineering_revisions.retain(project, value.conversation, snapshot)
                 retained = self._engineering_revisions.read(project, value.conversation, revision)
-                result = self._publish_revision(project, value.conversation, revision, retained, cancel)
+                result = self._publish_revision(project, value.conversation, revision, retained, cancel, allow_wait=True)
             record.result = result
             record.snapshot = None
             return record.result
@@ -820,7 +893,11 @@ def main():
     parser.add_argument("--repository-catalog", type=Path, help="Operator-managed directory of per-project bare Git mirrors")
     parser.add_argument("--compose-tls-dir", type=Path, help="Private server TLS directory for Docker Desktop")
     parser.add_argument("--compose-tls-port", type=int, default=18782, help="Mac loopback-only Compose broker port")
+    parser.add_argument("--preview-port", type=int, default=0,
+                        help="Initial loopback preview port. By default the broker chooses and retains one.")
     args = parser.parse_args()
+    if not 0 <= args.preview_port <= 65535:
+        parser.error("--preview-port must be between 0 and 65535")
     compose_tls = None
     if args.compose_tls_dir is not None:
         if (args.managed_apps_only or sys.platform != "darwin" or not 1 <= args.compose_tls_port <= 65535
@@ -836,7 +913,7 @@ def main():
     if args.managed_apps_only and (os.geteuid() == 0 or not hasattr(os, "pidfd_open")):
         parser.error("--managed-apps-only requires a non-root Linux broker with pidfd support")
     os.umask(0o077)
-    delivery = DeliveryService()
+    delivery = DeliveryService(port_file=args.root / "preview-port", port=args.preview_port)
     try:
         sandbox = None
         if args.image is not None:

@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from execution.sandbox import ContainerSandbox, SandboxError, _bounded_process, _READ_ARTIFACT
+from execution.sandbox import ContainerSandbox, SandboxError, SandboxResult, _bounded_process, _READ_ARTIFACT
 
 
 _IMAGE = "sha256:" + "a" * 64
@@ -161,6 +161,55 @@ class SandboxPolicyTests(unittest.TestCase):
         self.assertIn("untrusted", result.stderr)
         self.assertIn("RuntimeError: synthetic backend failure", result.stderr)
         self.assertEqual(observed, ["backend", "browser", "diagnostics"])
+
+    def test_dynamic_browser_isolates_viewports_from_each_other_and_from_api_writes(self):
+        spec = {
+            "server": "python", "entry": "app.py", "viewports": [390, 1280],
+            "actions": [{"type": "click", "selector": "#add"}, {"type": "navigate", "path": "/"}],
+            "api_checks": [
+                {"method": "GET", "path": "/api/count", "status": 200, "request": None, "expect": {"count": 0}},
+                {"method": "POST", "path": "/api/count", "status": 200, "request": {}, "expect": {"count": 1}},
+                {"method": "GET", "path": "/api/count", "status": 200, "request": None, "expect": {"count": 1}},
+            ],
+            "require_service_state": True,
+        }
+        files = {"app.py": b"# Synthetic source"}
+        launches = []
+
+        def run_lane(snapshot, argv, command, *, artifacts, timeout, cancel, wheels, browser_api_only):
+            contract = json.loads(argv[1])
+            launches.append((contract, artifacts, timeout, browser_api_only))
+            self.assertIs(snapshot, files)
+            self.assertEqual(command[-1], argv[1])
+            report = {"passed": True, "viewports": [], "error": None, "screenshot": not browser_api_only,
+                      "isolated_backend": True}
+            if browser_api_only:
+                report["api_results"] = [{"passed": True, "status": 200}] * 3
+                return SandboxResult(0, json.dumps(report), "", {}, 8, service_state="restored")
+            width, = contract["viewports"]
+            report["viewports"] = [{"width": width, "height": 800, "status": 200, "document_width": width,
+                                    "checks": [{"type": "http_status", "passed": True}]}]
+            return SandboxResult(0, json.dumps(report), "", {"preview.png": str(width).encode()}, 8)
+
+        with patch.object(self.sandbox, "_run", side_effect=run_lane):
+            result = self.sandbox.run(files, ("browser", json.dumps(spec)), artifacts=("preview.png",))
+        self.assertEqual([lane["viewports"] for lane, *_ in launches], [[390], [1280], [390, 1280]])
+        for lane, artifacts, _, api_only in launches[:2]:
+            self.assertEqual(lane["actions"], spec["actions"])
+            self.assertNotIn("api_checks", lane)
+            self.assertNotIn("require_service_state", lane)
+            self.assertEqual(artifacts, ("preview.png",))
+            self.assertFalse(api_only)
+        api_lane, artifacts, _, api_only = launches[-1]
+        self.assertTrue(api_only)
+        self.assertEqual(artifacts, ())
+        self.assertTrue(api_lane["require_service_state"])
+        self.assertEqual(api_lane["api_checks"], spec["api_checks"])
+        self.assertGreater(launches[0][2], launches[-1][2])
+        self.assertEqual([row["width"] for row in json.loads(result.stdout)["viewports"]], [390, 1280])
+        self.assertEqual(json.loads(result.stdout)["api_results"], [{"passed": True, "status": 200}] * 3)
+        self.assertEqual(result.service_state, "restored")
+        self.assertEqual(result.artifacts, {"preview.png": b"1280"})
 
     def test_backend_diagnostics_respect_remaining_output_and_reject_unsafe_reader(self):
         deadline = time.monotonic() + 2

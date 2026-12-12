@@ -29,7 +29,7 @@ const publicCodes = new Set(("model_unavailable budget_exhausted deadline attemp
   "approval_required capability_denied destination_denied invalidated conflict limit busy disabled queue_full " +
   "research_unavailable research_search_unavailable research_sports_unavailable research_weather_unavailable " +
   "research_no_sources research_provider_unavailable research_provider_http_error research_timeout research_denied research_expired " +
-  "expired scope_changed global_disabled paused overlap duplicate delivery_limit lab_unavailable index_timeout parser_timeout " +
+  "expired scope_changed global_disabled paused overlap duplicate delivery_limit delivery_capacity lab_unavailable index_timeout parser_timeout " +
   "app_running app_stopped app_busy app_storage app_unavailable").split(" "));
 const reported = new WeakSet();
 const failedRuns = new Set();

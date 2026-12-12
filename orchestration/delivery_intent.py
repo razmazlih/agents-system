@@ -3,12 +3,18 @@
 from dataclasses import dataclass
 import re
 
+from execution.protocol import ExecutionError
+from orchestration.browser_revision_edits import footer_addition
+from orchestration.reports import InvalidReport
+from orchestration.source_actions import standalone_manifest
+
 
 _REQUEST = re.compile(
     r"^(?:(?:please|can you|could you|i need you to|i want you to|now|go ahead and|בבקשה|אנא|עכשיו)\s+){1,2}",
     re.I,
 )
 _BUILD = r"^(?:build|create|implement|make|בנה|בני|תבנה|תבני|צור|צרי|תיצור|פתח|פתחי|תפתח)\s+"
+_BUILD_DIRECTIVE = re.compile(_BUILD, re.I)
 _ARTICLE = r"(?:(?:me|us|a|an|the|new|simple|small|private|לי|את)\s+){0,6}"
 _DESCRIPTORS = r"complete|responsive|offline|hebrew|rtl|full[- ]stack|database[- ]backed"
 _WEB_MODIFIERS = rf"(?:(?:{_DESCRIPTORS}|standalone|static|[a-z]{{2,24}}-[a-z]{{2,24}})\s+){{0,5}}"
@@ -87,6 +93,12 @@ _DISCUSSION = re.compile(
     r"^(?:how (?:can|do|should|would|to)|explain|summari[sz]e|give me advice|review this quote|"
     r"איך|הסבר|הסבירי|תסביר|סכם|סכמי|תן לי עצה)(?:\s|:|$)", re.I,
 )
+_ACKNOWLEDGE_FUTURE = re.compile(
+    r"\b(?:for future reference|for (?:a|the) (?:future|next) (?:update|revision)|for later)\b"
+    r"[^.!?\n]*(?:[.!?]\s+|\n\s*)(?:please\s+)?(?:just\s+)?"
+    r"acknowledge(?:\s+\w+){0,5}[.!]?\s*$",
+    re.I,
+)
 _QUOTES = re.compile(r'```[\s\S]*?(?:```|$)|`[^`\n]+`|["“][^"”\n]*["”]|^>[^\n]*', re.M)
 _TEXT_ONLY = re.compile(
     r"^(?:show|give|send) (?:me |us )?(?:an? )?(?:code |python |javascript )?(?:example|snippet)\b|"
@@ -140,6 +152,12 @@ _CAPABILITY_QUESTION = re.compile(
     r"(?:לבנות|ליצור|להריץ|לבדוק) (?:אתר(?:ים)?|אפליקצי[הת]|אפליקציות|מערכת|מערכות|תוכנה|תוכנות)))"
     r"[\s?.!]*$", re.I,
 )
+_EXPLICIT_CAPABILITY_ONLY = re.compile(
+    r"(?:(?:before i (?:send|share|give you) (?:a|my|the) (?:brief|request|specification)),\s*)?"
+    r"(?:can|could) (?:you|relay) (?:build|create|run|test|check|verify|deliver) [^.!?\n]{1,220}\?\s*"
+    r"(?:i am|i'm|i’m) (?:only asking|asking) about (?:your |the )?(?:current )?"
+    r"capabilities(?: only)?[.!]?\s*", re.I,
+)
 _WORK_REQUEST = re.compile(
     r"^(?:(?:i (?:would like|could use|want|need)|we (?:want|need)|could we|let's)\b|"
     r"(?:build|make|create|write|set up|ship|develop|implement|run|re-run|test|verify|fix|change|add|remove|try)\b|"
@@ -175,6 +193,7 @@ class DeliveryIntent:
     follows_project_work: bool = False
     explicit_managed_edit: bool = False
     reference_only: bool = False
+    artifact_scope_needed: bool = False
 
 
 def _directive(prompt):
@@ -189,14 +208,27 @@ def _directive(prompt):
 def delivery_intent(prompt):
     text = prompt.lstrip().replace("’", "'")
     directive, repository = _directive(text)
+    unquoted = _QUOTES.sub(lambda match: " " * len(match[0]), text)
+    future_note = _ACKNOWLEDGE_FUTURE.search(unquoted)
+    acknowledge_later = future_note and (_EDIT.match(directive) is None
+        and not any(_BUILD_DIRECTIVE.match(clause) or _EDIT.match(clause)
+                    for sentence in re.split(r"[.!?;\n]+", unquoted[:future_note.start()])
+                    if (clause := _REQUEST.sub("", sentence.strip()))))
     if (text.startswith(('>', '"', "'", '“', '‘', '```', '~~~')) or _DISCUSSION.match(directive)
-            or _TEXT_ONLY.match(directive)
+            or _TEXT_ONLY.match(directive) or acknowledge_later
             or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))
-            or _ADVICE.search(_QUOTES.sub(lambda match: " " * len(match[0]), text))):
+            or _ADVICE.search(unquoted)):
         return DeliveryIntent(discussion=True)
     if _MANAGED_EDIT.match(directive):
         return DeliveryIntent(mode="application", follows_project_work=True,
                               explicit_managed_edit=bool(_EXPLICIT_MANAGED_EDIT.search(directive)))
+    if _BUILD_DIRECTIVE.match(directive):
+        try:
+            manifest, _ = standalone_manifest(directive)
+        except (ExecutionError, InvalidReport):
+            manifest = ()
+        if manifest:
+            return DeliveryIntent(mode="engineering")
     if _MANAGED.match(directive):
         return DeliveryIntent(mode="application")
     if (_WEBSITE.match(directive) or _SOURCE.match(directive) or _ENTRY_REQUEST.match(directive)
@@ -205,6 +237,14 @@ def delivery_intent(prompt):
     line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
     if _REPOSITORY_EDIT.match(line) and (repository or _REPO.search(_QUOTES.sub("", line))):
         return DeliveryIntent(mode="repository")
+    # A problem statement can identify the repository before a separate
+    # instruction tells Relay to edit it.
+    scope, separator, instruction = directive.partition(".")
+    if (separator and _REPO.search(_QUOTES.sub("", scope))
+            and _REPOSITORY_EDIT.match(_REQUEST.sub("", instruction.lstrip()))):
+        return DeliveryIntent(mode="repository")
+    if footer_addition(text):
+        return DeliveryIntent(follows_project_work=True, artifact_scope_needed=True)
     if _INLINE_CODE_REQUEST.match(line) and not repository:
         explicit = _QUOTES.sub("", directive)
         if _CODE_BLOCK_REPLY.search(explicit) and not _CODE_DELIVERY_SCOPE.search(directive):
@@ -222,7 +262,8 @@ def delivery_mode(mode, prompt):
 
 
 def capability_question(prompt: str) -> bool:
-    return bool(_CAPABILITY_QUESTION.fullmatch(prompt.strip().replace("’", "'")))
+    text = prompt.strip().replace("’", "'")
+    return bool(_CAPABILITY_QUESTION.fullmatch(text) or _EXPLICIT_CAPABILITY_ONLY.fullmatch(text))
 
 
 def explicitly_read_only_check(prompt: str) -> bool:

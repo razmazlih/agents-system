@@ -67,7 +67,8 @@ ACT = POLICY + (
     'or propose a patch if the available evidence is sufficient. '
     'If baseline checks are requested and verification is null, choose verify before editing. '
     'After inspecting the relevant source, choose patch when you have enough evidence. Patches apply in order '
-    'to the current candidate. For an authorized new file use an empty search. Check and repair actual failures. '
+    'to the current candidate. The search must cover all old lines being replaced. Do not replace only a '
+    'function declaration when also supplying a new body. For an authorized new file use an empty search. '
     'A patch automatically runs the frozen checks. Patch entries must use editable_paths. '
     'Omit test edits unless the exact new test path is in editable_paths. Original tests, policies and dependencies are immutable. '
     'If development.authorization_request is present, {"action":"request_dependencies"} records a request '
@@ -676,8 +677,9 @@ class _Iteration:
         recent = [r for r in s["read_context"] if r != current_read]
         # Edits invalidate previous excerpts for their paths. The broker diff
         # gives a repair decision exact text from the candidate that failed.
+        rejected_by_review = s.get("rejected_candidate") == s["candidate"]
         failed_diff = s["diff"] if (s["stage"] == "act" and s["edits"] and s["verification"]
-                                    and not s["verification"]["ok"]) else None
+                                    and (not s["verification"]["ok"] or rejected_by_review)) else None
         for name, value, maximum in (("diff", failed_diff, 3000), ("observation", observation, 4600),
                                      ("inventory", s["inventory"], 2400),
                                      ("recent_reads", recent, 3000), ("untrusted_repository_guidance", s["guidance"], 2000)):
@@ -736,6 +738,9 @@ class _Iteration:
                              complexity="complex" if action in {"review", "repair"} else None, structured=True)
         if self.strength and action in {"plan", "review", "repair"}:
             system += "\n" + DEPTH_GUIDANCE[self.strength]
+        if s["stage"] == "act" and s.get("rejected_candidate") == s["candidate"]:
+            system += ("\nThe reviewer rejected the current candidate. In its diff, added and context lines "
+                       "are in the current file. Removed lines are gone. Anchor the correction to the current file.")
         if s["stage"] == "act" and any(path.endswith(".py") for path in s["read_paths"]):
             system += "\n" + PYTHON_EDIT_GUIDANCE
         native_enabled = getattr(self.runner.gateway, "supports_native_tools", False) is True

@@ -87,23 +87,31 @@ finally:
 REQUEST_DRIVER = r"""
 import base64, http.client, json, sys
 
-method, target, limit = sys.argv[1:]
+method, target, limit, mode = sys.argv[1:]
 limit = int(limit)
 body = sys.stdin.buffer.read(16385) if method == "POST" else None
 if body is not None and len(body) > 16384:
     raise SystemExit(1)
 headers = {"Connection": "close"}
 if body is not None:
-    headers["Content-Type"] = "application/json"
+    headers["Content-Type"] = (
+        "application/x-www-form-urlencoded" if mode == "form" else "application/json"
+    )
 connection = http.client.HTTPConnection("127.0.0.1", 4173, timeout=1.5)
 try:
     connection.request(method, target, body, headers)
     response = connection.getresponse()
     data = response.read(limit + 1)
-    if len(data) > limit or not (200 <= response.status < 300 or 400 <= response.status < 500):
+    redirect = mode == "form" and response.status == 303
+    if len(data) > limit or not (200 <= response.status < 300 or 400 <= response.status < 500 or redirect):
         raise SystemExit(1)
     media = (response.getheader("Content-Type") or "").partition(";")[0].strip().lower()
-    print(json.dumps([response.status, media[:100], base64.b64encode(data).decode("ascii")]))
+    if redirect:
+        locations = [value for name, value in response.getheaders() if name.lower() == "location"]
+        if len(locations) != 1 or len(locations[0]) > 512:
+            raise SystemExit(1)
+        media, data = locations[0], b""
+    print(json.dumps([response.status, media if redirect else media[:100], base64.b64encode(data).decode("ascii")]))
 finally:
     connection.close()
 """
@@ -184,6 +192,7 @@ class PrivateService:
         self._sandbox = sandbox
         self._name = name
         self.start_path = local_target(start_path)
+        self.browser_page = False
         self.deadline = deadline
         self._release = release
         self._checkpoint = checkpoint
@@ -206,13 +215,14 @@ class PrivateService:
     def available(self):
         return not self._closed and time.monotonic() < self.deadline
 
-    def request(self, method, target, body=b"", *, deadline=None, cancel=None):
+    def request(self, method, target, body=b"", *, deadline=None, cancel=None, browser=False, form=False):
         if method not in {"GET", "POST"} or type(body) is not bytes or len(body) > REQUEST_LIMIT or (
-            method == "GET" and body
+            method == "GET" and body or form and (not browser or method != "POST")
         ):
             raise ValueError("Invalid private API request")
         target = local_target(target)
-        if not self._lock.acquire(blocking=False):
+        acquired = self._lock.acquire(timeout=HTTP_CALL_SECONDS) if browser else self._lock.acquire(blocking=False)
+        if not acquired:
             raise RuntimeError("The private service is busy")
         try:
             end = min(self.deadline, time.monotonic() + HTTP_CALL_SECONDS,
@@ -229,16 +239,18 @@ class PrivateService:
                     self._write_uncertain = True
                 command = self._sandbox._exec_args(self._name, (
                     "python3", "-I", "-S", "-B", "-c", REQUEST_DRIVER, method, target, str(RESPONSE_LIMIT),
+                    "form" if form else "json",
                 ), interactive=method == "POST")
                 code, out, _ = self._sandbox._cli(env, command, end, cancel,
                                                   data=body if method == "POST" else None)
                 if code:
                     raise RuntimeError("The private service did not return a bounded response")
-                status, media, data = self._decode_response(out)
+                status, media, data = self._decode_response(out, form=form)
                 if durable_post:
                     self._write_uncertain = not self._settle_write(status, baseline, env, end, cancel)
-            # Candidate HTML and scripts are delivered only as inert text on the
-            # trusted broker origin. No candidate headers are forwarded.
+            if browser:
+                return status, data, media
+            # Keep the private API transport inert. No candidate headers are forwarded.
             content_type = "application/json" if JSON_MEDIA.fullmatch(media) else "text/plain; charset=utf-8"
             return status, data, content_type
         finally:
@@ -248,14 +260,16 @@ class PrivateService:
                 self.close(save=False)
 
     @staticmethod
-    def _decode_response(out):
+    def _decode_response(out, *, form=False):
         try:
             status, media, encoded = json.loads(out)
             data = base64.b64decode(encoded, validate=True)
-            if type(status) is not int or not (200 <= status < 300 or 400 <= status < 500):
+            if type(status) is not int or not (200 <= status < 300 or 400 <= status < 500 or form and status == 303):
                 raise ValueError
             if type(media) is not str or len(data) > RESPONSE_LIMIT:
                 raise ValueError
+            if status == 303:
+                local_target(media)
         except (binascii.Error, TypeError, ValueError, RecursionError):
             raise RuntimeError("The private service returned an invalid response") from None
         return status, media, data

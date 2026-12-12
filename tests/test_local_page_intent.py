@@ -1,6 +1,7 @@
 import unittest
 
 from orchestration.local_page_intent import local_page_intent
+from orchestration.delivery_intent import delivery_intent
 
 
 class LocalPageIntentTests(unittest.TestCase):
@@ -60,3 +61,10 @@ class LocalPageIntentTests(unittest.TestCase):
         ))
         self.assertIsNone(local_page_intent('Summarize this example: "' + self.request + '"'))
         self.assertIsNone(local_page_intent('"' + self.request + '"'))
+
+    def test_new_build_with_click_instructions_is_not_an_existing_page_action(self):
+        prompt = ("Build an interactive temperature converter. Convert Fahrenheit to Celsius. "
+                  "Read #temp, click #apply, and show only the number with two decimal places in #answer. "
+                  "Use exactly index.html, scale.js and view.css.")
+        self.assertIsNone(local_page_intent(prompt))
+        self.assertEqual(delivery_intent(prompt).mode, "engineering")

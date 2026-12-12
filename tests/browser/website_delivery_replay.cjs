@@ -1,5 +1,6 @@
 // Independently exercise the reviewed fixtures in the delivered iframe and extracted ZIP.
 const assert = require("node:assert/strict");
+const {createHash} = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const {createRequire} = require("node:module");
@@ -111,6 +112,16 @@ async function submit(browser, job) {
       assert.match(artifact.revision, /^[a-f0-9]{32}$/);
       assert.equal(artifact.preview_url, result.preview);
       assert.equal(artifact.download_url, result.download);
+      phase = "renew_on_download";
+      const downloadRenewal = page.waitForResponse(response => response.request().method() === "POST"
+        && new URL(response.url()).pathname === runPath + "/links");
+      const pendingDownload = page.waitForEvent("download");
+      await panel.getByRole("link", {name: "הורדת הפרויקט כ־ZIP", exact: true}).click();
+      assert.equal((await downloadRenewal).status(), 200);
+      const download = await pendingDownload;
+      const bytes = fs.readFileSync(await download.path());
+      assert.equal(createHash("sha256").update(bytes).digest("hex"), artifact.sha256);
+      assert.equal(new URL(page.url()).origin, new URL(job.url).origin);
       phase = "mobile_overflow";
       assert.equal(await page.locator("html").evaluate(node => node.scrollWidth <= innerWidth + 1), true);
       result.retained_workspace = true;

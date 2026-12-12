@@ -58,9 +58,32 @@ class _SelectorAction(Strict):
 class _Click(_SelectorAction):
     type: Literal["click"]
 
+class _ExpectHidden(_SelectorAction):
+    type: Literal["expect_hidden"]
+
+
+class _SetChecked(_SelectorAction):
+    type: Literal["set_checked"]
+    checked: bool
+
+
+class _BackgroundColor(_SelectorAction):
+    type: Literal["expect_background_color"]
+    color: Annotated[str, Field(min_length=7, max_length=7, pattern=r"^#[0-9a-f]{6}$")]
+
+
+class _FontSize(_SelectorAction):
+    type: Literal["expect_font_size"]
+    pixels: Annotated[int, Field(ge=1, le=256)]
+
+
+class _TextDirection(_SelectorAction):
+    type: Literal["expect_direction"]
+    direction: Literal["ltr", "rtl"]
+
 
 class _Text(_SelectorAction):
-    type: Literal["fill", "expect_text", "expect_text_exact"]
+    type: Literal["fill", "type_text", "expect_text", "expect_text_exact"]
     text: Annotated[str, Field(max_length=256)]
 
     @field_validator("text")
@@ -82,8 +105,21 @@ class _Text(_SelectorAction):
 class _ClickExpectChange(_Text):
     type: Literal["click_expect_change"]
     result_selector: Annotated[str, Field(min_length=1, max_length=160)]
+    text_parts: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        default_factory=list, max_length=2, exclude_if=lambda parts: not parts,
+    )
 
     _valid_result = field_validator("result_selector")(_valid_selector)
+
+    @field_validator("text_parts")
+    @classmethod
+    def distinct_parts(cls, parts):
+        if parts and (len(parts) != 2 or not all(part.strip() and "\0" not in part for part in parts)
+                      or parts[0] in parts[1] or parts[1] in parts[0]):
+            raise ValueError("Use two distinct, nonoverlapping text parts")
+        for part in parts:
+            part.encode("utf-8")
+        return parts
 
 
 class _FillClickReadNumber(_SelectorAction):
@@ -120,7 +156,10 @@ class _Navigate(Strict):
     _local_path = field_validator("path")(_page_path)
 
 
-Action = Annotated[_Click | _Text | _ClickExpectChange | _FillClickReadNumber | _Navigate, Field(discriminator="type")]
+Action = Annotated[
+    _Click | _SetChecked | _ExpectHidden | _Text | _ClickExpectChange | _FillClickReadNumber | _BackgroundColor | _FontSize | _TextDirection | _Navigate,
+    Field(discriminator="type"),
+]
 
 
 class _ApiCheck(Strict):
@@ -225,8 +264,9 @@ class _InteractionObservation(Strict):
 
 
 class _BrowserAssertion(Strict):
-    type: Literal["http_status", "click", "click_expect_change", "fill", "expect_text", "expect_text_exact",
-                  "navigate", "responsive", "fill_click_read_number"]
+    type: Literal["http_status", "click", "set_checked", "expect_hidden", "click_expect_change", "fill", "type_text", "expect_text", "expect_text_exact",
+                  "expect_background_color", "expect_font_size", "expect_direction", "navigate", "responsive",
+                  "fill_click_read_number"]
     passed: bool
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
     observed_text: Annotated[str | None, Field(max_length=160, exclude_if=lambda value: value is None)] = None
@@ -236,9 +276,10 @@ class _BrowserAssertion(Strict):
 
     failure_reason: Annotated[
         Literal["http_status", "wrong_document", "selector_invalid", "selector_missing", "text_mismatch",
-                "control_disabled", "control_hidden", "control_not_fillable", "value_rejected",
+                "control_disabled", "control_hidden", "control_visible", "control_not_fillable", "value_rejected",
                 "page_unavailable", "text_unchanged", "selector_ambiguous", "control_not_clickable",
-                "protected_field_changed", "result_not_numeric", "observation_limit"] | None,
+                "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch",
+                "font_size_mismatch", "direction_mismatch"] | None,
         Field(exclude_if=lambda value: value is None),
     ] = None
 
@@ -248,6 +289,12 @@ class _BrowserAssertion(Strict):
             raise ValueError("A skipped action cannot pass")
         if self.failure_reason is not None and (self.passed or self.skipped):
             raise ValueError("A failure reason requires a failed action that ran")
+        if self.failure_reason == "color_mismatch" and self.type != "expect_background_color":
+            raise ValueError("A color mismatch requires a color assertion")
+        if self.failure_reason == "font_size_mismatch" and self.type != "expect_font_size":
+            raise ValueError("A font size mismatch requires a font size assertion")
+        if self.type in {"expect_background_color", "expect_font_size"} and self.observed_text is not None:
+            raise ValueError("A style assertion reports only a pass or a sanitized reason")
         if self.observation is not None and (self.type != "fill_click_read_number" or self.skipped):
             raise ValueError("An interaction observation requires a page interaction that ran")
         if self.type == "fill_click_read_number" and self.passed and self.observation is None:
@@ -279,6 +326,33 @@ class _Report(Strict):
     isolated_backend: bool
     api_results: list[_ApiResult] = Field(default_factory=list, max_length=MAX_API_CHECKS,
                                           exclude_if=lambda results: not results)
+
+
+def observes_page_reload(browser):
+    """Recognize a checked mutation followed by an exact same-page replay."""
+    browser = browser or {}
+    if browser.get("server") != "static":
+        return False
+    page = browser.get("path", "/")
+    actions = browser.get("actions", ())
+    observed = set()
+    reloading = False
+    submitted = False
+    for action in actions:
+        kind = action["type"]
+        if kind == "click_expect_change":
+            submitted = True
+            reloading = False
+            observed.add((action["result_selector"], action["text"]))
+        elif kind == "navigate":
+            reloading = submitted and action["path"] == page
+        elif kind in {"expect_text", "expect_text_exact"}:
+            assertion = (action["selector"], action["text"])
+            if reloading and assertion in observed:
+                return True
+            if submitted and not reloading:
+                observed.add(assertion)
+    return False
 
 
 def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout=35):

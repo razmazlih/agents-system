@@ -27,6 +27,19 @@ import time
 ORIGIN = "http://127.0.0.1:4173"
 HEIGHT = 800
 EVIDENCE = Path("/tmp/relay-controller/browser-evidence")
+EXACT_TEXT = r"""
+var exactText = (element, expected) => {
+    if (!element) return null;
+    const raw = element.textContent.trim();
+    if (!expected.includes('\n') || !element.matches('ul, ol')) return raw;
+    const nodes = Array.from(element.childNodes).filter(node =>
+        node.nodeType === Node.ELEMENT_NODE ||
+        (node.nodeType === Node.TEXT_NODE && node.textContent.trim()));
+    if (!nodes.every(node => node.nodeName === 'LI')) return raw;
+    const rows = nodes.map(node => node.textContent.trim()).join('\n');
+    return raw === expected ? raw : rows;
+};
+"""
 CHROMIUM = ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome",
             "/opt/google/chrome/chrome")
 STATIC_SERVER = """
@@ -216,14 +229,48 @@ class Chrome:
             if (location.origin !== ORIGIN) return 'wrong_document';
             let element;
             try {
+                if (ACTION.type === 'expect_background_color' || ACTION.type === 'expect_font_size') {
+                    const elements = document.querySelectorAll(ACTION.selector);
+                    if (!elements.length) return 'selector_missing';
+                    if (elements.length !== 1) return 'selector_ambiguous';
+                    const styled = elements[0];
+                    const {width, height} = styled.getBoundingClientRect();
+                    if (width <= 0 || height <= 0 || !styled.checkVisibility({
+                        opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
+                    })) return 'control_hidden';
+                    const style = getComputedStyle(styled);
+                    if (ACTION.type === 'expect_font_size') {
+                        return style.fontSize === ACTION.pixels + 'px' || 'font_size_mismatch';
+                    }
+                    const channels = [1, 3, 5].map(start => Number.parseInt(ACTION.color.slice(start, start + 2), 16));
+                    return style.backgroundColor === 'rgb(' + channels.join(', ') + ')'
+                        || 'color_mismatch';
+                }
                 element = document.querySelector(ACTION.selector);
             } catch (error) {
                 if (error.name === 'SyntaxError') return 'selector_invalid';
                 throw error;
             }
+            if (ACTION.type === 'expect_hidden') {
+                return !Array.from(document.querySelectorAll(ACTION.selector)).some(node =>
+                    node.checkVisibility({opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true})
+                ) || 'control_visible';
+            }
             if (!element) return 'selector_missing';
+            if (ACTION.type === 'expect_direction') {
+                return getComputedStyle(element).direction === ACTION.direction || 'direction_mismatch';
+            }
             if (ACTION.type === 'expect_text') return element.textContent.includes(ACTION.text) || 'text_mismatch';
-            if (ACTION.type === 'expect_text_exact') return element.textContent.trim() === ACTION.text || 'text_mismatch';
+            if (ACTION.type === 'expect_text_exact') return exactText(element, ACTION.text) === ACTION.text || 'text_mismatch';
+            if (ACTION.type === 'set_checked') {
+                if (document.querySelectorAll(ACTION.selector).length !== 1) return 'selector_ambiguous';
+                if (!(element instanceof HTMLInputElement) || element.type !== 'checkbox')
+                    return 'control_not_fillable';
+                if (element.matches(':disabled')) return 'control_disabled';
+                if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return 'control_hidden';
+                if (element.checked !== ACTION.checked) element.click();
+                return element.checked === ACTION.checked || 'value_rejected';
+            }
             if (ACTION.type === 'click') {
                 if (element.disabled) return 'control_disabled';
                 if (!element.getClientRects().length) return 'control_hidden';
@@ -232,7 +279,11 @@ class Chrome:
             }
             if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
                 element instanceof HTMLSelectElement)) return 'control_not_fillable';
+            if (element instanceof HTMLInputElement && ['checkbox', 'radio'].includes(element.type))
+                return 'control_not_fillable';
             if (element.disabled || element.readOnly) return 'control_disabled';
+            if (ACTION.type === 'type_text' && element instanceof HTMLSelectElement)
+                return 'control_not_fillable';
             if (element instanceof HTMLSelectElement &&
                 !Array.from(element.options).some(option => option.value === ACTION.text &&
                     !option.disabled && !(option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled)))
@@ -242,14 +293,14 @@ class Chrome:
             Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, ACTION.text);
             if (element.value !== ACTION.text) return 'value_rejected';
             element.dispatchEvent(new Event('input', {bubbles: true}));
-            element.dispatchEvent(new Event('change', {bubbles: true}));
+            if (ACTION.type !== 'type_text') element.dispatchEvent(new Event('change', {bubbles: true}));
             return true;
         })()"""
         prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; "
         end = min(self.deadline, time.monotonic() + 1.5)
         observed = None
         while time.monotonic() < end:
-            observed = self.evaluate(prefix + script)
+            observed = self.evaluate(prefix + EXACT_TEXT + script)
             if observed is True:
                 return True
             time.sleep(.05)
@@ -257,7 +308,19 @@ class Chrome:
 
     def click_expect_change(self, step):
         """Sample live state, click once, then poll the exact postcondition."""
-        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step) + "; "
+        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step) + "; " + EXACT_TEXT
+        prefix += """
+        function sampleResult() {
+            const element = document.querySelector(ACTION.result_selector);
+            if (!ACTION.text_parts?.length) {
+                return exactText(element, ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null;
+            }
+            if (!element) return null;
+            if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
+            const text = element.innerText ?? '';
+            return ACTION.text_parts.every(part => text.includes(part));
+        }
+        """
         click = """(() => {
             if (location.origin !== ORIGIN) return 'wrong_document';
             try {
@@ -265,7 +328,7 @@ class Chrome:
                 if (!control) return 'selector_missing';
                 if (control.disabled) return 'control_disabled';
                 if (!control.getClientRects().length) return 'control_hidden';
-                const before = document.querySelector(ACTION.result_selector)?.textContent.trim().slice(0, ACTION.text.length + 1) ?? null;
+                const before = sampleResult();
                 control.click();
                 return [before];
             } catch (error) {
@@ -284,7 +347,7 @@ class Chrome:
             return before if isinstance(before, str) else "page_unavailable"
         observe = """(() => {
             if (location.origin !== ORIGIN) return 'wrong_document';
-            return [document.querySelector(ACTION.result_selector)?.textContent.trim().slice(0, ACTION.text.length + 1) ?? null];
+            return [sampleResult()];
         })()"""
         outcome = "page_unavailable"
         while time.monotonic() < end:
@@ -292,6 +355,10 @@ class Chrome:
             if isinstance(after, list) and len(after) == 1:
                 if after[0] is None:
                     outcome = "selector_missing"
+                elif step.get("text_parts"):
+                    if after[0] is True and before[0] is not True:
+                        return True
+                    outcome = "text_unchanged" if after[0] is True else "text_mismatch"
                 elif after == before and len(after[0]) <= len(step["text"].encode("utf-16-le")) // 2:
                     outcome = "text_unchanged"
                 elif after[0] == step["text"]:
@@ -574,6 +641,30 @@ def check_api(step, deadline):
     return observed
 
 
+def run_api(spec, result, deadline):
+    result["api_results"] = []
+    for step in spec["api_checks"]:
+        observed = check_api(step, deadline)
+        result["api_results"].append(observed)
+        if not observed["passed"]:
+            result["passed"] = False
+            result["error"] = "api_assertion_failed"
+            break
+
+
+def run_backend_api(spec):
+    result = {"passed": False, "viewports": [], "error": None, "screenshot": False,
+              "isolated_backend": True}
+    deadline = time.monotonic() + 25
+    try:
+        wait_for_server(None, deadline)
+        result["passed"] = True
+        run_api(spec, result, deadline)
+    except BrowserError as error:
+        result.update(passed=False, error=str(error))
+    return result
+
+
 def run(spec, isolated_backend):
     result = {"passed": False, "viewports": [], "error": None, "screenshot": False,
               "isolated_backend": isolated_backend}
@@ -604,14 +695,7 @@ def run(spec, isolated_backend):
         if not result["passed"]:
             result["error"] = "browser_assertion_failed"
         elif spec.get("api_checks"):
-            result["api_results"] = []
-            for step in spec["api_checks"]:
-                observed = check_api(step, deadline)
-                result["api_results"].append(observed)
-                if not observed["passed"]:
-                    result["passed"] = False
-                    result["error"] = "api_assertion_failed"
-                    break
+            run_api(spec, result, deadline)
     except BrowserError as error:
         result["error"] = str(error)
     except (OSError, ValueError, KeyError):
@@ -631,7 +715,14 @@ if __name__ == "__main__":
         if arguments["method"] != "GET":
             raise BrowserError("invalid_restore_probe")
         result = check_api(arguments, deadline)
+    elif sys.argv[2:] == ["verify-backend-api"]:
+        result = run_backend_api(arguments)
     else:
         result = run(arguments, sys.argv[2:] == ["attach-isolated-server"])
     print(json.dumps(result, allow_nan=False))
 '''
+
+_STORAGE_POLICY = preview_content_policy(_STATIC_ORIGIN + "/", _STATIC_ORIGIN, isolated_storage=True)
+STORAGE_BROWSER_DRIVER = BROWSER_DRIVER.replace(
+    f"STATIC_PREVIEW_POLICY = {_STATIC_POLICY!r}", f"STATIC_PREVIEW_POLICY = {_STORAGE_POLICY!r}", 1,
+)

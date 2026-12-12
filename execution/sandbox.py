@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from .private_service import (PrivateService, RESTORE_DRIVER, SERVICE_COUNT_LIMIT, STATE_LIMIT, STATE_PATH,
@@ -352,10 +352,13 @@ class ContainerSandbox:
             raise _fail("invalid_command", "Command is outside the configured execution profile")
         if program == "browser" and len(args) == 1:
             try:
-                from .browser_driver import BROWSER_DRIVER
+                from .browser import observes_page_reload
+                from .browser_driver import BROWSER_DRIVER, STORAGE_BROWSER_DRIVER
             except ImportError:
                 raise _fail("sandbox_unavailable", "The browser runner is unavailable") from None
-            return ("python3", "-I", "-S", "-B", "-c", BROWSER_DRIVER, args[0])
+            check = self._browser_spec(args[0])
+            driver = STORAGE_BROWSER_DRIVER if observes_page_reload(check.model_dump()) else BROWSER_DRIVER
+            return ("python3", "-I", "-S", "-B", "-c", driver, args[0])
         if program == "document-parser" and args in (["pdf"], ["docx"]):
             from .document_parser import DRIVER_NAME
 
@@ -636,7 +639,7 @@ class ContainerSandbox:
         return code
 
     def start_private_service(self, files, browser, *, lifetime, cancel=None, wheels=None,
-                              state=None, checkpoint=None, finished=None):
+                              state=None, checkpoint=None, finished=None, expires_at=None):
         """Start a verified source entry with access through the fixed HTTP bridge."""
         from .browser import BrowserCheck
 
@@ -653,6 +656,8 @@ class ContainerSandbox:
             raise _fail("service_capacity", "The private service process limit has been reached")
         name = "relay-service-" + uuid.uuid4().hex
         deadline = time.monotonic() + 18
+        if expires_at is not None:
+            deadline = min(deadline, expires_at)
         cleanup_deadline = deadline + lifetime + 20
         service = None
         cleanup_uncertain = False
@@ -674,18 +679,22 @@ class ContainerSandbox:
                     if wheels and self._install_wheels(env, name, deadline, cancel, wheels):
                         raise _fail("dependency_install_failed", "Offline wheel installation failed")
                     self._launch_backend(env, name, deadline, cancel, browser, wheels=wheels, state=state)
-                    handle = PrivateService(self, name, path, time.monotonic() + lifetime,
+                    expires = time.monotonic() + lifetime
+                    if expires_at is not None:
+                        expires = min(expires, expires_at)
+                    handle = PrivateService(self, name, path, expires,
                                             release, checkpoint, cleanup_deadline,
                                             durable_writes=browser.require_service_state)
                     while time.monotonic() < deadline:
                         if cancel is not None and cancel.is_set():
                             raise _fail("sandbox_cancelled", "Private service startup cancelled")
                         try:
-                            status, _, _ = handle.request("GET", path, deadline=deadline, cancel=cancel)
+                            status, _, media = handle.request("GET", path, deadline=deadline, cancel=cancel, browser=True)
                         except RuntimeError:
                             time.sleep(.1)
                         else:
                             if 200 <= status < 300:
+                                handle.browser_page = bool(browser.actions and media == "text/html")
                                 handle.activate()
                                 service = handle
                                 return service
@@ -754,7 +763,79 @@ class ContainerSandbox:
     def run(self, files: dict[str, bytes], argv: tuple[str, ...], *, artifacts: tuple[str, ...] = (),
             timeout: float = 25, cancel: threading.Event | None = None,
             wheels: dict[str, bytes] | None = None) -> SandboxResult:
-        return self._run(files, argv, self._command(argv), artifacts=artifacts, timeout=timeout, cancel=cancel, wheels=wheels)
+        command = self._command(argv)
+        if argv[0] == "browser":
+            browser = self._browser_spec(argv[1])
+            if browser.server != "static" and (len(browser.viewports) > 1 or browser.api_checks):
+                return self._run_backend_browser(files, browser, artifacts=artifacts, timeout=timeout,
+                                                 cancel=cancel, wheels=wheels)
+        return self._run(files, argv, command, artifacts=artifacts, timeout=timeout, cancel=cancel, wheels=wheels)
+
+    @staticmethod
+    def _browser_spec(raw):
+        from pydantic import ValidationError
+        from .browser import BrowserCheck
+
+        try:
+            return BrowserCheck.model_validate_json(raw)
+        except ValidationError:
+            raise _fail("invalid_command", "Invalid browser verification arguments") from None
+
+    def _run_backend_browser(self, files, browser, *, artifacts, timeout, cancel, wheels):
+        from pydantic import ValidationError
+        from .browser import _Report
+
+        if type(timeout) not in {int, float} or not 1 <= timeout <= 90:
+            raise _fail("invalid_command", "Invalid sandbox timeout")
+        started = time.monotonic()
+        deadline = started + timeout
+
+        def execute(spec, *, api_only=False):
+            remaining = deadline - time.monotonic()
+            if remaining < 1:
+                raise _fail("sandbox_timeout", "Browser verification reached its shared sandbox time limit")
+            argv = ("browser", spec.model_dump_json())
+            return self._run(files, argv, self._command(argv), artifacts=() if api_only else artifacts,
+                             timeout=remaining, cancel=cancel, wheels=wheels, browser_api_only=api_only)
+
+        def finish(result, **updates):
+            return replace(result, duration_ms=round((time.monotonic() - started) * 1000), **updates)
+
+        viewports = []
+        for width in browser.viewports:
+            # A fresh OCI job resets both browser state and arbitrary backend state.
+            spec = browser.model_copy(update={"viewports": [width], "api_checks": [], "require_service_state": False})
+            result = execute(spec)
+            if result.exit_code:
+                return finish(result)
+            try:
+                report = _Report.model_validate_json(result.stdout)
+                if ([row.width for row in report.viewports] not in ([], [width]) or report.api_results
+                        or not report.isolated_backend
+                        or report.passed and (not report.viewports or not report.screenshot or report.error)):
+                    raise ValueError
+            except (ValidationError, ValueError):
+                return finish(result, stdout="")
+            viewports.extend(report.viewports)
+            if not report.passed:
+                break
+        if report.passed and browser.api_checks:
+            # The API baseline must not inherit writes from a viewport or page startup.
+            api_result = execute(browser, api_only=True)
+            if api_result.exit_code:
+                return finish(api_result)
+            try:
+                api = _Report.model_validate_json(api_result.stdout)
+                if (api.viewports or api.screenshot or not api.isolated_backend
+                        or api.passed and (api.error or len(api.api_results) != len(browser.api_checks))):
+                    raise ValueError
+            except (ValidationError, ValueError):
+                return finish(api_result, stdout="")
+            report = report.model_copy(update={"passed": api.passed, "error": api.error,
+                                               "api_results": api.api_results})
+            result = replace(result, stderr=api_result.stderr, service_state=api_result.service_state)
+        report = report.model_copy(update={"viewports": viewports})
+        return finish(result, stdout=report.model_dump_json())
 
     def run_dynamic_http_probe(self, files, fixture, *, timeout=25, cancel=None):
         """Run a candidate client against a fixture owned by the independent controller UID."""
@@ -848,7 +929,7 @@ class ContainerSandbox:
                          checkout_batches=source_batches(), checkout_executables=executables, registered=True)
 
     def _run(self, files, argv, command, *, artifacts, timeout, cancel, wheels, checkout_batches=None,
-             checkout_executables=frozenset(), registered=False, http_fixture=None):
+             checkout_executables=frozenset(), registered=False, http_fixture=None, browser_api_only=False):
         if type(timeout) not in {int, float} or not 1 <= timeout <= (300 if registered else 90):
             raise _fail("invalid_command", "Invalid sandbox timeout")
         if not isinstance(artifacts, tuple) or len(artifacts) > _MAX_ARTIFACTS:
@@ -856,15 +937,7 @@ class ContainerSandbox:
         paths = tuple(_path(path) for path in artifacts)
         if len(set(paths)) != len(paths):
             raise _fail("invalid_snapshot", "Duplicate artifact path")
-        browser = None
-        if argv[0] == "browser":
-            from pydantic import ValidationError
-            from .browser import BrowserCheck
-
-            try:
-                browser = BrowserCheck.model_validate_json(argv[1])
-            except ValidationError:
-                raise _fail("invalid_command", "Invalid browser verification arguments") from None
+        browser = self._browser_spec(argv[1]) if argv[0] == "browser" else None
         isolated_backend = browser is not None and browser.server != "static"
         if wheels is not None and argv[0] not in {"python", "dev-lint-py"} and not (browser and browser.server == "python"):
             raise _fail("invalid_command", "Offline wheels are supported by the Python profile")
@@ -901,7 +974,7 @@ class ContainerSandbox:
                                              round((time.monotonic() - started) * 1000), failure_stage="dependency_install")
                 if isolated_backend:
                     self._launch_backend(env, name, deadline, cancel, browser, wheels=wheels)
-                    command = (*command, "attach-isolated-server")
+                    command = (*command, "verify-backend-api" if browser_api_only else "attach-isolated-server")
                 if http_fixture is not None:
                     self._launch_http_fixture(env, name, deadline, cancel, http_fixture)
                 code, work_out, work_err = self._cli(

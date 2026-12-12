@@ -165,10 +165,13 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy("auto")
     if fast.follows_project_work and previous in EXECUTION_MODES and not fast.explicit_managed_edit:
         return Strategy(previous, "repair" if fast.repository_scope_needed else "edit")
+    if fast.artifact_scope_needed:
+        return Strategy("auto", blocker="prior_delivery_unavailable")
     if fast.mode != "auto":
         # A managed-edit expression must resolve to an existing app in the broker.
         return Strategy(fast.mode, "edit" if fast.follows_project_work else
-                        ("build" if fast.mode != "repository" else "edit"))
+                        ("build" if fast.mode != "repository" else "edit"),
+                        "workspace_required" if fast.mode == "repository" else None)
     if fast.repository_scope_needed:
         return Strategy("repository", "repair", "workspace_required")
     if message.editable_paths:

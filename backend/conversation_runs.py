@@ -14,6 +14,7 @@ from decimal import Decimal
 from backend.chat_research import select_research_query, submit_research
 from backend.extensions import execution_capabilities
 from backend.local_page import run_local_page
+from backend.pending_delivery import publish_pending_deliveries
 from memory.conversation_research import cancel_review
 from execution.protocol import ExecutionError, source_path
 from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, AttemptLimit, ConversationConflict
@@ -123,7 +124,7 @@ def _failure(error):
     if isinstance(error, ExecutionError):
         return {"code": error.code, "message": str(error),
                 "retryable": error.code in {"broker_unavailable", "sandbox_unavailable", "sandbox_timeout", "review_expired",
-                                              "dependency_approval_required"}}
+                                              "dependency_approval_required", "delivery_capacity"}}
     if isinstance(error, ProviderUnavailable):
         if error.reason in _LOCAL_UNAVAILABLE:
             return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason] or str(error),
@@ -176,6 +177,7 @@ class ConversationRuns:
         self.execution_broker = execution_broker
         self.capacity = capacity or JobCapacity(limits)
         self._jobs = {}
+        self._delivery_worker = None
         self._started = False
 
     async def start(self):
@@ -184,9 +186,17 @@ class ConversationRuns:
         if not self._started:
             self.store.recover()
             self._started = True
+            if self.execution_broker is not None:
+                self._delivery_worker = asyncio.create_task(
+                    publish_pending_deliveries(self.execution_broker, self.store), name="relay-delivery"
+                )
 
     async def close(self):
         self._started = False
+        if self._delivery_worker is not None:
+            self._delivery_worker.cancel()
+            await asyncio.gather(self._delivery_worker, return_exceptions=True)
+            self._delivery_worker = None
         outcomes = await asyncio.gather(*(
             self._stop(run_id, job, "interrupted") for run_id, job in tuple(self._jobs.items())
         ), return_exceptions=True)
@@ -632,6 +642,13 @@ class ConversationRuns:
             if proof or prior and evidence.get("revision") != prior:
                 raise ExecutionError("digest_mismatch", "The checks did not match the selected source revision.")
             return dict(result, completion={"status": "verified_checks"})
+        if proof.get("status") == "waiting_for_delivery":
+            if (proof.get("source_sha256") != source or proof.get("download_url") is not None
+                    or proof.get("preview_url") is not None or not route
+                    or not re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(proof.get("sha256")))):
+                raise ExecutionError("digest_mismatch", "The pending deliverable does not match the verified revision.")
+            return dict(result, completion={"status": "waiting_for_delivery"})
         if (proof.get("source_sha256") != source or not proof.get("download_url")
                 or route and not re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))):
             raise ExecutionError("digest_mismatch", "The deliverable does not match the verified source revision.")

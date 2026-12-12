@@ -2,11 +2,15 @@ from email.message import Message
 from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
+from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, call, patch
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 import json
+import re
+import socket
+from pathlib import Path
 import os
 
 from pydantic import ValidationError
@@ -60,6 +64,55 @@ class DeliveryTests(TestCase):
         self.assertEqual(self.response(base + "content/app.js")[2]["Access-Control-Allow-Origin"], "null")
         self.assertEqual(self.response(base + "content/app.py")[0], 404)
 
+    def test_browser_storage_preview_has_its_own_origin_and_no_network_or_downloads(self):
+        files = {"index.html": b"<h1>Stored notes</h1>", "app.js": b"void 0", "server.py": b"print(1)"}
+        first = self.service.publish("project", files, isolated_storage=True)
+        second = self.service.publish("project", files, isolated_storage=True)
+        urls = []
+        for publication in (first, second):
+            status, wrapper, headers = self.response(publication["preview_url"])
+            self.assertEqual(status, 200)
+            self.assertIn(b'sandbox="allow-scripts allow-same-origin"', wrapper)
+            child = re.search(rb'src="([^"]+)"', wrapper)[1].decode()
+            host = urlsplit(child).netloc
+            self.assertTrue(host.endswith(".localhost:45431"), host)
+            urls.append(child)
+            self.assertEqual(self.response(child, host=host)[0], 404)
+            status, html, receipt = self.response(child, host=host, dest="iframe")
+            self.assertEqual((status, html), (200, files["index.html"]))
+            self.assertIn("connect-src 'none'", receipt["Content-Security-Policy"])
+            self.assertIn("form-action 'none'", receipt["Content-Security-Policy"])
+            self.assertIn("worker-src 'none'", receipt["Content-Security-Policy"])
+            self.assertIn("frame-ancestors http://127.0.0.1:45431", receipt["Content-Security-Policy"])
+            self.assertEqual(self.response(publication["download_url"], host=host)[0], 404)
+            self.assertEqual(self.response("/content/server.py", host=host)[0], 404)
+            self.assertEqual(self.response("/content/index.html", dest="iframe")[0], 404)
+        self.assertNotEqual(urlsplit(urls[0]).netloc, urlsplit(urls[1]).netloc)
+
+    def test_retained_storage_origin_survives_renewal_but_old_asset_token_does_not(self):
+        files = {"index.html": b"<h1>Verified app</h1>"}
+
+        def open_preview(scope):
+            result = self.service.publish("project", files, isolated_storage=True, storage_scope=scope)
+            wrapper = self.response(result["preview_url"])[1]
+            return result["preview_url"], re.search(rb'src="([^"]+)"', wrapper)[1].decode()
+
+        old_wrapper, old_asset = open_preview("retained-project-chat-revision")
+        old_token = urlsplit(old_wrapper).path.split("/")[2]
+        deadline = self.service._publications[old_token].expires
+        with patch.object(delivery.time, "monotonic", return_value=deadline + 1):
+            fresh_wrapper, fresh_asset = open_preview("retained-project-chat-revision")
+            _, other_asset = open_preview("other-project-chat-revision")
+            host = urlsplit(fresh_asset).netloc
+            self.assertEqual(host, urlsplit(old_asset).netloc)
+            self.assertNotEqual(host, urlsplit(other_asset).netloc)
+            self.assertNotEqual(old_wrapper, fresh_wrapper)
+            self.assertEqual(self.response(old_wrapper)[0], 404)
+            self.assertEqual(self.response(old_asset, host=host, dest="iframe")[0], 404)
+            self.assertEqual(self.response(fresh_asset, host=host, dest="iframe")[0], 200)
+            self.assertEqual(self.response(other_asset, host=host, dest="iframe")[0], 404)
+            self.assertEqual(self.response(fresh_asset, host=urlsplit(other_asset).netloc, dest="iframe")[0], 404)
+
     def test_denies_wrong_host_invalid_paths_and_expired_links(self):
         result = self.service.publish("project", {"index.html": b"test"})
         base = result["preview_url"]
@@ -92,24 +145,104 @@ class DeliveryTests(TestCase):
         self.assertIn("attachment;", headers["Content-Disposition"])
         self.assertEqual(result["sha256"], sha256(png).hexdigest())
 
-    def test_project_and_screenshot_publish_together_or_leave_capacity_available(self):
+    def test_project_and_screenshot_share_capacity_without_sharing_permissions(self):
         source = {"index.html": b"<h1>Notes</h1>"}
         png = b"\x89PNG\r\n\x1a\npaired fixture"
         with patch.object(delivery, "MAX_PUBLICATIONS", 1):
-            with self.assertRaisesRegex(RuntimeError, "limit reached"):
-                self.service.publish("project", source, screenshot=png)
-            source_only = self.service.publish("project", source, entry=None)
-            self.assertIsNone(source_only["preview_url"])
-            self.assertEqual(self.response(source_only["download_url"])[0], 200)
-        with self.assertRaises(ValueError):
-            self.service.publish("project", source, screenshot=b"invalid")
-        paired = self.service.publish("project", source, screenshot=png)
+            with self.assertRaises(ValueError):
+                self.service.publish("project", source, screenshot=b"invalid")
+            paired = self.service.publish("project", source, screenshot=png)
+            with self.assertRaisesRegex(delivery.DeliveryCapacityError, "delivery limit"):
+                self.service.publish("project", source)
+            with self.assertRaises(delivery.DeliveryCapacityError):
+                self.service.publish_screenshot("project", png)
+        screenshot = paired["screenshot"]["screenshot_url"]
         self.assertEqual(self.response(paired["preview_url"])[0], 200)
         self.assertEqual(self.response(paired["download_url"])[0], 200)
-        self.assertEqual(self.response(paired["screenshot"]["screenshot_url"])[1], png)
+        self.assertEqual(self.response(screenshot)[1], png)
+        self.assertEqual(self.response(screenshot.replace("/s/", "/d/").replace("preview.png", "project.zip"))[0], 404)
+        expiry = max(item.expires for item in self.service._publications.values())
+        with patch.object(delivery.time, "monotonic", return_value=expiry + 1):
+            with patch.object(delivery, "MAX_PUBLICATIONS", 1):
+                self.service.publish_screenshot("project", png)
+            self.assertEqual(self.response(paired["preview_url"])[0], 404)
+            self.assertEqual(self.response(screenshot)[0], 404)
+            self.assertEqual(len(self.service._publications), 1)
+
+    def test_paired_publication_charges_all_retained_bytes_atomically(self):
+        source = {"index.html": b"<h1>Notes</h1>"}
+        png = b"\x89PNG\r\n\x1a\npaired fixture"
+        retained_bytes = len(delivery._zip(source)) + len(source["index.html"])
+        with patch.object(delivery, "MAX_PUBLICATION_BYTES", retained_bytes):
+            with self.assertRaisesRegex(delivery.DeliveryCapacityError, "byte limit"):
+                self.service.publish("project", source, screenshot=png)
+            accepted = self.service.publish("project", source)
+            with self.assertRaises(delivery.DeliveryCapacityError):
+                self.service.publish("project", source)
+            self.assertEqual(self.response(accepted["preview_url"])[0], 200)
+        self.assertEqual(len(self.service._publications), 1)
+
+
+class DeliveryPortTests(TestCase):
+    def test_retained_preview_port_survives_listener_restart_and_never_silently_moves(self):
+        files = {"index.html": b"<h1>Stored work</h1>"}
+        with TemporaryDirectory() as folder:
+            port_file = Path(folder) / "preview-port"
+            service = delivery.DeliveryService(port_file=port_file)
+            try:
+                first = service.publish("project", files, isolated_storage=True, storage_scope="app")
+                port = urlsplit(first["preview_url"]).port
+                self.assertEqual(int(port_file.read_text()), port)
+            finally:
+                service.close()
+
+            with socket.socket() as occupied:
+                occupied.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                occupied.bind(("127.0.0.1", port))
+                occupied.listen()
+                service = delivery.DeliveryService(port_file=port_file)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "bind the retained"):
+                        service.publish("project", files)
+                finally:
+                    service.close()
+
+            service = delivery.DeliveryService(port_file=port_file)
+            try:
+                reopened = service.publish("project", files, isolated_storage=True, storage_scope="app")
+                self.assertEqual(urlsplit(reopened["preview_url"]).port, port)
+                self.assertNotEqual(reopened["preview_url"], first["preview_url"])
+            finally:
+                service.close()
 
 
 class BrowserProtocolTests(TestCase):
+    def test_background_color_requires_canonical_hex_and_sanitized_receipt(self):
+        action = {"type": "expect_background_color", "selector": "#swatch", "color": "#155eef"}
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": [action]})
+        self.assertEqual(check.actions[0].model_dump(), action)
+        for update in ({"color": "#155EeF"}, {"color": "#15e"}, {"color": "rgba(21,94,239,1)"},
+                       {"color": "#155eef\n"}, {"color": "#155eef00"}, {"script": "doSomething()"}):
+            with self.subTest(update=update), self.assertRaises(ValidationError):
+                BrowserCheck.model_validate({"actions": [{**action, **update}]})
+
+        assertion = {"type": "expect_background_color", "passed": False, "failure_reason": "color_mismatch"}
+        report = {"passed": False, "error": "browser_assertion_failed", "screenshot": False,
+                  "isolated_backend": False, "viewports": [{
+                      "width": 390, "height": 800, "document_width": 390, "status": 200,
+                      "checks": [{"type": "http_status", "passed": True}, assertion,
+                                 {"type": "responsive", "passed": True}],
+                  }]}
+        run = Mock(exit_code=0, duration_ms=1, artifacts={}, stdout=json.dumps(report))
+        sandbox = Mock()
+        sandbox.run.return_value = run
+        receipt, _ = check_browser(sandbox, {"index.html": b"fixture"}, check)
+        self.assertEqual(receipt["viewports"][0]["checks"][1], assertion)
+        assertion["observed_text"] = "arbitrary CSS"
+        run.stdout = json.dumps(report)
+        receipt, _ = check_browser(sandbox, {"index.html": b"fixture"}, check)
+        self.assertEqual(receipt["error"], "invalid_browser_receipt")
+
     def test_local_action_rejects_unproven_success(self):
         action = {"type": "fill_click_read_number", "selector": "#bias", "text": "13",
                   "unchanged_selector": "#gain", "control_selector": "#sample",
@@ -426,6 +559,389 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_hidden_expectation_rejects_any_visible_match(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        plan = BrowserCheck.model_validate({
+            "viewports": [390], "actions": [{"type": "expect_hidden", "selector": ".filtered"}],
+        })
+        source = b'<p class="filtered" hidden>First</p><p class="filtered" hidden>Second</p>'
+        good, _ = check_browser(sandbox, {"index.html": source}, plan)
+        self.assertTrue(good["passed"], good)
+        bad, _ = check_browser(sandbox, {"index.html": source.removesuffix(b" hidden>Second</p>") + b">Second</p>"}, plan)
+        self.assertFalse(bad["passed"], bad)
+        self.assertEqual(bad["viewports"][0]["checks"][1]["failure_reason"], "control_visible")
+
+    def test_checkbox_state_is_idempotent_and_does_not_fill_text(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        page = b'<input type="checkbox" id="option"><output id="state">off</output><script src="app.js"></script>'
+        script = b"""document.querySelector('#option').onchange = event => {
+            document.querySelector('#state').textContent = event.target.checked ? 'on' : 'off';
+        };"""
+        actions = []
+        for state in (True, True, False):
+            actions.extend([
+                {"type": "set_checked", "selector": "#option", "checked": state},
+                {"type": "expect_text_exact", "selector": "#state", "text": "on" if state else "off"},
+            ])
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": actions})
+        report, _ = check_browser(sandbox, {"index.html": page, "app.js": script}, check)
+        self.assertTrue(report["passed"], report)
+        invalid, _ = check_browser(sandbox, {"index.html": page.replace(b'type="checkbox"', b'type="text"'),
+                                             "app.js": script}, check)
+        self.assertFalse(invalid["passed"], invalid)
+        self.assertEqual(invalid["viewports"][0]["checks"][1]["failure_reason"], "control_not_fillable")
+
+    def test_reload_checks_saved_list_entries_in_order_before_clearing(self):
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build a browser recipe box with Add and Clear buttons. "
+                "Keep saved recipes after refreshing the page.")
+        draft = Design(design="Recipe list", browser={"actions": [
+            ["fill", "#name", "Lemon"], ["click", "#add"], ["expect_text_exact", "#items", "Lemon"],
+            ["fill", "#name", "Orange"], ["click_expect_change", "#add", "#items", "Lemon\nOrange"],
+            ["click_expect_change", "#clear", "#items", ""],
+        ]})
+        plan = EngineeringRun._check_delivery_design(
+            draft.model_dump(), goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        check = BrowserCheck.model_validate({**plan["browser"], "viewports": [390]})
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        page = b"""<input id="name"><button id="add">Add</button><button id="clear">Clear</button>
+        <ul id="items"></ul><script src="app.js"></script>"""
+        script = b"""
+        const get = id => document.getElementById(id);
+        let names = JSON.parse(localStorage.getItem("recipes") || "[]");
+        function render() {
+            const rows = names.map(name => {
+                const item = document.createElement("li");
+                item.textContent = name;
+                return item;
+            });
+            get("items").replaceChildren(...rows);
+        }
+        function save() {
+            localStorage.setItem("recipes", JSON.stringify(names));
+            render();
+        }
+        get("add").onclick = () => { names.push(get("name").value); save(); };
+        get("clear").onclick = () => { names = []; save(); };
+        render();
+        """
+        for source, expected in (
+            (script, None),
+            (script.replace(b'localStorage.setItem("recipes", JSON.stringify(names));', b""), 4),
+            (script.replace(b"replaceChildren(...rows)", b"replaceChildren(...rows.reverse())"), 6),
+        ):
+            with self.subTest(failure_at=expected):
+                report, _ = check_browser(sandbox, {"index.html": page, "app.js": source}, check)
+                self.assertEqual(report["passed"], expected is None, report)
+                if expected is not None:
+                    self.assertEqual(report["viewports"][0]["checks"][expected]["failure_reason"],
+                                     "text_mismatch", report)
+
+    def test_sqlite_list_rejects_a_store_that_only_survives_page_reload(self):
+        from orchestration.browser_server_form import parse_server_append_form
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build a browser app with a Python backend using SQLite. Start with no bookmarks. "
+                "Let me enter a bookmark name and click Save. "
+                "List the saved names and keep them after the server restarts.")
+        recipe = parse_server_append_form(goal)
+        design = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan()).model_dump(), goal,
+            require_state=True, manifest=(), entry=None,
+        )
+        check = BrowserCheck.model_validate({**design["browser"], "viewports": [390]})
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        source = recipe.source()
+        verified, _ = check_browser(sandbox, {recipe.entry: source.encode()}, check)
+        self.assertTrue(verified["passed"], verified)
+        self.assertEqual(verified["service_state"], "restored")
+        temporary = source.replace('os.environ.get("RELAY_SERVICE_STATE", "entries.sqlite3")', '":memory:"')
+        rejected, _ = check_browser(sandbox, {recipe.entry: temporary.encode()}, check)
+        self.assertFalse(rejected["passed"], rejected)
+        self.assertEqual(rejected["error"], "service_state_checkpoint_failed")
+
+    def test_sqlite_rename_rejects_updating_the_wrong_row(self):
+        from orchestration.browser_server_form import parse_server_append_form
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build a browser app with a Python backend using SQLite. Start with no bookmarks. "
+                "Let me enter a bookmark name and click Save. List the saved names. "
+                "Provide a Rename button beside each bookmark so I can change just that bookmark. "
+                "Keep the renamed bookmarks after the server restarts.")
+        form = parse_server_append_form(goal)
+        design = EngineeringRun._check_delivery_design(
+            Design.model_validate(form.browser_plan()).model_dump(), goal,
+            require_state=True, manifest=(), entry=None,
+        )
+        check = BrowserCheck.model_validate({**design["browser"], "viewports": [390]})
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        source = form.source()
+        good, _ = check_browser(sandbox, {form.entry: source.encode()}, check)
+        self.assertTrue(good["passed"], good)
+        self.assertEqual(good["service_state"], "restored")
+        wrong = source.replace("(json.dumps(entry), row_id)", "(json.dumps(entry), 1)")
+        bad, _ = check_browser(sandbox, {form.entry: wrong.encode()}, check)
+        self.assertFalse(bad["passed"], bad)
+        failed = [row for row in bad["viewports"][0]["checks"] if not row["passed"] and not row.get("skipped")]
+        self.assertEqual([(row["type"], row.get("observed_text")) for row in failed],
+                         [("click_expect_change", "Evening collection")])
+
+    def test_row_removal_rejects_wrong_row_and_undo_on_refresh(self):
+        from orchestration.browser_row_removal import parse_row_removal
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build an interactive browser app for a recipe list. Start with no recipes. "
+                "Enter a recipe name and click Add. Show the name in the list and a Remove button "
+                "beside each recipe. Each Remove button removes only its own recipe. "
+                "Keep the remaining recipes after refreshing the page.")
+        recipe = parse_row_removal(goal)
+        plan = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan()).model_dump(), goal,
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        check = BrowserCheck.model_validate({**plan["browser"], "viewports": [390]})
+        files = {path: source.encode() for path, source in recipe.source().items()}
+        script = files["app.js"]
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, files, check)
+        self.assertTrue(good["passed"], good)
+        for source, after_reload in (
+            (script.replace(b"position !== index", b"position !== 0"), False),
+            (script.replace(b"localStorage.setItem", b"if (updated.length > entries.length) localStorage.setItem"), True),
+        ):
+            with self.subTest(after_reload=after_reload):
+                bad, _ = check_browser(sandbox, {**files, "app.js": source}, check)
+                self.assertFalse(bad["passed"], bad)
+                self.assertTrue(any(row["type"] == "navigate" and row["passed"]
+                                    for row in bad["viewports"][0]["checks"]) == after_reload)
+
+    def test_seeded_numeric_sort_rejects_a_wrong_middle_row(self):
+        from orchestration.browser_sorted_records import parse_sorted_records
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build an interactive browser app for a score board. Start with "
+                "Quartz (20), Flint (2), Granite (11), and Marble (4.5). "
+                "Provide a text box that filters the rows by name as I type, and a Sort by score button "
+                "that toggles between ascending and descending. Display the matching names and scores.")
+        recipe = parse_sorted_records(goal)
+        plan = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan()).model_dump(), goal,
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        check = BrowserCheck.model_validate({**plan["browser"], "viewports": [390]})
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        sources = {path: content.encode() for path, content in recipe.source().items()}
+        good, _ = check_browser(sandbox, sources, check)
+        self.assertTrue(good["passed"], good)
+        sources["app.js"] = sources["app.js"].replace(
+            b"  const list =",
+            b"  if (order === 1) [matches[1], matches[2]] = [matches[2], matches[1]];\n  const list =",
+        )
+        bad, _ = check_browser(sandbox, sources, check)
+        self.assertFalse(bad["passed"], bad)
+        report = bad["viewports"][0]["checks"]
+        self.assertTrue(report[9]["passed"], report)
+        self.assertEqual(report[10]["failure_reason"], "text_mismatch")
+
+    def test_input_only_typing_rejects_a_change_only_listener(self):
+        check = BrowserCheck(viewports=[390], actions=[
+            {"type": "type_text", "selector": "#query", "text": "lamp"},
+            {"type": "expect_text_exact", "selector": "#result", "text": "LAMP"},
+        ])
+        page = (b'<input id="query"><output id="result"></output><script src="app.js"></script>')
+        script = (b'const input = document.querySelector("#query");'
+                  b'input.addEventListener("input", () => {'
+                  b'document.querySelector("#result").textContent = input.value.toUpperCase();'
+                  b'});')
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, {"index.html": page, "app.js": script}, check)
+        self.assertTrue(good["passed"], good)
+        wrong = script.replace(b'addEventListener("input"', b'addEventListener("change"')
+        bad, _ = check_browser(sandbox, {"index.html": page, "app.js": wrong}, check)
+        self.assertFalse(bad["passed"], bad)
+        self.assertEqual(bad["viewports"][0]["checks"][2]["failure_reason"], "text_mismatch")
+
+    def test_named_form_choice_rejects_output_based_on_name_instead_of_selection(self):
+        from orchestration.browser_selections import ground_named_choice_scenarios
+        from orchestration.engineering import Design, EngineeringRun, _scenario_browser_proposal
+
+        goal = ("Build an interactive browser app for a sign preview. Enter a title, choose Small or Wide, "
+                "then click Preview. Show the title and chosen size. Start with no preview.")
+        fragments = {"design": "Preview a sign", "scenarios": [
+            {"button": "#Preview", "result": target, "after": value, "fields": {field: value}}
+            for field, value, target in (
+                ("#name", "Studio", "#title"), ("#width", "Wide", "#size"),
+                ("#name", "Workshop", "#title"), ("#width", "Small", "#size"),
+            )
+        ]}
+        design = EngineeringRun._check_delivery_design(
+            Design.model_validate(_scenario_browser_proposal(
+                ground_named_choice_scenarios(fragments, goal), goal, control_labels={"Preview"},
+            )).model_dump(), goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        check = BrowserCheck.model_validate({**design["browser"], "viewports": [390]})
+        page = (b'<input id="name"><select id="width"><option value="small">Small</option>'
+                b'<option value="wide">Wide</option></select><button id="preview">Preview</button>'
+                b'<p id="title"></p><p id="size"></p><script src="app.js"></script>')
+        script = (b'const name = document.querySelector("#name");'
+                  b'document.querySelector("#preview").addEventListener("click", () => {'
+                  b'document.querySelector("#title").textContent = name.value;'
+                  b'document.querySelector("#size").textContent = document.querySelector("#width").selectedOptions[0].text;'
+                  b'});')
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, {"index.html": page, "app.js": script}, check)
+        self.assertTrue(good["passed"], good)
+        wrong = script.replace(b'document.querySelector("#width").selectedOptions[0].text',
+                               b'name.value === "Studio" ? "Small" : "Wide"')
+        bad, _ = check_browser(sandbox, {"index.html": page, "app.js": wrong}, check)
+        self.assertFalse(bad["passed"], bad)
+        failed = [step for step, row in zip(check.actions, bad["viewports"][0]["checks"][1:])
+                  if not row["passed"] and not row.get("skipped")]
+        self.assertEqual([(step.type, step.result_selector, step.text) for step in failed],
+                         [("click_expect_change", "#size", "Wide")])
+
+    def test_category_prices_reject_updates_to_the_wrong_total(self):
+        from orchestration.browser_entry_totals import parse_entry_totals
+        from orchestration.engineering import _design_actions
+
+        brief = parse_entry_totals(
+            "Build an interactive website for a theatre supply budget. "
+            "Enter a supply name and a price, choose Costumes or Props, and click Add. "
+            "Show each supply with its price and show a separate total for each category."
+        )
+        check = BrowserCheck.model_validate({"viewports": [390],
+            "actions": _design_actions(brief.browser_plan()["browser"]["actions"])})
+        files = {path: text.encode() for path, text in brief.source().items()}
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, files, check)
+        self.assertTrue(good["passed"], good)
+        edited = files["app.js"].replace(b'totals.get(category?.value || "")', b'totals.get("1")')
+        self.assertNotEqual(edited, files["app.js"])
+        bad, _ = check_browser(sandbox, {**files, "app.js": edited}, check)
+        self.assertFalse(bad["passed"], bad)
+        failures = [(a.result_selector, row.get("failure_reason"))
+                    for a, row in zip(check.actions, bad["viewports"][0]["checks"][1:])
+                    if not row["passed"] and not row.get("skipped")]
+        self.assertEqual(failures, [("#total-2", "text_unchanged")])
+
+    def test_entry_totals_reject_reset_sum_and_overwritten_earlier_rows(self):
+        from orchestration.browser_entry_totals import parse_entry_totals
+        from orchestration.engineering import _design_actions
+
+        brief = parse_entry_totals(
+            "Build an interactive web app for tracking session points. Enter a session name and points, and click Record. "
+            "Show each session and its points in the list, and show the total points."
+        )
+        check = BrowserCheck.model_validate({"viewports": [390],
+            "actions": _design_actions(brief.browser_plan()["browser"]["actions"])})
+        files = {path: text.encode() for path, text in brief.source().items()}
+        js = files["app.js"]
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        for script, expected_reason in (
+            (js, None),
+            (js.replace(b"const next = target.sum + quantity;", b"const next = quantity;"), "text_mismatch"),
+            (js.replace(b"entries.append(row);", b"entries.prepend(row);"), "text_mismatch"),
+        ):
+            with self.subTest(expected_reason=expected_reason):
+                report, _ = check_browser(sandbox, {**files, "app.js": script}, check)
+                self.assertIs(report["passed"], expected_reason is None, report)
+                if expected_reason:
+                    self.assertIn(expected_reason, [row.get("failure_reason")
+                                                    for row in report["viewports"][0]["checks"]])
+
+    def test_filtered_list_rejects_filter_that_only_changes_its_own_button_state(self):
+        from orchestration.browser_markable_list import parse_filtered_list
+        from orchestration.engineering import _design_actions
+
+        brief = parse_filtered_list(
+            "Build an interactive browser app for a reading shelf. Let me add a book title, "
+            "filter between all books and unread books, and mark a book as read. Show how many unread books remain."
+        )
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": _design_actions(
+            brief.browser_plan()["browser"]["actions"],
+        )})
+        sources = {path: text.encode() for path, text in brief.source().items()}
+        script = sources["app.js"]
+        broken = script.replace(b'    renderRows();\n  });\n}', b'  });\n}', 1)
+        self.assertNotEqual(script, broken)
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, sources, check)
+        self.assertTrue(good["passed"], good)
+        bad, _ = check_browser(sandbox, {**sources, "app.js": broken}, check)
+        self.assertFalse(bad["passed"], bad)
+        failed = [action for action, result in zip(check.actions, bad["viewports"][0]["checks"][1:])
+                  if not result["passed"] and not result.get("skipped")]
+        self.assertEqual([action.selector for action in failed], ["#show-unmarked"])
+
+    def test_font_size_checks_computed_rendering_instead_of_the_number_label(self):
+        from orchestration.browser_font_size import parse_font_size_app
+        from orchestration.engineering import Design
+
+        brief = parse_font_size_app(
+            'Build an interactive browser app to change text size. Show "Preview text". '
+            'Click "Expand" to enlarge the text to 30px, and click "Shrink" to shrink it to 14px.'
+        )
+        plan = Design.model_validate(brief.browser_plan())
+        from orchestration.engineering import _design_actions
+
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": _design_actions(plan.browser["actions"])})
+        sources = {path: text.encode() for path, text in brief.source().items()}
+        script = sources["app.js"]
+        no_style = script.replace(b'    sample.style.fontSize = button.dataset.size + "px";\n', b"")
+        variants = (
+            (sources, True),
+            ({**sources, "app.js": no_style}, False),
+            ({**sources, "app.css": sources["app.css"] + b" main { opacity: 0 }"}, False),
+        )
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        for candidate, passed in variants:
+            with self.subTest(passed=passed, changed=sorted(k for k in sources if candidate[k] != sources[k])):
+                report, _ = check_browser(sandbox, candidate, check)
+                self.assertIs(report["passed"], passed, report)
+                if not passed:
+                    self.assertTrue(any(check.get("failure_reason") in {"font_size_mismatch", "control_hidden"}
+                                        for check in report["viewports"][0]["checks"]), report)
+
+    def test_background_color_checks_live_rendering_and_rejects_label_only_or_hidden_matches(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        styles = b"div { width: 32px; height: 32px; background-color: #155eef; }"
+        markup = b'<link rel="stylesheet" href="style.css"><div id="swatch">#155eef</div>'
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": [
+            {"type": "expect_text_exact", "selector": "#swatch", "text": "#155eef"},
+            {"type": "expect_background_color", "selector": "#swatch", "color": "#155eef"},
+        ]})
+        cases = [
+            (markup, styles, None),
+            (markup, styles.replace(b"#155eef", b"#155eee"), "color_mismatch"),
+            (markup, styles.replace(b"#155eef", b"rgba(21, 94, 239, .5)"), "color_mismatch"),
+            (markup, styles + b" body { opacity: 0; }", "control_hidden"),
+            (markup, styles + b" #swatch { width: 0; }", "control_hidden"),
+            (markup + b'<div id="swatch"></div>', styles, "selector_ambiguous"),
+        ]
+        for html, css, reason in cases:
+            with self.subTest(reason=reason):
+                report, _ = check_browser(sandbox, {"index.html": html, "style.css": css}, check)
+                self.assertIs(report["passed"], reason is None, report)
+                assertion = report["viewports"][0]["checks"][2]
+                self.assertEqual(assertion.get("failure_reason"), reason)
+                self.assertNotIn("observed_text", assertion)
+
     def test_preview_rejects_missing_declared_list_item_even_when_count_changes(self):
         from orchestration.engineering import Design, EngineeringRun
 

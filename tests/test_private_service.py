@@ -17,11 +17,13 @@ from pydantic import ValidationError
 
 from execution.broker import Broker
 from execution.browser import BrowserCheck, check_browser
-from execution.delivery import DeliveryService
+from execution.delivery import PREVIEW_SECONDS, DeferredService, DeliveryService
 from execution.engineering_revisions import EngineeringRevision, EngineeringRevisions
 from execution.private_service import PrivateService, local_target
 from execution.protocol import ExecutionError, fingerprint
 from execution.sandbox import ContainerSandbox
+from orchestration.browser_server_form import parse_server_append_form
+from orchestration.engineering import Design, EngineeringRun
 
 
 IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
@@ -136,6 +138,36 @@ class PrivateServicePolicyTests(unittest.TestCase):
         self.assertEqual(self.request(method="HEAD")[0], 405)
         self.upstream.request.assert_not_called()
 
+    def test_deferred_service_keeps_bundle_and_retries_only_from_its_preview(self):
+        active = Mock(start_path="/", deadline=time.monotonic() + 60, state_mode="lease",
+                      available=True, browser_page=True)
+        start = Mock(side_effect=[ExecutionError("service_capacity", "Busy"), active])
+        pending = DeferredService(start)
+        result = self.service.publish(PROJECT, FILES, entry=None, service=pending)
+        target = urlsplit(result["preview_url"]).path
+        self.assertEqual(result["service"]["status"], "waiting_for_capacity")
+        self.assertGreater(result["service"]["expires_seconds"], PREVIEW_SECONDS)
+        self.assertEqual(self.request(urlsplit(result["download_url"]).path)[0], 200)
+        self.assertEqual(self.request(target, method="POST", body=b"{}")[0], 404)
+        self.assertEqual(self.request(target, **{"Sec-Fetch-Site": "cross-site"})[0], 404)
+        self.assertEqual(self.request(target, **{"Sec-Fetch-Site": "same-site", "Sec-Fetch-Dest": "empty"})[0], 404)
+        start.assert_not_called()
+        status, body, headers = self.request(target, **{
+            "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document", "Sec-Fetch-User": "?1",
+        })
+        self.assertEqual((status, headers["Retry-After"]), (503, "5"))
+        self.assertIn(b"passed verification", body)
+        self.assertEqual(self.service.private_link_status(result["preview_url"])["status"], "waiting_for_capacity")
+        status, body, _ = self.request(target)
+        self.assertEqual(status, 200)
+        self.assertIn(b"Generated project preview", body)
+        self.assertEqual(self.service.private_link_status(result["preview_url"])["transport"], "browser_loopback")
+        self.assertEqual(self.request(target)[0], 200)
+        self.assertEqual(start.call_count, 2)
+        start.assert_called_with(PREVIEW_SECONDS, pending.deadline)
+        self.service.close()
+        active.close.assert_called_once_with(save=True)
+
     def test_post_passes_valid_json_only_to_token_bound_api(self):
         media = {"Content-Type": "application/json"}
         self.assertEqual(self.request(method="POST", body=b'{"entry":"sample"}', **media)[0], 200)
@@ -161,6 +193,44 @@ class PrivateServicePolicyTests(unittest.TestCase):
         self.service.close()
         self.upstream.close.assert_called_once()
         self.assertEqual(self.request()[0], 404)
+
+    def test_browser_delivery_is_isolated_from_other_publications_and_direct_navigation(self):
+        rendered = Mock(start_path="/board", deadline=time.monotonic() + 60, state_mode="lease", available=True)
+        rendered.request.return_value = (200, b"<h1>Board</h1>", "text/html")
+        published = self.service.publish(PROJECT, FILES, entry=None, service=rendered, service_browser=True)
+        target = urlsplit(published["preview_url"]).path
+        self.assertEqual(published["service"]["transport"], "browser_loopback")
+        status, wrapper, policy = self.request(target)
+        self.assertEqual(status, 200)
+        self.assertIn(b'sandbox="allow-scripts allow-same-origin allow-forms"', wrapper)
+        host = policy["Content-Security-Policy"].split("frame-src http://", 1)[1].split(";", 1)[0]
+        self.assertTrue(host.endswith(".localhost:12345"))
+        self.assertEqual(self.request("/board", Host=host, **{"Sec-Fetch-Dest": "document"})[0], 404)
+        self.assertEqual(self.request("/board", Host=host, **{"Sec-Fetch-Dest": "empty",
+                                                            "Sec-Fetch-Site": "cross-site"})[0], 404)
+        rendered.request.assert_not_called()
+        frame = {"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "cross-site", "Referer": "http://127.0.0.1:12345/"}
+        self.assertEqual(self.request("/board", Host=host, **{**frame, "Referer": "http://elsewhere.test/"})[0], 404)
+        self.assertEqual(self.request("/elsewhere", Host=host, **frame)[0], 404)
+        status, page, policy = self.request("/board", Host=host, **frame)
+        self.assertEqual((status, page, policy["Content-Type"]), (200, b"<h1>Board</h1>", "text/html; charset=utf-8"))
+        self.assertIn("connect-src 'self'", policy["Content-Security-Policy"])
+        self.assertIn("frame-ancestors http://127.0.0.1:12345", policy["Content-Security-Policy"])
+        rendered.request.assert_called_once_with("GET", "/board", b"", browser=True)
+        self.upstream.request.assert_not_called()
+        rendered.request.reset_mock()
+        rendered.request.return_value = (303, b"", "/board")
+        form = {"Sec-Fetch-Dest": "iframe", "Sec-Fetch-Site": "same-origin",
+                "Content-Type": "application/x-www-form-urlencoded", "Origin": f"http://{host}"}
+        self.assertEqual(self.request("/save", Host=host, method="POST", body=b"note=hello",
+                                      **{**form, "Origin": "http://elsewhere.test"})[0], 404)
+        rendered.request.assert_not_called()
+        status, _, headers = self.request("/save", Host=host, method="POST", body=b"note=hello", **form)
+        self.assertEqual((status, headers["Location"]), (303, "/board"))
+        rendered.request.assert_called_once_with("POST", "/save", b"note=hello", browser=True, form=True)
+        self.service.close()
+        self.assertEqual(self.request("/board", Host=host, **{"Sec-Fetch-Dest": "iframe",
+                                                            "Sec-Fetch-Site": "cross-site"})[0], 404)
 
     def test_reopen_refuses_a_different_image_or_dependency_bundle(self):
         with TemporaryDirectory() as directory:
@@ -258,6 +328,109 @@ class PrivateServicePolicyTests(unittest.TestCase):
 
 @unittest.skipUnless(IMAGE, "set a full preinstalled image ID to qualify the enforcing OCI lifecycle")
 class PrivateServiceOCITests(unittest.TestCase):
+    def test_third_verified_service_reuses_its_link_when_capacity_frees(self):
+        sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
+        with TemporaryDirectory(prefix="relay-private-capacity-") as directory:
+            delivery = DeliveryService()
+            self.addCleanup(delivery.close)
+            broker = Broker(Path(directory), sandbox, delivery)
+            records = []
+            for letter in "abc":
+                scope = {"conversation": letter * 32, "fresh": True}
+                source = broker.dispatch(PROJECT, "engineering.inspect", scope)
+                checked = broker.dispatch(PROJECT, "engineering.verify", {
+                    **scope, "base": source["base"], "browser": NODE_CHECK,
+                    "edits": [{"path": name, "content": data.decode(), "expected_sha256": None}
+                              for name, data in NODE_FILES.items()],
+                })
+                self.assertTrue(checked["ok"], checked.get("browser"))
+                records.append(broker.dispatch(PROJECT, "engineering.deliver", {
+                    "conversation": scope["conversation"], "ticket": checked["ticket"],
+                }))
+            first, second, third = records
+            self.assertEqual([row["service"]["status"] for row in records],
+                             ["running", "running", "waiting_for_capacity"])
+            with httpx.Client(trust_env=False, timeout=8) as http:
+                self.assertEqual(http.get(third["download_url"]).status_code, 200)
+                self.assertEqual(http.get(third["preview_url"]).status_code, 503)
+                self.assertEqual(http.get(second["preview_url"]).json(), {"requests": 0})
+                # Release our own test fixture, leaving the other live service intact.
+                first_token = urlsplit(first["preview_url"]).path.split("/")[2]
+                delivery._publications[first_token].service.close()
+                self.assertEqual(http.get(third["preview_url"]).json(), {"requests": 0})
+                self.assertEqual(http.get(second["preview_url"]).json(), {"requests": 0})
+            reopened = broker.dispatch(PROJECT, "engineering.reopen", {
+                "conversation": "c" * 32, "revision": third["revision"],
+            })
+            self.assertEqual(reopened["preview_url"], third["preview_url"])
+            self.assertEqual(reopened["service"]["status"], "running")
+
+    def test_unopened_interactive_previews_leave_runtime_slots_available(self):
+        sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
+        goal = ("Build a browser app with a Python backend using SQLite. Start with no bookmarks. "
+                "Let me enter a bookmark name and click Save. "
+                "List the saved names and keep them after the server restarts.")
+        form = parse_server_append_form(goal)
+        design = EngineeringRun._check_delivery_design(
+            Design.model_validate(form.browser_plan()).model_dump(), goal, require_state=True,
+            manifest=(), entry=None,
+        )
+        with TemporaryDirectory(prefix="relay-interactive-capacity-") as directory:
+            delivery = DeliveryService()
+            self.addCleanup(delivery.close)
+            broker = Broker(Path(directory), sandbox, delivery)
+            records = []
+            with patch.object(sandbox, "start_private_service", wraps=sandbox.start_private_service) as launch:
+                for letter in "abc":
+                    scope = {"conversation": letter * 32, "fresh": True}
+                    workspace = broker.dispatch(PROJECT, "engineering.inspect", scope)
+                    checked = broker.dispatch(PROJECT, "engineering.verify", {
+                        **scope, "base": workspace["base"], "browser": {**design["browser"], "viewports": [390]},
+                        "edits": [{"path": form.entry, "content": form.source(), "expected_sha256": None}],
+                    })
+                    self.assertTrue(checked["ok"], checked.get("browser"))
+                    records.append(broker.dispatch(PROJECT, "engineering.deliver", {
+                        "conversation": scope["conversation"], "ticket": checked["ticket"],
+                    }))
+                first, second, third = records
+                self.assertEqual([record["service"]["status"] for record in records], ["ready_to_start"] * 3)
+                self.assertEqual(launch.call_count, 0)
+                self.assertEqual(third["service"]["transport"], "browser_loopback")
+                with httpx.Client(trust_env=False, timeout=10) as http:
+                    self.assertEqual(http.get(third["download_url"]).status_code, 200)
+                    self.assertEqual(http.head(third["preview_url"]).status_code, 404)
+                    self.assertEqual(launch.call_count, 0)
+                    for record in (first, second):
+                        self.assertIn("<iframe", http.get(record["preview_url"]).raise_for_status().text)
+                    self.assertEqual(http.get(third["preview_url"]).status_code, 503)
+                    self.assertEqual(delivery.private_link_status(third["preview_url"])["status"],
+                                     "waiting_for_capacity")
+                    token = urlsplit(first["preview_url"]).path.split("/")[2]
+                    delivery._publications[token].service.close()
+                    self.assertIn("<iframe", http.get(third["preview_url"]).raise_for_status().text)
+                    self.assertEqual(delivery.private_link_status(third["preview_url"])["status"], "running")
+                    self.assertEqual(http.get(second["preview_url"]).status_code, 200)
+
+    def test_compiled_server_forms_render_two_submissions_after_reload(self):
+        sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
+        for goal in (
+            "Build a guestbook with a Python HTTP server. Visitors enter their name and a message, "
+            "click Sign, and see the new entry. The server must retain entries after the page reloads.",
+            "Build a notes board with a Node.js web server. Enter a note, click Save, and show the new note. "
+            "Keep it visible after reload.",
+        ):
+            with self.subTest(goal=goal):
+                form = parse_server_append_form(goal)
+                design = EngineeringRun._check_delivery_design(
+                    Design.model_validate(form.browser_plan()).model_dump(), goal,
+                    require_state=False, manifest=(), entry=None,
+                )
+                proof, _ = check_browser(sandbox, {form.entry: form.source().encode()},
+                                         BrowserCheck.model_validate(design["browser"]))
+                self.assertTrue(proof["passed"], proof)
+                self.assertTrue(proof["isolated_backend"])
+                self.assertEqual([row["width"] for row in proof["viewports"]], [390, 1280])
+
     def test_verified_revision_serves_private_api_and_reopens_the_same_source(self):
         sandbox = ContainerSandbox(image=IMAGE, socket_path=SOCKET)
         with TemporaryDirectory(prefix="relay-private-service-") as directory:

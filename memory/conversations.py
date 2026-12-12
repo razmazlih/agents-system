@@ -248,7 +248,7 @@ class ConversationStore:
                                "denied", "capability_denied", "scope_denied", "dependency_approval_required",
                                "model_unavailable", "ollama_offline", "model_not_installed", "review_expired",
                                "revision_capacity", "revision_storage_unavailable", "revision_unavailable",
-                               "delivery_unavailable"}
+                               "delivery_unavailable", "delivery_capacity"}
             partial = any(step["checkpoint"] is not None for step in data["steps"].values())
             data["completion"] = {"status": "blocked" if blocked else "partial" if partial else "unverified"}
         return data
@@ -729,6 +729,46 @@ class ConversationStore:
     def finish(self, run_id, status, *, result=None, error=None, usage=None, actor=None):
         with self._store._write():
             self._finish(run_id, status, result, error, usage, actor)
+
+    def pending_deliveries(self, after, limit):
+        """Read only retained, completed conversation runs awaiting publication."""
+        with self._store._lock:
+            rows = self._db.execute("""
+                SELECT r.rowid AS position, r.id, r.conversation, c.project,
+                       json_extract(r.result, '$.delivery') AS delivery
+                FROM conversation_runs AS r
+                JOIN conversations AS c ON c.id=r.conversation
+                WHERE r.rowid>? AND r.status='completed'
+                  AND json_extract(r.result, '$.completion.status')='waiting_for_delivery'
+                  AND json_extract(r.result, '$.delivery.status')='waiting_for_delivery'
+                ORDER BY r.rowid LIMIT ?
+            """, (after, limit)).fetchall()
+            return [decoded(row, "delivery") for row in rows]
+
+    def resolve_delivery(self, project, conversation, run_id, delivery):
+        """Attach issued links once to the corresponding completed, verified revision."""
+        with self._store._write():
+            row = self._run_row(project, conversation, run_id)
+            result = json.loads(row["result"]) if row["result"] else {}
+            current = result.get("delivery") or {}
+            if row["status"] != "completed" or current.get("status") != "waiting_for_delivery":
+                return
+            keys = ("revision", "source_sha256", "sha256")
+            if not delivery.get("download_url") or any(delivery.get(key) != current.get(key) for key in keys):
+                return
+            result["delivery"] = delivery
+            result["completion"] = {"status": "verified"}
+            for criterion in result["verification"]["criteria"]:
+                if criterion["id"] == "delivery" and criterion["status"] == "pending":
+                    criterion["status"] = "passed"
+            result["engineering"]["coverage"]["live_preview"] = bool(delivery.get("preview_url")) and (
+                (delivery.get("service") or {}).get("status") not in {"waiting_for_capacity", "ready_to_start"}
+            )
+            self._db.execute("UPDATE conversation_runs SET result=?,updated_at=? WHERE id=?",
+                             (packed(result, maximum=131_072), now(), run_id))
+            self._event(run_id, "engineering.delivered", {
+                "node_id": "delivery", "source_sha256": delivery["source_sha256"],
+            })
 
     def recover(self):
         with self._store._write():

@@ -21,6 +21,41 @@ from scripts.archive import DATABASE, MANIFEST, backup, restore, verify
 
 
 class ConversationStorageTests(unittest.TestCase):
+    def test_pending_delivery_accepts_only_matching_issued_links(self):
+        from execution.protocol import ExecutionError
+
+        source, archive, revision = "a" * 64, "b" * 64, "c" * 32
+        pending = {"status": "waiting_for_delivery", "source_sha256": source, "sha256": archive,
+                   "revision": revision, "download_url": None, "preview_url": None}
+        result = {"answer": "Project verified.",
+                  "engineering": {"source_sha256": source, "coverage": {"live_preview": False}},
+                  "verification": {"status": "passed", "criteria": [{"id": "delivery", "status": "pending"}]},
+                  "delivery": pending}
+        route = {"intent": "build"}
+        checked = ConversationRuns._engineering_completion(result, route)
+        self.assertEqual(checked["completion"]["status"], "waiting_for_delivery")
+        with self.assertRaisesRegex(ExecutionError, "pending deliverable"):
+            ConversationRuns._engineering_completion({**result, "delivery": {**pending, "sha256": ""}}, route)
+        with closing(Store(":memory:")) as store:
+            repo = store.conversations
+            chat = repo.create_conversation("default", "Chat", actor="operator")["id"]
+            run = repo.create_run("default", chat, "Build project", "workflow", 100, actor="operator",
+                                  engineering=True)["id"]
+            repo.start(run)
+            repo.finish(run, "completed", result=checked)
+            issued = {"source_sha256": source, "sha256": archive, "revision": revision,
+                      "download_url": "http://127.0.0.1:4200/d/archive/project.zip",
+                      "preview_url": "http://127.0.0.1:4200/p/preview/"}
+            repo.resolve_delivery("default", chat, run, {**issued, "sha256": "f" * 64})
+            self.assertEqual(repo.run("default", chat, run)["result"]["delivery"], pending)
+            repo.resolve_delivery("default", chat, run, issued)
+            repo.resolve_delivery("default", chat, run, {**issued, "preview_url": None})
+            resolved = repo.run("default", chat, run)["result"]
+            self.assertEqual(resolved["completion"]["status"], "verified")
+            self.assertEqual(resolved["delivery"], issued)
+            self.assertEqual(resolved["verification"]["criteria"][0]["status"], "passed")
+            self.assertTrue(resolved["engineering"]["coverage"]["live_preview"])
+
     def test_engineering_repair_cursor_holds_edits_and_observed_failure_together(self):
         with closing(Store(":memory:")) as store:
             repo = store.conversations
@@ -258,6 +293,42 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
         if job is not None:
             await asyncio.wait_for(asyncio.shield(job.task), 3)
         return self.repo.run(*self.key, run_id)
+
+    async def test_background_delivery_picks_up_a_retained_run_on_start(self):
+        from unittest.mock import patch
+
+        source = "a" * 64
+        identity = {"source_sha256": source, "sha256": "b" * 64, "revision": "c" * 32}
+        pending = {**identity, "status": "waiting_for_delivery", "download_url": None, "preview_url": None}
+        result = {"answer": "Project verified.", "delivery": pending,
+                  "engineering": {"source_sha256": source, "coverage": {"live_preview": False}},
+                  "verification": {"status": "passed", "criteria": []}}
+        run = self.repo.create_run(*self.key, "Build project", "workflow", 100, actor="operator",
+                                   engineering=True)["id"]
+        self.repo.start(run)
+        self.repo.finish(run, "completed", result=ConversationRuns._engineering_completion(result, {"intent": "build"}))
+        delivered = asyncio.Event()
+        calls = []
+
+        class Broker:
+            async def call(_, project, operation, scope):
+                calls.append((project, operation, scope))
+                delivered.set()
+                return {**identity, "download_url": "http://127.0.0.1:4200/d/archive/project.zip"}
+
+        worker = ConversationRuns(self.store, _Fixture(_no_wait), EngineLimits(max_tokens=100), execution_broker=Broker())
+        with patch("backend.pending_delivery.POLL_SECONDS", 0.001):
+            await worker.start()
+            try:
+                await asyncio.wait_for(delivered.wait(), 3)
+                state = self.repo.run(*self.key, run)["result"]
+                self.assertEqual(state["completion"]["status"], "verified")
+                self.assertEqual(calls, [(self.project, "engineering.reopen", {
+                    "conversation": self.conversation, "revision": identity["revision"],
+                })])
+                self.assertEqual(await worker.queue_status(), {"ready": True, "queued": 0, "running": 0})
+            finally:
+                await worker.close()
 
     async def test_auto_calculates_literal_expressions_without_a_model(self):
         fixture = _Fixture(_no_wait)

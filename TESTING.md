@@ -30,6 +30,8 @@ For the December 7 change, the offline Linux suite with disposable PostgreSQL pa
 
 `python -m unittest tests.test_engineering.StrategyTests.test_website_design_fits_a_local_4096_token_window` exercises engineering design against the Ollama transport fixture with a 4,096-token window. It checks an open Hebrew website brief, an explicit file manifest under context pressure, and a structured-schema control with room to fit. The output allowance and local design validation apply in all three cases.
 
+`python -m unittest tests.test_engineering.StrategyTests` also checks that a fresh calculator gets a browser plan with runnable source under a 4,096-token window, that explicit CLI requests still validate, and that repair can try another eligible file after a focused edit runs out of context.
+
 Install the locked JavaScript dependencies with `npm ci --prefix tests/browser`. Then run the three reviewed website fixtures with the installed Chromium executable.
 
 ```sh

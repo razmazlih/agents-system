@@ -8,9 +8,34 @@ export function engineeringRequest(project, endpoint, operation, args, signal, a
 }
 
 function previewLink(record) {
-  return brokerLink(record.preview_url, "p", record.service?.transport === "private_loopback"
-    ? t("Open private API", "פתיחת API פרטי")
-    : t("Open local preview", "פתיחת תצוגה מקומית"));
+  const service = record.service;
+  const label = service?.status === "waiting_for_capacity"
+    ? t("Check preview status", "בדיקת מצב התצוגה")
+    : service?.transport === "private_loopback"
+      ? t("Open private API", "פתיחת API פרטי")
+      : t("Open local preview", "פתיחת תצוגה מקומית");
+  return brokerLink(record.preview_url, "p", label);
+}
+
+function downloadLink(record) {
+  return brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP"));
+}
+
+function waitingForPreview(service) {
+  return service?.status === "waiting_for_capacity"
+    ? t("The preview is waiting for an available runtime.", "התצוגה ממתינה למשאבי הרצה פנויים.")
+    : "";
+}
+
+function serviceDescription(service) {
+  if (!service) return "";
+  if (service.status === "ready_to_start") return t(
+    "Opening the preview starts its server.", "פתיחת התצוגה מפעילה את השרת.",
+  );
+  return waitingForPreview(service) || (service.transport === "private_loopback"
+    ? t("The private API runs for a limited session on the execution host.",
+      "ה־API הפרטי פועל לזמן מוגבל במחשב שמריץ את שירות הביצוע.")
+    : t("The running app is available for a limited session.", "האפליקציה זמינה לזמן מוגבל."));
 }
 
 function workspaceFiles(path, signal) {
@@ -66,43 +91,121 @@ function workspaceFiles(path, signal) {
 export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
   const delivery = result?.delivery;
   if (!delivery || !result?.engineering) return null;
-  const links = (record) => [
-    brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
-    previewLink(record),
-  ].filter(Boolean);
-  const existing = links(delivery);
-  if (!existing.length) return null;
   const retained = delivery.revision && workspacePath;
-  const downloads = el("span", { class: "row" }, existing);
+  let pending = !!retained && delivery.status === "waiting_for_delivery";
   const notice = el("small", { class: "muted", role: "status", hidden: true });
+  const serviceNote = el("small", { class: "muted", role: "status", hidden: !delivery.service },
+    serviceDescription(delivery.service));
+  let resolving = false;
+  const links = (record, allowDirectOpen = false) => {
+    const preview = previewLink(record);
+    if (preview && retained) {
+      preview.addEventListener("click", event => {
+        if (allowDirectOpen) {
+          allowDirectOpen = false;
+          return;
+        }
+        event.preventDefault();
+        if (resolving || signal?.aborted) return;
+        // Reserve the tab in the original activation so refresh can be asynchronous.
+        const tab = window.open("about:blank", "_blank");
+        if (tab) tab.opener = null;
+        void renewLinks("preview", tab);
+      });
+    }
+    const download = downloadLink(record);
+    if (download && retained) {
+      download.addEventListener("click", event => {
+        event.preventDefault();
+        void renewLinks("download");
+      });
+    }
+    return [download, preview].filter(Boolean);
+  };
+  const existing = links(delivery);
+  if (!existing.length && !pending) return null;
+  const downloads = el("span", { class: "row" }, existing);
   const renew = retained ? button(delivery.service
-    ? t("Reopen service", "פתיחה מחדש של השירות") : t("Renew links", "חידוש קישורים"), async () => {
-    renew.disabled = true;
+    ? t("Reopen service", "פתיחה מחדש של השירות") : t("Renew links", "חידוש קישורים"),
+    () => renewLinks()) : null;
+  const waitingMessage = t("The verified project is saved. Waiting for an available preview link…",
+    "הפרויקט המאומת נשמר. ממתינים למקום פנוי להנפקת קישור…");
+  if (pending) {
+    notice.textContent = waitingMessage;
+    notice.hidden = false;
+  }
+
+  async function renewLinks(intent = null, tab = null, automatic = false) {
+    if (resolving || signal?.aborted) return;
+    resolving = renew.disabled = true;
+    if (!automatic) {
+      notice.textContent = "";
+      notice.hidden = true;
+    }
     try {
       const reopened = await api(workspacePath + "/links", "POST", undefined, signal, {localErrors: true});
-      downloads.replaceChildren(...links(reopened));
-      notice.textContent = reopened.service
-        ? t("The private API is ready.", "ה־API הפרטי זמין.")
-        : t("Links are ready.", "הקישורים זמינים.");
+      if (signal?.aborted) return;
+      const needsSecondClick = intent === "preview" && (!tab || tab.closed);
+      const refreshed = links(reopened, needsSecondClick);
+      if (pending) {
+        const screenshot = brokerLink(reopened.screenshot?.screenshot_url, "s",
+          t("Open test screenshot", "פתיחת צילום מסך מהבדיקה"));
+        if (screenshot) refreshed.push(screenshot);
+        pending = false;
+      }
+      const preview = previewLink(reopened);
+      if (intent === "preview" && !preview) throw new Error(t("The preview is unavailable.", "התצוגה אינה זמינה."));
+      if (tab && !tab.closed) tab.location.replace(preview.href);
+      tab = null;
+      if (intent === "download") {
+        const download = downloadLink(reopened);
+        if (!download) throw new Error(t("The ZIP is unavailable.", "קובץ ה־ZIP אינו זמין."));
+        // The broker serves the verified ZIP as an attachment, preserving the console tab.
+        window.location.assign(download.href);
+      }
+      const hadFocus = downloads.contains(document.activeElement);
+      downloads.replaceChildren(...refreshed);
+      if (hadFocus) refreshed.at(-1)?.focus();
+      serviceNote.textContent = serviceDescription(reopened.service);
+      serviceNote.hidden = !reopened.service;
+      notice.textContent = needsSecondClick
+        ? t("The link is ready. Select the preview again to open it.", "הקישור מוכן. לחצו שוב על התצוגה כדי לפתוח אותה.")
+        : waitingForPreview(reopened.service) ? ""
+          : reopened.service?.transport === "private_loopback"
+            ? t("The private API is ready.", "ה־API הפרטי זמין.")
+            : t("Links are ready.", "הקישורים זמינים.");
     } catch (error) {
-      if (!signal?.aborted) notice.textContent = chatError(error);
+      if (!signal?.aborted) {
+        const waiting = pending && (error.status === 503 || error.status === 429 || error instanceof TypeError);
+        if (!waiting) pending = false;
+        notice.textContent = waiting ? waitingMessage : chatError(error);
+      }
     } finally {
+      if (tab && !tab.closed) tab.close();
       notice.hidden = !notice.textContent;
-      renew.disabled = false;
+      resolving = renew.disabled = false;
     }
-  }) : null;
-  return el("section", {class:"chat-delivery", "aria-label":t("Project delivery", "תוצר הפרויקט")},
+  }
+  const section = el("section", {class:"chat-delivery", "aria-label":t("Project delivery", "תוצר הפרויקט")},
     el("strong", {}, t("Project delivery", "תוצר הפרויקט"), retained ? [" · ",
       el("code", {dir: "ltr", title: delivery.revision}, delivery.revision.slice(0, 12))] : null),
     el("div", {class:"row"}, downloads, renew),
     retained ? workspaceFiles(workspacePath, signal) : null,
     notice,
-    delivery.service ? el("small", {class:"muted"}, t(
-      "The private API runs for a limited session on the execution host.",
-      "ה־API הפרטי פועל לזמן מוגבל במחשב שמריץ את שירות הביצוע.",
-    )) : null,
+    serviceNote,
     el("small", {class:"muted"}, t("Open on the computer running the execution service.",
       "הקישורים נפתחים במחשב שמריץ את שירות הביצוע.")));
+  if (pending) {
+    let timer;
+    signal?.addEventListener("abort", () => clearTimeout(timer), {once: true});
+    async function checkSlot() {
+      if (!pending || signal?.aborted || !section.isConnected) return;
+      if (!document.hidden) await renewLinks(null, null, true);
+      if (pending && !signal?.aborted && section.isConnected) timer = setTimeout(checkSlot, 15000);
+    }
+    timer = setTimeout(checkSlot, 5000);
+  }
+  return section;
 }
 
 export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
@@ -145,12 +248,14 @@ export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
     delivery ? el("p", { dir: "ltr" }, delivery.source_sha256) : null,
   );
   if (!withDeliveryLinks || !delivery) return sandbox;
+  const waiting = waitingForPreview(delivery.service);
   return el("section", { class: "plan-criteria" },
     el("h3", {}, t("Engineering delivery", "מסירת הפרויקט")),
     el("div", { class: "row" },
       previewLink(delivery),
-      brokerLink(delivery.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
+      downloadLink(delivery),
       screenshot),
+    waiting ? el("small", {class: "muted", role: "status"}, waiting) : null,
     el("small", { class: "muted" }, t(
       "Links are available on the broker’s machine until they expire.",
       "הקישורים זמינים במחשב שמריץ את מתווך הביצוע עד שפג תוקפם.",
