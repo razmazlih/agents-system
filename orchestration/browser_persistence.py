@@ -11,10 +11,37 @@ _REQUEST = re.compile(
     r"(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)",
     re.I,
 )
+_DISPLAY_EACH_IN_LIST = re.compile(r"\b(?:show|display|render)\s+each\b[^.!?;]{1,85}\bin\s+(?:a|the)\s+list\b", re.I)
+_CUSTOM_LIST_ORDER = re.compile(
+    r"\b(?:sort\w*|alphabetic\w*|order(?:ed)? by|reverse|newest|oldest|filter\w*|replac\w*)\b", re.I,
+)
 
 
 def asks_for_page_replay(goal):
     return bool(_REQUEST.search(goal))
+
+
+def saved_list_row_checks(scenarios, goal):
+    """Identify verified rows for consecutive submissions of distinct text values."""
+    if (not scenarios or not asks_for_page_replay(goal) or not _DISPLAY_EACH_IN_LIST.search(goal)
+            or _CUSTOM_LIST_ORDER.search(goal)):
+        return {}
+    button, container, _, first_fields, _ = scenarios[0]
+    if len(first_fields) != 1 or container in goal:
+        return {}
+    field = next(iter(first_fields))
+    values = set()
+    rows = {}
+    exact_witness = False
+    for index, (control, result, after, fields, also) in enumerate(scenarios):
+        value = fields.get(field, "")
+        if (control != button or result != container or set(fields) != {field}
+                or not value.strip() or value in values or also):
+            break
+        values.add(value)
+        exact_witness |= after == value
+        rows[index] = (f"{container} > li:nth-of-type({index + 1})", value)
+    return rows if len(rows) > 1 and exact_witness else {}
 
 
 def add_page_replay(browser, *, limit):

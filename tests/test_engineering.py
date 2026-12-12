@@ -1503,6 +1503,31 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added Copper tape")
         scenario["also"] = {"#added_item": "Other text"}
         self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Added [Item]")
+        scenario["after"] = "#entry"
+        self.assertEqual(_scenario_browser_proposal(raw)["browser"]["actions"][1][-1], "Copper tape")
+        self.assertEqual(_scenario_browser_proposal(raw, "Display the literal #entry")["browser"]["actions"][1][-1],
+                         "#entry")
+
+    def test_saved_list_scenarios_replay_each_independently_submitted_row(self):
+        goal = ("Build a guest book. Show each saved name in a list. "
+                "Keep saved names after refreshing the page.")
+        draft = {"design": "Guest list", "scenarios": [
+            {"fields": {"#name": "Mira"}, "button": "#add", "result": "#names", "after": "#name"},
+            {"fields": {"#name": "Noa"}, "button": "#add", "result": "#names", "after": "Noa"},
+        ]}
+        actions = _scenario_browser_proposal(draft, goal)["browser"]["actions"]
+        self.assertEqual(actions[-3:], [
+            ["navigate", "/"],
+            ["expect_text_exact", "#names > li:nth-of-type(1)", "Mira"],
+            ["expect_text_exact", "#names > li:nth-of-type(2)", "Noa"],
+        ])
+        draft["scenarios"][0]["after"] = "Name recorded"
+        grounded = _scenario_browser_proposal(draft, goal)["browser"]["actions"]
+        self.assertEqual(grounded[-3:], actions[-3:])
+        literal = _scenario_browser_proposal(draft, goal + " Use #names as the result.")["browser"]["actions"]
+        self.assertEqual(literal[1], ["click_expect_change", "#add", "#names", "Name recorded"])
+        sorted_result = _scenario_browser_proposal(draft, goal + " Sort the names alphabetically.")
+        self.assertEqual(sorted_result["browser"]["actions"], literal)
 
     async def test_fresh_append_request_builds_its_checks_without_a_model_draft(self):
         async def unexpected(**_kwargs):

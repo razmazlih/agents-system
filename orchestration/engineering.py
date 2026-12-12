@@ -31,7 +31,7 @@ from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_markable_list import parse_filtered_list, parse_markable_list
 from orchestration.browser_persistence import (
-    add_page_replay, asks_for_page_replay, checks_changed_state_after_reload,
+    add_page_replay, asks_for_page_replay, checks_changed_state_after_reload, saved_list_row_checks,
 )
 from orchestration.browser_row_removal import parse_row_removal
 from orchestration.browser_saved_entries import parse_saved_entries
@@ -185,6 +185,9 @@ def _scenario_plan_schema(*, single_result=None):
 
 def _resolve_scenario_text(text, fields, also, requirements):
     """Instantiate a draft placeholder only when its asserted value is unambiguous."""
+    if (text in fields and fields[text].strip()
+            and not re.search(re.escape(text) + r"(?![\w-])", requirements, re.I)):
+        return fields[text]
     submitted = {value for value in fields.values() if value.strip()}
 
     def resolve(match):
@@ -290,6 +293,7 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
         normalized.append((button, result, after, fields, {target: value for target, value in also.items()
                                                            if target != result}))
     targets = _changing_scenario_targets(normalized, requirements)
+    saved_rows = saved_list_row_checks(normalized, requirements)
     actions = []
     buttons = {button for button, *_ in normalized}
     captions = _captions_by_id(control_labels)
@@ -301,9 +305,16 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
         caption = captions.get(button) or captions.get(button.casefold())
         if caption is not None:
             actions.append(["expect_text_exact", button, caption])
-        actions.append(["click_expect_change", button, target, after if target == result else also[target]])
-        if target != result:
-            actions.append(["expect_text_exact", result, after])
+        if index in saved_rows:
+            actions.append(["click_expect_change", button, *saved_rows[index]])
+            if index == len(saved_rows) - 1:
+                actions.extend(["expect_text_exact", *saved_rows[number]] for number in range(index))
+                actions.append(["navigate", "/"])
+                actions.extend(["expect_text_exact", *row] for row in saved_rows.values())
+        else:
+            actions.append(["click_expect_change", button, target, after if target == result else also[target]])
+            if target != result:
+                actions.append(["expect_text_exact", result, after])
         actions.extend(["expect_text_exact", field, value] for field, value in also.items() if field != target)
         if len(actions) > MAX_BROWSER_ACTIONS:
             raise InvalidReport("Keep the browser actions within the verification limit")
