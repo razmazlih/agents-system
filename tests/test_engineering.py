@@ -40,6 +40,7 @@ from orchestration.browser_temperature import parse_declared_temperature, parse_
 from orchestration.browser_text_transform import explicit_text_transform_plan
 from orchestration.browser_seeded_search import parse_seeded_search
 from orchestration.browser_page_content import literal_page_plan, repair_literal_page_content
+from orchestration.browser_disclosure import parse_native_faq
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
@@ -243,6 +244,20 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    def test_native_faq_checks_both_disclosures_and_independent_state(self):
+        goal = ('Create a responsive web FAQ for a repair cafe. Use native details and summary controls, '
+                'with both answers collapsed initially. The questions should be "Do I need to book?" and '
+                '"What should I bring?". The answers should be "Walk-ins are welcome." and "Bring the item.". '
+                'Opening either answer should leave the other unchanged.')
+        brief = parse_native_faq(goal)
+        self.assertIsNotNone(brief)
+        actions = brief.browser_plan()["browser"]["actions"]
+        self.assertIn(["expect_text_exact", "#faq-1[open] > p", "Walk-ins are welcome."], actions)
+        self.assertIn(["expect_text_exact", "#faq-2[open] > p", "Bring the item."], actions)
+        self.assertEqual(set(brief.source()), {"index.html", "app.css"})
+        self.assertNotIn(" open", brief.source()["index.html"])
+        self.assertIsNone(parse_native_faq(goal.replace("leave the other unchanged", "close the other")))
+
     def test_hebrew_literal_page_requires_hebrew_language_and_rtl(self):
         goal = ('בנה אתר רספונסיבי לסטודיו לקרמיקה. כותרת העמוד צריכה להיות בית החומר. '
                 'הוסף מקטע שכותרתו סדנאות קרמיקה. הצג את הטקסט "פתוח בשבת 10:00–14:00". '

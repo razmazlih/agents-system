@@ -55,6 +55,7 @@ from orchestration.browser_temperature import parse_declared_temperature, parse_
 from orchestration.browser_text_transform import explicit_text_transform_plan
 from orchestration.browser_seeded_search import parse_seeded_search
 from orchestration.browser_page_content import literal_page_plan, repair_literal_page_content
+from orchestration.browser_disclosure import parse_native_faq
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -505,6 +506,7 @@ _COMPILED_STATIC_METHODS = {
     "saved_entries_compiler": parse_saved_entries,
     "filtered_list_compiler": parse_filtered_list,
     "seeded_search_compiler": parse_seeded_search,
+    "native_faq_compiler": parse_native_faq,
     "markable_list_compiler": parse_markable_list,
     "flashcard_compiler": parse_flashcards,
 }
@@ -3571,7 +3573,8 @@ class EngineeringRun:
             if compact_browser and direct_plan is not None:
                 proposal = self._check_delivery_design(
                     Design.model_validate(direct_plan).model_dump(), goal,
-                    require_state=False, manifest=(), entry=None, compact_browser=True,
+                    require_state=False, manifest=(), entry=None,
+                    compact_browser=direct_method != "native_faq_compiler",
                 )
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})
                 result = {"design": proposal, "workspace": workspace}
@@ -3748,7 +3751,8 @@ class EngineeringRun:
                 arguments = (prior["design"]["cards"],) if source_method == "flashcard_compiler" else ()
                 if recipe is None or design != self._check_delivery_design(
                         Design.model_validate(recipe.browser_plan(*arguments)).model_dump(), goal,
-                        require_state=False, manifest=(), entry=None, compact_browser=True):
+                        require_state=False, manifest=(), entry=None,
+                        compact_browser=source_method != "native_faq_compiler"):
                     raise ExecutionError("conflict", "The saved browser source does not match its design")
                 files = recipe.source(*arguments)
                 edits = [SourceEdit(path=path, content=content, expected_sha256=None).model_dump()
