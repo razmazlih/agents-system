@@ -251,14 +251,22 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plan["source_files"], ["index.html", "app.css"])
         self.assertEqual(plan["browser"]["actions"], [
             ["expect_text_exact", "h1", "Paper Current"], ["expect_text_exact", "title", "Paper Current"],
-            ["expect_text", "main", "Weekend Reading"],
+            ["expect_text_exact", 'main h2[data-relay-section="1"]', "Weekend Reading"],
             ["expect_text", "main", "Friday 09:00–13:00"], ["expect_text", "main", "Independent books since 2014"],
         ])
         repaired = repair_literal_page_content(goal, '<title>Paper Current</title><h1>Wrong</h1>'
-                                              '<main><h2>Weekend Reading</h2><p>Friday 09:00–13:00</p></main>')
+                                              '<main><p class="section-title">Weekend Reading</p><p>Friday 09:00–13:00</p></main>')
         self.assertIn("<h1>Paper Current</h1>", repaired)
         self.assertIn("<p>Independent books since 2014</p>", repaired)
-        self.assertIn("<h2>Weekend Reading</h2>", repaired)
+        self.assertIn('<h2 class="section-title" data-relay-section="1">Weekend Reading</h2>', repaired)
+        wrapped = repair_literal_page_content(goal, '<main><section title="Weekend Reading">Weekend Reading</section></main>')
+        self.assertIn('<section title="Weekend Reading"><h2 data-relay-section="1">Weekend Reading</h2></section>',
+                      wrapped)
+        multi_goal = goal + " Add a section headed New Releases."
+        nested = repair_literal_page_content(multi_goal, '<main><main data-relay-section="1"><h2>Weekend Reading</h2>'
+                                             '</main><main data-relay-section="2"><h2>New Releases</h2></main></main>')
+        self.assertEqual(nested.count("<main"), 1)
+        self.assertIn('<section><h2 data-relay-section="2">New Releases</h2></section>', nested)
         self.assertIsNone(literal_page_plan(goal + " Add a button to save a book."))
 
     def test_seeded_search_plan_checks_order_filter_empty_and_reset(self):

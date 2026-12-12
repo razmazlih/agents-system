@@ -82,6 +82,8 @@ An explicit read-only studio page initially failed live Auto when the full desig
 
 On the live `a1d99ab` release, the studio page delivered and Chrome verified its title, hours and section at 360 and 1280 pixels. The live bookshop passed its content checks but overflowed the 390-pixel viewport to 411 pixels. The responsive-only repair now accepts the broker's assertion-failure envelope and still requires every failed check to be a responsive check.
 
+The next live bookshop preview contained the requested section label in ordinary text. Independent Chrome checks exposed the missing heading. Literal section contracts now require exact text on a real h2 with a distinct marker. A replay of the original delivered files failed on the missing heading at both widths. Promoting the text inside its existing section passed the complete frozen checks.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
