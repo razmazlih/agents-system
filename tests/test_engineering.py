@@ -265,7 +265,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         plan = literal_page_plan(goal)
         self.assertEqual(plan["source_files"], ["index.html", "app.css"])
         self.assertEqual(plan["browser"]["actions"], [
-            ["expect_text_exact", "h1", "Paper Current"], ["expect_text_exact", "title", "Paper Current"],
+            ["expect_text_exact", "h1", "Paper Current"],
+            ["expect_text_exact", 'head:has(meta[name="viewport"][content*="width=device-width"]) title', "Paper Current"],
             ["expect_text_exact", 'main h2[data-relay-section="1"]', "Weekend Reading"],
             ["expect_text", "main", "Friday 09:00–13:00"], ["expect_text", "main", "Independent books since 2014"],
         ])

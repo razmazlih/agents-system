@@ -33,6 +33,10 @@ _TEXT_ELEMENT = r"(<{tag}\b[^>]*>)([^<>]*)(</{tag}\s*>)"
 _SECTION_HEADING = re.compile(r"<(h2|p|div|span|section)\b([^<>]*)>([^<>]*)</\1\s*>", re.I)
 _SECTION_MARKER = re.compile(r"""\s+data-relay-section\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
 _MARKED_MAIN = re.compile(r"(<main\b[^<>]*>)(?:(?!<main\b|</main\s*>).)*</main\s*>", re.I | re.S)
+_VIEWPORT = re.compile(r"""<meta\b(?=[^<>]*\bname\s*=\s*(?:"viewport"|'viewport'|viewport\b))[^<>]*>""", re.I)
+_DEVICE_WIDTH = re.compile(r"""\bcontent\s*=\s*(?:"[^"]*\bwidth=device-width\b[^"]*"|'[^']*\bwidth=device-width\b[^']*')""", re.I)
+_VIEWPORT_TAG = '<meta name="viewport" content="width=device-width, initial-scale=1">'
+_TITLE_AT_DEVICE_WIDTH = 'head:has(meta[name="viewport"][content*="width=device-width"]) title'
 
 
 def _section_selector(number):
@@ -51,7 +55,7 @@ def literal_page_plan(goal):
         return None
     attrs = ('[lang|="he"]' if _HEBREW.search(goal) else "") + ('[dir="rtl"]' if _RTL.search(goal) else "")
     heading = f"html{attrs} h1" if attrs else "h1"
-    actions = [["expect_text_exact", heading, titles[0]], ["expect_text_exact", "title", titles[0]]]
+    actions = [["expect_text_exact", heading, titles[0]], ["expect_text_exact", _TITLE_AT_DEVICE_WIDTH, titles[0]]]
     actions.extend(["expect_text_exact", _section_selector(number), text]
                    for number, text in enumerate(headings, 1))
     actions.extend(["expect_text", "main", text] for text in details)
@@ -60,7 +64,7 @@ def literal_page_plan(goal):
                    "Use h2 for each requested section heading and set the data-relay-section attribute from its check. "
                    "Declare UTF-8 and a device-width viewport."),
         "source_files": ["index.html", "app.css"],
-        "browser": {"server": "static", "actions": actions},
+        "browser": {"server": "static", "viewports": [360, 390, 1280], "actions": actions},
     }
 
 
@@ -90,6 +94,12 @@ def repair_literal_page_content(goal, source):
         else:
             result = re.sub(r"<head\b[^>]*>", lambda match: match[0] + '\n    <meta charset="utf-8">',
                             result, count=1, flags=re.I)
+    viewport = _VIEWPORT.search(result)
+    if viewport is None:
+        result = re.sub(r"<head\b[^>]*>", lambda match: match[0] + "\n    " + _VIEWPORT_TAG,
+                        result, count=1, flags=re.I)
+    elif not _DEVICE_WIDTH.search(viewport[0]):
+        result = result[:viewport.start()] + _VIEWPORT_TAG + result[viewport.end():]
     for (_, _, expected), tag in zip(actions[:2], ("h1", "title"), strict=True):
         pattern = re.compile(_TEXT_ELEMENT.format(tag=tag), re.I)
         if len(pattern.findall(result)) == 1:
