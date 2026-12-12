@@ -2111,6 +2111,9 @@ class EngineeringRun:
                 using_scenarios = True
                 system = (_CHOICE_FORM_SCENARIOS if named_choices else _SCENARIO_DESIGN) + notes
                 controls = data.get("required_control_labels", ())
+                if asks_for_page_replay(data.get("requirements", "")):
+                    system += ("\nFor a saved submission, use a unique example field value and assert that "
+                               "exact value in the visible result after clicking Save or Add.")
                 if len(controls) > 1 and not _TEXT_ENTRY_REQUEST.search(data["requirements"]):
                     system += (
                         "\nUse one scenario per required control in the requested order. Use fields={} for "
@@ -3426,8 +3429,7 @@ class EngineeringRun:
                                                  compact_browser=compact_browser),
                                              minimum=_DESIGN_MIN_OUTPUT,
                                              response_schema=response_schema,
-                                             scenario_retry=(compact_browser and not _LIVE_TEXT_REQUEST.search(goal)
-                                                             and not asks_for_page_replay(goal)))
+                                             scenario_retry=compact_browser and not _LIVE_TEXT_REQUEST.search(goal))
             except ProviderUnavailable as error:
                 saved = workspace.get("verification") or {}
                 previous_browser = saved.get("browser") or {}

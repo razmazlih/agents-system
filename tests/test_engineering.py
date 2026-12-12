@@ -259,25 +259,23 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_context_recovery_leaves_final_alternate_for_rejected_browser_behavior(self):
         requests = []
-        valid = {"design": "Saved guest names", "browser": {"actions": [
-            ["fill", "#name", "Mira"], ["click_expect_change", "#add", "#guests", "Mira"],
-            ["navigate", "/"], ["expect_text_exact", "#guests", "Mira"],
-        ]}}
-
         async def generate(**kwargs):
             requests.append(kwargs.get("strengthen_after"))
             if len(requests) == 1:
                 raise ProviderUnavailable("Too much context", reason="local_context")
             alternate = requests[-1] == "first"
+            scenario = {"design": "Saved guest names", "scenarios": [
+                {"button": "#add", "result": "#guests", "fields": {"#name": "Mira"}, "after": "Mira"},
+            ]}
             return SimpleNamespace(
-                text=json.dumps(valid if alternate else {"design": "Guest list", "browser": BROWSER}),
+                text=json.dumps(scenario if alternate else {"design": "Guest list", "browser": BROWSER}),
                 provider="local", model="second" if alternate else "first", simulated=False,
                 input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1,
             )
 
         broker = SimpleNamespace(call=AsyncMock(return_value={"base": "a" * 64, "files": [], "wheels": []}))
         runner = EngineeringRun(broker, SimpleNamespace(generate=generate, uses_ollama=True), AgentRegistry.load())
-        goal = "Build a browser guest book. Keep saved names after refreshing the page."
+        goal = "Build an interactive browser guest book. Keep saved names after refreshing the page."
         budget = RunBudget()
         emit = lambda *_: None
         plan = await runner.prepare(goal, [], "engineering", budget, emit)
@@ -285,7 +283,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             plan.nodes[0], plan=plan, goal=goal, context=[{"role": "compacted", "content": "old" * 700}],
             prior={}, budget=budget, project="one", run_id="fixture", emit=emit,
         )
-        self.assertEqual(result["design"]["design"], valid["design"])
+        self.assertEqual(result["design"]["design"], "Saved guest names")
+        actions = result["design"]["browser"]["actions"]
+        self.assertEqual([step["type"] for step in actions],
+                         ["fill", "click_expect_change", "navigate", "expect_text_exact"])
+        self.assertEqual(actions[-1]["text"], "Mira")
         self.assertEqual(requests, [None, None, "first"])
 
     async def test_repair_can_fix_unchanged_file_from_verified_base(self):
