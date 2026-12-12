@@ -1450,7 +1450,7 @@ def _strip_appended_html(failure, target, source):
     return None
 
 
-def _failed_only_browser_text(failure):
+def _failed_only_browser_text(failure, *, allow_responsive=False):
     if not failure:
         return False
     try:
@@ -1467,7 +1467,8 @@ def _failed_only_browser_text(failure):
                     (item["action"]["type"] != "click_expect_change"
                      or item.get("failure_reason") in {"text_mismatch", "text_unchanged"})
                     for item in failed)
-            and all(kind in text_checks for row in browser.get("viewports", ()) for kind in row["failed_checks"]))
+            and all(kind in text_checks or allow_responsive and kind == "responsive"
+                    for row in browser.get("viewports", ()) for kind in row["failed_checks"]))
 
 
 def _failed_form_value_as_text(failure):
@@ -2658,7 +2659,7 @@ class EngineeringRun:
                                        "reason": "Include generated padding and borders in responsive element widths"})
                     return validate({"edits": [width_repair]})
                 static_path = str(PurePosixPath(entry) / "index.html")
-                if (not existing and static_path in candidate and _failed_only_browser_text(failure)
+                if (not existing and static_path in candidate and _failed_only_browser_text(failure, allow_responsive=True)
                         and (page_content := literal_page_plan(goal))
                         and browser["actions"] == _design_actions(page_content["browser"]["actions"])
                         and (restored := repair_literal_page_content(goal, candidate[static_path]))):

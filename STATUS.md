@@ -92,6 +92,8 @@ Browser-only release `454a0e5` preserved 119 conversations. A fresh live booksho
 
 A fresh Hebrew studio request failed on the full design route. Explicit Hebrew read-only briefs now ground the requested content and check the declared Hebrew language and right-to-left direction. The repair declares UTF-8 when a generated page omits or misdeclares it. Chromium rejected the original studio files at both widths when Hebrew was decoded incorrectly, then accepted the repaired title and encoding. A separate Hebrew market build delivered a preview in isolated Auto.
 
+Release `4ce6062` preserved 121 conversations and delivered two live Hebrew previews. Independent Chrome checks found no overflow for the studio, but the market page scrolled to 364 pixels at a 360-pixel viewport and omitted mobile viewport metadata. Literal page plans now check 360, 390 and 1280 pixels and require a device-width viewport declaration. A replay of the actual market files confirmed that metadata alone was insufficient and the layout repair eliminated the overflow at all three widths.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
