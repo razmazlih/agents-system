@@ -3568,7 +3568,8 @@ class EngineeringRun:
                                                             or _TEXT_ENTRY_REQUEST.search(goal)))
                                and not _BACKEND_SERVICE.search(goal)
                                and not _CLI_REQUEST.search(goal) and not _BUILD_STACK.search(goal)
-                               and (len(goal) <= 120 or browser_request and not _NAMED_WEB_SOURCE.search(goal))
+                               and (direct_method is not None or len(goal) <= 120
+                                    or browser_request and not _NAMED_WEB_SOURCE.search(goal))
                                and getattr(self.gateway, "uses_ollama", False) is True)
             if compact_browser and direct_plan is not None:
                 proposal = self._check_delivery_design(
