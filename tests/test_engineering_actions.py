@@ -236,13 +236,20 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             "base": BASE, "files": [], "wheels": [], "engineering_explore": 1,
         }))
         runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
-        goal = ("Build an interactive timer. Click #pause to show Paused in #state. "
+        goal = ("Build an interactive timer. Initially #state shows Running. Click #pause to show Paused in #state. "
                 "Use exactly public/index.html and timer.js.")
-        for button, accepted in (("#pause", True), ("#other", False)):
+        prefix = [["navigate", "/"], ["expect_text_exact", "#state", "Running"],
+                  ["fill", "#minutes", "3"], ["expect_text_exact", "#state", "Paused"]]
+        for button, first, second, accepted in (
+                ("#pause", prefix, {}, True),
+                ("#other", prefix, {}, False),
+                ("#pause", [["click", "#pause"]], {"initial": {"#state": "Running"}}, True),
+                ("#pause", [["click", "#pause"]], {"initial": {"#state": "Invented"}}, False),
+                ("#pause", prefix, {"initial": {"#state": "Paused"}}, False)):
             runner._generate = AsyncMock(side_effect=[SimpleNamespace(
                 text=json.dumps(proposal), model="local", output_tokens=40) for proposal in (
-                    {"design": "Timer", "browser": {"actions": [["expect_text_exact", "#state", "Running"]]}},
-                    {"design": "Timer", "scenarios": [
+                    {"design": "Timer", "browser": {"actions": first}},
+                    {"design": "Timer", **second, "scenarios": [
                         {"button": button, "result": "#state", "after": "Paused", "fields": {}}]},
                 )])
             result = await runner.execute_step(
@@ -254,6 +261,8 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             if accepted:
                 browser = result["design"]["browser"]
                 self.assertEqual(browser["entry"], "public")
+                self.assertEqual(browser["actions"][0], {
+                    "type": "expect_text_exact", "selector": "#state", "text": "Running"})
                 self.assertEqual(browser["actions"][-1]["type"], "click_expect_change")
                 self.assertEqual(browser["actions"][-1]["selector"], "#pause")
             else:

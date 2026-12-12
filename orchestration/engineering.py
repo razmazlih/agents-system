@@ -289,6 +289,21 @@ _LINE_INPUT_FIXTURE = "  Cedar  \ncedar\n\nElm\nElm\nFir"
 _LINE_INPUT_REFERENCE = "@line_input_fixture"
 
 
+def _scenario_opening(goal, initial, retained):
+    """Combine proposed opening checks without overwriting earlier evidence."""
+    if not isinstance(initial, dict) or len(initial) > MAX_BROWSER_ACTIONS:
+        raise InvalidReport("Expected a bounded map of initial assertions")
+    checks = list(retained)
+    names = set(re.findall(_SELECTOR, goal))
+    for selector, text in initial.items():
+        if selector not in names or not isinstance(text, str) or text not in goal:
+            raise InvalidReport("Use only initial selectors and text from the request")
+        assertion = {"type": "expect_text_exact", "selector": selector, "text": text}
+        if assertion not in checks:
+            checks.append(assertion)
+    return checks
+
+
 def _scenario_browser_proposal(raw, requirements="", *, control_labels=(), operator_goal=None):
     if not isinstance(raw, dict) or set(raw) != {"design", "scenarios"}:
         raise InvalidReport("Return a design and scenarios")
@@ -1125,9 +1140,10 @@ def _assertions_exclude_each_other(before, after):
 
 
 class _BrowserBehavior(InvalidReport):
-    def __init__(self, message, *, category="browser_effect_missing"):
+    def __init__(self, message, *, category="browser_effect_missing", initial=()):
         super().__init__(message)
         self.category = category
+        self.initial = initial
 
 
 def _requested_control_selectors(goal):
@@ -1358,9 +1374,22 @@ def _check_browser_behavior(goal, browser, operator_actions):
     missing_selectors = named - covered_selectors
     if not observed or missing_selectors or not labels.issubset(covered_labels):
         controls = ", ".join(sorted(missing_selectors))[:220]
+        # A missing transition does not invalidate an independent assertion on
+        # the opening page. Never promote an observation after a state change.
+        initial = []
+        named_elements = set(re.findall(_SELECTOR, goal))
+        for action in actions:
+            if not initial and action == {"type": "navigate", "path": "/"}:
+                continue
+            if action["type"] not in {"expect_text", "expect_text_exact"}:
+                break
+            if (action["type"] == "expect_text_exact" and action["selector"] in named_elements
+                    and action["text"] and action["text"] in goal):
+                initial.append(action)
         raise _BrowserBehavior("Add an observable result change for each requested control, using click_expect_change "
                                "or different exact before/after text, and an exact caption or aria-label "
-                               "for each named control" + (f". Missing change evidence for {controls}" if controls else ""))
+                               "for each named control" + (f". Missing change evidence for {controls}" if controls else ""),
+                               initial=initial)
 
 
 class Design(Strict):
@@ -2357,6 +2386,8 @@ class EngineeringRun:
         alternate = None
         correction = ""
         using_scenarios = False
+        initial_checks = ()
+        declared_sources = data.get("allowed_source_files") or data.get("required_files")
         named_choices = named_form_choices(data.get("requirements", "")) if scenario_retry else ()
         persistent_scenarios = scenario_retry and asks_for_page_replay(data.get("requirements", ""))
         both_input_values = scenario_retry and needs_both_input_values(data.get("requirements", ""))
@@ -2402,6 +2433,15 @@ class EngineeringRun:
                                "newlines in fixture strings. Calculate exact outputs after applying the chosen settings. "
                                "Use at most three scenarios with one result and at most one extra result per scenario.")
                 response_schema = _scenario_plan_schema(checkbox_settings=checkbox_settings)
+                if declared_sources and not initial_checks:
+                    # A single-click scenario cannot by itself represent the
+                    # opening state. Use only the request as the source of truth.
+                    system += ("\nIn initial, map each explicitly requested starting #id to its exact visible "
+                               "text before any interaction. Use {} if none. Do not include later results.")
+                    response_schema["properties"]["initial"] = {
+                        "type": "object", "maxProperties": MAX_BROWSER_ACTIONS,
+                        "additionalProperties": {"type": "string", "maxLength": 256},
+                    }
                 if checkbox_settings:
                     response_schema["properties"]["scenarios"]["maxItems"] = 3
                 elif named_choices:
@@ -2464,11 +2504,14 @@ class EngineeringRun:
                             return {"first_action": raw}
                         if using_scenarios:
                             goal = data.get("requirements", "")
+                            opening = raw.pop("initial", {}) if declared_sources else {}
+                            checks = _scenario_opening(goal, opening, initial_checks)
                             raw = _scenario_browser_proposal(
                                 ground_named_choice_scenarios(ground_append_scenarios(raw, goal), goal), assertion_context,
                                 control_labels=_literal_control_labels(goal),
                                 operator_goal=goal,
                             )
+                            raw["browser"]["actions"][:0] = checks
                     else:
                         raw = _one_source_proposal(reply.text, single_path)
                     return validate(schema.model_validate(raw).model_dump())
@@ -2503,6 +2546,8 @@ class EngineeringRun:
                             reason = ("In the first saved entry scenario, copy the exact text from the filled "
                                       "field into after. Relay will add the page reload check.")
                         if scenario_retry and not using_scenarios:
+                            if isinstance(error, _BrowserBehavior) and error.initial:
+                                initial_checks = error.initial
                             prefer_scenarios = (
                                 isinstance(error, ValidationError) and not raw
                                 or category in {"browser_action_format", "browser_result_target", "browser_selector_format",
