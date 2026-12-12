@@ -116,6 +116,10 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(delivery_intent(prompt).mode, expected or "auto", prompt)
         self.assertTrue(delivery_intent("Add an equipment field").follows_project_work)
         self.assertFalse(delivery_intent("Add 12 and 24").follows_project_work)
+        future = "For future reference, show weights in kilograms. Please acknowledge the display rule."
+        self.assertTrue(delivery_intent(future).discussion)
+        self.assertFalse(delivery_intent(future + " Update the formatter in this repository now.").discussion)
+        self.assertFalse(delivery_intent("The formatter is broken. Fix it. " + future).discussion)
 
     async def test_automatic_managed_request_uses_discovered_strategy_and_keeps_adoption_pending(self):
         revised = dict(SPEC, fields=[*SPEC["fields"], {"key": "location", "label": "מיקום", "type": "text", "required": False}])
