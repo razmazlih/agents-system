@@ -55,9 +55,9 @@ POLICY = (
     "services. Only the application can run checks and only the operator can adopt a change. Return only JSON. "
 )
 PLAN = POLICY + (
-    'Understand the request and inventory. If a first inspection is clear, choose {"action":"read","path":"..."} '
-    'or {"action":"search","query":"literal"}. Otherwise return {"plan":["concrete outstanding task", ...]} '
-    '(1 to 6 items). A plan is optional alongside an inspection.'
+    'Understand the request and inventory. Return {"plan":["concrete outstanding task", ...]} (1 to 6 items). '
+    'When source evidence is needed first, you can start directly with {"action":"read","path":"..."} '
+    'or {"action":"search","query":"literal"}. A plan is optional alongside an inspection.'
 )
 ACT = POLICY + (
     'Choose one useful action using {"action":"read","path":"..."}, '
@@ -698,15 +698,27 @@ class _Iteration:
         failed_diff = s["diff"] if (s["stage"] == "act" and s["edits"] and s["verification"]
                                     and (not s["verification"]["ok"] or rejected_by_review)) else None
         for name, value, maximum in (("diff", failed_diff, 3000), ("observation", observation, 4600),
-                                     ("inventory", s["inventory"], 2400),
-                                     ("recent_reads", recent, 3000), ("untrusted_repository_guidance", s["guidance"], 2000)):
+                                     ("recent_reads", recent, 3000), ("inventory", s["inventory"], 2400),
+                                     ("untrusted_repository_guidance", s["guidance"], 2000)):
             if not value:
                 continue
             data[name] = value
             if len(packed(value).encode()) <= maximum and fits():
                 continue
             data.pop(name)
-            if name == "observation" and isinstance(current_read, dict):
+            if name == "recent_reads":
+                # A verification or search can displace the last observation.
+                # Keep the newest usable ranges instead of dropping the whole cache.
+                kept = []
+                for read in reversed(recent):
+                    data[name] = [read, *kept]
+                    if len(packed(data[name]).encode()) <= maximum and fits():
+                        kept = data[name]
+                if kept:
+                    data[name] = kept
+                else:
+                    data.pop(name)
+            elif name == "observation" and isinstance(current_read, dict):
                 offset = current_read["offset"]
                 for size in (600, 250, 80, 0):
                     part = current_read["content"][:size]
@@ -911,7 +923,7 @@ class _Iteration:
                 proposal = await self.model(role, PLAN)
                 if proposal.get("action") in ("read", "search", "symbols", "dependencies", "find_paths", "read_pinned"):
                     inspection = parse_action(proposal, s["editable_paths"])
-                    proposal = {"plan": proposal.get("plan", ["Inspect the relevant source for the operator's request"])}
+                    proposal = {"plan": proposal.get("plan", ["Use the source evidence to implement and verify the request"])}
                 if set(proposal) != {"plan"}:
                     raise InvalidReport("Invalid repository plan")
                 plan = valid_plan(proposal["plan"])
@@ -920,7 +932,7 @@ class _Iteration:
                     raise
                 # A plan supplies context, while the checked action protocol
                 # determines what can run. Recover with a generic next step.
-                plan = ["Inspect the relevant source for the operator's request"]
+                plan = ["Use the source evidence to implement and verify the request"]
                 s["inflight_at"] = None
                 self.event("repository.observation", "plan_fallback", diagnostic="invalid_model_plan")
             s.update(plan=plan, remaining_tasks=plan, stage="act")
@@ -985,8 +997,10 @@ class _Iteration:
             if action["action"] == "stop":
                 raise ExecutionError("stalled", "Model stopped before a verified candidate was available")
             if not stage_action(s, s["candidate"], action):
+                hint = ("Use the source already shown to patch the target, or inspect a different range if needed."
+                        if action["action"] == "read" else "Use the evidence and choose a different action.")
                 s["observation"] = {**s["observation"],
-                                    "warning": "This action already ran on this revision. Use the evidence and choose a different action."}
+                                    "warning": f'This {action["action"]} already ran on this revision. {hint}'}
                 if s["stalls"] >= 2:
                     raise ExecutionError("stalled", "Repeated actions produced no new repository evidence")
             else:
@@ -1117,6 +1131,14 @@ class _Iteration:
         s.update(verification=verified, adoption=adoption, observation={"action": "verify"}, pending=None)
         self.event("repository.observation", "verify", ok=verified["ok"], tests=verified["tests"])
         if not s["edits"]:
+            # This measurement belongs to the original source. It is neither
+            # a rejected edit nor a verified delivery, and consumes no repair.
+            s["observation"]["baseline"] = True
+            if not verified["ok"]:
+                s["observation"]["repair"] = (
+                    "Baseline checks failed before any edit. Use verification and recent_reads to patch the "
+                    "cause. Inspect only missing source. The patch will automatically rerun the checks."
+                )
             s["stage"] = "act"
         elif not verified["ok"]:
             self.progress(candidate=True)

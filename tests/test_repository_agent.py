@@ -210,6 +210,33 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.copies[-1]["limits"], saved["limits"])
         self.assertEqual(len(self.model.calls), 1)
 
+    async def test_failed_baseline_keeps_latest_source_when_read_history_overflows(self):
+        inspect = self.broker.call
+
+        async def broker(project, operation, arguments):
+            if operation == "repository.verify":
+                return dict(ok=False, source_sha256=ORIGINAL, base=BASE, exit_code=1,
+                            tests=dict(run=2, failures=1, errors=0, skipped=0, expected_failures=0, unexpected_successes=0),
+                            diagnostic="tests_failed")
+            if operation == "repository.explore":
+                start = arguments["offset"]
+                return dict(path="a.py", offset=start, content="a" * 1650 if not start else "b" * 1650,
+                            next_offset=1650 if not start else None)
+            return await inspect(project, operation, arguments)
+
+        page = '{"action":"read","path":"a.py","offset":1650}'
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await self.run_agent(['{"action":"read","path":"a.py"}', page, '{"action":"verify"}',
+                                  page, '{"action":"stop"}'])
+        prompt = json.loads(self.model.calls[-1]["prompt"])
+        self.assertEqual([r["offset"] for r in prompt["recent_reads"]], [1650])
+        self.assertTrue(prompt["observation"]["baseline"])
+        self.assertIn("before any edit", prompt["correction"]["repair"])
+        self.assertIn("read already ran", prompt["correction"]["warning"])
+        self.assertFalse(prompt["verification"]["ok"])
+        self.assertEqual(self.copies[-1]["repairs"], 0)
+        self.assertIsNone(self.copies[-1]["adoption"])
+
     async def test_repeated_read_warning_preserves_completed_source_for_next_decision(self):
         read = '{"action":"read","path":"a.py"}'
         with self.assertRaisesRegex(ExecutionError, 'Model stopped'):
