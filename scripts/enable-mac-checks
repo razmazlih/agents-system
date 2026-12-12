@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+[ "$(uname -sm)" = "Darwin arm64" ] || { echo "Requires Apple Silicon" >&2; exit 1; }
+cd "$(dirname "$0")/.."
+umask 077
+git diff --quiet HEAD -- || { echo "Install from a clean, reviewed checkout." >&2; exit 1; }
+gh auth status --hostname github.com
+test -x .venv/bin/python || { echo "Run ./scripts/setup first." >&2; exit 1; }
+socket="unix://$HOME/.docker/run/docker.sock"
+image=$(mktemp)
+trap 'rm -f "$image"' EXIT
+docker --host "$socket" build --platform linux/arm64 --iidfile "$image" -f infrastructure/MacChecks.Dockerfile .
+.venv/bin/python -I scripts/mac_push.py install "$(cat "$image")"

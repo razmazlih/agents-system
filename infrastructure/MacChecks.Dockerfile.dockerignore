@@ -1,0 +1,6 @@
+**
+!infrastructure/pip-bootstrap.txt
+!requirements.txt
+!requirements-postgres.txt
+!tests/browser/package.json
+!tests/browser/package-lock.json

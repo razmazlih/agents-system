@@ -225,3 +225,7 @@ The evaluator retains private oracles. The dashboard receives a bounded scalar e
 The default browser report includes masked routes, approved request field names and size/count metadata. Original chat text and error messages have separate opt-in controls in the copy dialog. Relay validates diagnostic IDs as 32 lowercase hexadecimal characters or generates fresh ones. These IDs are solely for correlation and carry no access rights. The diagnostic log lines contain the ID, phase, HTTP status and elapsed time when available.
 
 Chat run receipts retain the validated correlation ID, selected mode and numeric input counts inside the project’s existing run records. The receipt adds no copy of the prompt, reply text, access key or idempotency key.
+
+### Optional Mac push attestations
+
+The [opt-in Mac installer](TESTING.md#optional-mac-checks-before-push) trusts the operator, reviewed installer, local Docker Desktop image and repository Actions variable administrators. A signature authenticates the operator's report for one immutable revision. It cannot prove the integrity of an operator-controlled host or test implementation. Install only on a trusted checkout. The installed runner and private key stay outside the tracked tree. The sandbox receives a packed revision on stdin, with no host volumes, Docker socket, external network or signing key. Its process, memory, CPU and runtime limits are explicit. Public Actions variables contain no secrets. Revoke the trust variable on key compromise. Keep independent PR, container and OCI checks enabled.

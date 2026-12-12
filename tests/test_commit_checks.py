@@ -98,3 +98,70 @@ class LocalCommitChecks(unittest.TestCase):
         self.assertIn("Custom Git hooks directory", self.install())
         self.assertFalse(hook.exists())
         self.assertFalse((self.root / "team-hooks").exists())
+
+
+class MacPushChecks(unittest.TestCase):
+    def test_signed_result_is_bound_to_commit_image_expiry_and_operator(self):
+        from scripts import mac_receipt as receipt
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            key = Path(tmp) / "key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+            sha, image = "a" * 40, "sha256:" + "b" * 64
+            trust = image + " " + " ".join(key.with_suffix(".pub").read_text().split()[:2])
+            signed = receipt.sign(key, sha, image)
+            self.assertTrue(receipt.verified(signed, trust, sha))
+            self.assertFalse(receipt.verified(signed, trust, "c" * 40))
+            self.assertFalse(receipt.verified(signed, trust.replace(image, "sha256:" + "c" * 64), sha))
+            self.assertFalse(receipt.verified(signed, trust + "\nother", sha))
+            self.assertFalse(receipt.verified(signed[:-5], trust, sha))
+            with patch("time.time", return_value=int(signed.split(":")[0]) + 3601):
+                self.assertFalse(receipt.verified(signed, trust, sha))
+
+    def test_mac_gate_reuses_success_and_never_publishes_failed_checks(self):
+        from scripts import mac_push as hook
+        from unittest.mock import patch
+
+        sha = "a" * 40
+        remote = "git@github.com:razmazlih/agents-system.git"
+        branch = f"HEAD {sha} refs/heads/main {'0' * 40}"
+        with tempfile.TemporaryDirectory() as tmp, patch.object(hook, "ROOT", Path(tmp)), \
+                patch.object(hook.mac_snapshot, "run") as run, patch.object(hook, "publish") as publish, \
+                patch.object(hook.mac_receipt, "sign", return_value="signed"), \
+                patch.object(hook.mac_receipt, "verified", return_value=True):
+            (Path(tmp) / "inputs").write_text("fixture")
+            mock_inputs = patch.object(hook, "inputs", return_value="fixture")
+            self.enterContext(mock_inputs)
+            (Path(tmp) / "trust").write_text("image key")
+            hook.push(remote, [branch.replace(sha, "0" * 40)])
+            hook.push("other", [branch])
+            run.assert_not_called()
+            run.side_effect = RuntimeError("failed")
+            with self.assertRaises(RuntimeError):
+                hook.push(remote, [branch])
+            publish.assert_not_called()
+            run.side_effect = None
+            hook.validate(sha)
+            hook.push(remote, [branch])
+            self.assertEqual(run.call_count, 2)
+            publish.assert_called_once_with("RECEIPT", "signed")
+
+    def test_mac_only_reuses_the_three_signed_push_tiers(self):
+        from scripts import mac_receipt
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mac_receipt, "verified", return_value=True):
+            output = Path(tmp) / "out"
+            env = dict(GITHUB_REPOSITORY=mac_receipt.REPO, GITHUB_SHA="a" * 40, GITHUB_OUTPUT=str(output),
+                       GITHUB_REF="refs/heads/dev", RUNNER_TEMP=tmp)
+            for event, tier in (("pull_request", "unit"), ("push", "oci"), ("push", "container"),
+                                ("workflow_dispatch", "browser")):
+                with patch.dict(os.environ, **env, GITHUB_EVENT_NAME=event, TIER=tier):
+                    mac_receipt.main()
+                self.assertFalse(output.exists())
+            for tier in mac_receipt.TIERS:
+                with patch.dict(os.environ, **env, GITHUB_EVENT_NAME="push", TIER=tier):
+                    mac_receipt.main()
+                self.assertTrue((Path(tmp) / f"relay-{tier}.json").is_file())
+            self.assertEqual(output.read_text().splitlines(), ["reuse=true"] * 3)
