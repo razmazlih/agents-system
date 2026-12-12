@@ -19,12 +19,23 @@ _FORM = re.compile(
 )
 
 
+_SQLITE_FORM = re.compile(
+    r"\s*(?:build|create|make) an? (?:browser app|web app|website) with a Python backend using SQLite[.!]\s+"
+    r"start with no (?P<plural>[a-z]{3,20})[.!]\s+"
+    r"(?:let me|let users) enter an? (?P<item>[a-z]{2,19}) name and click (?P<button>save|add)[.!]\s+"
+    r"(?:list|show|display) the saved names and (?:keep|retain) them after the server restarts[.!]?\s*",
+    re.I,
+)
+
+
 @dataclass(frozen=True)
 class ServerAppendForm:
     runtime: str
     title: str
     fields: tuple[str, ...]
     button: str
+    persistent: bool = False
+    item: str = ""
 
     @property
     def entry(self):
@@ -42,6 +53,15 @@ class ServerAppendForm:
             text = ": ".join(values)
             actions.append(["click_expect_change", "#submit", selector, text])
             results.append(["expect_text_exact", selector, text])
+        browser = {"server": self.runtime, "entry": self.entry, "actions": [*actions, ["navigate", "/"], *results]}
+        if self.persistent:
+            record = {"name": "Independent restore entry"}
+            browser["require_service_state"] = True
+            browser["api_checks"] = [
+                {"method": "GET", "path": "/api/entries", "status": 200, "expect": {"entries": []}},
+                {"method": "POST", "path": "/api/entries", "status": 201, "request": record, "expect": record},
+                {"method": "GET", "path": "/api/entries", "status": 200, "expect": {"entries": [record]}},
+            ]
         return {
             "design": (
                 f"Serve {self.title} with a {self.button} action and fields for "
@@ -49,9 +69,7 @@ class ServerAppendForm:
             ),
             "source_files": [self.entry],
             "single_file": True,
-            "browser": {
-                "server": self.runtime, "entry": self.entry, "actions": [*actions, ["navigate", "/"], *results],
-            },
+            "browser": browser,
         }
 
     def page(self):
@@ -60,7 +78,8 @@ class ServerAppendForm:
         controls = []
         for field in self.fields:
             field_name = escape(field, quote=True)
-            controls.append(f'<label for="{field_name}">{field.title()}</label>')
+            label = f"{self.item.capitalize()} name" if self.item and field == "name" else field.title()
+            controls.append(f'<label for="{field_name}">{escape(label)}</label>')
             if field == "name":
                 controls.append(f'<input id="{field_name}" name="{field_name}" maxlength="256" required>')
             else:
@@ -107,13 +126,21 @@ class ServerAppendForm:
         if self.runtime == "python":
             from .server_form_python import render_python_form
 
-            return render_python_form(self.page(), self.fields)
+            return render_python_form(self.page(), self.fields, persistent=self.persistent)
         from .server_form_node import render_node_form
 
         return render_node_form(self.page(), self.fields)
 
 
 def parse_server_append_form(goal):
+    sqlite = _SQLITE_FORM.fullmatch(goal)
+    if sqlite:
+        item = sqlite["item"].lower()
+        plural = item[:-1] + "ies" if item.endswith("y") and item[-2] not in "aeiou" else item + "s"
+        if sqlite["plural"].lower() == plural:
+            return ServerAppendForm("python", f"{item.capitalize()} list", ("name",), sqlite["button"],
+                                    persistent=True, item=item)
+        return None
     match = _FORM.fullmatch(goal)
     if not match or re.search(r"\b(?:and|with|plus|then)\b", match["app"], re.I):
         return None

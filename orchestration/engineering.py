@@ -3281,14 +3281,15 @@ class EngineeringRun:
             if (not static and not workspace["files"] and not _CLI_REQUEST.search(goal)
                     and getattr(self.gateway, "uses_ollama", False) is True):
                 backend_runtime = _named_backend_runtime(goal)
-            if (backend_runtime and not require_state and not literal_actions
+            if (backend_runtime and not literal_actions
                     and not (history or older or replies or controls or conditional_results or memory)):
                 form = parse_server_append_form(goal)
-                backend_plan = form.browser_plan() if form else server_heading_plan(goal)
+                backend_plan = (form.browser_plan() if form and form.persistent == require_state
+                                else server_heading_plan(goal) if not require_state else None)
                 if backend_plan:
                     proposal = self._check_delivery_design(
                         Design.model_validate(backend_plan).model_dump(), goal,
-                        require_state=False, manifest=(), entry=None,
+                        require_state=require_state, manifest=(), entry=None,
                     )
                     emit("engineering.designed", {"node_id": step.id, "steps": 0})
                     result = {"design": proposal, "workspace": workspace}
@@ -3387,7 +3388,7 @@ class EngineeringRun:
                     raise ExecutionError("conflict", "The saved form plan no longer matches this build")
                 expected = self._check_delivery_design(
                     Design.model_validate(form.browser_plan()).model_dump(), goal,
-                    require_state=False, manifest=(), entry=None,
+                    require_state=form.persistent, manifest=(), entry=None,
                 )
                 if design != expected:
                     raise ExecutionError("conflict", "The saved form does not match its verified design")

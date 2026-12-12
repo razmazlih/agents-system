@@ -558,6 +558,30 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_sqlite_list_rejects_a_store_that_only_survives_page_reload(self):
+        from orchestration.browser_server_form import parse_server_append_form
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build a browser app with a Python backend using SQLite. Start with no bookmarks. "
+                "Let me enter a bookmark name and click Save. "
+                "List the saved names and keep them after the server restarts.")
+        recipe = parse_server_append_form(goal)
+        design = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan()).model_dump(), goal,
+            require_state=True, manifest=(), entry=None,
+        )
+        check = BrowserCheck.model_validate({**design["browser"], "viewports": [390]})
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        source = recipe.source()
+        verified, _ = check_browser(sandbox, {recipe.entry: source.encode()}, check)
+        self.assertTrue(verified["passed"], verified)
+        self.assertEqual(verified["service_state"], "restored")
+        temporary = source.replace('os.environ.get("RELAY_SERVICE_STATE", "entries.sqlite3")', '":memory:"')
+        rejected, _ = check_browser(sandbox, {recipe.entry: temporary.encode()}, check)
+        self.assertFalse(rejected["passed"], rejected)
+        self.assertEqual(rejected["error"], "service_state_checkpoint_failed")
+
     def test_row_removal_rejects_wrong_row_and_undo_on_refresh(self):
         from orchestration.browser_row_removal import parse_row_removal
         from orchestration.engineering import Design, EngineeringRun

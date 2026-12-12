@@ -765,6 +765,27 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(seeded_checklist_plan(goal.replace("Pens", "Paper")))
         self.assertIsNone(seeded_checklist_plan(goal + " Save the state after reload."))
 
+    def test_sqlite_list_fixes_an_independent_restore_probe(self):
+        from execution.browser import BrowserCheck
+        from orchestration.browser_server_form import parse_server_append_form
+
+        goal = ("Build a browser app with a Python backend using SQLite. Start with no contacts. "
+                "Let me enter a contact name and click Add. "
+                "List the saved names and keep them after the server restarts.")
+        recipe = parse_server_append_form(goal)
+        self.assertTrue(recipe.persistent)
+        source = recipe.source()
+        compile(source, recipe.entry, "exec")
+        self.assertIn("Contact name", source)
+        checked = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan()).model_dump(), goal,
+            require_state=True, manifest=(), entry=None,
+        )
+        browser = BrowserCheck.model_validate(checked["browser"])
+        self.assertEqual(browser.restore_probe.expect, {"entries": [{"name": "Independent restore entry"}]})
+        self.assertEqual([step.method for step in browser.api_checks], ["GET", "POST", "GET"])
+        self.assertIsNone(parse_server_append_form(goal + " Also remove saved contacts."))
+
     def test_row_removal_checks_both_survivors_before_and_after_refresh(self):
         from execution.browser import observes_page_reload
         from orchestration.browser_row_removal import parse_row_removal
