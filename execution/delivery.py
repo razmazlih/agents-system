@@ -123,6 +123,7 @@ class DeliveryCapacityError(ExecutionError):
 
     def __init__(self, message):
         super().__init__("delivery_capacity", message)
+        self.receipt = None
 
 
 class DeferredService:
@@ -363,7 +364,12 @@ class DeliveryService:
                                    _zip(files), preview, entry if entry in preview else None,
                                    service=service, service_browser=service_browser,
                                    isolated_storage=isolated_storage and service is None, storage_scope=storage_scope)
-        origin, tokens = self._register(publication, image) if image else self._register(publication)
+        try:
+            origin, tokens = self._register(publication, image) if image else self._register(publication)
+        except DeliveryCapacityError as error:
+            error.receipt = {**self._receipt(publication), "files": len(files), "expires_seconds": 0,
+                             "status": "waiting_for_delivery", "preview_url": None, "download_url": None}
+            raise
         token = tokens[0]
         result = {**self._receipt(publication), "files": len(files),
                   "download_url": f"{origin}/d/{token}/project.zip",

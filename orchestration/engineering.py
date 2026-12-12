@@ -3137,7 +3137,11 @@ class EngineeringRun:
                 replaced_background=False):
         he = bool(re.search(r"[\u0590-\u05ff]", goal))
         waiting = (delivery or {}).get("service", {}).get("status") == "waiting_for_capacity"
-        if waiting:
+        pending = (delivery or {}).get("status") == "waiting_for_delivery"
+        if pending:
+            answer = ("התוצר עבר את הבדיקות ונשמר. הקישורים יופיעו כאן כשיתפנה מקום." if he else
+                      "The build passed its checks and was saved. Links will appear here when capacity is available.")
+        elif waiting:
             answer = ("התוצר עבר את הבדיקות וזמין להורדה. התצוגה ממתינה למקום פנוי להרצת השרת." if he else
                       "The build passed its checks and is ready to download. The preview is waiting for a runtime slot.")
         elif delivery and delivery.get("preview_url"):
@@ -3181,7 +3185,8 @@ class EngineeringRun:
                                   "coverage": coverage,
                                   **({"cli": evidence["cli"]} if "cli" in evidence else {})},
                   "verification": {"status": "passed", "criteria": [
-                      {"id": item.id, "description": item.description, "status": "passed", "method": "broker"}
+                      {"id": item.id, "description": item.description,
+                       "status": "pending" if pending and item.id == "delivery" else "passed", "method": "broker"}
                       for item in plan.criteria if delivery or item.id != "delivery"
                   ]}, "simulated": simulated, "sources": []}
         if delivery:
@@ -3497,7 +3502,8 @@ class EngineeringRun:
             delivery = await self.broker.call(project, "engineering.deliver", {"ticket": evidence["ticket"], **binding})
         if delivery["source_sha256"] != evidence["source_sha256"]:
             raise ExecutionError("digest_mismatch", "Delivered source differs from the verified candidate")
-        emit("engineering.delivered", {"node_id": step.id, "source_sha256": delivery["source_sha256"]})
+        event = "engineering.delivery_waiting" if delivery.get("status") == "waiting_for_delivery" else "engineering.delivered"
+        emit(event, {"node_id": step.id, "source_sha256": delivery["source_sha256"]})
         result = self._result(plan, goal, design, evidence, delivery=delivery,
                               simulated=getattr(self.gateway, "_transport", None) is not None,
                               earlier_checks=workspace.get("verification"),

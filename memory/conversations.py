@@ -730,6 +730,31 @@ class ConversationStore:
         with self._store._write():
             self._finish(run_id, status, result, error, usage, actor)
 
+    def resolve_delivery(self, project, conversation, run_id, delivery):
+        """Attach issued links once to the corresponding completed, verified revision."""
+        with self._store._write():
+            row = self._run_row(project, conversation, run_id)
+            result = json.loads(row["result"]) if row["result"] else {}
+            current = result.get("delivery") or {}
+            if row["status"] != "completed" or current.get("status") != "waiting_for_delivery":
+                return
+            keys = ("revision", "source_sha256", "sha256")
+            if not delivery.get("download_url") or any(delivery.get(key) != current.get(key) for key in keys):
+                return
+            result["delivery"] = delivery
+            result["completion"] = {"status": "verified"}
+            for criterion in result["verification"]["criteria"]:
+                if criterion["id"] == "delivery" and criterion["status"] == "pending":
+                    criterion["status"] = "passed"
+            result["engineering"]["coverage"]["live_preview"] = bool(delivery.get("preview_url")) and (
+                (delivery.get("service") or {}).get("status") != "waiting_for_capacity"
+            )
+            self._db.execute("UPDATE conversation_runs SET result=?,updated_at=? WHERE id=?",
+                             (packed(result, maximum=131_072), now(), run_id))
+            self._event(run_id, "engineering.delivered", {
+                "node_id": "delivery", "source_sha256": delivery["source_sha256"],
+            })
+
     def recover(self):
         with self._store._write():
             ids = self._db.execute("SELECT id FROM conversation_runs WHERE status IN ('queued','running')").fetchall()

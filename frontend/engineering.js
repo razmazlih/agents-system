@@ -85,6 +85,7 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
   const delivery = result?.delivery;
   if (!delivery || !result?.engineering) return null;
   const retained = delivery.revision && workspacePath;
+  let pending = !!retained && delivery.status === "waiting_for_delivery";
   const notice = el("small", { class: "muted", role: "status", hidden: true });
   const serviceNote = el("small", { class: "muted", role: "status", hidden: !delivery.service },
     serviceDescription(delivery.service));
@@ -111,22 +112,36 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     ].filter(Boolean);
   };
   const existing = links(delivery);
-  if (!existing.length) return null;
+  if (!existing.length && !pending) return null;
   const downloads = el("span", { class: "row" }, existing);
   const renew = retained ? button(delivery.service
     ? t("Reopen service", "פתיחה מחדש של השירות") : t("Renew links", "חידוש קישורים"),
     () => renewLinks()) : null;
+  const waitingMessage = t("The verified project is saved. Waiting for an available preview link…",
+    "הפרויקט המאומת נשמר. ממתינים למקום פנוי להנפקת קישור…");
+  if (pending) {
+    notice.textContent = waitingMessage;
+    notice.hidden = false;
+  }
 
-  async function renewLinks(tab = null, opening = false) {
+  async function renewLinks(tab = null, opening = false, automatic = false) {
     if (resolving || signal?.aborted) return;
     resolving = renew.disabled = true;
-    notice.textContent = "";
-    notice.hidden = true;
+    if (!automatic) {
+      notice.textContent = "";
+      notice.hidden = true;
+    }
     try {
       const reopened = await api(workspacePath + "/links", "POST", undefined, signal, {localErrors: true});
       if (signal?.aborted) return;
       const needsSecondClick = opening && (!tab || tab.closed);
       const refreshed = links(reopened, needsSecondClick);
+      if (pending) {
+        const screenshot = brokerLink(reopened.screenshot?.screenshot_url, "s",
+          t("Open test screenshot", "פתיחת צילום מסך מהבדיקה"));
+        if (screenshot) refreshed.push(screenshot);
+        pending = false;
+      }
       const preview = previewLink(reopened);
       if (opening && !preview) throw new Error(t("The preview is unavailable.", "התצוגה אינה זמינה."));
       if (tab && !tab.closed) tab.location.replace(preview.href);
@@ -143,14 +158,18 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
             ? t("The private API is ready.", "ה־API הפרטי זמין.")
             : t("Links are ready.", "הקישורים זמינים.");
     } catch (error) {
-      if (!signal?.aborted) notice.textContent = chatError(error);
+      if (!signal?.aborted) {
+        const waiting = pending && (error.status === 503 || error.status === 429 || error instanceof TypeError);
+        if (!waiting) pending = false;
+        notice.textContent = waiting ? waitingMessage : chatError(error);
+      }
     } finally {
       if (tab && !tab.closed) tab.close();
       notice.hidden = !notice.textContent;
       resolving = renew.disabled = false;
     }
   }
-  return el("section", {class:"chat-delivery", "aria-label":t("Project delivery", "תוצר הפרויקט")},
+  const section = el("section", {class:"chat-delivery", "aria-label":t("Project delivery", "תוצר הפרויקט")},
     el("strong", {}, t("Project delivery", "תוצר הפרויקט"), retained ? [" · ",
       el("code", {dir: "ltr", title: delivery.revision}, delivery.revision.slice(0, 12))] : null),
     el("div", {class:"row"}, downloads, renew),
@@ -159,6 +178,17 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     serviceNote,
     el("small", {class:"muted"}, t("Open on the computer running the execution service.",
       "הקישורים נפתחים במחשב שמריץ את שירות הביצוע.")));
+  if (pending) {
+    let timer;
+    signal?.addEventListener("abort", () => clearTimeout(timer), {once: true});
+    async function checkSlot() {
+      if (!pending || signal?.aborted || !section.isConnected) return;
+      if (!document.hidden) await renewLinks(null, false, true);
+      if (pending && !signal?.aborted && section.isConnected) timer = setTimeout(checkSlot, 15000);
+    }
+    timer = setTimeout(checkSlot, 5000);
+  }
+  return section;
 }
 
 export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {

@@ -104,6 +104,8 @@ async def delivered_links(request: Request, project: Project, conversation: RunI
     if (result.get("revision"), result.get("sha256"), result.get("source_sha256")) != (
             delivery["revision"], delivery.get("sha256"), delivery["source_sha256"]):
         raise ExecutionError("digest_mismatch", "The restored artifact differs from the delivered revision.")
+    if delivery.get("status") == "waiting_for_delivery":
+        request.app.state.store.conversations.resolve_delivery(project, conversation, run_id, result)
     return result
 
 

@@ -236,6 +236,7 @@ function checks(plan, review) {
     passed: t("Passed", "עבר"),
     failed: t("Failed", "נכשל"),
     unverified: t("Unverified", "לא אומת"),
+    pending: t("Pending", "בהמתנה"),
   };
   const firstStatus = rows[0]?.status;
   const sharedState = rows.length > 1 && Object.hasOwn(criterionLabels, firstStatus) &&

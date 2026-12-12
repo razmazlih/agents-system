@@ -662,7 +662,7 @@ class Broker:
             raise
         return dict(result, source_sha256=fingerprint(snapshot.delivered))
 
-    def _publish_revision(self, project, conversation, revision, snapshot, cancel=None):
+    def _publish_revision(self, project, conversation, revision, snapshot, cancel=None, *, allow_wait=False):
         now = time.monotonic()
         for key, (deadline, _) in list(self._engineering_publications.items()):
             if deadline <= now:
@@ -675,8 +675,15 @@ class Broker:
             status = self.delivery.private_link_status(cached["preview_url"])
             if status is not None:
                 return dict(cached, service=status)
-        result = dict(self._publish_snapshot(project, snapshot, cancel, (conversation, revision)),
-                      revision=revision, parent_revision=snapshot.parent)
+        try:
+            result = self._publish_snapshot(project, snapshot, cancel, (conversation, revision))
+        except DeliveryCapacityError as error:
+            if not allow_wait or error.receipt is None:
+                raise
+            # Keep only the retained revision and its identity. The pending receipt holds no slot.
+            return dict(error.receipt, revision=revision, parent_revision=snapshot.parent,
+                        source_sha256=fingerprint(snapshot.delivered))
+        result = dict(result, revision=revision, parent_revision=snapshot.parent)
         expires = result.get("service", {}).get("expires_seconds", PREVIEW_SECONDS)
         self._engineering_publications[key] = (time.monotonic() + expires, result)
         return result
@@ -696,7 +703,7 @@ class Broker:
             else:
                 revision = self._engineering_revisions.retain(project, value.conversation, snapshot)
                 retained = self._engineering_revisions.read(project, value.conversation, revision)
-                result = self._publish_revision(project, value.conversation, revision, retained, cancel)
+                result = self._publish_revision(project, value.conversation, revision, retained, cancel, allow_wait=True)
             record.result = result
             record.snapshot = None
             return record.result

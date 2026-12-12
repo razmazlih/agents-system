@@ -632,6 +632,13 @@ class ConversationRuns:
             if proof or prior and evidence.get("revision") != prior:
                 raise ExecutionError("digest_mismatch", "The checks did not match the selected source revision.")
             return dict(result, completion={"status": "verified_checks"})
+        if proof.get("status") == "waiting_for_delivery":
+            if (proof.get("source_sha256") != source or proof.get("download_url") is not None
+                    or proof.get("preview_url") is not None or not route
+                    or not re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))
+                    or not re.fullmatch(r"[a-f0-9]{64}", str(proof.get("sha256")))):
+                raise ExecutionError("digest_mismatch", "The pending deliverable does not match the verified revision.")
+            return dict(result, completion={"status": "waiting_for_delivery"})
         if (proof.get("source_sha256") != source or not proof.get("download_url")
                 or route and not re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))):
             raise ExecutionError("digest_mismatch", "The deliverable does not match the verified source revision.")
