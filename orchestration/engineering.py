@@ -21,6 +21,7 @@ from models.gateway import Gateway
 from models.providers import ProviderUnavailable
 from orchestration.browser_counter import simple_counter_plan
 from orchestration.browser_font_size import parse_font_size_app
+from orchestration.browser_heading_edit import edit_heading, heading_change
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_control_binding import normalize_generated_button_ids
 from orchestration.browser_echo import ground_name_echo_actions
@@ -418,7 +419,8 @@ _COMPILED_STATIC_METHODS = {
     "markable_list_compiler": parse_markable_list,
     "flashcard_compiler": parse_flashcards,
 }
-_COMPILED_SOURCE_METHODS = {"server_form_compiler", *_COMPILED_STATIC_METHODS}
+_HEADING_EDIT_METHOD = "verified_heading_edit"
+_COMPILED_SOURCE_METHODS = {"server_form_compiler", _HEADING_EDIT_METHOD, *_COMPILED_STATIC_METHODS}
 _PATCH_MIN_OUTPUT = 512
 _BATCH_BROWSER_ACTIONS = 8
 _BASIC_BROWSER_SOURCES = ("index.html", "app.js", "app.css")
@@ -513,17 +515,19 @@ def _operator_browser_actions(goal):
     return actions
 
 
+_COMPACT_ACTION_FIELDS = {
+    "click": ("selector",), "navigate": ("path",), "fill": ("selector", "text"),
+    "expect_text": ("selector", "text"), "expect_text_exact": ("selector", "text"),
+    "expect_background_color": ("selector", "color"),
+    "expect_font_size": ("selector", "pixels"),
+    "click_expect_change": ("selector", "result_selector", "text"),
+}
+
+
 def _design_actions(actions, manifest=(), numeric_output=None):
     """Expand compact model proposals before applying the same strict browser schema."""
     if not isinstance(actions, list):
         return actions
-    fields = {
-        "click": ("selector",), "navigate": ("path",), "fill": ("selector", "text"),
-        "expect_text": ("selector", "text"), "expect_text_exact": ("selector", "text"),
-        "expect_background_color": ("selector", "color"),
-        "expect_font_size": ("selector", "pixels"),
-        "click_expect_change": ("selector", "result_selector", "text"),
-    }
     expanded = []
     for action in actions:
         if isinstance(action, list):
@@ -552,7 +556,7 @@ def _design_actions(actions, manifest=(), numeric_output=None):
                     {"type": "expect_text_exact", "selector": result, "text": after},
                 ])
                 continue
-            names = fields.get(action[0]) if action and isinstance(action[0], str) else None
+            names = _COMPACT_ACTION_FIELDS.get(action[0]) if action and isinstance(action[0], str) else None
             if names is None or len(action) != len(names) + 1:
                 raise _BrowserBehavior("Use action arrays with the expected operation and arguments",
                                        category="browser_action_format")
@@ -1861,6 +1865,17 @@ class EngineeringRun:
             # Proposal paths are bound to verified hashes by the runner, not the model.
             compact["workspace"] = {"files": [{"path": row["path"]} for row in workspace["files"][:24]],
                                     "total_files": workspace["total_files"], "wheels": workspace["wheels"]}
+        previous = compact.get("previous_verification") or {}
+        browser = previous.get("browser") or {}
+        if browser.get("actions"):
+            actions = []
+            for action in browser["actions"]:
+                kind = action["type"]
+                fields = _COMPACT_ACTION_FIELDS.get(kind)
+                if fields is not None and action.keys() == {"type", *fields}:
+                    action = [kind, *(action[field] for field in fields)]
+                actions.append(action)
+            compact["previous_verification"] = {**previous, "browser": {**browser, "actions": actions}}
         return compact
 
     @staticmethod
@@ -2764,6 +2779,41 @@ class EngineeringRun:
             raise ExecutionError("source_unavailable", "The selected files exceed the bounded text reader. Request a smaller text source change.")
         return sources
 
+    async def _heading_edit(self, project, scope, workspace, goal):
+        change = heading_change(goal)
+        previous = workspace.get("verification") or {}
+        browser = previous.get("browser") or {}
+        if (not change or not scope.get("revision") or browser.get("server") != "static"
+                or previous.get("build_outputs") or browser.get("path", "/") not in {"/", "/index.html"}):
+            return None
+        actions = browser["actions"]
+        if len(actions) >= MAX_BROWSER_ACTIONS:
+            return None
+        # A heading used by existing checks needs a model-assisted review of
+        # those checks. Keep their meaning intact for the literal edit path.
+        old, new = change
+        if any(old in action.get("text", "") for action in actions):
+            return None
+        entry = str(PurePosixPath(browser["entry"]) / "index.html")
+        metadata = next((row for row in workspace["files"] if row["path"] == entry), None)
+        if not metadata:
+            return None
+        sources = await self._sources(project, scope, workspace, {"source_files": [entry]})
+        if not sources or (changed := edit_heading(sources[0]["content"], old, new)) is None:
+            return None
+        plan = {
+            "design": "Update the visible main heading and replay the prior browser checks.",
+            "source_files": [entry],
+            "browser": {**browser, "actions": [
+                *actions, {"type": "expect_text_exact", "selector": "h1", "text": new},
+            ]},
+        }
+        checked = self._check_delivery_design(
+            Design.model_validate(plan).model_dump(), goal, require_state=False, manifest=(), entry=None,
+        )
+        edit = SourceEdit(path=entry, content=changed, expected_sha256=metadata["sha256"]).model_dump()
+        return checked, edit
+
     @staticmethod
     def _failed_verification(evidence, *, test_only=False):
         error = evidence.get("error") or (evidence.get("browser") or {}).get("error")
@@ -2808,8 +2858,13 @@ class EngineeringRun:
         if cli:
             coverage["assertions"] = len(cli["outputs"]) + bool(cli["stdout_contains"])
         if delivery and earlier_checks:
-            coverage["previous"] = "same" if all(design.get(key) == earlier_checks.get(key)
-                                                 for key in ("browser", "cli", "build_outputs")) else "not_run"
+            previous_browser = earlier_checks.get("browser")
+            current_browser = design.get("browser")
+            if previous_browser and current_browser:
+                # Additional checks can extend the same replay without replacing it.
+                current_browser = {**current_browser, "actions": current_browser["actions"][:len(previous_browser["actions"])]}
+            coverage["previous"] = "same" if (current_browser == previous_browser
+                and all(design.get(key) == earlier_checks.get(key) for key in ("cli", "build_outputs"))) else "not_run"
             if coverage["previous"] == "not_run":
                 answer += (" הבדיקות ההתנהגותיות של הגרסה הקודמת לא הורצו שוב." if he else
                            " The previous revision's behavior checks were not rerun.")
@@ -2843,6 +2898,11 @@ class EngineeringRun:
                 if not workspace["files"]:
                     raise ExecutionError("checks_unavailable", "Open a conversation with a software revision or provide a project workspace with tests")
                 return {"design": workspace.get("verification") or {}, "workspace": workspace}
+            if not replies and (heading := await self._heading_edit(project, scope, workspace, goal)):
+                checked, edit = heading
+                emit("engineering.designed", {"node_id": step.id, "steps": 0})
+                return {"design": checked, "workspace": workspace, "heading_edit": edit,
+                        "source_method": _HEADING_EDIT_METHOD}
             history = [{"role": item["role"], "content": item["content"][:450]} for item in context[-4:]]
             older = next((item["content"] for item in context if item["role"] == "compacted"), None)
             manifest, entry = standalone_manifest(goal) if not workspace["files"] else ((), None)
@@ -3002,6 +3062,10 @@ class EngineeringRun:
                 emit("engineering.proposed", {"node_id": step.id, "files": 1})
                 return {"edits": [edit], "source_method": "server_form_compiler"}
             source_method = prior["design"].get("source_method")
+            if source_method == _HEADING_EDIT_METHOD:
+                edit = SourceEdit.model_validate(prior["design"]["heading_edit"]).model_dump()
+                emit("engineering.proposed", {"node_id": step.id, "files": 1})
+                return {"edits": [edit], "source_method": source_method}
             if source_method in _COMPILED_STATIC_METHODS:
                 if workspace["files"] or replies or construction_state is not None:
                     raise ExecutionError("conflict", "The saved browser plan no longer matches this build")

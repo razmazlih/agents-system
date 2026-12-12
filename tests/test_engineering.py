@@ -1319,6 +1319,48 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(parse_monthly_choice(goal + " Add checkout."))
         self.assertEqual(calls, [{"topic": "music theory", "count": 3}])
 
+    def test_followup_context_compresses_prior_actions_without_losing_the_contract(self):
+        from orchestration.engineering import _design_actions
+
+        actions = [
+            {"type": "fill", "selector": "#name", "text": "Rae"},
+            {"type": "click_expect_change", "selector": "#save", "result_selector": "#status", "text": "Saved"},
+            {"type": "expect_font_size", "selector": "h1", "pixels": 24},
+        ]
+        saved = {"browser": {"server": "static", "entry": ".", "actions": actions}, "build_outputs": []}
+        context = EngineeringRun._compact_payload({"requirements": "Update the color palette",
+                                                   "previous_verification": saved})
+        browser = context["previous_verification"]["browser"]
+        self.assertLess(len(json.dumps(browser["actions"])), len(json.dumps(actions)))
+        self.assertEqual(_design_actions(browser["actions"]), actions)
+        self.assertEqual(saved["browser"]["actions"], actions)
+
+    async def test_literal_heading_followup_replays_prior_browser_plan_with_one_extra_check(self):
+        from hashlib import sha256
+        from orchestration.browser_heading_edit import edit_heading, heading_change
+
+        page = "<title>Kitchen tools</title><h1 id='title'>Kitchen tools</h1>"
+        fingerprint = sha256(page.encode()).hexdigest()
+        goal = "In the same app, change the visible main heading from Kitchen tools to Pantry tools. Keep everything else unchanged."
+        action = {"type": "click_expect_change", "selector": "#add", "result_selector": "#count", "text": "1"}
+        previous = {"browser": dict(BROWSER, actions=[action]), "source_files": ["index.html", "app.js"],
+                    "build_outputs": []}
+        workspace = {"base": "b" * 64, "files": [{"path": "index.html", "sha256": fingerprint}],
+                     "verification": previous}
+        broker = SimpleNamespace(call=AsyncMock(return_value={"files": [{"path": "index.html", "content": page}]}))
+        runner = EngineeringRun(broker, None, AgentRegistry.load())
+
+        plan, edit = await runner._heading_edit("fixture", {"conversation": "chat", "revision": "v1"}, workspace, goal)
+        self.assertEqual(plan["browser"]["actions"], [action, {
+            "type": "expect_text_exact", "selector": "h1", "text": "Pantry tools",
+        }])
+        self.assertEqual(edit["content"], "<title>Kitchen tools</title><h1 id='title'>Pantry tools</h1>")
+        self.assertEqual(edit["expected_sha256"], fingerprint)
+        self.assertIsNone(edit_heading("<!-- <h1>Kitchen tools</h1> -->", "Kitchen tools", "Pantry tools"))
+        self.assertIsNone(edit_heading(page + "<h1>Other</h1>", "Kitchen tools", "Pantry tools"))
+        self.assertIsNone(heading_change(goal + " Add a footer."))
+        self.assertIsNone(await runner._heading_edit("fixture", {"conversation": "chat"}, workspace, goal))
+
     def test_filtered_list_keeps_counter_and_checks_each_view(self):
         from orchestration.browser_markable_list import parse_filtered_list
 

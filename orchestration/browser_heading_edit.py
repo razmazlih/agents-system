@@ -1,0 +1,58 @@
+"""Apply a literal heading change to a verified static page."""
+
+from html import escape, unescape
+from html.parser import HTMLParser
+import re
+
+
+_CHANGE = re.compile(
+    r'\s*(?:in the same app,\s*)?change the (?:visible )?(?:main )?heading from '
+    r'(?P<old>[^.!?<>"\r\n]{1,72}?) to (?P<new>[^.!?<>"\r\n]{1,72})[.!]?'
+    r'(?:\s+(?P<keep>keep [^.!?<>\r\n]{1,135})[.!]?)?\s*',
+    re.I,
+)
+_EXTRA_CHANGE = re.compile(r"\b(?:add|remove|delete|change|replace|instead|also|except|new)\b", re.I)
+
+
+def heading_change(goal):
+    match = _CHANGE.fullmatch(goal)
+    if match is None or _EXTRA_CHANGE.search(match["keep"] or ""):
+        return None
+    old, new = (match[key].strip() for key in ("old", "new"))
+    if not old or not new or old == new or re.search(r"\b(?:and|then)\b", new, re.I):
+        return None
+    return old, new
+
+
+class _Heading(HTMLParser):
+    def __init__(self, source):
+        super().__init__()
+        self.offsets = [0, *(match.end() for match in re.finditer("\n", source))]
+        self.starts = []
+        self.ends = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "h1":
+            row, column = self.getpos()
+            self.starts.append(self.offsets[row - 1] + column + len(self.get_starttag_text()))
+
+    def handle_endtag(self, tag):
+        if tag == "h1":
+            row, column = self.getpos()
+            self.ends.append(self.offsets[row - 1] + column)
+
+
+def edit_heading(source, old, new):
+    parser = _Heading(source)
+    try:
+        parser.feed(source)
+        parser.close()
+    except AssertionError:
+        return None
+    if len(parser.starts) != 1 or len(parser.ends) != 1 or parser.starts[0] >= parser.ends[0]:
+        return None
+    start, end = parser.starts[0], parser.ends[0]
+    current = source[start:end]
+    if "<" in current or unescape(current).strip() != old:
+        return None
+    return source[:start] + escape(new) + source[end:]
