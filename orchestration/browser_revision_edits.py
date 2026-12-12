@@ -58,9 +58,11 @@ def edit_heading(source, old, new):
     return source[:start] + escape(new) + source[end:]
 
 
+_COLOR_VALUE = r"#[a-f0-9]{6}|[a-z ]{3,24}?"
 _BACKGROUND = re.compile(
-    r"\s*(?:in the same app,\s*)?change the (?:page |app )?background(?: color)? to "
-    r"(?P<color>#[a-f0-9]{6}|[a-z ]{3,24})[.!]?"
+    rf"\s*(?:in the same app,\s*)?(?:(?:change|set) the (?:page |app )?background(?: color)? to "
+    rf"(?P<set_color>{_COLOR_VALUE})|(?:give (?:this|the) app|give (?:this|the) page) (?:a|an) "
+    rf"(?P<give_color>{_COLOR_VALUE}) (?:page |app )?background)[.!]?"
     r"(?:\s+(?P<keep>keep [^.!?<>\r\n]{1,135})[.!]?)?\s*",
     re.I,
 )
@@ -71,15 +73,21 @@ def background_change(goal):
     match = _BACKGROUND.fullmatch(goal)
     if match is None or _EXTRA_CHANGE.search(match["keep"] or ""):
         return None
-    color = match["color"].strip().casefold()
+    color = (match["set_color"] or match["give_color"]).strip().casefold()
     return color if color.startswith("#") else _COLOR_NAMES.get(color)
 
 
-def edit_background(source, color):
+def _background_rule(color):
     if not color or not re.fullmatch(r"#[a-f0-9]{6}", color):
         raise ValueError("A literal background edit requires a six-digit color")
     rgb = [int(color[start:start + 2], 16) / 255 for start in (1, 3, 5)]
     linear = [value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4 for value in rgb]
     luminance = sum(value * weight for value, weight in zip(linear, (.2126, .7152, .0722), strict=True))
     text = "#071a3a" if luminance >= .2 else "#ffffff"
-    return source + f"\nhtml {{ background-color: {color}; color: {text}; }}\n"
+    return f"\nhtml {{ background-color: {color}; color: {text}; }}\n"
+
+
+def edit_background(source, color, previous_color=None):
+    if previous_color:
+        source = source.removesuffix(_background_rule(previous_color))
+    return source + _background_rule(color)

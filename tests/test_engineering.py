@@ -1327,7 +1327,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         workspace = {"files": [{"path": "index.html"}, {"path": "theme.css"}],
                      "verification": {"browser": dict(BROWSER, actions=[action])}}
         goal = "In the same app, change the background to pale gold. Keep everything else unchanged."
-        checked = runner._literal_background_revision(goal, workspace)
+        checked, previous_color = runner._literal_background_revision(goal, workspace)
+        self.assertIsNone(previous_color)
         css = "body { margin: 0 }\n@media (prefers-color-scheme: dark) { html { color: white } }"
         amended = edit_background(css, "#eee8aa")
         self.assertTrue(amended.startswith(css))
@@ -1337,6 +1338,15 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(checked["browser"]["actions"], [
             action, {"type": "expect_background_color", "selector": "html", "color": "#eee8aa"},
         ])
+        saved = {**workspace, "verification": {"browser": checked["browser"]}}
+        updated, previous_color = runner._literal_background_revision(
+            "Give this app a lavender page background. Keep everything else unchanged.", saved,
+        )
+        self.assertEqual(previous_color, "#eee8aa")
+        self.assertEqual(updated["browser"]["actions"], [
+            action, {"type": "expect_background_color", "selector": "html", "color": "#e6e6fa"},
+        ])
+        self.assertEqual(edit_background(amended, "#e6e6fa", previous_color), edit_background(css, "#e6e6fa"))
         self.assertIsNone(runner._literal_background_revision(goal + " Add a new view.", workspace))
         self.assertIsNone(runner._literal_background_revision(
             goal, {**workspace, "files": [*workspace["files"], {"path": "other.css"}]},

@@ -2801,24 +2801,32 @@ class EngineeringRun:
             raise ExecutionError("source_unavailable", "The selected files exceed the bounded text reader. Request a smaller text source change.")
         return sources
 
+    @staticmethod
+    def _page_background_check(action):
+        return action["type"] == "expect_background_color" and action["selector"] == "html"
+
     def _literal_background_revision(self, goal, workspace):
         color = background_change(goal)
         saved = workspace.get("verification") or {}
         browser = saved.get("browser") or {}
         css = [row["path"] for row in workspace["files"] if row["path"].endswith(".css")]
-        if (not color or len(css) != 1 or browser.get("server") != "static" or saved.get("build_outputs")
-                or len(browser.get("actions", ())) >= MAX_BROWSER_ACTIONS):
+        if not color or len(css) != 1 or browser.get("server") != "static" or saved.get("build_outputs"):
             return None
-        if any(action["type"] == "expect_background_color" and action["selector"] == "html"
-               and action["color"] != color for action in browser["actions"]):
+        previous = browser["actions"]
+        colors = [action["color"] for action in previous if self._page_background_check(action)]
+        if len(colors) > 1 or not colors and len(previous) >= MAX_BROWSER_ACTIONS:
             return None
-        return self._check_delivery_design(Design.model_validate({
+        replacement = {"type": "expect_background_color", "selector": "html", "color": color}
+        if colors:
+            actions = [replacement if self._page_background_check(action) else action for action in previous]
+        else:
+            actions = [*previous, replacement]
+        checked = self._check_delivery_design(Design.model_validate({
             "design": "Apply the requested page background without changing the app controls.",
             "source_files": css,
-            "browser": {**browser, "actions": [
-                *browser["actions"], {"type": "expect_background_color", "selector": "html", "color": color},
-            ]},
+            "browser": {**browser, "actions": actions},
         }).model_dump(), goal, require_state=False, manifest=(), entry=None)
+        return checked, colors[0] if colors else None
 
     async def _compact_static_revision(self, step, goal, workspace, budget, emit):
         previous = workspace["verification"]["browser"]
@@ -2901,7 +2909,8 @@ class EngineeringRun:
         return None
 
     @staticmethod
-    def _result(plan, goal, design, evidence, *, delivery=None, simulated=False, earlier_checks=None):
+    def _result(plan, goal, design, evidence, *, delivery=None, simulated=False, earlier_checks=None,
+                replaced_background=False):
         he = bool(re.search(r"[\u0590-\u05ff]", goal))
         waiting = (delivery or {}).get("service", {}).get("status") == "waiting_for_capacity"
         if waiting:
@@ -2937,6 +2946,8 @@ class EngineeringRun:
                 current_browser = {**current_browser, "actions": current_browser["actions"][:len(previous_browser["actions"])]}
             coverage["previous"] = "same" if (current_browser == previous_browser
                 and all(design.get(key) == earlier_checks.get(key) for key in ("cli", "build_outputs"))) else "not_run"
+            if replaced_background and coverage["previous"] == "not_run":
+                coverage["previous"] = "background_updated"
             if coverage["previous"] == "not_run":
                 answer += (" הבדיקות ההתנהגותיות של הגרסה הקודמת לא הורצו שוב." if he else
                            " The previous revision's behavior checks were not rerun.")
@@ -2977,8 +2988,9 @@ class EngineeringRun:
                         "source_method": _HEADING_EDIT_METHOD}
             if revision and not replies and (background := self._literal_background_revision(goal, workspace)):
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})
-                return {"design": background, "workspace": workspace, "compact_revision": True,
-                        "literal_background": True}
+                checked, prior_color = background
+                return {"design": checked, "workspace": workspace, "compact_revision": True,
+                        "literal_background": True, "prior_background_color": prior_color}
             history = [{"role": item["role"], "content": item["content"][:450]} for item in context[-4:]]
             older = next((item["content"] for item in context if item["role"] == "compacted"), None)
             manifest, entry = standalone_manifest(goal) if not workspace["files"] else ((), None)
@@ -3183,7 +3195,9 @@ class EngineeringRun:
                                        expected_sha256=digest(source["content"].encode())).model_dump()]
 
                 if prior["design"].get("literal_background"):
-                    edits = stylesheet_edit(edit_background(source["content"], background_change(goal)))
+                    edits = stylesheet_edit(edit_background(
+                        source["content"], background_change(goal), prior["design"].get("prior_background_color"),
+                    ))
                 else:
                     edits = await self._model(
                         step, _STATIC_STYLESHEET_EDIT,
@@ -3259,7 +3273,8 @@ class EngineeringRun:
         emit("engineering.delivered", {"node_id": step.id, "source_sha256": delivery["source_sha256"]})
         result = self._result(plan, goal, design, evidence, delivery=delivery,
                               simulated=getattr(self.gateway, "_transport", None) is not None,
-                              earlier_checks=workspace.get("verification"))
+                              earlier_checks=workspace.get("verification"),
+                              replaced_background=bool(prior["design"].get("prior_background_color")))
         if verified.get("source_method") in _COMPILED_SOURCE_METHODS:
             result["engineering"]["source_method"] = verified["source_method"]
         return result
