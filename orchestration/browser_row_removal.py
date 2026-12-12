@@ -5,7 +5,7 @@ from html import escape
 import json
 import re
 
-from .browser_saved_entries import ENTRY_FORM_STYLE
+from .browser_static import ENTRY_FORM_STYLE, static_page
 
 
 _BRIEF = re.compile(
@@ -61,30 +61,18 @@ class RemovableEntries:
 
     def source(self):
         title, item, field, caption = map(escape, (self.title, self.item, self.field, self.add))
-        return {
-            "index.html": f"""<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<link rel="stylesheet" href="app.css">
-<script src="app.js" defer></script>
-</head>
-<body>
-<main>
+        body = f"""<main>
 <h1>{title}</h1>
 <label>{item.capitalize()} {field} <input id="name" required maxlength="120" dir="auto"></label>
 <p><button id="add" type="button">{caption}</button></p>
 <p id="notice" role="status"></p>
 <ul id="entries"></ul>
-</main>
-</body>
-</html>
-""",
-            "app.js": "const removeLabel = " + json.dumps(self.remove) + ";\n" + _SCRIPT,
-            "app.css": ENTRY_FORM_STYLE,
-        }
+</main>"""
+        return static_page(
+            self.title, body,
+            script="const removeLabel = " + json.dumps(self.remove) + ";\n" + _SCRIPT,
+            styles=ENTRY_FORM_STYLE,
+        )
 
 
 def parse_row_removal(goal):

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from html import escape
 import re
 
-from .browser_saved_entries import ENTRY_FORM_STYLE
+from .browser_static import ENTRY_FORM_STYLE, static_page
 
 
 _QUOTE = r'"([^"\r\n<>]{1,100})"'
@@ -47,20 +47,16 @@ class NativeFAQ:
             f'<details id="faq-{number}"><summary>{escape(question)}</summary><p>{escape(answer)}</p></details>'
             for number, (question, answer) in enumerate(self.entries, 1)
         )
-        return {
-            "index.html": f"""<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title><link rel="stylesheet" href="app.css"></head>
-<body><main><h1>{title}</h1>
+        body = f"""<main><h1>{title}</h1>
 {disclosures}
-</main></body></html>
-""",
-            "app.css": ENTRY_FORM_STYLE + """
+</main>"""
+        return static_page(
+            self.title, body,
+            styles=ENTRY_FORM_STYLE + """
 details { border-block-end: 1px solid #b7c8e5; padding: .75rem 0; overflow-wrap: anywhere; }
 summary { cursor: pointer; font-weight: 600; }
 """,
-        }
+        )
 
 
 def parse_native_faq(goal):

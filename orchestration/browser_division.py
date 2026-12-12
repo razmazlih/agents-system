@@ -4,9 +4,9 @@ from dataclasses import dataclass
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from html import escape
 import json
-from pathlib import PurePosixPath
 import re
 
+from .browser_static import static_page, supported_manifest
 from .source_actions import DECLARED_BROWSER_FILES
 
 
@@ -84,46 +84,25 @@ class DivisionBrief:
                 "browser": {"actions": actions}}
 
     def source(self, manifest):
-        page = next(path for path in manifest if PurePosixPath(path).name == "index.html")
-        style_path = next((path for path in manifest if path.endswith(".css")), None)
-        script_path = next((path for path in manifest if path.endswith(".js")), None)
-        styles = (f'<link rel="stylesheet" href="{escape(PurePosixPath(style_path).name)}">' if style_path
-                  else "<style>\n" + _STYLE + "</style>")
         values = json.dumps([self.amount, self.divisor, self.button, self.result, self.digits, self.invalid, self.reading_time])
         script = f"const [amountId, divisorId, buttonId, resultId, digits, invalid, roundUp] = {values};\n" + _SCRIPT
-        wiring = (f'<script defer src="{escape(PurePosixPath(script_path).name)}"></script>' if script_path
-                  else "<script>\n" + script + "</script>")
         title = "Bill splitter" if self.divisor.casefold() in {"#people", "#group", "#party"} else "Division calculator"
         amount_label, divisor_label = "Amount", "People" if title == "Bill splitter" else "Divisor"
-        button_label, result_label, language = "Calculate", "Result", 'lang="en"'
+        button_label, result_label = "Calculate", "Result"
         if self.reading_time:
             title, amount_label, divisor_label, result_label = "Reading time", "Words", "Words per minute", "Minutes"
         if self.hebrew:
             title, amount_label, divisor_label = "זמן קריאה", "מספר מילים", "מילים בדקה"
-            button_label, result_label, language = "חישוב", "דקות", 'lang="he" dir="rtl"'
-        html = f"""<!doctype html>
-<html {language}>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>{title}</title>
-  {styles}
-</head>
-<body>
-  <main>
+            button_label, result_label = "חישוב", "דקות"
+        body = f"""  <main>
     <h1>{title}</h1>
     <label>{amount_label} <input id="{escape(self.amount[1:])}" type="number" step="any"></label>
     <label>{divisor_label} <input id="{escape(self.divisor[1:])}" type="number" step="any"></label>
     <button type="button" id="{escape(self.button[1:])}">{button_label}</button>
     <output id="{escape(self.result[1:])}" aria-label="{result_label}" aria-live="polite"></output>
-  </main>
-  {wiring}
-</body>
-</html>
-"""
-        return {page: html, **({style_path: _STYLE} if style_path else {}),
-                **({script_path: script} if script_path else {})}
+  </main>"""
+        return static_page(title, body, styles=_STYLE, script=script, manifest=manifest,
+                           hebrew=self.hebrew, color_scheme=True, script_at_end=True)
 
 
 def parse_division(goal, controls=None, *, manifest=None):
@@ -131,7 +110,7 @@ def parse_division(goal, controls=None, *, manifest=None):
     if reading:
         selectors = tuple(reading[key] for key in ("amount", "divisor", "button", "result"))
         if (len(set(selectors)) != 4 or (controls and set(controls) != {reading["button"]})
-                or not _supported_manifest(manifest)):
+                or not supported_manifest(manifest)):
             return None
         return DivisionBrief(*selectors, 0, "", reading_time=True, hebrew=reading.re is _READING_HE)
     match = _SHARE.search(goal) or _RATIO.search(goal)
@@ -144,20 +123,10 @@ def parse_division(goal, controls=None, *, manifest=None):
         return None
     if manifest:
         if (not _PURPOSE.fullmatch(goal[:match.start()]) or not _SOURCE_REQUEST.fullmatch(goal[invalid.end():])
-                or not _supported_manifest(manifest)):
+                or not supported_manifest(manifest)):
             return None
     digits = {"one": 1, "two": 2, "three": 3}.get(match["digits"].lower(), match["digits"])
     return DivisionBrief(amount, divisor, button, result, int(digits), invalid["text"])
-
-
-def _supported_manifest(manifest):
-    if not manifest:
-        return False
-    paths = tuple(map(PurePosixPath, manifest))
-    return (any(path.name == "index.html" for path in paths)
-            and len({path.parent for path in paths}) == 1
-            and len({path.suffix for path in paths}) == len(paths)
-            and all(path.name == "index.html" or path.suffix in {".css", ".js"} for path in paths))
 
 
 def explicit_division_plan(goal, controls):

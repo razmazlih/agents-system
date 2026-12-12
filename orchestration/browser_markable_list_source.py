@@ -2,6 +2,8 @@
 
 from html import escape
 
+from .browser_static import static_page
+
 
 _SCRIPT = """const app = document.querySelector(".markable-list");
 const input = document.querySelector("#item");
@@ -229,7 +231,6 @@ def render_markable_list_source(title: str, item_label: str, add_label: str, mar
                                 inactive_text: str, active_text: str, counter_label: str, *,
                                 filters: tuple[str, str] | None = None) -> dict[str, str]:
     """Keep display labels in markup and apply user input only as DOM text."""
-    title = escape(title)
     controls = ""
     if filters:
         all_label, unmarked_label = map(escape, filters)
@@ -238,19 +239,9 @@ def render_markable_list_source(title: str, item_label: str, add_label: str, mar
       <button id="show-all" type="button" data-filter="all" aria-pressed="true">{all_label}</button>
       <button id="show-unmarked" type="button" data-filter="unmarked" aria-pressed="false">{unmarked_label}</button>
     </div>"""
-    page = f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title}</title>
-  <link rel="stylesheet" href="app.css">
-  <script src="app.js" defer></script>
-</head>
-<body>
-  <main class="markable-list" data-mark-label="{escape(mark_label)}"
+    body = f"""  <main class="markable-list" data-mark-label="{escape(mark_label)}"
         data-inactive-text="{escape(inactive_text)}" data-active-text="{escape(active_text)}">
-    <h1 dir="auto">{title}</h1>
+    <h1 dir="auto">{escape(title)}</h1>
     <label for="item" dir="auto">{escape(item_label)}</label>
     <div class="item-entry">
       <input id="item" type="text" maxlength="120" autocomplete="off" dir="auto">
@@ -261,8 +252,5 @@ def render_markable_list_source(title: str, item_label: str, add_label: str, mar
       <output id="packed-count" aria-labelledby="packed-count-label">0</output>
     </p>{controls}
     <ul id="items" role="list" aria-live="polite" aria-relevant="additions"></ul>
-  </main>
-</body>
-</html>
-"""
-    return {"index.html": page, "app.js": _SCRIPT, "app.css": _STYLES}
+  </main>"""
+    return static_page(title, body, styles=_STYLES, script=_SCRIPT)

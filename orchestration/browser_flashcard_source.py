@@ -3,19 +3,10 @@
 from html import escape
 import json
 
+from .browser_static import static_page
 
-_PAGE = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>{title}</title>
-  <link rel="stylesheet" href="app.css">
-  <script defer src="app.js"></script>
-</head>
-<body>
-  <main class="deck">
+
+_BODY = """  <main class="deck">
     <header class="deck-heading">
       <h1 dir="auto">{title}</h1>
       <p id="card-position" class="position">1 of {count}</p>
@@ -29,10 +20,7 @@ _PAGE = """<!doctype html>
       <button id="flip" type="button" aria-label="Flip" aria-pressed="false">Flip</button>
       <button id="next" type="button" aria-label="Next">Next</button>
     </div>
-  </main>
-</body>
-</html>
-"""
+  </main>"""
 
 _SCRIPT = """
 const cardText = document.querySelector("#card-text");
@@ -194,8 +182,6 @@ button:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
 def render_flashcard_source(title: str, cards: tuple[tuple[str, str], ...]) -> dict[str, str]:
     if not cards:
         raise ValueError("A flashcard deck needs at least one card")
-    return {
-        "index.html": _PAGE.format(title=escape(title), count=len(cards), first_question=escape(cards[0][0])),
-        "app.js": "const cards = " + json.dumps(cards, ensure_ascii=False) + ";\n" + _SCRIPT,
-        "app.css": _STYLES,
-    }
+    body = _BODY.format(title=escape(title), count=len(cards), first_question=escape(cards[0][0]))
+    script = "const cards = " + json.dumps(cards, ensure_ascii=False) + ";\n" + _SCRIPT
+    return static_page(title, body, styles=_STYLES, script=script, color_scheme=True)

@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from html import escape
 import re
 
+from .browser_static import ENTRY_FORM_STYLE, static_page
+
 
 _BRIEF = re.compile(
     r"\s*(?:build|create|make) an? interactive (?:browser app|web app|website) for (?:a )?"
@@ -45,18 +47,7 @@ class SavedEntries:
 
     def source(self):
         title, item, detail = map(escape, (self.title, self.item, self.detail))
-        return {
-            "index.html": f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title}</title>
-  <link rel="stylesheet" href="app.css">
-  <script src="app.js" defer></script>
-</head>
-<body>
-  <main>
+        body = f"""  <main>
     <h1>{title}</h1>
     <form>
       <label>{item.capitalize()} name <input id="name" required maxlength="120" dir="auto"></label>
@@ -65,13 +56,8 @@ class SavedEntries:
     </form>
     <p role="status"></p>
     <ul id="entries" aria-label="Saved entries"></ul>
-  </main>
-</body>
-</html>
-""",
-            "app.js": _SCRIPT,
-            "app.css": ENTRY_FORM_STYLE,
-        }
+  </main>"""
+        return static_page(self.title, body, styles=ENTRY_FORM_STYLE, script=_SCRIPT)
 
 
 def parse_saved_entries(goal):
@@ -150,16 +136,4 @@ name.addEventListener("keydown", event => {
   }
 });
 form.addEventListener("submit", event => event.preventDefault());
-"""
-
-ENTRY_FORM_STYLE = """:root { color-scheme: light dark; background: #f6f9ff; color: #071a3a; font: 1rem/1.5 system-ui; }
-body { margin: 0; padding: 1.25rem; }
-main { max-inline-size: 36rem; margin-inline: auto; }
-form, label { display: grid; gap: .5rem; }
-input, textarea, button { font: inherit; padding: .5rem; }
-textarea { min-block-size: 6rem; resize: vertical; }
-button { background: #155eef; color: #fff; border: 0; border-radius: .5rem; cursor: pointer; }
-li { margin-block: 1rem; overflow-wrap: anywhere; }
-.entry-detail { white-space: pre-wrap; margin-block-start: .25rem; }
-@media (prefers-color-scheme: dark) { :root { background: #071a3a; color: #f6f9ff; } }
 """

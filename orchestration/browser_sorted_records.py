@@ -6,7 +6,7 @@ from html import escape
 import json
 import re
 
-from .browser_saved_entries import ENTRY_FORM_STYLE
+from .browser_static import ENTRY_FORM_STYLE, static_page
 
 
 _RECORD = r"[A-Za-zא-ת][A-Za-zא-ת0-9 '&-]{0,23}?\s*\(-?[0-9]{1,7}(?:\.[0-9]{1,2})?\)"
@@ -44,8 +44,8 @@ _UNITS = {
     "מחיר": "מחירים", "עלות": "עלויות", "ציון": "ציונים", "כמות": "כמויות", "דירוג": "דירוגים",
 }
 _LABELS = {
-    False: ("en", "ltr", "Filter by name", "Original order", "Matching items", "Ascending", "Descending"),
-    True: ("he", "rtl", "סינון לפי שם", "סדר מקורי", "פריטים תואמים", "סדר עולה", "סדר יורד"),
+    False: ("Filter by name", "Original order", "Matching items", "Ascending", "Descending"),
+    True: ("סינון לפי שם", "סדר מקורי", "פריטים תואמים", "סדר עולה", "סדר יורד"),
 }
 
 
@@ -81,32 +81,21 @@ class SortedRecords:
 
     def source(self):
         title, button = escape(self.title), escape(self.button)
-        language, direction, filter_label, original, matches, ascending, descending = _LABELS[self.hebrew]
-        return {
-            "index.html": f"""<!doctype html>
-<html lang="{language}" dir="{direction}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<link rel="stylesheet" href="app.css">
-<script src="app.js" defer></script>
-</head>
-<body>
-<main>
+        filter_label, original, matches, ascending, descending = _LABELS[self.hebrew]
+        body = f"""<main>
 <h1>{title}</h1>
 <label>{filter_label} <input id="query" type="search" dir="auto" autocomplete="off"></label>
 <p><button id="sort" type="button">{button}</button> <output id="direction">{original}</output></p>
 <ul id="rows" aria-label="{matches}"></ul>
-</main>
-</body>
-</html>
-""",
-            "app.js": ("const records = " + json.dumps(self.records, ensure_ascii=True) + ";\n"
-                       + "const orderLabels = " + json.dumps([ascending, descending], ensure_ascii=True) + ";\n"
-                       + _SCRIPT),
-            "app.css": ENTRY_FORM_STYLE,
-        }
+</main>"""
+        return static_page(
+            self.title, body,
+            script=("const records = " + json.dumps(self.records, ensure_ascii=True) + ";\n"
+                    + "const orderLabels = " + json.dumps([ascending, descending], ensure_ascii=True) + ";\n"
+                    + _SCRIPT),
+            styles=ENTRY_FORM_STYLE,
+            hebrew=self.hebrew, explicit_ltr=True,
+        )
 
 
 _SCRIPT = """const query = document.getElementById("query");

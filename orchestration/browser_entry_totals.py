@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from html import escape
 import re
 
-from .browser_saved_entries import ENTRY_FORM_STYLE
+from .browser_static import ENTRY_FORM_STYLE, static_page
 
 
 _HEBREW = re.compile(
@@ -106,7 +106,6 @@ class EntryTotals:
     def source(self):
         title, unit, button, total = map(escape, (self.title, self.unit, self.button, self.total))
         item_name = f"שם {self.item}" if self.hebrew else f"{self.item.capitalize()} name"
-        language = 'lang="he" dir="rtl"' if self.hebrew else 'lang="en"'
         notice = ("יש להזין שם וכמות שלמה חיובית." if self.hebrew else "Enter a name and a positive whole amount.")
         category_field = ""
         counters = f'<p>{total} <output id="total" data-total="" aria-label="{total}">0</output></p>'
@@ -122,18 +121,7 @@ class EntryTotals:
             )
             notice = "Enter a name and a positive price with up to two decimal places, then choose a category."
         step = "0.01" if self.categories else "1"
-        return {
-            "index.html": f"""<!doctype html>
-<html {language}>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title}</title>
-  <link rel="stylesheet" href="app.css">
-  <script src="app.js" defer></script>
-</head>
-<body>
-  <main data-invalid="{escape(notice)}">
+        body = f"""  <main data-invalid="{escape(notice)}">
     <h1>{title}</h1>
     <form>
       <label>{escape(item_name)} <input id="name" required maxlength="120" dir="auto"></label>
@@ -144,13 +132,11 @@ class EntryTotals:
     <p role="status"></p>
     {counters}
     <ul id="entries"></ul>
-  </main>
-</body>
-</html>
-""",
-            "app.js": _SCRIPT,
-            "app.css": ENTRY_FORM_STYLE + "li { display: flex; justify-content: space-between; gap: 1rem; }\nselect { font: inherit; padding: .5rem; }\n",
-        }
+  </main>"""
+        styles = ENTRY_FORM_STYLE + """li { display: flex; justify-content: space-between; gap: 1rem; }
+select { font: inherit; padding: .5rem; }
+"""
+        return static_page(self.title, body, styles=styles, script=_SCRIPT, hebrew=self.hebrew)
 
 
 def parse_entry_totals(goal):

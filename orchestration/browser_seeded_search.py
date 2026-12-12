@@ -5,7 +5,7 @@ from html import escape
 import json
 import re
 
-from .browser_saved_entries import ENTRY_FORM_STYLE
+from .browser_static import ENTRY_FORM_STYLE, static_page
 
 
 _BRIEF = re.compile(
@@ -47,21 +47,17 @@ class SeededSearch:
 
     def source(self):
         title = escape(self.title)
-        return {
-            "index.html": f"""<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title><link rel="stylesheet" href="app.css"><script src="app.js" defer></script></head>
-<body><main><h1>{title}</h1>
+        body = f"""<main><h1>{title}</h1>
 <form id="search-form">
 <label>Search<input type="search" id="search"></label>
 <button type="button" id="filter">{escape(self.filter_label)}</button>
 <button type="button" id="clear">{escape(self.clear_label)}</button>
 </form>
 <ul id="items" aria-live="polite"></ul>
-</main></body></html>
-""",
-            "app.js": f"const items = {json.dumps(self.items)};\n" + """const search = document.querySelector("#search");
+</main>"""
+        return static_page(
+            self.title, body,
+            script=f"const items = {json.dumps(self.items)};\n" + """const search = document.querySelector("#search");
 const list = document.querySelector("#items");
 
 function render(query) {
@@ -85,8 +81,8 @@ document.querySelector("#clear").addEventListener("click", () => {
 });
 render("");
 """,
-            "app.css": ENTRY_FORM_STYLE + "\ninput { box-sizing: border-box; inline-size: 100%; }\n",
-        }
+            styles=ENTRY_FORM_STYLE + "\ninput { box-sizing: border-box; inline-size: 100%; }\n",
+        )
 
 
 def parse_seeded_search(goal):

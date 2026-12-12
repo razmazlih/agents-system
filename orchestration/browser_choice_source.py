@@ -3,6 +3,8 @@
 from html import escape
 import re
 
+from .browser_static import static_page
+
 
 _SCRIPT = """const choices = document.querySelectorAll(".option button");
 const summary = document.querySelector("#summary");
@@ -179,29 +181,15 @@ def _summary(empty):
 
 
 def _files(title, choices, result, script, styles):
-    title = escape(title)
     items = "\n".join(choices)
-    page = f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title}</title>
-  <link rel="stylesheet" href="app.css">
-  <script src="app.js" defer></script>
-</head>
-<body>
-  <main>
-    <h1 dir="auto">{title}</h1>
+    body = f"""  <main>
+    <h1 dir="auto">{escape(title)}</h1>
     <ul class="options">
 {items}
     </ul>
 {result}
-  </main>
-</body>
-</html>
-"""
-    return {"index.html": page, "app.js": script, "app.css": styles}
+  </main>"""
+    return static_page(title, body, styles=styles, script=script)
 
 
 def render_choice_source(title: str, options: tuple[tuple[str, str], ...], empty: str) -> dict[str, str]:

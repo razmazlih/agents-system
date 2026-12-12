@@ -302,6 +302,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(["expect_text_exact", "#faq-1[open] > p", "Walk-ins are welcome."], actions)
         self.assertIn(["expect_text_exact", "#faq-2[open] > p", "Bring the item."], actions)
         self.assertEqual(set(brief.source()), {"index.html", "app.css"})
+        self.assertNotIn("<script", brief.source()["index.html"])
         self.assertNotIn(" open", brief.source()["index.html"])
         self.assertIsNone(parse_native_faq(goal.replace("leave the other unchanged", "close the other")))
         generate = AsyncMock(side_effect=AssertionError("The recognized FAQ should use the compiler"))
@@ -2963,6 +2964,35 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertIn('src="scale.js"', files["index.html"])
         self.assertIn('querySelector("#answer")', files["scale.js"])
         self.assertIsNone(parse_declared_temperature(goal + " Keep a history.", manifest=tuple(files)))
+
+    def test_declared_assets_are_local_and_keep_their_repair_order(self):
+        cases = (
+            (parse_division, "Build an interactive reading time calculator. Enter the word count in #length and "
+             "words per minute in #speed. Click #measure to show only the minutes rounded up in #duration."),
+            (parse_declared_queue, "Build an interactive event queue. Enter a ticket name in #ticket. "
+             "Clicking #submit appends it as an li in #waiting. Clicking #done removes the first ticket; "
+             "#remaining shows the current queue length as an integer. Start with no tickets."),
+            (parse_declared_temperature, "Convert Fahrenheit to Celsius. Read #temp, click #apply, and "
+             "show only the number with two decimal places in #answer."),
+        )
+        entry, css, js = "site/index.html", "site/view.css", "site/main.js"
+        for parse, request in cases:
+            for manifest in ((entry,), (js, entry), (entry, css), (js, entry, css)):
+                with self.subTest(recipe=parse.__name__, files=manifest):
+                    goal = request + " Use exactly " + ", ".join(manifest) + "."
+                    files = parse(goal, manifest=manifest).source(manifest)
+                    order = (css, js, entry) if parse is parse_declared_temperature else (entry, css, js)
+                    self.assertEqual(list(files), [path for path in order if path in manifest])
+                    page = files[entry]
+                    self.assertEqual('href="view.css"' in page, css in files)
+                    self.assertEqual("<style>" in page, css not in files)
+                    self.assertEqual('src="main.js"' in page, js in files)
+                    self.assertEqual("<script>" in page, js not in files)
+                    self.assertNotIn("site/", page)
+            for invalid in ((entry, "main.js"), (entry, js, "site/other.js"), (entry, "site/extra.html")):
+                with self.subTest(recipe=parse.__name__, invalid=invalid):
+                    goal = request + " Use exactly " + ", ".join(invalid) + "."
+                    self.assertIsNone(parse(goal, manifest=invalid))
 
     def test_reading_time_checks_whole_and_fractional_minutes_and_invalid_rate(self):
         goal = ("Build an interactive reading time calculator. Enter the word count in #length and words per "

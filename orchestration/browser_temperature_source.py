@@ -2,45 +2,32 @@
 
 from html import escape
 import json
-from pathlib import PurePosixPath
-import re
+from string import Template
+
+from .browser_static import static_page
 
 
 _UNIT_NAMES = {"celsius": "Celsius", "fahrenheit": "Fahrenheit", "kelvin": "Kelvin"}
 
-_PAGE = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <title>{source} to {destination}</title>
-  <link rel="stylesheet" href="app.css">
-  <script defer src="app.js"></script>
-</head>
-<body>
-  <main class="converter">
-    <h1>{source} to {destination}</h1>
+_BODY = """  <main class="converter">
+    <h1>{title}</h1>
     <form id="converter" novalidate>
-      <label for="quantity">Temperature in {source}</label>
+      <label for="{field}">{input_label}</label>
       <div class="controls">
-        <input type="text" id="quantity" inputmode="decimal" autocomplete="off"
+        <input type="text" id="{field}" inputmode="decimal" autocomplete="off"
                aria-describedby="quantity-error">
-        <button type="submit" id="convert">{button}</button>
+        <button type="submit" id="{control}">{button}</button>
       </div>
       <p id="quantity-error" role="alert" hidden></p>
-      <output id="result" for="quantity" aria-label="Temperature in {destination}" aria-live="polite"></output>
+      <output id="{result}" for="{field}" aria-label="{result_label}" aria-live="polite"></output>
     </form>
-  </main>
-</body>
-</html>
-"""
+  </main>"""
 
-_SCRIPT = r"""
-const decimalInput = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+_SCRIPT = Template(r"""
+const decimalInput = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$$/;
 const formatDecimal = new Intl.NumberFormat("en-US", {
   useGrouping: false,
-  maximumFractionDigits: 8,
+  $precision
 });
 
 const conversions = {
@@ -59,9 +46,9 @@ const conversions = {
 };
 
 const form = document.querySelector("#converter");
-const button = document.querySelector("#convert");
-const quantity = document.querySelector("#quantity");
-const result = document.querySelector("#result");
+const button = document.querySelector($control);
+const quantity = document.querySelector($field);
+const result = document.querySelector($result);
 const error = document.querySelector("#quantity-error");
 const convert = sourceUnit === destinationUnit
   ? value => value
@@ -78,16 +65,16 @@ function submitTemperature(event) {
   event.preventDefault();
   const input = quantity.value.trim();
   if (!decimalInput.test(input) || !Number.isFinite(Number(input))) {
-    showError("Enter a valid temperature.");
+    showError("$invalid");
     return;
   }
   const converted = convert(Number(input));
   if (!Number.isFinite(converted)) {
-    showError("This temperature is outside the supported range.");
+    showError("$overflow");
     return;
   }
   const display = formatDecimal.format(converted);
-  result.textContent = display === "-0" ? "0" : display;
+  result.textContent = $display;
   quantity.removeAttribute("aria-invalid");
   error.hidden = true;
   error.textContent = "";
@@ -99,9 +86,9 @@ button.addEventListener("click", submitTemperature);
 quantity.addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.isComposing) submitTemperature(event);
 });
-"""
+""")
 
-_STYLES = """
+_STYLES = Template("""
 :root {
   color-scheme: light dark;
   --background: #f6f9ff;
@@ -192,7 +179,7 @@ button:hover { background: #124ac2; }
 
 #quantity-error { color: var(--error); margin-block-end: 0; }
 
-#result {
+$result {
   display: block;
   margin-block-start: 1rem;
   min-height: 3rem;
@@ -204,54 +191,37 @@ button:hover { background: #124ac2; }
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-"""
+""")
 
 
-def render_temperature_source(source_unit: str, destination_unit: str, button: str) -> dict[str, str]:
-    page = _PAGE.format(source=_UNIT_NAMES[source_unit], destination=_UNIT_NAMES[destination_unit],
-                        button=escape(button))
+def render_temperature_source(source_unit: str, destination_unit: str, button: str, *,
+                              brief=None, manifest=None) -> dict[str, str]:
+    field, control, result = (brief.field, brief.control, brief.result) if brief else ("#quantity", "#convert", "#result")
+    hebrew = brief is not None and brief.hebrew
+    names = {"celsius": "צלזיוס", "fahrenheit": "פרנהייט", "kelvin": "קלווין"} if hebrew else _UNIT_NAMES
+    source, destination = names[source_unit], names[destination_unit]
+    title = f"המרה מ{source} ל{destination}" if hebrew else f"{source} to {destination}"
+    label = "טמפרטורה ב" if hebrew else "Temperature in "
+    body = _BODY.format(title=title, input_label=label + source, result_label=label + destination,
+                        button=escape(button), field=escape(field[1:]), control=escape(control[1:]),
+                        result=escape(result[1:]))
+    precision = "maximumFractionDigits: 8,"
+    display = 'display === "-0" ? "0" : display'
+    if brief:
+        precision = f"minimumFractionDigits: {brief.digits},\n  maximumFractionDigits: {brief.digits},"
+        display = "Object.is(converted, -0) ? formatDecimal.format(0) : display"
     unit_constants = (f"const sourceUnit = {json.dumps(source_unit)};\n"
                       f"const destinationUnit = {json.dumps(destination_unit)};\n")
-    return {"index.html": page, "app.js": unit_constants + _SCRIPT, "app.css": _STYLES}
+    script = unit_constants + _SCRIPT.substitute(
+        field=json.dumps(field), control=json.dumps(control), result=json.dumps(result),
+        precision=precision, display=display,
+        invalid="יש להזין טמפרטורה תקינה." if hebrew else "Enter a valid temperature.",
+        overflow="הטמפרטורה מחוץ לטווח הנתמך." if hebrew else "This temperature is outside the supported range.",
+    )
+    return static_page(title, body, styles=_STYLES.substitute(result=result), script=script,
+                       manifest=manifest, hebrew=hebrew, color_scheme=True)
 
 
 def render_declared_temperature_source(brief, manifest):
-    files = render_temperature_source(brief.source_unit, brief.destination_unit,
-                                      "המרה" if brief.hebrew else "Convert")
-    selectors = {"#quantity": brief.field, "#convert": brief.control, "#result": brief.result}
-    markup = {key[1:]: value[1:] for key, value in selectors.items()}
-    page = re.sub(r'\b(id|for)="(quantity|convert|result)"',
-                  lambda match: f'{match[1]}="{markup[match[2]]}"', files["index.html"])
-    script = re.sub(r'"(#quantity|#convert|#result)"',
-                    lambda match: json.dumps(selectors[match[1]]), files["app.js"])
-    script = script.replace("maximumFractionDigits: 8,", f"minimumFractionDigits: {brief.digits},\n"
-                            f"  maximumFractionDigits: {brief.digits},")
-    script = script.replace('display === "-0" ? "0" : display',
-                            'Object.is(converted, -0) ? formatDecimal.format(0) : display')
-    styles = files["app.css"].replace("#result {", brief.result + " {")
-    if brief.hebrew:
-        names = {"celsius": "צלזיוס", "fahrenheit": "פרנהייט", "kelvin": "קלווין"}
-        source, destination = names[brief.source_unit], names[brief.destination_unit]
-        page = page.replace('lang="en"', 'lang="he" dir="rtl"')
-        page = page.replace(f"{_UNIT_NAMES[brief.source_unit]} to {_UNIT_NAMES[brief.destination_unit]}",
-                            f"המרה מ{source} ל{destination}")
-        page = page.replace(f"Temperature in {_UNIT_NAMES[brief.source_unit]}", f"טמפרטורה ב{source}")
-        page = page.replace(f"Temperature in {_UNIT_NAMES[brief.destination_unit]}", f"טמפרטורה ב{destination}")
-        script = script.replace("Enter a valid temperature.", "יש להזין טמפרטורה תקינה.")
-        script = script.replace("This temperature is outside the supported range.", "הטמפרטורה מחוץ לטווח הנתמך.")
-    files = {}
-    css_path = next((path for path in manifest if path.endswith(".css")), None)
-    js_path = next((path for path in manifest if path.endswith(".js")), None)
-    if css_path:
-        page = page.replace("app.css", escape(PurePosixPath(css_path).name))
-        files[css_path] = styles
-    else:
-        page = page.replace('<link rel="stylesheet" href="app.css">', f"<style>\n{styles}</style>")
-    if js_path:
-        page = page.replace("app.js", escape(PurePosixPath(js_path).name))
-        files[js_path] = script
-    else:
-        page = page.replace('<script defer src="app.js"></script>', "")
-        page = page.replace("</body>", f"<script>\n{script}</script>\n</body>")
-    files[next(path for path in manifest if PurePosixPath(path).name == "index.html")] = page
-    return files
+    return render_temperature_source(brief.source_unit, brief.destination_unit, "המרה" if brief.hebrew else "Convert",
+                                     brief=brief, manifest=manifest)
