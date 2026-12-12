@@ -65,6 +65,8 @@ cd agents-system
 
 בבקשות בנייה או תיקון, השיחה מציגה את מסלול הפיתוח ואת סביבת העבודה. אם סביבת הביצוע חסרה, הטיוטה נשארת זמינה וההודעה מסבירה מה נדרש. במסירת אתר מופיעים התצוגה המקדימה וה־ZIP לאחר בדיקה. תיקון ריפו שנבדק מציע מועמד לאימוץ בהרשאה המתאימה. [תצוגה מקדימה מבדיקת דפדפן בנייד](docs/screenshots/software-delivery-preview-he.png) · [אימות מקומי עם Ollama](TESTING.md#software-delivery-and-follow-up-through-auto)
 
+בקשה לאישור קבלה בלבד נשארת בשיחה גם אם כבר יש פרויקט פתוח. במשימת מאגר מצומצמת, מודל מקומי שתומך בכלים יכול להתחיל בקריאת קוד מיד אחרי בדיקת סביבת העבודה. בבניית אתר עם קובצי מקור מוגדרים, Relay מנסה תחילה לקבוע מה ייבדק. אם התוכנית חלקית, אפשר להמשיך בטיוטה מבודדת. מעבר לבדיקה אינו אישור למסירה.
+
 בבניית אתר סטטי מתבנית, [engineering.py](orchestration/engineering.py) בוחר את המחולל ושומר את המזהה שלו לחידוש העבודה. כל מחולל מגדיר את התוכן והפעולות לבדיקה. [browser_static.py](orchestration/browser_static.py) מרכיב את מסמך ה־HTML ומקשר או מטמיע את ה־CSS וה־JavaScript לפי רשימת הקבצים המבוקשת.
 
 כשבקשת בנייה כוללת שמירת נתונים אחרי רענון, בדיקת הדפדפן יכולה לשמור ערך לדוגמה, לטעון מחדש את העמוד ולוודא שאותו ערך נשאר לפני שממשיכים לפעולות כמו ניקוי הרשימה. כללי הבדיקה נמצאים ב־[browser_persistence.py](orchestration/browser_persistence.py).
@@ -90,6 +92,7 @@ cd agents-system
 | כלים, מחקר ופיתוח | [רישום כלים](tools/registry.py) · [כניסה למחקר מתוך שיחה](backend/chat_research.py) · [איסוף וייחוס מקורות](integrations/research.py) · [סביבת ביצוע](execution/) |
 | תורים, למידה ומשאבים | [קיבולת תורים](orchestration/capacity.py) · [בקרת משאבי מודלים](models/resources.py) · [מעבדה](lab/) · [אישור מדיניות](docs/RUNTIME_POLICY.md) |
 | בדיקות וראיות | [חבילות הבדיקה](tests/) · [מסלולי CI](.github/workflows/checks.yml) · [דוחות אימות](docs/validation/) |
+| השוואת ביצוע ב־Auto | [משימות פיתוח](scripts/fixtures/execution_pilot.py) · [מדידת פעולות](scripts/execution_observations.py) · [הרצה](scripts/execution_pilot.py) · [תוצאות ומגבלות](docs/validation/execution-reliability-2026-12-12.md) |
 
 לאחר ההתקנה אפשר להריץ את בדיקות היחידה על המק. Linux משמש ל־CI ולבדיקות בידוד OCI. למסלול האינטגרציה המלא ב־Linux, התקינו את התלויות עם `RELAY_LINUX_VALIDATION=1 ./scripts/setup --with-postgres` ואת כלי PostgreSQL לפי מדריך הבדיקות. לאחר ההתקנה, `.venv/bin/python -m scripts.test_offline integration --with-postgres` מפעיל מסד זמני ומסיר אותו בסיום. [דרישות ופקודות לכל מסלול](TESTING.md#offline-regression)
 

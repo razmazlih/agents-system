@@ -1,6 +1,12 @@
 # Status
 
-## Adaptive execution · 2026-12-12
+## Execution reliability · 2026-12-13
+
+Runtime `dcafb4d` verified 20/20 public cases including all five continuations with zero false successes. Main also verified 20/20. Calls fell from 65 to 52, accounted tokens from 52,706 to 46,702 and summed case time from 232.147 to 193.388 seconds. One call had estimated usage.
+
+A separate Chrome check rejected an edited ZIP on `d943f2d`. After retaining opening assertions, `781ed95` passed 96 independent Chrome checks. Another three-task comparison tied at 1/3 and caught a false success for a group of requested controls. The new binding passed the targeted diagnostic. General improvement remains unproven. The independent private gate is outstanding and PR #44 remains a draft. [Reliability evidence and restart point](docs/validation/execution-reliability-2026-12-12.md)
+
+## Earlier adaptive execution · 2026-12-12
 
 The candidate supports incremental engineering in Auto and progress-based repository work. The release gate remains open. In the second independently held intake, both `544bfe0` and `139f157` verified 9 of 20 tasks against a threshold of 18. A separate Chrome exercise verified both the initial website and the retained edit. See the [validation report](docs/validation/adaptive-execution-2026-12-12.md) for the failed first intake and the limits of these observations.
 

@@ -4,6 +4,13 @@
 
 ## Software execution
 
+- [x] Compare main, the prior adaptive branch and a disposable action-first variant through Auto. Separate inventory, work attempts and verified artifacts. [Results](docs/validation/execution-reliability-2026-12-12.md)
+- [x] Preserve recent requirements under context pressure and verify that restricted operations stay blocked through recovery.
+- [x] Preserve initial assertions when a rejected interaction plan switches to single-action scenarios. Record the independent ZIP failure separately from the public score.
+- [x] Bind every explicitly grouped button ID to observed changes and reject substitute selectors.
+- [ ] Distinguish ambiguous references to protected files from general edit bans without inferring extra permissions.
+- [ ] Obtain an independently held fresh paired round for the current runtime with 20 scored tasks per arm, at least 18 verified and zero false successes.
+
 - [x] Allow scoped incremental drafts, retained reads, diagnostic probes and verification-driven repair through Auto.
 - [x] Compare clean Auto revisions with sealed evaluation and record both paired outcomes. [Evidence](docs/validation/adaptive-execution-2026-12-12.md)
 - [ ] Qualify the adaptive runtime on unseen tasks. Investigate build completion, missing provenance and pre-dispatch failures with new public controls. Keep the original sealed scores and independent threshold.

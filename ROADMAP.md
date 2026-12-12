@@ -2,6 +2,8 @@
 
 ## Adaptive execution
 
+The [execution comparison](docs/validation/execution-reliability-2026-12-12.md) separates admission, broker work and verified delivery. The remaining release work is to demonstrate reliable repairs and continuations on a new paired cohort under independent custody, including browser outcomes and false-success review.
+
 Scoped draft actions, shorter structured requests and receipt-based repair are implemented. The next gate is reliable completion on new tasks, particularly browser builds. The [adaptive execution report](docs/validation/adaptive-execution-2026-12-12.md) records the failed independent qualification and successful Chrome exercise. Broader tool profiles still require separate isolation and authorization review.
 
 ## Deployment target
