@@ -39,6 +39,7 @@ from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_declared_temperature, parse_temperature_app
 from orchestration.browser_text_transform import explicit_text_transform_plan
 from orchestration.browser_seeded_search import parse_seeded_search
+from orchestration.browser_page_content import literal_page_plan, repair_literal_page_content
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
@@ -242,6 +243,24 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    def test_literal_content_plan_preserves_requested_text_and_hours(self):
+        goal = ('Create a responsive website for a bookshop. The page title should be Paper Current. '
+                'Show the hours Friday 09:00–13:00. Add a section titled Weekend Reading. '
+                'Display "Independent books since 2014".')
+        plan = literal_page_plan(goal)
+        self.assertEqual(plan["source_files"], ["index.html", "app.css"])
+        self.assertEqual(plan["browser"]["actions"], [
+            ["expect_text_exact", "h1", "Paper Current"], ["expect_text_exact", "title", "Paper Current"],
+            ["expect_text", "main", "Weekend Reading"],
+            ["expect_text", "main", "Friday 09:00–13:00"], ["expect_text", "main", "Independent books since 2014"],
+        ])
+        repaired = repair_literal_page_content(goal, '<title>Paper Current</title><h1>Wrong</h1>'
+                                              '<main><h2>Weekend Reading</h2><p>Friday 09:00–13:00</p></main>')
+        self.assertIn("<h1>Paper Current</h1>", repaired)
+        self.assertIn("<p>Independent books since 2014</p>", repaired)
+        self.assertIn("<h2>Weekend Reading</h2>", repaired)
+        self.assertIsNone(literal_page_plan(goal + " Add a button to save a book."))
+
     def test_seeded_search_plan_checks_order_filter_empty_and_reset(self):
         goal = ("Create an interactive web app with an art supply list containing Sketch Pad, Ink Bottle, and Canvas. "
                 "Type a search term into the filter box and click Find to display only matching entries. "

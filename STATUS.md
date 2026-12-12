@@ -78,6 +78,8 @@ Explicit seeded search lists now build through a bounded template that preserves
 
 The workbench runs browser-only release `b8b4ea8`, preserving 109 conversation IDs. All five unchanged build cases verified with zero false successes. Fresh live Auto chats delivered packing and art-supply lists. Chrome checked partial case-insensitive matches, no matches, cleared input and restored item order at 360 and 1280 pixels.
 
+An explicit read-only studio page initially failed live Auto when the full design route returned no plan. For new browser pages with a literal title, Relay can derive checks for that title, stated section headings, listed hours and quoted visible text before source generation. Isolated Auto delivered a ceramics page and a bookshop page using Gemma 3 4B. The bookshop initially misplaced its requested title and tagline. The repair restored the literal content without replacing the existing sections, and Chromium replayed the frozen checks before delivery.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
