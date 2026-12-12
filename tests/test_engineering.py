@@ -3592,6 +3592,54 @@ function render() { output.textContent = price.value * quantity.value; }
         )
         self.assertEqual(edits, [sources[0], dict(sources[1], content=fixed + "\n")])
 
+    async def test_static_state_lost_on_reload_repairs_script_before_markup(self):
+        actions = [
+            {"type": "click_expect_change", "selector": "#add", "result_selector": "#saved", "text": "Birch"},
+            {"type": "navigate", "path": "/"},
+            {"type": "expect_text_exact", "selector": "#saved", "text": "Birch"},
+        ]
+        failure = json.dumps({"failed_actions": [{
+            "action": actions[2], "verified_before_reload": {"verified_action": 1, "reload_action": 2, "path": "/"},
+        }]})
+        script = {"path": "app.js", "content": "let entries = [];", "expected_sha256": None}
+        markup = dict(HTML, content='<output id="saved"></output><script src="app.js"></script>')
+        fixed = 'let entries = JSON.parse(localStorage.getItem("entries") || "[]");'
+        use_rewrite = False
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertEqual(data["target_file"], script["path"])
+            self.assertEqual(data["failed_reload"]["action"], actions[2])
+            if "Return only the complete JavaScript" in kwargs["system"]:
+                self.assertTrue(use_rewrite)
+                reply = fixed
+            else:
+                self.assertIn("Restore every saved entry", kwargs["system"])
+                reply = json.dumps({"replacements": [] if use_rewrite else [{"old": script["content"], "new": fixed}]})
+            return SimpleNamespace(
+                text=reply,
+                provider="local", model="fixture", simulated=False,
+                input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1,
+            )
+
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False,
+                  "source_files": ["app.js", "index.html"], "build_outputs": []}
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        goal = "Build a local list and keep saved entries after refresh."
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        edits = await adapter._implementation(
+            plan.nodes[2], goal, design, {"files": [], "wheels": []}, budget, emit,
+            previous=[markup, script], failure=failure,
+        )
+        self.assertEqual(edits, [markup, dict(script, content=fixed)])
+        use_rewrite = True
+        edits = await adapter._implementation(
+            plan.nodes[2], goal, design, {"files": [], "wheels": []}, RunBudget(), emit,
+            previous=[markup, script], failure=failure,
+        )
+        self.assertEqual(edits, [markup, dict(script, content=fixed + "\n")])
+
     async def test_missing_dynamic_output_after_a_verified_click_routes_to_its_script(self):
         script = {"path": "app.js", "content": "const add = document.getElementById('add');"}
         markup = {"path": "index.html", "content": (
@@ -3929,6 +3977,25 @@ class EngineeringApiTests(unittest.IsolatedAsyncioTestCase):
                          [{"selector": "#item", "text": "Brush handles"}])
         self.assertEqual(evidence["failed_actions"][0]["action"], actions[4])
         self.assertEqual(len(evidence["failed_actions"]), 1)
+
+    def test_reload_failure_reports_the_successful_pre_reload_assertion(self):
+        actions = [
+            {"type": "click_expect_change", "selector": "#add", "result_selector": "#saved", "text": "Birch"},
+            {"type": "navigate", "path": "/"},
+            {"type": "expect_text_exact", "selector": "#saved", "text": "Birch"},
+        ]
+        checks = [{"type": "http_status", "passed": True}] + [
+            {"type": action["type"], "passed": True} for action in actions[:2]
+        ] + [{"type": "expect_text_exact", "passed": False, "failure_reason": "selector_missing"}]
+        result = {"browser": {"error": "browser_assertion_failed", "viewports": [
+            {"width": 390, "status": 200, "document_width": 390, "checks": checks},
+        ]}}
+        evidence = json.loads(_repair_evidence(result, actions))
+        self.assertEqual(evidence["failed_actions"][0]["verified_before_reload"],
+                         {"verified_action": 1, "reload_action": 2, "path": "/"})
+        actions[0]["text"] = "Different"
+        evidence = json.loads(_repair_evidence(result, actions))
+        self.assertNotIn("verified_before_reload", evidence["failed_actions"][0])
 
     def test_v2_conversation_rows_upgrade_without_reclassifying_legacy_work(self):
         with TemporaryDirectory() as tmp:

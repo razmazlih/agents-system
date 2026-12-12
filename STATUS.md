@@ -44,6 +44,8 @@ The local workbench runs `79d0b7a`. Relay resolves a draft field reference to it
 
 The app-only update preserved 87 conversation IDs. The live guest-book build succeeded under the existing 8 GiB limit, and Chrome retained two newly entered names after reload. The live reading-log run failed browser verification when an expected row disappeared after reload. Its repair attempts did not recover the build.
 
+The next candidate retains evidence that a value was visible before the reload and routes a matching startup failure to the static JavaScript source. In an isolated control, Gemma 3 4B restored a deliberately omitted storage initialization in the generated guest book, and both rows passed the original Chromium checks at both viewport widths. The HTML and browser plan were preserved.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

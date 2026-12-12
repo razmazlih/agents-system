@@ -21,6 +21,29 @@ def asks_for_page_replay(goal):
     return bool(_REQUEST.search(goal))
 
 
+def lost_state_after_reload(actions, checks, number):
+    """Find a successful assertion of the same value before the failed reload replay."""
+    failed = actions[number - 1]
+    if failed["type"] != "expect_text_exact" or not failed["text"].strip():
+        return None
+    witness = None
+    replay = None
+    for index, (action, check) in enumerate(zip(actions[:number - 1], checks[1:number]), 1):
+        if not check["passed"]:
+            return None
+        kind = action["type"]
+        if kind == "navigate":
+            replay = {"verified_action": witness, "reload_action": index, "path": action["path"]} if witness else None
+            witness = None
+        elif kind in {"click", "click_expect_change", "fill", "type_text", "fill_click_read_number"}:
+            replay = witness = None
+        selector = action.get("result_selector") if kind == "click_expect_change" else action.get("selector")
+        if (kind in {"click_expect_change", "expect_text_exact"} and selector == failed["selector"]
+                and action["text"] == failed["text"]):
+            witness = index
+    return replay
+
+
 def saved_list_row_checks(scenarios, goal):
     """Identify verified rows for consecutive submissions of distinct text values."""
     if (not scenarios or not asks_for_page_replay(goal) or not _DISPLAY_EACH_IN_LIST.search(goal)
