@@ -96,6 +96,8 @@ Release `4ce6062` preserved 121 conversations and delivered two live Hebrew prev
 
 Release `fef8763` preserved 123 conversations and delivered both Hebrew previews. Chrome found that the market stylesheet overrode the document's RTL declaration. The verifier now measures the computed direction of the body and main content. Replaying the original market files failed at 360, 390 and 1280 pixels and passed at all three after the stylesheet repair.
 
+Browser release `a24debe` preserved 125 conversations and kept all five frozen build cases verified with zero false successes. Fresh live Hebrew studio and market pages delivered previews. Independent Chrome runs verified readable UTF-8 text, titles, section headings, computed RTL and no horizontal overflow at 360 and 1280 pixels. PR #40 includes the RTL verifier and responsive repair.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
