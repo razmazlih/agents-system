@@ -225,6 +225,12 @@ def delivery_intent(prompt):
     line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
     if _REPOSITORY_EDIT.match(line) and (repository or _REPO.search(_QUOTES.sub("", line))):
         return DeliveryIntent(mode="repository")
+    # A problem statement can identify the repository before a separate
+    # instruction tells Relay to edit it.
+    scope, separator, instruction = directive.partition(".")
+    if (separator and _REPO.search(_QUOTES.sub("", scope))
+            and _REPOSITORY_EDIT.match(_REQUEST.sub("", instruction.lstrip()))):
+        return DeliveryIntent(mode="repository")
     if footer_addition(text):
         return DeliveryIntent(follows_project_work=True, artifact_scope_needed=True)
     if _INLINE_CODE_REQUEST.match(line) and not repository:

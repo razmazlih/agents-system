@@ -112,6 +112,8 @@ The live tool-library FAQ delivered on `6639500` and passed keyboard and pointer
 
 Release `7de6902` preserved all 130 existing conversations during the app-only update. The repair café request delivered through live Auto. Independent Chrome checks confirmed both live FAQ previews at 360 and 1280 pixels, including keyboard and pointer operation. The release passed 1,527 Linux offline tests with six skips and all five unchanged build scenarios.
 
+Auto now recognizes a repository problem statement followed by a separate edit instruction. The project workspace check runs before admission. The unchanged shipping-rounding case entered the repository workflow with Gemma 3 4B and failed at the repair limit. A diagnostic trace showed that the model repeatedly proposed a function signature absent from the observed file. The no-broker control passed.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

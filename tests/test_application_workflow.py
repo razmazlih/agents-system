@@ -93,6 +93,11 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
                                  ("Build a responsive standalone recipe-scaling website. Don't write any files.", None),
                                  ("Build a website. Do not create any files.", None),
                                  ("Fix the import bug in this repository", "repository"),
+                                 ("The label in my repository comes out blank. Please fix the label formatter.", "repository"),
+                                 ("התווית בריפו נעלמת. תקן את פונקציית העיצוב.", "repository"),
+                                 ("The label in my repository comes out blank. Explain the cause.", None),
+                                 ('The label in my repository comes out blank. "Fix the formatter" is an example.', None),
+                                 ("The label in my repository comes out blank. Fix it, but do not edit files.", None),
                                  ("תקן את הבדיקה במאגר הקוד הזה", "repository"),
                                  ("Explain how to create a website", None),
                                  ("Create a website plan", None),
@@ -209,7 +214,7 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
 
                 own = await open_chat("catalog-demo")
                 other = await open_chat("catalog-other")
-                prompt = {"prompt": "Fix the failing test."}
+                prompt = {"prompt": "The test fails in my repository. Please fix the failing test."}
                 before = await client.post(own + "/messages", json=prompt)
                 self.assertEqual(before.json()["code"], "workspace_required")
                 await action(client, "checkout.attach", {"commit": commit, "source": "sample"},
