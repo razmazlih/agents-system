@@ -182,6 +182,61 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 if inspect_first:
                     self.assertNotIn("inspected_source", json.loads(runner._generate.await_args_list[1].args[2]))
 
+    async def test_team_route_uses_available_schema_then_can_start_an_incremental_draft(self):
+        plan = EngineeringPlan(adaptive=True)
+        broker = SimpleNamespace(call=AsyncMock(return_value={
+            "base": BASE, "files": [], "wheels": [], "engineering_explore": 1,
+        }))
+        gateway = SimpleNamespace(uses_ollama=True)
+        runner = EngineeringRun(broker, gateway, AgentRegistry.load())
+        goal = "Build a portfolio website. Use exactly public/index.html, public/palette.css and scripts/main.js."
+
+        async def start():
+            with patch("orchestration.engineering.route_goal", return_value=SimpleNamespace(mode="workflow")):
+                return await runner.execute_step(
+                    plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=RunBudget(24000),
+                    project="home", run_id="run", emit=lambda *args: self.events.append(args),
+                    conversation=SCOPE["conversation"], intent="build")
+
+        runner._generate = AsyncMock(return_value=SimpleNamespace(
+            text='{"design": "missing checks"}', model="local", output_tokens=10))
+        fallback = await start()
+        self.assertTrue(fallback["adaptive"])
+        self.assertEqual(fallback["design"], {})
+        self.assertEqual(runner._generate.await_count, 2)
+        self.assertIn("browser", runner._generate.await_args_list[0].kwargs["response_schema"]["required"])
+        runner._generate = AsyncMock(return_value=SimpleNamespace(
+            text=json.dumps({"design": "Show the title", "browser": {
+                "actions": [["expect_text_exact", "h1", "Gallery"]]}}), model="local", output_tokens=20))
+        accepted = await start()
+        self.assertEqual(accepted["design"]["browser"]["entry"], "public")
+        runner._generate.assert_awaited_once()
+        self.assertTrue(all(c.args[1] == "engineering.inspect" for c in broker.call.await_args_list))
+
+    async def test_compact_checks_inherit_a_retained_entry_and_reject_a_different_one(self):
+        plan = EngineeringPlan(adaptive=True)
+        runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        source = {"path": "public/index.html", "content": "<h1>Library</h1>"}
+        workspace = {"base": BASE, "files": [{"path": source["path"], "sha256": "a" * 64}],
+                     "verification": {"browser": {"server": "static", "entry": "public"}}}
+
+        async def revise(**options):
+            response = {"design": "Check heading", "browser": {
+                "actions": [["expect_text_exact", "h1", "Library"]], **options}}
+            runner._generate = AsyncMock(return_value=SimpleNamespace(
+                text=json.dumps(response), model="local", output_tokens=30))
+            with patch("orchestration.engineering.develop", AsyncMock(return_value=[source])):
+                return await runner._work(plan.nodes[1], "Revise the title", workspace, SCOPE, "home", "run",
+                                          RunBudget(24000), lambda *args: None, context=[], replies=None,
+                                          memory=None, state=None, persist=None)
+
+        contract = (await revise())["contract"]
+        self.assertEqual(contract["browser"]["entry"], "public")
+        self.assertTrue(contract["replay_previous_browser"])
+        self.assertIn("browser", runner._generate.await_args.kwargs["response_schema"]["required"])
+        with self.assertRaises(InvalidReport):
+            await revise(entry=".")
+
     async def test_anchor_recovery_sends_one_verified_source_and_omits_unrelated_bodies(self):
         original, other = "let score = 12;", "let unrelated = 42;"
         files = [dict(path=name, bytes=len(body), sha256=digest(body.encode()), excerpt=body)

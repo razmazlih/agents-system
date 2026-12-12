@@ -4003,6 +4003,10 @@ class EngineeringRun:
                     value = _ground_button_checks(value, goal)
                 browser = value.get("browser") or {}
                 static = browser.get("server", "static") == "static" and bool(browser)
+                if static and "entry" not in browser and (saved.get("browser") or {}).get("server") == "static":
+                    # A compact plan describes behavior. The approved revision
+                    # supplies its mount point. Explicit changes still fail below.
+                    value = dict(value, browser=dict(browser, entry=saved["browser"]["entry"]))
                 checked = self._check_delivery_design(
                     value, goal, require_state=service_state, manifest=manifest, entry=entry, actual_sources=selector_map,
                     compact_browser=static and not manifest and not known and not value.get("build_outputs")
@@ -4018,8 +4022,10 @@ class EngineeringRun:
 
             verifier = replace(step, agent="quality_assurance" if step.strength not in {"instant", "weak"}
                                else "software_engineer", id="design")
+            check_schema = (_static_plan_schema(4) if static_page and
+                            getattr(self.gateway, "uses_ollama", False) is True else None)
             contract = await self._model(verifier, specification, data, Design, _DESIGN_OUTPUT_TOKENS, budget, emit,
-                                         validate=check, minimum=384, attempts=2,
+                                         validate=check, minimum=384, attempts=2, response_schema=check_schema,
                                          scenario_retry=static_page and not _LIVE_TEXT_REQUEST.search(goal))
             emit("engineering.designed", {"node_id": step.id, "steps": len(contract["steps"])})
         emit("engineering.proposed", {"node_id": step.id, "files": len(edits)})
@@ -4072,11 +4078,9 @@ class EngineeringRun:
             # An explicitly selected engineering mode may replace a previous
             # brief. Let it propose a new contract or opt into actions. Default
             # to inspecting first for a routed continuation or an open project.
-            explore_first = (intent is not None or not revision) if workspace["files"] else (
-                route_goal(goal, self.registry, needs_memory=False).mode in {"multi_agent", "workflow"})
-            if adaptive and explore_first and (not saved or previous_browser.get("server") == "static"
-                                               and not saved.get("build_outputs")):
-                return start_work("inspect_existing" if workspace["files"] else "incremental_build")
+            if (adaptive and workspace["files"] and (intent is not None or not revision)
+                    and (not saved or previous_browser.get("server") == "static" and not saved.get("build_outputs"))):
+                return start_work("inspect_existing")
             if (revision and not replies and previous_browser.get("server") == "static"
                     and not saved.get("build_outputs")
                     and (saved.get("browser_replays") or len(previous_browser.get("actions", ())) >= MAX_BROWSER_ACTIONS)):
@@ -4240,8 +4244,13 @@ class EngineeringRun:
                 response_schema = _backend_plan_schema(backend_runtime)
             elif static and getattr(self.gateway, "uses_ollama", False) is True:
                 response_schema = _static_plan_schema(3 if numeric_output else 4)
-            if adaptive:
-                response_schema = None
+            # Team selection does not determine whether checks can be planned.
+            # Keep a usable constrained proposal, then fall through to drafting
+            # on rejection. Open-ended work can choose a first action directly.
+            if adaptive and response_schema is None:
+                if not workspace["files"] and route_goal(
+                        goal, self.registry, needs_memory=False).mode in {"multi_agent", "workflow"}:
+                    return start_work("incremental_build")
                 system += ('\nAlternatively start work now with one JSON action, e.g. '
                            '{"action":"write","path":"index.html","content":"..."} or '
                            '{"action":"read","path":"..."} if source inspection is needed. '
@@ -4269,8 +4278,9 @@ class EngineeringRun:
                                                  compact_browser=compact_browser),
                                              minimum=_DESIGN_MIN_OUTPUT,
                                              response_schema=response_schema,
-                                             attempts=1 if adaptive else 3, allow_action=adaptive,
-                                             scenario_retry=not adaptive and compact_browser and not _LIVE_TEXT_REQUEST.search(goal))
+                                             attempts=(2 if response_schema else 1) if adaptive else 3,
+                                             allow_action=adaptive,
+                                             scenario_retry=compact_browser and not _LIVE_TEXT_REQUEST.search(goal))
             except InvalidReport as error:
                 if not adaptive:
                     raise

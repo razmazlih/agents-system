@@ -977,6 +977,11 @@ class _Iteration:
                 # native proposals, without asking Ollama to dispatch a tool.
                 schema = (action_tool(s).parameters if s.get("action_format")
                           and getattr(self.runner.gateway, "uses_ollama", False) is True else None)
+                if schema and s["action_format"]["code"] in {"output_limit", "thinking_exhausted"}:
+                    # Limit only the recovery proposal, never the candidate
+                    # or its checks. The next decision can continue the edit.
+                    schema["properties"].pop("plan")
+                    schema["properties"]["edits"]["maxItems"] = 1
                 proposal = await self.model("software_engineer", ACT, response_schema=schema)
                 action = parse_action(proposal, s["editable_paths"])
                 try:

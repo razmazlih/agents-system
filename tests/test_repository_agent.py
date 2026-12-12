@@ -390,7 +390,8 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cutoff_recovery_uses_edit_headroom_but_ordinary_inspection_stays_small(self):
         for reason in ("output_limit", "thinking_exhausted"):
-            with self.subTest(reason=reason), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            with (self.subTest(reason=reason), patch.object(Decisions, "uses_ollama", True, create=True),
+                  self.assertRaisesRegex(ExecutionError, "Model stopped")):
                 await self.run_agent(['{"plan":["Inspect implementation"]}', '{"action":"read","path":"a.py"}',
                                       ProviderUnavailable("private malformed response", reason=reason),
                                       '{"action":"stop"}'])
@@ -399,6 +400,8 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(correction["max_output_tokens"], AgentRegistry.load()["software_engineer"].max_edit_tokens)
             self.assertGreater(correction["max_output_tokens"], edit["max_output_tokens"])
             self.assertEqual(json.loads(correction["prompt"])["action_format"]["code"], reason)
+            self.assertNotIn("plan", correction["response_schema"]["properties"])
+            self.assertEqual(correction["response_schema"]["properties"]["edits"]["maxItems"], 1)
             self.assertNotIn("private malformed response", str(self.copies))
 
     async def test_approved_new_path_can_recover_from_cutoff_without_an_existing_source(self):
