@@ -8,7 +8,27 @@ const input = document.querySelector("#item");
 const add = document.querySelector("#add");
 const items = document.querySelector("#items");
 const count = document.querySelector("#packed-count");
+const filterButtons = [...document.querySelectorAll("[data-filter]")];
+const rows = [];
 let marked = 0;
+let onlyUnmarked = false;
+
+function renderRows() {
+  const visible = onlyUnmarked ? rows.filter(entry => !entry.marked) : rows;
+  items.replaceChildren(...visible.map(entry => entry.row));
+}
+
+function renderCount() {
+  count.textContent = String(filterButtons.length ? rows.length - marked : marked);
+}
+
+for (const button of filterButtons) {
+  button.addEventListener("click", () => {
+    onlyUnmarked = button.dataset.filter === "unmarked";
+    for (const option of filterButtons) option.setAttribute("aria-pressed", String(option === button));
+    renderRows();
+  });
+}
 
 function appendItem() {
   const value = input.value.trim();
@@ -26,7 +46,7 @@ function appendItem() {
   row.className = "item-row";
   details.className = "item-details";
   name.className = "item-name";
-  name.id = "item-name-" + (items.children.length + 1);
+  name.id = "item-name-" + (rows.length + 1);
   name.dir = "auto";
   name.textContent = value;
   status.className = "item-status";
@@ -38,17 +58,25 @@ function appendItem() {
   mark.textContent = app.dataset.markLabel;
   mark.setAttribute("aria-describedby", name.id);
   mark.setAttribute("aria-pressed", "false");
+  const entry = { row, marked: false };
   mark.addEventListener("click", () => {
-    if (mark.getAttribute("aria-pressed") === "true") return;
+    if (entry.marked) return;
+    entry.marked = true;
     mark.setAttribute("aria-pressed", "true");
     status.textContent = app.dataset.activeText;
     marked += 1;
-    count.textContent = String(marked);
+    renderCount();
+    if (onlyUnmarked) {
+      renderRows();
+      filterButtons[1].focus();
+    }
   });
 
   details.append(name, status);
   row.append(details, mark);
+  rows.push(entry);
   items.append(row);
+  renderCount();
   input.value = "";
   input.focus();
 }
@@ -187,7 +215,9 @@ body { margin: 0; }
 .markable-list .item-status { display: block; }
 .markable-list .item-name { font-weight: 650; }
 .markable-list .item-status { color: var(--muted); }
-.markable-list .mark[aria-pressed="true"] { background: var(--marked); }
+.markable-list .mark[aria-pressed="true"],
+.markable-list .list-filters [aria-pressed="true"] { background: var(--marked); }
+.markable-list .list-filters { display: flex; flex-wrap: wrap; gap: .5rem; }
 
 @media (max-width: 25rem) {
   .markable-list .item-entry { grid-template-columns: 1fr; }
@@ -196,9 +226,18 @@ body { margin: 0; }
 
 
 def render_markable_list_source(title: str, item_label: str, add_label: str, mark_label: str,
-                                inactive_text: str, active_text: str, counter_label: str) -> dict[str, str]:
+                                inactive_text: str, active_text: str, counter_label: str, *,
+                                filters: tuple[str, str] | None = None) -> dict[str, str]:
     """Keep display labels in markup and apply user input only as DOM text."""
     title = escape(title)
+    controls = ""
+    if filters:
+        all_label, unmarked_label = map(escape, filters)
+        controls = f"""
+    <div class="list-filters" role="group" aria-label="Filter entries">
+      <button id="show-all" type="button" data-filter="all" aria-pressed="true">{all_label}</button>
+      <button id="show-unmarked" type="button" data-filter="unmarked" aria-pressed="false">{unmarked_label}</button>
+    </div>"""
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -220,7 +259,7 @@ def render_markable_list_source(title: str, item_label: str, add_label: str, mar
     <p class="item-count">
       <span id="packed-count-label" dir="auto">{escape(counter_label)}</span>
       <output id="packed-count" aria-labelledby="packed-count-label">0</output>
-    </p>
+    </p>{controls}
     <ul id="items" role="list" aria-live="polite" aria-relevant="additions"></ul>
   </main>
 </body>

@@ -452,6 +452,31 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_filtered_list_rejects_filter_that_only_changes_its_own_button_state(self):
+        from orchestration.browser_markable_list import parse_filtered_list
+        from orchestration.engineering import _design_actions
+
+        brief = parse_filtered_list(
+            "Build an interactive browser app for a reading shelf. Let me add a book title, "
+            "filter between all books and unread books, and mark a book as read. Show how many unread books remain."
+        )
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": _design_actions(
+            brief.browser_plan()["browser"]["actions"],
+        )})
+        sources = {path: text.encode() for path, text in brief.source().items()}
+        script = sources["app.js"]
+        broken = script.replace(b'    renderRows();\n  });\n}', b'  });\n}', 1)
+        self.assertNotEqual(script, broken)
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, sources, check)
+        self.assertTrue(good["passed"], good)
+        bad, _ = check_browser(sandbox, {**sources, "app.js": broken}, check)
+        self.assertFalse(bad["passed"], bad)
+        failed = [action for action, result in zip(check.actions, bad["viewports"][0]["checks"][1:])
+                  if not result["passed"] and not result.get("skipped")]
+        self.assertEqual([action.selector for action in failed], ["#show-unmarked"])
+
     def test_font_size_checks_computed_rendering_instead_of_the_number_label(self):
         from orchestration.browser_font_size import parse_font_size_app
         from orchestration.engineering import Design

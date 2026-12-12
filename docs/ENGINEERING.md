@@ -60,6 +60,8 @@ For a two-swatch palette with supported CSS color names and explicit selection t
 
 For an explicit temperature converter between Celsius, Fahrenheit and Kelvin, Relay checks the supplied examples against the unit formula. It verifies the initial blank result, the requested conversions and an additional fractional input before returning the running preview.
 
+For a fresh list with explicit add, mark, all-items and remaining-items views, Relay can verify the whole interaction in one browser session. It adds two entries, marks just one, switches views in both directions and checks that the remaining count and marked status are preserved. Supported examples include read books and completed tasks.
+
 For a fully specified two-button text-size app, Relay verifies the visible sample text and both sizes. Chromium checks the computed font size on the sample after each click, in addition to the numeric readout.
 
 For an explicit checklist that adds entries and marks each one independently, Relay compiles the list and checks two additions. It verifies that marking one entry leaves the other unmarked, both names stay visible, and the total changes correctly after each mark.

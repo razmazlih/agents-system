@@ -27,7 +27,7 @@ from orchestration.browser_echo import ground_name_echo_actions
 from orchestration.browser_flashcards import DeckContent, parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
-from orchestration.browser_markable_list import parse_markable_list
+from orchestration.browser_markable_list import parse_filtered_list, parse_markable_list
 from orchestration.browser_submit_repair import defer_generated_input_updates
 from orchestration.browser_quantities import equivalent_output_precision, ground_conversion_actions, output_precision
 from orchestration.browser_server_form import parse_server_append_form
@@ -414,6 +414,7 @@ _COMPILED_STATIC_METHODS = {
     "font_size_compiler": parse_font_size_app,
     "swatch_choice_compiler": parse_swatch_choice,
     "temperature_compiler": parse_temperature_app,
+    "filtered_list_compiler": parse_filtered_list,
     "markable_list_compiler": parse_markable_list,
     "flashcard_compiler": parse_flashcards,
 }

@@ -91,3 +91,76 @@ def parse_markable_list(goal):
             or match["add"].casefold() == match["mark"].casefold()):
         return None
     return MarkableListBrief(title.capitalize() + " checklist", item, match["add"], match["mark"], status)
+
+
+_FILTERED_LIST = re.compile(
+    rf"\s*(?:build|create|make) an? (?:interactive )?(?:browser app|web app|website) for "
+    rf"(?:(?:a|an) )?(?P<title>[a-z][a-z -]{{1,40}}?)[.!]\s+"
+    rf"(?:let me|let users|allow users to) add an? (?P<item>{_WORD})(?: title| name)?,\s*"
+    rf"filter between all (?P<all>{_WORD}) and (?P<inactive>{_WORD}) (?P<filtered>{_WORD}),\s*"
+    rf"and mark an? (?P<marked>{_WORD}) as (?P<active>{_WORD})[.!]\s+"
+    rf"(?:show|display) how many (?P<counted>{_WORD}) (?P<counted_items>{_WORD}) remain[.!]?\s*",
+    re.I,
+)
+_COMPLEMENTARY_STATES = {("read", "unread"), ("done", "open"), ("completed", "incomplete")}
+
+
+@dataclass(frozen=True)
+class FilteredListBrief:
+    title: str
+    item: str
+    plural: str
+    active: str
+    inactive: str
+
+    def browser_plan(self):
+        first, second = f"First {self.item}", f"Second {self.item}"
+        first_row = "#items > li:nth-child(1)"
+        second_row = "#items > li:nth-child(2)"
+        only_name = "#items > li:only-child .item-name"
+        active, inactive = self.active.capitalize(), self.inactive.capitalize()
+        return {
+            "design": f"Add {self.plural}, mark each as {self.active}, and filter without changing the remaining count.",
+            "browser": {"actions": [
+                ["expect_text_exact", "#items", ""],
+                ["expect_text_exact", "#packed-count", "0"],
+                ["fill", "#item", first],
+                ["click_expect_change", "#add", first_row + " .item-name", first],
+                ["fill", "#item", second],
+                ["click_expect_change", "#add", second_row + " .item-name", second],
+                ["expect_text_exact", "#packed-count", "2"],
+                ["click_expect_change", first_row + " .mark", first_row + " .item-status", active],
+                ["expect_text_exact", second_row + " .item-status", inactive],
+                ["expect_text_exact", "#packed-count", "1"],
+                ["click_expect_change", "#show-unmarked", only_name, second],
+                ["expect_text_exact", "#packed-count", "1"],
+                ["click_expect_change", "#show-all", first_row + " .item-name", first],
+                ["expect_text_exact", first_row + " .item-status", active],
+                ["expect_text_exact", second_row + " .item-name", second],
+                ["expect_text_exact", "#packed-count", "1"],
+            ]},
+        }
+
+    def source(self):
+        from .browser_markable_list_source import render_markable_list_source
+
+        return render_markable_list_source(
+            self.title, self.item.capitalize(), f"Add {self.item}", f"Mark as {self.active}",
+            self.inactive.capitalize(), self.active.capitalize(), f"{self.inactive.capitalize()} {self.plural}",
+            filters=(f"All {self.plural}", f"{self.inactive.capitalize()} {self.plural}"),
+        )
+
+
+def parse_filtered_list(goal):
+    match = _FILTERED_LIST.fullmatch(goal)
+    if match is None:
+        return None
+    labels = {key: value.casefold() for key, value in match.groupdict().items()}
+    item = labels["item"]
+    plural = item[:-1] + "ies" if item.endswith("y") and item[-2] not in "aeiou" else item + "s"
+    if ({labels[key] for key in ("all", "filtered", "counted_items")} != {plural}
+            or labels["marked"] != item or labels["counted"] != labels["inactive"]
+            or (labels["active"], labels["inactive"]) not in _COMPLEMENTARY_STATES
+            or re.search(r"\b(?:and|with|using|plus)\b", labels["title"])):
+        return None
+    return FilteredListBrief(match["title"].strip().capitalize(), item, plural, labels["active"], labels["inactive"])

@@ -1319,6 +1319,25 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(parse_monthly_choice(goal + " Add checkout."))
         self.assertEqual(calls, [{"topic": "music theory", "count": 3}])
 
+    def test_filtered_list_keeps_counter_and_checks_each_view(self):
+        from orchestration.browser_markable_list import parse_filtered_list
+
+        goal = ("Create an interactive web app for a weekly task board. Let me add a task name, "
+                "filter between all tasks and open tasks, and mark a task as done. Show how many open tasks remain.")
+        brief = parse_filtered_list(goal)
+        checked = EngineeringRun._check_delivery_design(
+            Design.model_validate(brief.browser_plan()).model_dump(), goal, require_state=False,
+            manifest=(), entry=None, compact_browser=True,
+        )
+        actions = checked["browser"]["actions"]
+        self.assertEqual([a["text"] for a in actions if a.get("selector") == "#packed-count"],
+                         ["0", "2", "1", "1", "1"])
+        filters = [a for a in actions if a["selector"] in {"#show-all", "#show-unmarked"}]
+        self.assertEqual([a["text"] for a in filters], ["Second task", "First task"])
+        self.assertIn("Open tasks", brief.source()["index.html"])
+        self.assertIsNone(parse_filtered_list(goal + " Persist everything across reloads."))
+        self.assertIsNone(parse_filtered_list(goal.replace("and open tasks", "and done tasks")))
+
     def test_font_size_recipe_preserves_requested_copy_and_verifies_rendered_changes(self):
         from orchestration.browser_font_size import parse_font_size_app
 
