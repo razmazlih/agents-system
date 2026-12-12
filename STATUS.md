@@ -46,7 +46,7 @@ The app-only update preserved 87 conversation IDs. The live guest-book build suc
 
 The local workbench runs `0c27a54`. Relay retains evidence that a value was visible before reload and routes a matching startup failure to the static JavaScript source. In an isolated control, Gemma 3 4B restored a deliberately omitted storage initialization in the generated guest book, and both rows passed the original Chromium checks at both viewport widths. The HTML and browser plan were preserved.
 
-The app-only update preserved 89 conversation IDs. A fresh reading-log build subsequently delivered a live preview with Gemma 3 4B. Chrome retained two newly entered titles after reload. A separate travel-checklist request initially failed planning. The checklist planner now accepts more equivalent ways to describe the starting items and remaining count, and the original travel-checklist request passed isolated Auto and returned HTTP 200 with Gemma 3 4B.
+The app-only update preserved 89 conversation IDs. A fresh reading-log build subsequently delivered a live preview with Gemma 3 4B. Chrome retained two newly entered titles after reload. A separate travel-checklist request initially failed planning. The checklist planner now accepts more equivalent ways to describe the starting items and remaining count. The recipe passed isolated Auto and live Auto on `4f4bd04` with Gemma 3 4B. In the delivered Chrome preview, the remaining count changed from 3 to 2 on check and back to 3 on uncheck. The app-only update preserved 91 conversation IDs.
 
 ## Relay Next execution recovery · 2026-12-10
 
