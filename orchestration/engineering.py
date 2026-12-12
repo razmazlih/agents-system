@@ -19,7 +19,7 @@ from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, di
 from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
-from orchestration.browser_counter import simple_counter_plan
+from orchestration.browser_counter import explicit_counter_plan, simple_counter_plan
 from orchestration.browser_entry_totals import parse_entry_totals
 from orchestration.browser_font_size import parse_font_size_app
 from orchestration.browser_revision_edits import background_change, edit_background, edit_heading, heading_change
@@ -2844,6 +2844,24 @@ class EngineeringRun:
                     raise rejected
                 raise BudgetExceeded("Engineering repair cannot fit the required source and failure evidence. Narrow the requested change or context.")
         selected = required | ({row["path"] for row in sources or ()} & set(design.get("source_files", ())))
+        if (previous is None and not existing and not sources and browser and browser["server"] == "static"
+                and len(manifest) == 1 and manifest[0].lower().endswith(".html") and not replies
+                and not self._fits(step, system, data, 3600, _SOURCE_MIN_OUTPUT, budget)):
+            path = manifest[0]
+            compact = {"requirements": goal, "target_file": path, "implementation_notes": design.get("design"),
+                       "selectors": list(dict.fromkeys(
+                           action[key] for action in browser["actions"]
+                           for key in ("selector", "result_selector", "control_selector", "unchanged_selector")
+                           if key in action
+                       ))}
+            single_page = (
+                "Return the complete runnable HTML for target_file with inline style and script. "
+                "Use the supplied selectors, native button controls, and responsive layout. "
+                "Implement the requested behavior for general inputs. Do not hardcode browser fixtures, "
+                "make network requests, or reference other files."
+            )
+            return await self._model(step, single_page, compact, Implementation, 2400, budget, emit,
+                                     validate=validate, single_path=path, minimum=_PATCH_MIN_OUTPUT)
         can_split = previous is None and single_path is None and 2 <= len(selected) <= 8 and (not existing or bool(sources))
         tools_enabled = getattr(self.gateway, "supports_native_tools", False)
         if construction_state is not None and not can_split:
@@ -3377,6 +3395,14 @@ class EngineeringRun:
             literal_actions = _operator_browser_actions(goal) if manifest else ()
             conditional_results = list(_conditional_browser_results(goal))[:MAX_BROWSER_ACTIONS]
             static = bool(manifest and not require_state)
+            if static and not (literal_actions or conditional_results or replies or history or older or memory):
+                if counter := explicit_counter_plan(goal, controls):
+                    proposal = self._check_delivery_design(
+                        Design.model_validate(counter).model_dump(), goal,
+                        require_state=False, manifest=manifest, entry=entry,
+                    )
+                    emit("engineering.designed", {"node_id": step.id, "steps": 0})
+                    return {"design": proposal, "workspace": workspace}
             direct_plan = None
             direct_method = flashcards = None
             if not (history or older or replies or controls or conditional_results or memory):

@@ -28,7 +28,7 @@ from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
-from orchestration.browser_counter import simple_counter_plan
+from orchestration.browser_counter import explicit_counter_plan, simple_counter_plan
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_flashcards import parse_flashcards
 from orchestration.browser_heading import server_heading_plan
@@ -2561,6 +2561,39 @@ function render() { output.textContent = price.value * quantity.value; }
                 self.assertEqual(result["design"]["source_files"], ["index.html"])
                 self.assertEqual(result["design"]["browser"]["actions"][-1]["text"], "3")
                 self.assertEqual(len(calls), 1)
+
+    async def test_explicit_counter_uses_trusted_steps_and_preserves_the_manifest(self):
+        goal = ("Build an interactive visitor counter. Start with 0 visitors in #total (number only). "
+                "#enter adds one, #exit removes one without going below zero, and #empty resets it. "
+                "Use exactly index.html.")
+        controls = {"#enter", "#exit", "#empty"}
+        self.assertIsNone(explicit_counter_plan(goal.replace("adds one", "adds two"), controls))
+        self.assertIsNone(explicit_counter_plan(goal.replace("with 0", "with 3"), controls))
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        generate = AsyncMock(side_effect=AssertionError("Explicit counter does not need a model plan"))
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="one", run_id="fixture", emit=emit)
+        checked = result["design"]
+        self.assertEqual(checked["source_files"], ["index.html"])
+        actions = checked["browser"]["actions"]
+        self.assertEqual(actions[1:3], [{"type": "click", "selector": "#exit"},
+                                       {"type": "expect_text_exact", "selector": "#total", "text": "0"}])
+        self.assertEqual((actions[-1]["selector"], actions[-1]["text"]), ("#empty", "0"))
+        generate.side_effect = None
+        generate.return_value = SimpleNamespace(text="<main>Counter</main>", provider="local", model="fixture",
+                                                simulated=False, input_tokens=1, output_tokens=1,
+                                                cost_usd=0, latency_ms=1)
+        runner._fits = lambda *_args, **_kwargs: False
+        edits = await runner._implementation(
+            plan.nodes[1], goal, checked, {"files": [], "wheels": []}, budget, emit, sources=[],
+        )
+        request = json.loads(generate.call_args.kwargs["prompt"])
+        self.assertEqual(request["selectors"], ["#total", "#exit", "#enter", "#empty"])
+        self.assertNotIn("browser", request)
+        self.assertEqual(edits[0]["path"], "index.html")
 
     async def test_truncated_design_keeps_budget_and_can_use_compact_actions(self):
         actions = [["expect_text_exact", "#slot", "Open"], ["click", "#reserve"],
