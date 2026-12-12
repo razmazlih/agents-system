@@ -783,16 +783,16 @@ class _Iteration:
             system += "\n" + PYTHON_EDIT_GUIDANCE
         native_enabled = getattr(self.runner.gateway, "supports_native_tools", False) is True
         has_source = bool(s["read_paths"] or s.get("source_coverage"))
-        if role == "software_engineer":
+        if role == "software_engineer" and s["stage"] == "act":
             # A search proposal is short. A literal replacement may need to
             # quote the source and supply a new body in the same JSON object.
-            maximum = 512
-            if s["stage"] == "act" and has_source:
-                largest = max((len(row["content"].encode()) for row in s["read_context"]), default=0)
-                maximum = max(maximum, 256 + 2 * largest)
-                if s.get("action_format") or s["edits"]:
-                    maximum = agent.max_output_tokens
-            agent = replace(agent, max_output_tokens=min(agent.max_output_tokens, maximum))
+            ceiling = agent.max_edit_tokens or agent.max_output_tokens
+            largest = max((len(row["content"].encode()) for row in s["read_context"]), default=0)
+            maximum = max(agent.max_output_tokens, 256 + 2 * largest)
+            cutoff = (s.get("action_format") or {}).get("code") in {"output_limit", "thinking_exhausted"}
+            if cutoff or (has_source and (s.get("action_format") or s["edits"])):
+                maximum = ceiling
+            agent = replace(agent, max_output_tokens=min(ceiling, maximum))
         # Repository edits require exact, potentially long literal anchors.
         # Use the compact established patch protocol after source inspection.
         native = s["stage"] == "act" and native_enabled and not (correction or has_source)

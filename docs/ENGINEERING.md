@@ -2,6 +2,8 @@
 
 ## Adaptive drafts
 
+Repository edits use the registered optional `max_edit_tokens` allowance. The built-in software engineer can request up to 2,048 output tokens for literal edits and cutoff recovery. Ordinary answers and worker reports keep their 512-token ceiling. Custom profiles without the setting retain their normal output ceiling. The gateway continues to enforce context fit, machine limits and the original user budget.
+
 When a conversation resumes, the broker can supply complete small files in its inspection. Relay compares both the byte length and SHA-256, checks that the target was included in the actual model request, then validates the proposed edit. A rejected edit grants no read coverage. Larger files need contiguous pages and a matching digest. A new page can justify another format correction. Repeating the same source or tool request cannot refill the action ledger.
 
 The draft can proceed to checks after a write or a complete reread when the remaining call budget needs to cover check design and a repair. Partial source, new evidence and failed probes still reach the next decision. A baseline failure in repository mode is recorded separately from a failed patch and cannot produce an adoption proof.

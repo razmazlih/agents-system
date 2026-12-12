@@ -248,6 +248,61 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                 result = await self.generate(gateway, requirements=requirement, json_object=True)
                 self.assertEqual(result.model, expected)
 
+    async def test_software_specialist_answer_fits_2048_context_without_edit_allowance(self):
+        goal = "Explain a Python function."
+        answer = "A function groups reusable instructions."
+        requests = []
+
+        def handler(payload):
+            if payload.get("format") == "json":
+                proposal = {"mode": "specialist", "rationale": "One software question.",
+                            "work": [{"specialist": "software_engineer", "objective": goal}],
+                            "acceptance_criteria": []}
+                return httpx.Response(200, json=native(payload["model"], json.dumps(proposal)))
+            options = payload["options"]
+            requests.append((options["num_ctx"], options["num_predict"]))
+            return httpx.Response(200, json=native(payload["model"], answer))
+
+        gateway = make_gateway(handler, env={"MODEL_CONTEXT_TOKENS": "2048"}, pinned_model=LIGHT)
+        runner = AdaptiveRun(AgentRegistry.load(), gateway, None, EngineLimits())
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await runner.prepare(goal, [], "specialist", budget, emit)
+        self.assertEqual(plan.nodes[0].agent, "software_engineer")
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="test", run_id="fixture", emit=emit)
+        self.assertEqual(result["answer"], answer)
+        self.assertEqual(requests, [(2048, 512)])
+
+    async def test_software_worker_report_fits_2048_context_without_edit_allowance(self):
+        from dataclasses import replace
+        from orchestration import Engine
+
+        goal = "Describe a Python function."
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            report = {"summary": "A callable block.", "findings": [], "limitations": []}
+            return httpx.Response(200, json=native(payload["model"], json.dumps(report)))
+
+        gateway = make_gateway(handler, env={"MODEL_CONTEXT_TOKENS": "2048"}, pinned_model=LIGHT)
+        registry = AgentRegistry.load()
+        # Fit the separate manager synthesis in this window. Keep every worker at its registered limit.
+        registry = AgentRegistry([replace(registry["manager"], max_output_tokens=512), *registry.ranked(goal)])
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        store = self.enterContext(closing(Store(":memory:")))
+        engine = Engine(store, gateway, ToolRegistry(store, root), EngineLimits(max_depth=1), registry)
+        self.addAsyncCleanup(engine.close)
+        await engine.start()
+        result = await engine.wait(await engine.submit(goal, workers=["software_engineer"]))
+        self.assertEqual(result["status"], "completed", result["error"])
+        worker, manager = requests
+        self.assertEqual((worker["options"]["num_ctx"], worker["options"]["num_predict"]), (2048, 512))
+        contribution, = json.loads(manager["messages"][-1]["content"])["worker_reports"]
+        self.assertEqual(contribution["agent"], "software_engineer")
+        self.assertEqual(contribution["report"]["summary"], "A callable block.")
+
     async def test_model_without_observed_native_tools_uses_existing_json_request(self):
         def handler(payload):
             self.assertNotIn("tools", payload)

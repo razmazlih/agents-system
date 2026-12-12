@@ -396,10 +396,21 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
                                       '{"action":"stop"}'])
             first, read, edit, correction = self.model.calls
             self.assertEqual([row["max_output_tokens"] for row in (first, read, edit)], [512, 512, 512])
-            self.assertEqual(correction["max_output_tokens"], AgentRegistry.load()["software_engineer"].max_output_tokens)
+            self.assertEqual(correction["max_output_tokens"], AgentRegistry.load()["software_engineer"].max_edit_tokens)
             self.assertGreater(correction["max_output_tokens"], edit["max_output_tokens"])
             self.assertEqual(json.loads(correction["prompt"])["action_format"]["code"], reason)
             self.assertNotIn("private malformed response", str(self.copies))
+
+    async def test_approved_new_path_can_recover_from_cutoff_without_an_existing_source(self):
+        self.broker.paths.append("fresh.py")
+        cutoff = ProviderUnavailable("truncated", reason="output_limit")
+        with self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await self.run_agent(['{"plan":["Add the requested source"]}', cutoff, '{"action":"stop"}'],
+                                 scope={"editable_paths": ["a.py", "fresh.py"]})
+        self.assertEqual(self.broker.ops, ["repository.inspect"])
+        self.assertEqual([call["max_output_tokens"] for call in self.model.calls[-2:]], [512, 2048])
+        self.assertFalse(self.copies[-1]["edits"])
+        self.assertIsNone(self.copies[-1]["adoption"])
 
     async def test_native_invalid_output_can_recover_but_model_and_tool_denials_never_retry(self):
         failed = ProviderUnavailable('REJECTED_REPLY_SENTINEL', reason='invalid_output')
