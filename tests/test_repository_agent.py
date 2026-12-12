@@ -682,6 +682,14 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("PRIVATE_REVIEW", str(self.model.calls[-1]["system"]))
             with self.assertRaisesRegex(InvalidReport, "Invalid repository review"):
                 await self.run_agent([*actions, malformed, malformed], user_context=context)
+            rejection = '{"accept":false,"reason":"Correct the candidate body."}'
+            with self.assertRaises(asyncio.CancelledError):
+                await self.run_agent([*actions, rejection, asyncio.CancelledError()], user_context=context)
+            correction = json.loads(self.model.calls[-1]["prompt"])
+            self.assertTrue(correction["verification"]["ok"])
+            self.assertEqual(correction["diff"]["changes"], [change])
+            self.assertEqual(correction["correction"]["repair"], "Correct the candidate body.")
+
         self.assertNotIn("repository.adopt", self.broker.ops)
 
     async def test_review_keeps_user_context_when_cached_admission_is_unavailable(self):
