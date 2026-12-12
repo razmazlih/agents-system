@@ -251,12 +251,26 @@ class Chrome:
                 if (error.name === 'SyntaxError') return 'selector_invalid';
                 throw error;
             }
+            if (ACTION.type === 'expect_hidden') {
+                return !Array.from(document.querySelectorAll(ACTION.selector)).some(node =>
+                    node.checkVisibility({opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true})
+                ) || 'control_visible';
+            }
             if (!element) return 'selector_missing';
             if (ACTION.type === 'expect_direction') {
                 return getComputedStyle(element).direction === ACTION.direction || 'direction_mismatch';
             }
             if (ACTION.type === 'expect_text') return element.textContent.includes(ACTION.text) || 'text_mismatch';
             if (ACTION.type === 'expect_text_exact') return exactText(element, ACTION.text) === ACTION.text || 'text_mismatch';
+            if (ACTION.type === 'set_checked') {
+                if (document.querySelectorAll(ACTION.selector).length !== 1) return 'selector_ambiguous';
+                if (!(element instanceof HTMLInputElement) || element.type !== 'checkbox')
+                    return 'control_not_fillable';
+                if (element.matches(':disabled')) return 'control_disabled';
+                if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return 'control_hidden';
+                if (element.checked !== ACTION.checked) element.click();
+                return element.checked === ACTION.checked || 'value_rejected';
+            }
             if (ACTION.type === 'click') {
                 if (element.disabled) return 'control_disabled';
                 if (!element.getClientRects().length) return 'control_hidden';
@@ -265,6 +279,8 @@ class Chrome:
             }
             if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
                 element instanceof HTMLSelectElement)) return 'control_not_fillable';
+            if (element instanceof HTMLInputElement && ['checkbox', 'radio'].includes(element.type))
+                return 'control_not_fillable';
             if (element.disabled || element.readOnly) return 'control_disabled';
             if (ACTION.type === 'type_text' && element instanceof HTMLSelectElement)
                 return 'control_not_fillable';

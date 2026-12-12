@@ -58,6 +58,14 @@ class _SelectorAction(Strict):
 class _Click(_SelectorAction):
     type: Literal["click"]
 
+class _ExpectHidden(_SelectorAction):
+    type: Literal["expect_hidden"]
+
+
+class _SetChecked(_SelectorAction):
+    type: Literal["set_checked"]
+    checked: bool
+
 
 class _BackgroundColor(_SelectorAction):
     type: Literal["expect_background_color"]
@@ -149,7 +157,7 @@ class _Navigate(Strict):
 
 
 Action = Annotated[
-    _Click | _Text | _ClickExpectChange | _FillClickReadNumber | _BackgroundColor | _FontSize | _TextDirection | _Navigate,
+    _Click | _SetChecked | _ExpectHidden | _Text | _ClickExpectChange | _FillClickReadNumber | _BackgroundColor | _FontSize | _TextDirection | _Navigate,
     Field(discriminator="type"),
 ]
 
@@ -256,7 +264,7 @@ class _InteractionObservation(Strict):
 
 
 class _BrowserAssertion(Strict):
-    type: Literal["http_status", "click", "click_expect_change", "fill", "type_text", "expect_text", "expect_text_exact",
+    type: Literal["http_status", "click", "set_checked", "expect_hidden", "click_expect_change", "fill", "type_text", "expect_text", "expect_text_exact",
                   "expect_background_color", "expect_font_size", "expect_direction", "navigate", "responsive",
                   "fill_click_read_number"]
     passed: bool
@@ -268,7 +276,7 @@ class _BrowserAssertion(Strict):
 
     failure_reason: Annotated[
         Literal["http_status", "wrong_document", "selector_invalid", "selector_missing", "text_mismatch",
-                "control_disabled", "control_hidden", "control_not_fillable", "value_rejected",
+                "control_disabled", "control_hidden", "control_visible", "control_not_fillable", "value_rejected",
                 "page_unavailable", "text_unchanged", "selector_ambiguous", "control_not_clickable",
                 "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch",
                 "font_size_mismatch", "direction_mismatch"] | None,

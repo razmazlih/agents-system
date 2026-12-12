@@ -559,6 +559,40 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_hidden_expectation_rejects_any_visible_match(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        plan = BrowserCheck.model_validate({
+            "viewports": [390], "actions": [{"type": "expect_hidden", "selector": ".filtered"}],
+        })
+        source = b'<p class="filtered" hidden>First</p><p class="filtered" hidden>Second</p>'
+        good, _ = check_browser(sandbox, {"index.html": source}, plan)
+        self.assertTrue(good["passed"], good)
+        bad, _ = check_browser(sandbox, {"index.html": source.removesuffix(b" hidden>Second</p>") + b">Second</p>"}, plan)
+        self.assertFalse(bad["passed"], bad)
+        self.assertEqual(bad["viewports"][0]["checks"][1]["failure_reason"], "control_visible")
+
+    def test_checkbox_state_is_idempotent_and_does_not_fill_text(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        page = b'<input type="checkbox" id="option"><output id="state">off</output><script src="app.js"></script>'
+        script = b"""document.querySelector('#option').onchange = event => {
+            document.querySelector('#state').textContent = event.target.checked ? 'on' : 'off';
+        };"""
+        actions = []
+        for state in (True, True, False):
+            actions.extend([
+                {"type": "set_checked", "selector": "#option", "checked": state},
+                {"type": "expect_text_exact", "selector": "#state", "text": "on" if state else "off"},
+            ])
+        check = BrowserCheck.model_validate({"viewports": [390], "actions": actions})
+        report, _ = check_browser(sandbox, {"index.html": page, "app.js": script}, check)
+        self.assertTrue(report["passed"], report)
+        invalid, _ = check_browser(sandbox, {"index.html": page.replace(b'type="checkbox"', b'type="text"'),
+                                             "app.js": script}, check)
+        self.assertFalse(invalid["passed"], invalid)
+        self.assertEqual(invalid["viewports"][0]["checks"][1]["failure_reason"], "control_not_fillable")
+
     def test_reload_checks_saved_list_entries_in_order_before_clearing(self):
         from orchestration.engineering import Design, EngineeringRun
 

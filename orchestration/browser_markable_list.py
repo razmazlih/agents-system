@@ -164,3 +164,61 @@ def parse_filtered_list(goal):
             or re.search(r"\b(?:and|with|using|plus)\b", labels["title"])):
         return None
     return FilteredListBrief(match["title"].strip().capitalize(), item, plural, labels["active"], labels["inactive"])
+
+
+def explicit_persistent_toggle_plan(goal, labels):
+    """Compile checks for named rows whose binary state survives a reload."""
+    seed = re.search(r"\bstart with (?:two|three|2|3) ([a-z][a-z -]{1,25}):\s*([^.!?]{3,160})[.!?]", goal, re.I)
+    transition = re.search(
+        r"\beach (?:row|item|entry) has (?:an? )?([A-Z][\w -]{0,23}?) button "
+        r"which changes to ([A-Z][\w -]{0,23}?) while that (?:row|item|entry) is ([\w -]{2,28})[.!?]",
+        goal, re.I,
+    )
+    filtered = re.search(r"\binclude (?:an? )?([A-Z][\w -]{0,23}?) checkbox\b", goal, re.I)
+    if (not seed or not transition or not filtered
+            or not re.search(r"\bshow the number .{2,36} even when filtered\b", goal, re.I)
+            or not re.search(r"\bkeep the .{2,36} states? after refreshing the page\b", goal, re.I)
+            or re.search(r"\b(?:also|sort|delete|export|history|upload|server|database)\b", goal, re.I)):
+        return None
+    entries = [part.strip() for part in re.split(r",\s*(?:and\s+)?|\s+and\s+", seed[2])]
+    if (len(entries) not in {2, 3} or len(set(entries)) != len(entries)
+            or any(not re.fullmatch(r"[\w][\w -]{0,30}", entry) for entry in entries)):
+        return None
+    idle, active, state = transition.groups()
+    if labels != {idle} or idle.casefold() == active.casefold():
+        return None
+    if not re.search(r"\bnumber " + re.escape(state) + r" even when filtered\b", goal, re.I):
+        return None
+    count_caption = state.capitalize() + ":"
+    actions = [["expect_text_exact", f"#name-{index}", label] for index, label in enumerate(entries, 1)]
+    actions.extend([
+        ["expect_text_exact", "#toggle-1", idle],
+        ["click_expect_change", "#toggle-1", "#toggle-1", active],
+        ["click_expect_change", "#toggle-2", "#toggle-2", active],
+        ["expect_text_exact", "#count", f"{count_caption} 2"],
+        ["navigate", "/"],
+        ["expect_text_exact", "#toggle-1", active],
+        ["expect_text_exact", "#toggle-2", active],
+        ["set_checked", "#filter", True],
+        ["expect_hidden", "#name-1"],
+        ["expect_hidden", "#name-2"],
+        ["expect_text_exact", "#count", f"{count_caption} 2"],
+        ["set_checked", "#filter", False],
+        ["click_expect_change", "#toggle-2", "#toggle-2", idle],
+        ["expect_text_exact", "#count", f"{count_caption} 1"],
+        ["navigate", "/"],
+        ["expect_text_exact", "#toggle-1", active],
+        ["expect_text_exact", "#toggle-2", idle],
+    ])
+    return {
+        "design": (
+            f"Render {', '.join(entries)} in order inside list #items. On each row put its name in a separate "
+            "element with class item-name and ID name-N and its button with ID toggle-N, numbering from one. "
+            f"Keep the button ID unchanged as its label changes from {idle} to {active} and back. "
+            f"Start all rows available. Label the native checkbox #filter {filtered[1]}. "
+            "When filtering, hide active rows with the hidden attribute without changing their state. "
+            f"Always render #count as {count_caption} followed by a space and the number of active rows, including hidden rows. "
+            "Persist row states with localStorage and restore them before rendering. Default the filter to unchecked."
+        ),
+        "browser": {"actions": actions},
+    }

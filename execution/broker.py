@@ -74,6 +74,7 @@ class Verify(Candidate, EngineeringScope):
     cli: CliCheck | None = None
     test_only: bool = False
     fresh: bool = False
+    replay_previous_browser: bool = False
     build_outputs: list[str] = Field(default_factory=list, max_length=8)
 
 
@@ -364,13 +365,22 @@ class Broker:
                 wheels = development.selected_wheels(candidate, cache, self.sandbox, deps)
             browser, cli, build_outputs = value.browser, value.cli, value.build_outputs
             expected_delivery = None
+            browser_replays = list(snapshot.checks.get("browser_replays", ())) if snapshot else []
+            if value.replay_previous_browser:
+                if not snapshot or value.test_only or not browser or browser.get("server", "static") != "static":
+                    raise ExecutionError("invalid_arguments", "Replay requires an edited retained static preview.")
+                prior_browser = snapshot.checks.get("browser") or {}
+                if prior_browser.get("server") != "static":
+                    raise ExecutionError("invalid_arguments", "Replay requires a retained static browser plan.")
+                browser_replays.append(prior_browser)
             if snapshot is not None and value.test_only:
                 browser, cli, build_outputs = (snapshot.checks[key] for key in ("browser", "cli", "build_outputs"))
                 cli = CliCheck.model_validate(cli) if cli else None
                 expected_delivery = fingerprint(snapshot.delivered)
             return self._verify(project, candidate, browser, build_outputs, wheels, cancel,
                                 cli=cli, test_only=value.test_only, expected_delivery=expected_delivery,
-                                conversation=value.conversation, revision=value.revision)
+                                conversation=value.conversation, revision=value.revision,
+                                browser_replays=browser_replays)
         raise ExecutionError("capability_denied", "The execution capability is unavailable")
 
     def _inspect_snapshot(self, project, args, cancel):
@@ -439,7 +449,7 @@ class Broker:
                 **({"failure_stage": result.failure_stage} if getattr(result, "failure_stage", None) else {})}
 
     def _verify(self, project, sources, raw_browser, build_outputs, wheels, cancel, *, cli=None,
-                test_only=False, expected_delivery=None, conversation=None, revision=None):
+                test_only=False, expected_delivery=None, conversation=None, revision=None, browser_replays=()):
         from .browser import BrowserCheck
         from .development import _test_counts
 
@@ -448,6 +458,13 @@ class Broker:
                 or browser and not browser.api_checks
                 and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"} for action in browser.actions)):
             raise ExecutionError("checks_unavailable", "A behavioral browser or CLI verification plan is required")
+        if len(browser_replays) > 2:
+            raise ExecutionError("limit", "Too many retained browser replays for one verified revision.")
+        replays = [BrowserCheck.model_validate(raw) for raw in browser_replays]
+        if replays and (browser is None or browser.server != "static" or any(
+            prior.server != "static" or prior.entry != browser.entry for prior in replays
+        )):
+            raise ExecutionError("invalid_arguments", "Retained checks must serve the same static entry.")
         files = dict(sources)
         outputs = tuple(source_path(path) for path in build_outputs)
         if (len(set(outputs)) != len(outputs) or any(not path.startswith("dist/") for path in outputs)
@@ -513,7 +530,18 @@ class Broker:
         source_sha256 = fingerprint(files)
         if expected_delivery is not None and source_sha256 != expected_delivery:
             return dict(response, ok=False, error="rebuilt_digest_mismatch")
+        prior_results = []
         if browser:
+            for prior in replays:
+                result, _ = self.browser(self.sandbox, files, prior, wheels=None, cancel=cancel,
+                                         timeout=self._check_timeout(deadline, 35))
+                prior_results.append(result)
+                if not result["passed"]:
+                    return dict(response, ok=False, error="retained_browser_replay_failed",
+                                browser_replays=prior_results,
+                                failed_replay_actions=[action.model_dump() for action in prior.actions])
+            if prior_results:
+                response["browser_replays"] = prior_results
             browser_result, screenshot = self.browser(
                 self.sandbox, files, browser, wheels=(wheels or None) if browser.server == "python" else None,
                 cancel=cancel, timeout=self._check_timeout(deadline, 35),
@@ -529,6 +557,8 @@ class Broker:
         if not test_only:
             checks = {"browser": browser.model_dump() if browser else None,
                       "cli": cli.model_dump() if cli else None, "build_outputs": build_outputs}
+            if replays:
+                checks["browser_replays"] = [prior.model_dump() for prior in replays]
             if (browser and browser.server != "static" and browser_result.get("isolated_backend") is True
                     and callable(getattr(self.sandbox, "start_private_service", None))):
                 checks["service"] = {"image": self.sandbox.image,
@@ -639,7 +669,7 @@ class Broker:
 
         actions = (snapshot.checks.get("browser") or {}).get("actions", ())
         browser_preview = bool(revision_scope and snapshot.checks.get("service") and any(
-            action["type"] in {"click", "click_expect_change", "fill", "type_text"} for action in actions
+            action["type"] in {"click", "set_checked", "click_expect_change", "fill", "type_text"} for action in actions
         ))
         if browser_preview:
             service = defer(on_open=True)
@@ -651,7 +681,8 @@ class Broker:
                     raise
                 service = defer()
         storage = {}
-        if observes_page_reload(snapshot.checks.get("browser")):
+        if any(observes_page_reload(check) for check in
+               [snapshot.checks.get("browser"), *snapshot.checks.get("browser_replays", [])]):
             storage["isolated_storage"] = True
             if revision_scope is not None:
                 conversation, revision = revision_scope

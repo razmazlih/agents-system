@@ -33,3 +33,57 @@ def explicit_text_transform_plan(goal, labels):
             ["click_expect_change", button, "#result", operation(value)],
         ])
     return {"design": "Transform the entered text and display the result.", "browser": {"actions": actions}}
+
+
+def explicit_line_deduplication_plan(goal, labels):
+    """Ground browser witnesses for explicitly scoped stable line deduplication."""
+    requirements = (
+        r"\b(?:pasted column|line[- ]separated (?:input|values|entries))\b",
+        r"\b(?:remove|skip|discard) blank lines\b",
+        r"\b(?:repeated|duplicate) \w+\b",
+        r"\bkeep(?:ing)? the first occurrence\b",
+        r"\boriginal order\b",
+        r"\bone per line and (?:the )?count\b",
+        r"\b(?:textarea|text area)\b",
+    )
+    if len(labels) != 1 or not all(re.search(pattern, goal, re.I) for pattern in requirements):
+        return None
+    trim = re.search(r"\b([A-Z][\w -]{0,25}?) controls whether (?:outside|surrounding|leading and trailing) spaces are removed\b", goal)
+    fold = re.search(r"\b([A-Z][\w -]{0,25}?) controls whether differently cased \w+ count as (?:repeats|duplicates)\b", goal)
+    if (not trim or not fold or trim[1] == fold[1]
+            or re.search(r"\b(?:sort|reorder|export|upload|reverse|persist|history|casefolding)\b", goal, re.I)):
+        return None
+    declaration = re.search(r"\b" + re.escape(trim[1]) + r"\s+(?:and|,)\s+"
+                            + re.escape(fold[1]) + r"\s+checkboxes\b", goal)
+    if not declaration:
+        return None
+
+    source = "Rose\n  Sage  \nSage\nsage\n\n \nLime\nLime"
+    label, = labels
+    actions = [["fill", "#entries", source]]
+    for strip, ignore_case in ((False, False), (True, False), (True, True)):
+        values = (line.strip() if strip else line for line in source.splitlines() if line.strip())
+        seen = set()
+        result = []
+        for value in values:
+            key = value.lower() if ignore_case else value
+            if key not in seen:
+                seen.add(key)
+                result.append(value)
+        actions.extend([
+            ["set_checked", "#trim", strip], ["set_checked", "#ignore-case", ignore_case],
+            ["expect_text_exact", "#process", label],
+            ["click_expect_change", "#process", "#count", str(len(result))],
+            ["expect_text_exact", "#result", "\n".join(result)],
+        ])
+    actions.extend([["fill", "#entries", ""], ["click_expect_change", "#process", "#count", "0"],
+                    ["expect_text_exact", "#result", ""]])
+    return {
+        "design": (
+            f"Process lines from textarea #entries using checkbox #trim labeled {trim[1]} and checkbox "
+            f"#ignore-case labeled {fold[1]}. Remove blank lines and stable duplicates. Keep whitespace "
+            "when trimming is off. Treat whitespace-only input lines as blank in both modes. Show full output as literal whitespace-preserving text in a pre element "
+            "#result. Give #count a visible descriptive label next to its integer value."
+        ),
+        "browser": {"actions": actions},
+    }

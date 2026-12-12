@@ -35,7 +35,7 @@ def lost_state_after_reload(actions, checks, number):
         if kind == "navigate":
             replay = {"verified_action": witness, "reload_action": index, "path": action["path"]} if witness else None
             witness = None
-        elif kind in {"click", "click_expect_change", "fill", "type_text", "fill_click_read_number"}:
+        elif kind in {"click", "click_expect_change", "fill", "type_text", "set_checked", "fill_click_read_number"}:
             replay = witness = None
         selector = action.get("result_selector") if kind == "click_expect_change" else action.get("selector")
         if (kind in {"click_expect_change", "expect_text_exact"} and selector == failed["selector"]
@@ -114,7 +114,7 @@ def checks_changed_state_after_reload(browser):
             replay = None
             selector, text = action["result_selector"], action["text"]
             candidate = ((selector, text) if text.strip() and initial.get(selector) != text else None)
-        elif kind in {"click", "fill", "type_text", "fill_click_read_number"}:
+        elif kind in {"click", "fill", "type_text", "set_checked", "fill_click_read_number"}:
             started = True
             candidate = replay = None
         elif kind == "navigate":

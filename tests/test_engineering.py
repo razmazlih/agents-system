@@ -171,6 +171,53 @@ class BrokerTests(unittest.TestCase):
             self.assertNotIn("ticket", result)
             self.assertEqual(result["commands"][-1]["tests"]["run"], count)
 
+    def test_retained_browser_replay_uses_the_same_candidate_and_blocks_delivery_on_failure(self):
+        conversation = "a" * 32
+        scope = {"conversation": conversation, "fresh": True}
+        base = self.broker.dispatch("one", "engineering.inspect", scope)["base"]
+        proof = self.broker.dispatch("one", "engineering.verify",
+                                     {**scope, "base": base, "edits": [HTML], "browser": BROWSER})
+        receipt = self.broker.dispatch("one", "engineering.deliver",
+                                       {"ticket": proof["ticket"], "conversation": conversation})
+        retained = {"conversation": conversation, "revision": receipt["revision"]}
+        child = "<h1>Hello</h1><p>New behavior</p>"
+        args = {**retained, "base": self.broker.dispatch("one", "engineering.inspect", retained)["base"],
+                "edits": [{**HTML, "content": child, "expected_sha256": digest(HTML["content"].encode())}],
+                "replay_previous_browser": True,
+                "browser": {"actions": [{"type": "expect_text_exact", "selector": "p", "text": "New behavior"}]}}
+        seen = []
+        pass_prior = False
+
+        def browser(sandbox, files, check, **kwargs):
+            seen.append((files["index.html"], check.actions[0].selector))
+            return {"passed": pass_prior or check.actions[0].selector == "p"}, None
+
+        self.broker.browser = browser
+        rejected = self.broker.dispatch("one", "engineering.verify", args)
+        self.assertFalse(rejected["ok"])
+        self.assertEqual(rejected["error"], "retained_browser_replay_failed")
+        self.assertNotIn("ticket", rejected)
+        self.assertEqual(len(seen), 1)
+        pass_prior = True
+        seen.clear()
+        verified = self.broker.dispatch("one", "engineering.verify", args)
+        self.assertTrue(verified["ok"])
+        self.assertIn("ticket", verified)
+        self.assertEqual([item[0] for item in seen], [child.encode(), child.encode()])
+        self.assertEqual(seen[-1][1], "p")
+
+        delivered = self.broker.dispatch("one", "engineering.deliver",
+                                         {"ticket": verified["ticket"], "conversation": conversation})
+        retained["revision"] = delivered["revision"]
+        base = self.broker.dispatch("one", "engineering.inspect", retained)["base"]
+        pass_prior = False
+        edit = {**HTML, "content": "<h1>Changed</h1><p>New behavior</p>",
+                "expected_sha256": digest(child.encode())}
+        rejected = self.broker.dispatch("one", "engineering.verify",
+                                        {**retained, "base": base, "edits": [edit], "browser": args["browser"]})
+        self.assertEqual(rejected["error"], "retained_browser_replay_failed")
+        self.assertNotIn("ticket", rejected)
+
     def test_test_only_checks_exact_retained_build_and_rejects_different_output(self):
         conversation = "a" * 32
         scope = {"conversation": conversation, "fresh": True}
@@ -2705,6 +2752,67 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertEqual(results("Build an interactive app with meters and centimeters labels.", "2.5", "10"),
                          ["2.5", "10"])
 
+    def test_line_transform_rejects_conflicting_results_for_same_settings(self):
+        goal = "Build a browser app for cleaning a pasted column with a Match case checkbox."
+        scenario = {"fields": {"#input": "Oak\noak"}, "checked": {"#case": False},
+                    "button": "#process", "result": "#count", "after": "1"}
+        proposal = {"design": "Clean the names", "scenarios": [scenario, {**scenario, "after": "2"}]}
+        with self.assertRaisesRegex(InvalidReport, "predict conflicting results"):
+            _scenario_browser_proposal(proposal, operator_goal=goal)
+        proposal["scenarios"][1]["checked"] = {"#case": True}
+        accepted = _scenario_browser_proposal(proposal, operator_goal=goal)
+        self.assertIn(["set_checked", "#case", True], accepted["browser"]["actions"])
+
+    def test_explicit_line_cleanup_exercises_distinct_checkbox_modes(self):
+        from orchestration.browser_text_transform import explicit_line_deduplication_plan
+
+        goal = ("Build a browser app for cleaning a pasted column of colors. "
+                "Add a textarea, Strip spaces and Ignore casing checkboxes, and a Clean button. "
+                "Remove blank lines and duplicate colors, keeping the first occurrence and the original order. "
+                "Strip spaces controls whether surrounding spaces are removed. "
+                "Ignore casing controls whether differently cased colors count as duplicates. "
+                "Show the results one per line and the count.")
+        plan = explicit_line_deduplication_plan(goal, {"Clean"})
+        checked = EngineeringRun._check_delivery_design(
+            Design.model_validate(plan).model_dump(), goal, require_state=False, manifest=(), entry=None,
+            compact_browser=True,
+        )
+        self.assertEqual([row["text"] for row in checked["browser"]["actions"]
+                          if row["type"] == "click_expect_change"], ["5", "4", "3", "0"])
+        self.assertIsNone(explicit_line_deduplication_plan(goal + " Export the results.", {"Clean"}))
+
+    def test_persistent_toggle_witness_keeps_row_identity_across_reload(self):
+        from orchestration.browser_markable_list import explicit_persistent_toggle_plan
+
+        goal = ("Build an interactive browser board. Start with two doors: East and West. "
+                "Each row has a Lock button which changes to Unlock while that row is locked. "
+                "Include an Open only checkbox and show the number locked even when filtered. "
+                "Keep the door states after refreshing the page.")
+        plan = explicit_persistent_toggle_plan(goal, {"Lock"})
+        checked = EngineeringRun._check_delivery_design(
+            Design.model_validate(plan).model_dump(), goal, require_state=False, manifest=(), entry=None,
+            compact_browser=True,
+        )
+        actions = checked["browser"]["actions"]
+        reload_index = next(index for index, row in enumerate(actions) if row["type"] == "navigate")
+        self.assertEqual(actions[reload_index - 2]["result_selector"], actions[reload_index + 2]["selector"])
+        self.assertEqual(actions[reload_index + 1]["text"], "Unlock")
+        self.assertIsNone(explicit_persistent_toggle_plan(goal + " Export the doors.", {"Lock"}))
+
+    def test_scenario_sets_checkbox_state_before_submitting(self):
+        scenario = {"fields": {"#input": "On\nOff"}, "checked": {"#fold": False},
+                    "button": "#submit", "result": "#summary", "after": "Two values"}
+        proposal = {"design": "Submit settings", "scenarios": [scenario]}
+        checked = _scenario_browser_proposal(proposal)
+        self.assertEqual(checked["browser"]["actions"], [
+            ["fill", "#input", "On\nOff"],
+            ["set_checked", "#fold", False],
+            ["click_expect_change", "#submit", "#summary", "Two values"],
+        ])
+        for field in ({"#fold": "false"}, {"#input": True}):
+            with self.subTest(field=field), self.assertRaisesRegex(InvalidReport, "checkbox IDs"):
+                _scenario_browser_proposal({**proposal, "scenarios": [{**scenario, "checked": field}]})
+
     def test_compact_plan_rejects_duplicate_clicks_and_freezes_the_static_entry(self):
         goal = "Build an interactive signup list"
         plan = {"design": "Register a participant", "source_files": ["register.html"], "browser": {
@@ -4317,6 +4425,23 @@ class EngineeringApiTests(unittest.IsolatedAsyncioTestCase):
                          [{"selector": "#item", "text": "Brush handles"}])
         self.assertEqual(evidence["failed_actions"][0]["action"], actions[4])
         self.assertEqual(len(evidence["failed_actions"]), 1)
+
+    def test_browser_failure_reports_latest_verified_checkbox_in_current_page(self):
+        actions = [
+            {"type": "set_checked", "selector": "#old", "checked": True},
+            {"type": "navigate", "path": "/"},
+            {"type": "set_checked", "selector": "#filter", "checked": True},
+            {"type": "set_checked", "selector": "#filter", "checked": False},
+            {"type": "expect_hidden", "selector": "#row"},
+        ]
+        checks = [{"type": "http_status", "passed": True}] + [
+            {"type": action["type"], "passed": True} for action in actions[:-1]
+        ] + [{"type": "expect_hidden", "passed": False, "failure_reason": "control_visible"}]
+        result = {"browser": {"error": "browser_assertion_failed", "viewports": [
+            {"width": 390, "status": 200, "document_width": 390, "checks": checks},
+        ]}}
+        evidence = json.loads(_repair_evidence(result, actions))
+        self.assertEqual(evidence["failed_actions"][0]["verified_checkbox_values"], {"#filter": False})
 
     def test_reload_failure_reports_the_successful_pre_reload_assertion(self):
         actions = [
