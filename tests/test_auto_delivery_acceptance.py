@@ -92,6 +92,7 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
         for request in (
             "Refactor the parser in this repository without changing the original tests.",
+            "Update the importer in this repository without modifying tests.",
             "In this codebase, update the importer. Do not edit any tests.",
             "שנה במאגר את מיון התוצאות. השאר את הבדיקות הקיימות ללא שינוי.",
             "עדכן במאגר את התצוגה. השאר את מצב הלילה כברירת מחדל ואת הבדיקות ללא שינוי.",
@@ -124,7 +125,7 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(delivery_intent(request).discussion)
         self.assertTrue(explicitly_read_only_check("Run the tests without changing anything."))
 
-    async def test_auto_intent_constrains_pairs_and_rejects_mismatched_transport_before_submission(self):
+    async def test_auto_intent_rejects_mismatched_transport_before_submission(self):
         from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 
         prompt = "I need an offline tool for scheduling the staff rota"
@@ -153,19 +154,37 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNone(receipt.json()["run_id"])
                         self.assertEqual((await api.get(chat)).raise_for_status().json()["runs"], [])
 
-        expected = {("build", "managed"), ("build", "source")}
-        expected.update((i, t) for i in ("edit", "repair", "test", "continue")
-                        for t in ("current", "managed", "repository"))
-        expected.update((i, "none") for i in ("capabilities", "explain", "example", "plan", "other", "unclear"))
         for schema in formats:
-            pairs = set()
-            self.assertIn("anyOf", schema)
-            for branch in schema["anyOf"]:
-                self.assertFalse(branch["additionalProperties"])
-                self.assertEqual(set(branch["required"]), {"intent", "target"})
-                fields = branch["properties"]
-                pairs.update((i, t) for i in fields["intent"]["enum"] for t in fields["target"]["enum"])
-            self.assertEqual(pairs, expected)
+            self.assertFalse(schema["additionalProperties"])
+            self.assertEqual(set(schema["required"]), {"intent", "target"})
+            self.assertNotIn("anyOf", schema)
+
+    async def test_receipt_only_turn_cannot_start_work_and_does_not_block_a_later_edit(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+
+        notes = ("The next build needs dark mode. Just acknowledge receipt.",
+                 "נוסיף תמיכה בשדות מותאמים בעתיד. כרגע רק אשרי את קבלת ההנחיה.",
+                 "בהמשך נתקן את אופן המיון. כעת רק אשר שהבנת.",
+                 "עדכן את הטופס בריפו בלי לערוך.",
+                 "Update the form in this repository. Do not make changes. Never modify any files.")
+        for note in notes:
+            for prior in (None, "engineering", "repository", "application"):
+                context = {"artifact": {"mode": prior} if prior else None, "recent": []}
+                with self.subTest(note=note, prior=prior):
+                    for mode in ("auto", "repository", "engineering", "application"):
+                        choice = await select_strategy(ConversationMessage(prompt=note, mode=mode), context,
+                                                       gateway=None, capacity=None, limits=None)
+                        self.assertEqual(choice.mode, mode)
+                        self.assertEqual(choice.blocker, None if mode == "auto" else "discussion_requested")
+                        self.assertIsNone(choice.model_usage)
+                    context["recent"] = [note]
+                    choice = await select_strategy(ConversationMessage(prompt="Now update the parser in this repo."),
+                                                   context, gateway=None, capacity=None, limits=None)
+                    self.assertEqual((choice.mode, choice.intent), ("repository", "edit"))
+        choice = await select_strategy(ConversationMessage(prompt='Update the parser in this repo. The title is "Just acknowledge".'),
+                                       {"artifact": None, "recent": []}, gateway=None, capacity=None, limits=None)
+        self.assertEqual(choice.mode, "repository")
 
     async def test_compact_intent_window_keeps_vocabulary_and_validates_current_artifact(self):
         from backend.schemas import ConversationMessage

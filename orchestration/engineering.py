@@ -3796,6 +3796,7 @@ class EngineeringRun:
                   **({"earlier_user_turns": previous_user} if previous_user else {}),
                   **({"required_files": list(manifest)} if manifest else {})}
         known = [row["path"] for row in workspace["files"]]
+        sizes = {row["path"]: row.get("bytes") for row in workspace["files"]}
         required = set(manifest)
         if contract:
             required = self._required_files(contract, goal, known, manifest, entry)
@@ -3843,6 +3844,15 @@ class EngineeringRun:
             if current.get("needs_read") and journal["feedback"] == "read_entire_file_before_edit":
                 path = current["needs_read"]
                 return {"action": "read", "path": path, "offset": len(current["partial"].get(path, ""))}
+            last = current["observation"] or {}
+            if last.get("action") == "read" and last.get("ok") and not journal["feedback"]:
+                path = last["path"]
+                offset = last.get("next_offset")
+                # Finish a small contiguous read in one more broker call. Large
+                # files and constrained windows still expose the next offset.
+                if (last["offset"] == 0 and offset and len(current["partial"].get(path, "")) == offset
+                        and type(sizes.get(path)) is int and offset < sizes[path] <= 2200):
+                    return {"action": "read", "path": path, "offset": offset, "limit": sizes[path] - offset}
             # Spend the first decision on the project itself. Optional advice
             # is useful after a setback or when the operator requests depth.
             if ("advice" not in current and not previous and
@@ -3855,6 +3865,14 @@ class EngineeringRun:
                 if persist:
                     persist(current)
             observation = current["observation"]
+            if last.get("action") == "read" and last.get("ok") and last.get("offset"):
+                # Once the digest matches, show one complete source instead of
+                # a trailing fragment and a second, competing copy.
+                full = current["read"].get(last["path"])
+                if full and len(full.encode()) <= 2200:
+                    merged = dict(last, content=full, offset=0, end_offset=len(full), next_offset=None)
+                    if read_fits(merged, current):
+                        observation = merged
             data = {**inputs, "existing": known[:48], "draft": list(current["files"]),
                     "history": current["history"], "observation": observation, "feedback": journal["feedback"]}
             if missing := sorted(required - current["files"].keys()):

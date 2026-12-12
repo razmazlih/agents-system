@@ -93,7 +93,7 @@ _ADVICE = re.compile(
 # scoped to those tests is compatible with an independent edit directive. Only
 # remove a complete, unambiguous constraint when checking for broader bans.
 _TEST_CONSTRAINT = re.compile(
-    r"\b(?:(?:(?:do not|don't|never) (?:modify|edit)|without (?:changing|editing)) "
+    r"\b(?:(?:(?:do not|don't|never) (?:modify|edit|change)|without (?:changing|editing|modifying)) "
     r"(?:(?:the|any|original|existing|current|protected) ){0,3}(?:tests|test suite)"
     r"|(?:השאר|השאירי|הותר) (?:את )?(?:(?P<default>[\w -]{1,80}) כברירת מחדל ואת )?"
     r"ה?בדיקות(?: ה?(?:קיימות|מקוריות))? (?:בלי|ללא) שינוי(?:ים)?)"
@@ -108,6 +108,13 @@ _ACKNOWLEDGE_FUTURE = re.compile(
     r"[^.!?\n]*(?:[.!?]\s+|\n\s*)(?:please\s+)?(?:just\s+)?"
     r"acknowledge(?:\s+\w+){0,5}[.!]?\s*$",
     re.I,
+)
+# A request for a receipt alone does not authorize executing the work
+# described in a note, even in a conversation with an active project.
+_ACKNOWLEDGE_ONLY = re.compile(
+    r"\b(?:(?:only|just) (?:acknowledge|confirm receipt|confirm you (?:got|received|understood))"
+    r"|רק (?:ת?אשר(?:י)?|אשרו|אישור קבלה))\b"
+    r"(?:\s+\w+){0,6}[.!]?\s*$", re.I,
 )
 _QUOTES = re.compile(r'```[\s\S]*?(?:```|$)|`[^`\n]+`|["“][^"”\n]*["”]|^>[^\n]*', re.M)
 _TEXT_ONLY = re.compile(
@@ -130,7 +137,7 @@ _CHECK_REQUEST = re.compile(
 _NO_MUTATION = re.compile(
     r"\b(?:(?:don't|do not|never) (?:modify|edit|change|write|fix|repair)|"
     r"without (?:modifying|editing|changing|writing|fixing|repairing))\b|"
-    r"(?:בלי|ללא) (?:שינוי|שינויים|עריכ[הת]|תיקון)|"
+    r"(?:בלי|ללא) (?:שינוי|שינויים|עריכ[הת]|תיקון|לערוך|לשנות|לתקן)|"
     r"אל (?:תשנ[הי]|תערו[ךכ]|תתקנ[יי])", re.I,
 )
 _INLINE_CODE_REQUEST = re.compile(
@@ -227,10 +234,10 @@ def delivery_intent(prompt, *, mode="auto"):
                     for sentence in re.split(r"[.!?;\n]+", unquoted[:future_note.start()])
                     if (clause := _REQUEST.sub("", sentence.strip()))))
     if (text.startswith(('>', '"', "'", '“', '‘', '```', '~~~')) or _DISCUSSION.match(directive)
-            or _TEXT_ONLY.match(directive) or acknowledge_later
+            or _TEXT_ONLY.match(directive) or acknowledge_later or _ACKNOWLEDGE_ONLY.search(unquoted)
             or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))):
         return DeliveryIntent(discussion=True)
-    if _ADVICE.search(unquoted):
+    if _ADVICE.search(unquoted) or _NO_MUTATION.search(unquoted):
         # Resolve the target before treating a test-only restriction as compatible.
         # Match the raw clause so a hidden quoted object cannot narrow a wider ban.
         constraint = _TEST_CONSTRAINT.search(text)

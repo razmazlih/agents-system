@@ -254,6 +254,35 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidReport):
             await revise(entry=".")
 
+    async def test_small_retained_source_finishes_its_read_before_the_next_decision(self):
+        content = "// " + "x" * 1060 + "\nlet value = 1;"
+        workspace = {"base": BASE, "files": [{"path": "a.js", "sha256": digest(content.encode()),
+                                             "bytes": len(content)}]}
+
+        async def paged(project, op, args):
+            row = await self.probe(project, op, args)
+            if row["action"] == "read":
+                read = args["action"]
+                row.update(source_excerpt("a.js", content, read["offset"], read["limit"]))
+            return row
+
+        self.broker.call.side_effect = paged
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        runner._fits = lambda *args: True
+        runner._model = AsyncMock(return_value={"steps": []})
+        choices = [{"action": "read", "path": "a.js"},
+                   {"action": "patch", "path": "a.js", "old": "value = 1", "new": "value = 2"},
+                   {"action": "submit"}]
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(row), model="fixture")
+                                                 for row in choices])
+        await runner._work(EngineeringPlan().nodes[1], "Revise the value", workspace, SCOPE, "home", "run",
+                           RunBudget(24000), lambda *args: None, context=[], replies=None,
+                           memory=None, state=None, persist=None)
+        data = json.loads(runner._generate.await_args_list[1].args[2])
+        self.assertEqual(data["observation"]["content"], content)
+        self.assertNotIn("current_source", data)
+        self.assertEqual([row["action"].get("offset") for row in self.calls], [0, 1000, None])
+
     async def test_anchor_recovery_sends_one_verified_source_and_omits_unrelated_bodies(self):
         original, other = "let score = 12;", "let unrelated = 42;"
         files = [dict(path=name, bytes=len(body), sha256=digest(body.encode()), excerpt=body)
