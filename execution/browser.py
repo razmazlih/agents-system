@@ -70,7 +70,7 @@ class _FontSize(_SelectorAction):
 
 
 class _Text(_SelectorAction):
-    type: Literal["fill", "expect_text", "expect_text_exact"]
+    type: Literal["fill", "type_text", "expect_text", "expect_text_exact"]
     text: Annotated[str, Field(max_length=256)]
 
     @field_validator("text")
@@ -238,7 +238,7 @@ class _InteractionObservation(Strict):
 
 
 class _BrowserAssertion(Strict):
-    type: Literal["http_status", "click", "click_expect_change", "fill", "expect_text", "expect_text_exact",
+    type: Literal["http_status", "click", "click_expect_change", "fill", "type_text", "expect_text", "expect_text_exact",
                   "expect_background_color", "expect_font_size", "navigate", "responsive", "fill_click_read_number"]
     passed: bool
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)

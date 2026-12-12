@@ -537,6 +537,25 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_input_only_typing_rejects_a_change_only_listener(self):
+        check = BrowserCheck(viewports=[390], actions=[
+            {"type": "type_text", "selector": "#query", "text": "lamp"},
+            {"type": "expect_text_exact", "selector": "#result", "text": "LAMP"},
+        ])
+        page = (b'<input id="query"><output id="result"></output><script src="app.js"></script>')
+        script = (b'const input = document.querySelector("#query");'
+                  b'input.addEventListener("input", () => {'
+                  b'document.querySelector("#result").textContent = input.value.toUpperCase();'
+                  b'});')
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, {"index.html": page, "app.js": script}, check)
+        self.assertTrue(good["passed"], good)
+        wrong = script.replace(b'addEventListener("input"', b'addEventListener("change"')
+        bad, _ = check_browser(sandbox, {"index.html": page, "app.js": wrong}, check)
+        self.assertFalse(bad["passed"], bad)
+        self.assertEqual(bad["viewports"][0]["checks"][2]["failure_reason"], "text_mismatch")
+
     def test_named_form_choice_rejects_output_based_on_name_instead_of_selection(self):
         from orchestration.browser_selections import ground_named_choice_scenarios
         from orchestration.engineering import Design, EngineeringRun, _scenario_browser_proposal

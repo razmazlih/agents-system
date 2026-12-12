@@ -250,6 +250,8 @@ class Chrome:
             if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
                 element instanceof HTMLSelectElement)) return 'control_not_fillable';
             if (element.disabled || element.readOnly) return 'control_disabled';
+            if (ACTION.type === 'type_text' && element instanceof HTMLSelectElement)
+                return 'control_not_fillable';
             if (element instanceof HTMLSelectElement &&
                 !Array.from(element.options).some(option => option.value === ACTION.text &&
                     !option.disabled && !(option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled)))
@@ -259,7 +261,7 @@ class Chrome:
             Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, ACTION.text);
             if (element.value !== ACTION.text) return 'value_rejected';
             element.dispatchEvent(new Event('input', {bubbles: true}));
-            element.dispatchEvent(new Event('change', {bubbles: true}));
+            if (ACTION.type !== 'type_text') element.dispatchEvent(new Event('change', {bubbles: true}));
             return true;
         })()"""
         prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; "

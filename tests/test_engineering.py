@@ -753,6 +753,38 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(seeded_checklist_plan(goal.replace("Pens", "Paper")))
         self.assertIsNone(seeded_checklist_plan(goal + " Save the state after reload."))
 
+    def test_live_typing_requires_distinct_unsubmitted_results_and_both_sort_states(self):
+        goal = ("Build an interactive browser app. Filter rows as I type. "
+                "Add a button that toggles sort between ascending and descending.")
+        typing = [
+            ["expect_text_exact", "#rows", "All"],
+            ["type_text", "#query", "al"],
+            ["expect_text_exact", "#rows", "Alpha"],
+            ["type_text", "#query", "be"],
+            ["expect_text_exact", "#rows", "Beta"],
+        ]
+        sorting = [
+            ["type_text", "#query", ""],
+            ["click_expect_change", "#sort", "#rows", "Alpha, Beta"],
+            ["click_expect_change", "#sort", "#rows", "Beta, Alpha"],
+        ]
+
+        def check(actions):
+            design = Design(design="Filter and sort", browser={"actions": actions})
+            return EngineeringRun._check_delivery_design(
+                design.model_dump(), goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+
+        self.assertEqual(len(check(typing + sorting)["browser"]["actions"]), 8)
+        with self.assertRaisesRegex(InvalidReport, "same sort button twice"):
+            check(typing + sorting[:-1])
+        with self.assertRaisesRegex(InvalidReport, "Clear the filter"):
+            check(typing + sorting[1:])
+        with self.assertRaisesRegex(InvalidReport, "Do not click"):
+            check(typing[:2] + [["click", "#submit"]] + typing[2:] + sorting)
+        with self.assertRaisesRegex(InvalidReport, "two different nonempty values"):
+            check(typing[:3] + [["type_text", "#query", "al"], typing[4]] + sorting)
+
     async def test_source_actions_choose_order_and_observe_only_scoped_staged_files(self):
         from models.tool_calls import ToolCall
 
