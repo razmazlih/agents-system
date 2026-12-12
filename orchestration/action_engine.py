@@ -32,7 +32,8 @@ def stage_action(journal, revision, action):
     return True
 
 
-async def run_actions(*, state, propose, validate, execute, revision, finished, persist, emit, node_id, max_actions):
+async def run_actions(*, state, propose, validate, execute, revision, finished, persist, emit, node_id, max_actions,
+                      recover=None):
     """Drive an adapter until its acceptance condition or the action budget is reached.
 
     The adapter owns authorization, state transitions and completion evidence.
@@ -62,11 +63,22 @@ async def run_actions(*, state, propose, validate, execute, revision, finished, 
             except (InvalidReport, ProviderUnavailable) as error:
                 if isinstance(error, ProviderUnavailable) and error.reason != "invalid_output":
                     raise
-                if journal["feedback"] == "invalid_action":
+                reason = recover(error, state) if recover else "invalid_action"
+                if not isinstance(reason, str) or not _ACTION_LABEL.fullmatch(reason):
+                    raise InvalidReport("Invalid recovery category") from None
+                # Do not reset the decision budget on a format repair. A changed
+                # diagnostic can justify another correction, a cycle cannot.
+                if recover:
+                    key = action_key(revision(state), reason)
+                    rejected = journal.setdefault("rejected", [])
+                    if key in rejected:
+                        raise
+                    rejected.append(key)
+                elif journal["feedback"] == reason:
                     raise
-                journal["feedback"] = "invalid_action"
+                journal["feedback"] = reason
                 checkpoint()
-                emit("execution.action", {"node_id": node_id, "status": "invalid_action"})
+                emit("execution.action", {"node_id": node_id, "status": "invalid_action", "reason": reason})
                 continue
             if not admitted:
                 journal["feedback"] = "repeated_action"

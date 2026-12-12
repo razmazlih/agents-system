@@ -1,5 +1,11 @@
 # Security model
 
+## Engineering drafts
+
+`engineering.explore` operates on a disposable overlay of the pinned project or retained conversation revision. The backend binds the scope. The broker validates source paths, prior hashes, approved dependency state, action shape and execution profile. Only named build, test, lint, serve, Python or Node entry and browser operations are available. There is no ambient shell, package acquisition, host mount, adoption or delivery action in this protocol. Probe output is untrusted. Secret-shaped text and protected paths are filtered before source paging and search. Mixed protected snapshots are refused for execution and verification. Pattern filtering is defense in depth. Keep credentials outside source trees.
+
+The broker's Chromium probe reads bounded visible text in the isolated world. It cannot request arbitrary JavaScript or issue verification tickets. An independent check design uses structural locators and the user request. Repairs keep the accepted contract and applicable static replays. A submitted draft, successful probe or model claim has no publication authority. Drafts and observed output are private local run state. Software memory projections recheck project consent and revision on resume. Automatic lessons omit raw prompts, source, logs and model prose.
+
 The primary Apple Silicon deployment uses the native loopback workbench and native Ollama. Kernel and container isolation guarantees apply only where the documented execution prerequisites and deny-path tests pass. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 The native launcher binds to loopback. Direct same-origin browser access can enter as an operator. Set `RELAY_LOCAL_REQUIRE_KEY=1` before forwarding the port through an authorized private proxy. Keep existing TLS, project and role boundaries for clients using that proxy. A machine that can access the console receives only its authorized UI/API capabilities. Model endpoints and execution control stay private. Optional PostgreSQL readers use verified transport, read-only transactions and an explicit project allowlist. Retrieved text is untrusted and can appear in the authorized project's transcript. [Shared knowledge](docs/SINGLE_MACHINE.md#existing-shared-database)

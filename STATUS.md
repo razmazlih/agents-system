@@ -1,5 +1,9 @@
 # Status
 
+## Adaptive execution · 2026-12-12
+
+The candidate supports draft-first engineering in Auto and progress-based repository work. Its baseline was synchronized at `544bfe0`. Release qualification is tracked separately in the [validation report](docs/validation/adaptive-execution-2026-12-12.md).
+
 **Current deployment target.** Relay Single Machine on an Apple Silicon MacBook with native Ollama. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. Earlier Ubuntu/NVIDIA results describe legacy server deployments. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 ## Local page interaction in Auto · 2026-12-11

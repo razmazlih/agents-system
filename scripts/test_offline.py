@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Use names relative to the tests package, matching unittest's case IDs.
 SELECTORS = {
     "unit": {
+        "test_engineering_actions.WorkTests", "test_engineering_explore",
         "test_push_commits", "test_strategy_evolution.StrategyContractTests",
         "test_learning_protocol", "test_learning_receipts", "test_learning_cohorts",
         "test_case_proposals", "test_runtime_policy.RuntimeEligibilityTests",
@@ -38,6 +39,7 @@ SELECTORS = {
         "test_local_execution", "test_local_page_intent", "test_candidate_loop", "test_action_engine",
     },
     "integration": {
+        "test_engineering_actions.AdaptiveChatTests", "test_engineering_learning",
         "test_research_workflow",
         "test_single_host", "test_shared_postgres", "test_runtime_policy", "test_local_learning",
         "test_learning_artifacts.RepairTests",

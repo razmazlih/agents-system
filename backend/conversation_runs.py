@@ -27,7 +27,7 @@ from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, 
 from orchestration.exact_checks import arithmetic_result
 from orchestration.finite_selection import selection_problem
 from orchestration.goals import GoalPlan, build_plan
-from orchestration.model_requirements import SHARED_MODEL_FAILURES
+from orchestration.model_requirements import SHARED_MODEL_FAILURES, engineering_memory
 from orchestration.strength import STRENGTH_CAPS
 from orchestration.planning import InvalidTask
 from orchestration.reports import AnswerLanguageError, InvalidReport
@@ -188,7 +188,7 @@ class ConversationRuns:
             self._started = True
             if self.execution_broker is not None:
                 self._delivery_worker = asyncio.create_task(
-                    publish_pending_deliveries(self.execution_broker, self.store), name="relay-delivery"
+                    publish_pending_deliveries(self.execution_broker, self.store, memory=self.memory), name="relay-delivery"
                 )
 
     async def close(self):
@@ -468,6 +468,13 @@ class ConversationRuns:
             return {"answer": json.dumps(result["output"], ensure_ascii=False, indent=2),
                     "skill": result, "execution": {"engine": "reviewed_skill", "model_calls": 0},
                     "sources": [], "simulated": False}
+        if (record.get("strategy") in {"application", "repository"} and retrieve_memory and self.memory
+                and delivery.get("intent") != "test" and not (plan.get("scope") or {}).get("test_only")):
+            evidence = await self.memory.evidence(record["project"], goal[:390],
+                                                  (budget.remaining_tokens - len(goal)) // 5)
+            if evidence.get("items"):
+                reference["memory"] = engineering_memory(
+                    evidence, lookup=lambda key: self.memory.knowledge.get(record["project"], key))
         if record.get("strategy") == "application":
             if record["plan"].get("version") != 1:
                 raise InvalidTask("Unsupported saved application plan")
@@ -556,6 +563,8 @@ class ConversationRuns:
                 memory = await self.memory.evidence(
                     record["project"], query, (remaining - len(goal)) // 5, shared_query=goal[:390],
                 )
+            if engineering and memory:
+                memory = engineering_memory(memory, lookup=lambda key: self.memory.knowledge.get(record["project"], key))
             if memory and memory["items"]:
                 emit("memory.retrieved", {"method": memory["method"], "sources": [
                     {"id": row["id"], "revision": row["revision"]} for row in memory["items"]
@@ -745,6 +754,10 @@ class ConversationRuns:
                         retrieved["persist_construction"] = lambda state: self.store.save_engineering_progress(
                             run_id, "engineering", state, budget.snapshot(), slot="engineering_build")
                     if runner is self.engineering and step.id == "verification" and not plan.test_only:
+                        if "contract" in prior["implementation"]:
+                            retrieved["draft_repair"] = self.store.engineering_progress(run_id, "engineering_repair")
+                            retrieved["persist_draft_repair"] = lambda state: self.store.save_engineering_progress(
+                                run_id, "engineering", state, budget.snapshot(), slot="engineering_repair")
                         retrieved["repair_state"] = self.store.engineering_progress(run_id, "engineering")
                         retrieved["persist_repair"] = lambda state: self.store.save_engineering_progress(
                             run_id, "engineering", state, budget.snapshot())

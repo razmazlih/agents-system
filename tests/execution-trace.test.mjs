@@ -6,6 +6,15 @@ function event(kind, node, at) {
   return {kind, detail:{node_id:node}, created_at:at == null ? null : new Date(at).toISOString()};
 }
 
+test("draft actions stay in the execution trace and never count as a completed node", () => {
+  const steps = ["node.started", "engineering.adapting", "engineering.advised", "engineering.observed"];
+  const events = steps.map((kind, index) => event(kind, "implementation", index));
+  assert.equal(observedInterval(events), null);
+  const groups = groupTrace(events);
+  assert.equal(groups.size, 1);
+  assert.deepEqual(groups.get("implementation"), events);
+});
+
 test("the latest measured interval excludes an unfinished repeat and retains measured zero", () => {
   const start = event("node.started", "a", 1);
   const end = event("node.completed", "a", 1);

@@ -276,6 +276,85 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budget.calls, 1)
         self.assertEqual(result.routing, ("quality_fit", "structured_action"))
 
+    async def test_small_intent_window_drops_optional_schema_but_not_local_validation(self):
+        from backend.strategy_routing import _classify, parse_delivery_decision
+        from orchestration.capacity import JobCapacity
+        from orchestration.reports import InvalidReport
+
+        requests = []
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"], '{"intent":" Edit ","target":"CURRENT"}'))
+
+        limits = EngineLimits()
+        gateway = make_gateway(handler, env={"MODEL_CONTEXT_TOKENS": "2048"}, pinned_model=LIGHT)
+        decision, _, error = await _classify(gateway, JobCapacity(limits), limits, None, "Make this easier to use",
+                                              {"recent": [], "artifact": None})
+        self.assertEqual(decision, ("edit", "current"), error)
+        self.assertEqual(requests[0]["format"], "json")
+        with self.assertRaises(InvalidReport):
+            parse_delivery_decision('{"intent":"edit","target":"current","approved":true}')
+
+    async def test_schema_preview_and_dispatch_agree_on_pinned_utf8_context(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"], "{}"))
+
+        gateway = make_gateway(handler, pinned_model=LIGHT)
+        await gateway.refresh_hardware()
+        route = RouteRequest("structured", requires_structured=True)
+        schema = {"type": "object", "properties": {"שם": {"type": "string"}}}
+        budget = RunBudget()
+        system, prompt = "Plan.", "א" * 1700
+        size = len((system + prompt).encode())
+        room = 4096 - 64 - size - len(json.dumps(schema, separators=(",", ":")).encode())
+        args = dict(agent="manager", requirements=route, budget=budget, response_schema=schema)
+        preview = gateway.request_output_limit(**args, input_bytes=size, max_output=4096, minimum=room)
+        self.assertEqual(preview, room)
+        reply = await gateway.generate(**args, system=system, prompt=prompt, json_object=True,
+                                       max_output_tokens=4096, min_output_tokens=room)
+        self.assertEqual((reply.model, reply.output_limit), (LIGHT, room))
+        self.assertEqual(requests[0]["format"], schema)
+        for invalid in ({"type": "array"}, {"type": "object", "description": "X" * 4096}):
+            self.assertEqual(gateway.request_output_limit(
+                **dict(args, response_schema=invalid), input_bytes=size, max_output=4096, minimum=1), 0)
+        self.assertEqual(gateway.request_output_limit(**args, input_bytes=size, max_output=4096, minimum=room + 1), 0)
+        with self.assertRaises(ProviderUnavailable) as error:
+            await gateway.generate(**args, system=system, prompt=prompt, json_object=True,
+                                   max_output_tokens=4096, min_output_tokens=room + 1)
+        self.assertEqual(error.exception.reason, "local_context")
+        self.assertEqual((len(requests), budget.calls), (1, 1))
+
+    async def test_adaptive_output_obeys_resource_floor_and_never_unpins(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"]))
+
+        gateway = make_gateway(handler, pinned_model=LIGHT)
+        await gateway.refresh_hardware()
+        fits = gateway.resources.fits
+
+        def limited(model, weight, context, *args, **kwargs):
+            return (model != LIGHT or context <= 700) and fits(model, weight, context, *args, **kwargs)
+
+        with patch.object(gateway.resources, "fits", limited):
+            args = dict(agent="manager", requirements=RouteRequest("conversation"), budget=RunBudget())
+            room = 700 - 64 - len("SystemPrompt")
+            self.assertEqual(gateway.request_output_limit(
+                **args, input_bytes=12, max_output=1500, minimum=240), room)
+            result = await gateway.generate(**args, system="System", prompt="Prompt",
+                                            max_output_tokens=1500, min_output_tokens=240)
+            self.assertEqual((result.model, result.output_limit), (LIGHT, room))
+            with self.assertRaises(ProviderUnavailable) as error:
+                await gateway.generate(**args, system="System", prompt="Prompt",
+                                       max_output_tokens=1500, min_output_tokens=room + 1)
+            self.assertEqual(error.exception.reason, "local_resources")
+            self.assertEqual(len(requests), 1)
+
     async def test_complete_native_text_fallback_does_not_duplicate_inference(self):
         def handler(payload):
             self.assertIn("tools", payload)

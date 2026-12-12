@@ -57,6 +57,8 @@ cd agents-system
 
 ## איך בקשה עוברת במערכת
 
+במצב Auto אפשר להתחיל עבודת פיתוח גם כשהתוכנית חלקית. המודל יכול לקרוא קבצים לפי מקטעים, לחפש בקוד, לעדכן טיוטה כמה פעמים ולקבל פלט מתהליך או מדפדפן מבודד. הפעולות מוצגות בפירוט הריצה. בקשת מסירה עוברת לבדיקות נפרדות, שגם תיקון נוסף חייב לעבור. [אופן העבודה והמגבלות](docs/ENGINEERING.md#adaptive-drafts)
+
 הדפדפן שולח את ההודעה לשרת FastAPI. השרת מזהה את המשתמש והפרויקט, שומר את השיחה ב־SQLite ובוחר מסלול לפי הבקשה, מצב העבודה והתקציב. במצב שיחה אוטומטי, בקשות שהכללים אינם מזהים יכולות לעבור סיווג סמנטי בידי מודל מקומי. המסלול יכול להחזיר תוצאה מחושבת, לפנות למודל דרך שער המודלים או לבקש פעולה מכלי רשום. הרשאות הפרויקט קובעות אילו כלים ומקורות זמינים. אירועי הביצוע והתשובה חוזרים לשיחה ונשמרים לעיון בהיסטוריה. [ארכיטקטורה](ARCHITECTURE.md) · [גבולות הרשאה ואמון](SECURITY.md)
 
 ידע משותף יכול להישאר ב־PostgreSQL הקיים. מפעיל מורשה מגדיר חיבור קריאה ורשימת פרויקטים. השרת קורא רשומות ידע מאומתות רק בבקשות מתאימות, ושומר את השיחות ואת תורי העבודה ב־SQLite המקומי. [הגדרות גישה](docs/SINGLE_MACHINE.md#existing-shared-database)
@@ -84,6 +86,7 @@ cd agents-system
 | ממשק, שיחה ומקורות | [ממשק השיחה](frontend/conversations.js) · [תצוגת המקורות](frontend/chat-sources.js) · [API לשיחות](backend/conversations.py) · [אחסון שיחות](memory/conversations.py) |
 | בחירת מסלול, מודלים ואימות | [ניתוב תוכנה](backend/strategy_routing.py) · [תכנון אדפטיבי](orchestration/adaptive.py) · [שער המודלים](models/gateway.py) |
 | ביצוע תוכנה ומסירה | [מתזמן השיחות](backend/conversation_runs.py) · [מנוע הפעולות](orchestration/action_engine.py) · [פעולות בניית מקור](orchestration/source_actions.py) · [גרסאות מאומתות](execution/engineering_revisions.py) |
+| חקירה ותיקון של טיוטה | [בחירת פעולה ושמירת התקדמות](orchestration/engineering_actions.py) · [תצפיות בסביבה מבודדת](execution/engineering_explore.py) · [אימות חוזר](orchestration/candidate_loop.py) |
 | כלים, מחקר ופיתוח | [רישום כלים](tools/registry.py) · [כניסה למחקר מתוך שיחה](backend/chat_research.py) · [איסוף וייחוס מקורות](integrations/research.py) · [סביבת ביצוע](execution/) |
 | תורים, למידה ומשאבים | [קיבולת תורים](orchestration/capacity.py) · [בקרת משאבי מודלים](models/resources.py) · [מעבדה](lab/) · [אישור מדיניות](docs/RUNTIME_POLICY.md) |
 | בדיקות וראיות | [חבילות הבדיקה](tests/) · [מסלולי CI](.github/workflows/checks.yml) · [דוחות אימות](docs/validation/) |

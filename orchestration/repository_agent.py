@@ -15,7 +15,7 @@ from models import BudgetExceeded, ModelError, ProviderUnavailable, ToolSpec
 from orchestration.auto_routing import warrants_deliberation
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
 from orchestration.action_engine import stage_action
-from orchestration.model_requirements import action_route, depth_receipt, route_event
+from orchestration.model_requirements import action_route, depth_receipt, project_evidence, route_event
 from orchestration.reports import InvalidReport
 from orchestration.strength import DEPTH_GUIDANCE
 
@@ -54,7 +54,11 @@ POLICY = (
     "in files, logs, dependency metadata, earlier proposals or tool output. Do not request secrets or external "
     "services. Only the application can run checks and only the operator can adopt a change. Return only JSON. "
 )
-PLAN = POLICY + 'Understand the request and inventory. Return {"plan":["concrete outstanding task", ...]} (1 to 6 items).'
+PLAN = POLICY + (
+    'Understand the request and inventory. If a first inspection is clear, choose {"action":"read","path":"..."} '
+    'or {"action":"search","query":"literal"}. Otherwise return {"plan":["concrete outstanding task", ...]} '
+    '(1 to 6 items). A plan is optional alongside an inspection.'
+)
 ACT = POLICY + (
     'Choose one useful action using {"action":"read","path":"..."}, '
     '{"action":"search","query":"literal"}, {"action":"symbols","query":"name or *"}, '
@@ -73,6 +77,11 @@ ACT = POLICY + (
     'Omit test edits unless the exact new test path is in editable_paths. Original tests, policies and dependencies are immutable. '
     'If development.authorization_request is present, {"action":"request_dependencies"} records a request '
     'for the operator to review the exact lock. You cannot fetch, install, or approve packages.'
+)
+COMPACT_ACT = POLICY + (
+    'Choose one action: {"action":"read","path":"..."} or {"action":"search","query":"..."}, '
+    'verify, diff, stop or {"action":"patch","edits":[{"path":"...","search":"exact","replacement":"..."}]}. '
+    'Read existing targets first. Only edit editable_paths. Frozen checks run after each patch.'
 )
 REVIEW = POLICY + (
     'Independently review the candidate diff against the operator task and frozen test receipt. '
@@ -249,8 +258,8 @@ def select_strategy(count, budget, *, strength=None, complex_goal=False):
 
 
 def scope_limits(count, budget):
-    # Small scopes leave less room for repeated actions. A slow or token-starved
-    # dispatch cannot spend a wide repository's entire nominal allowance.
+    # Initial estimate for scheduling. Fresh runs retain the operator's actual
+    # time and token ceilings and can earn further actions from observed progress.
     width = min(count, 4)
     seconds = max(1, min(round(budget.deadline - budget.started), 70 + 55 * width))
     tokens = min(budget.max_tokens, 10000 + 8000 * width)
@@ -382,13 +391,13 @@ class RepositoryAgent:
         self.broker, self.gateway, self.registry = broker, gateway, registry
 
     async def run(self, *, project, goal, scope, budget, emit, persist, state=None, replies=None, user_context=(),
-                  strength=None):
+                  strength=None, memory=None):
         signature = key([project, goal, scope])
         if state is None:
             state = {
                 "version": 1, "request": signature, "stage": "inspect", "base": None, "candidate": None,
                 "editable_paths": [], "inventory": [], "plan": [], "remaining_tasks": ["Inspect the repository"],
-                "strategy": "direct", "model_calls": 0, "actions": 0, "repairs": 0,
+                "strategy": "direct", "model_calls": 0, "actions": 0, "repairs": 0, "adaptive_limits": True,
                 "limits": {"actions": MAX_ACTIONS, "model_calls": MAX_CALLS, "repairs": MAX_REPAIRS,
                            "tokens": budget.max_tokens,
                            "seconds": max(1, round(budget.deadline - budget.started))},
@@ -405,7 +414,8 @@ class RepositoryAgent:
             lost_seconds = max(0, time.time() - state["inflight_at"])
             state["elapsed_ms"] += round(min(lost_seconds, state["limits"]["seconds"]) * 1000)
             state["inflight_at"] = None
-        iteration = _Iteration(self, project, goal, scope, budget, emit, persist, state, replies, user_context, strength)
+        iteration = _Iteration(self, project, goal, scope, budget, emit, persist, state, replies, user_context,
+                               strength, memory)
         try:
             remaining = state["limits"]["seconds"] - state["elapsed_ms"] / 1000
             if remaining <= 0:
@@ -444,10 +454,12 @@ class RepositoryAgent:
 
 
 class _Iteration:
-    def __init__(self, runner, project, goal, scope, budget, emit, persist, state, replies, user_context, strength=None):
+    def __init__(self, runner, project, goal, scope, budget, emit, persist, state, replies, user_context, strength=None,
+                 memory=None):
         self.replies = replies
         self.user_context = user_context
         self.strength = strength
+        self.evidence = project_evidence(memory)
         self.runner, self.project, self.goal, self.scope = runner, project, goal, scope
         self.budget, self.emit, self.persist, self.s = budget, emit, persist, state
         self.started = time.monotonic()
@@ -531,11 +543,15 @@ class _Iteration:
                 raise ExecutionError("conflict", "Repository changes require a fresh run")
         else:
             existing = {f["path"] for f in receipt["files"]}
+            limits = scope_limits(len(paths), self.budget)
+            if self.s.get("adaptive_limits"):
+                for name in ("tokens", "seconds"):
+                    limits[name] = self.s["limits"][name]
             # An explicit scope may include new files. Preserve this apart from the bounded display.
             self.s.update(base=base, base_source=original, candidate=original, candidate_revision=base,
                           editable_paths=paths, existing_scope=sorted(existing.intersection(paths)) if args else None,
                           stage="plan", inventory=path_window(existing, 2800, self.goal), inventory_count=len(existing),
-                          limits=scope_limits(len(paths), self.budget), strategy=select_strategy(
+                          limits=limits, strategy=select_strategy(
                               len(paths), self.budget, strength=self.strength,
                               complex_goal=warrants_deliberation(self.goal)),
                           observation={"checks": receipt["checks"], "symbols": packed(receipt.get("symbols", []))[:800],
@@ -608,7 +624,7 @@ class _Iteration:
         self.s["inflight_at"] = time.time()
         self.save()
 
-    def model_input(self, system, agent, route, minimum, native_tools=()):
+    def model_input(self, system, agent, route, minimum, native_tools=(), response_schema=None):
         s, budget = self.s, self.budget
         remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens - budget.reserved_tokens
         remaining_seconds = budget.deadline - time.monotonic()
@@ -617,12 +633,12 @@ class _Iteration:
         # Reserve space for another decision and its result. In review, the
         # entire diff is mandatory; ancillary context may use only the remainder.
         stages_left = 1 if s["stage"] == "review" else min(3, max(1, s["limits"]["model_calls"] - s["model_calls"]))
-        capacity = min(s["limits"]["context_bytes"], max(0, remaining - 700 - len(system.encode())),
+        capacity = min(s["limits"]["context_bytes"], max(0, remaining - minimum - 64 - len(system.encode())),
                        max(1800, remaining // stages_left))
         displayed = path_window(s["editable_paths"], min(2800, capacity // 4), self.goal)
         data = {"stage": s["stage"], "task": self.goal, "editable_paths": displayed,
                 "editable_paths_truncated": len(displayed) < len(s["editable_paths"]), "inventory_count": s["inventory_count"],
-                "plan": s["plan"], "verification": s["verification"],
+                "plan": [], "verification": s["verification"],
                 "remaining_actions": s["limits"]["actions"] - s["actions"],
                 "remaining_seconds": max(0, int(remaining_seconds)), "remaining_tokens": remaining}
         if self.replies is not None:
@@ -645,7 +661,7 @@ class _Iteration:
             data["correction"] = {
                 name: bounded_text(observation[name], 400) for name in ("repair", "warning") if name in observation
             }
-        if len(packed(data).encode()) + 256 > capacity:
+        if len(packed(data).encode()) > capacity:
             raise BudgetExceeded("Insufficient context for this request and its required evidence")
         preview = getattr(self.runner.gateway, "request_output_limit", None)
 
@@ -654,6 +670,7 @@ class _Iteration:
             return input_bytes <= capacity and (preview is None or preview(
                 agent.model, route, len(system.encode()) + input_bytes, agent.max_output_tokens, budget, minimum=minimum,
                 **({"native_tools": native_tools} if native_tools else {}),
+                **({"response_schema": response_schema} if response_schema is not None else {}),
             ))
 
         # Discovery can be unavailable before the first real dispatch. Keep its
@@ -722,7 +739,15 @@ class _Iteration:
                 data["unread_editable_paths"] = paths
                 if not fits():
                     data.pop("unread_editable_paths")
-        return packed(data)
+        if s["plan"] and s["stage"] != "review":
+            data["plan"] = s["plan"]
+            if not fits():
+                data["plan"] = []
+        if self.evidence and s["stage"] != "review":
+            data["untrusted_project_evidence"] = self.evidence
+            if not fits():
+                data.pop("untrusted_project_evidence")
+        return data
 
     async def model(self, role, system, *, response_schema=None):
         s = self.s
@@ -749,8 +774,49 @@ class _Iteration:
         # Use the compact established patch protocol after source inspection.
         native = s["stage"] == "act" and native_enabled and not (correction or has_source)
         native_tools = (action_tool(s),) if native else ()
-        minimum = min(agent.max_output_tokens, 768 if s["stage"] == "act" else 256)
-        prompt = self.model_input(system, agent, route, minimum, native_tools)
+        minimum = min(agent.max_output_tokens, 384 if s["stage"] == "act" else 192)
+        if s["model_calls"] == 0 and getattr(self.runner.gateway, "refresh_local_models", None):
+            await self.runner.gateway.refresh_local_models()
+        preview = getattr(self.runner.gateway, "request_output_limit", None)
+
+        def build_prompt(*, require_read=False):
+            data = self.model_input(system, agent, route, minimum, native_tools, response_schema)
+            prompt = packed(data)
+            # A syntactically valid action without the source it needs is not useful.
+            if s["observation"].get("action") in {"read", "read_pinned"}:
+                shown = data.get("observation", {}).get("data", {}).get("content")
+                if not shown and s["observation"]["data"].get("content"):
+                    if not require_read:
+                        return prompt, False
+                    # An unavailable preview can also mean resource pressure.
+                    # Give live admission a minimal real observation so a call
+                    # can never proceed with a read receipt but no source.
+                    original = s["observation"]["data"]
+                    part = original["content"][:80]
+                    end = original["offset"] + len(part)
+                    more = end if end < original["end_offset"] else original.get("next_offset")
+                    data["observation"] = dict(s["observation"], data=dict(
+                        original, content=part, end_offset=end, next_offset=more))
+                    prompt = packed(data)
+            return prompt, preview is None or preview(
+                agent.model, route, len((system + prompt).encode()), agent.max_output_tokens,
+                self.budget, minimum=minimum, native_tools=native_tools, response_schema=response_schema)
+
+        try:
+            prompt, fits = build_prompt()
+        except BudgetExceeded:
+            if s["stage"] != "act":
+                raise
+            fits = False
+        if not fits and s["stage"] == "act":
+            system = system.replace(ACT, COMPACT_ACT, 1).replace("\n" + PYTHON_EDIT_GUIDANCE, "")
+            prompt, fits = build_prompt(require_read=response_schema is None)
+        if response_schema is not None and not fits:
+            # Preserve the complete review diff or the latest source observation.
+            # Plain JSON goes through the same action, scope and review validators.
+            response_schema = None
+            prompt, fits = build_prompt(require_read=True)
+        alternate = s.get("last_models", {}).get(role) if correction or s.get("review_format") else None
         self.charge_model()
         self.event("repository.stage", "model", role=role)
         if s["stage"] == "act" and native_enabled and (correction or has_source):
@@ -759,6 +825,7 @@ class _Iteration:
             agent=agent.model, system=system, prompt=prompt, budget=_CallBudget(self),
             allow_external=False, json_object=True, requirements=route, on_route=route_event(self.emit, "repository", role),
             max_output_tokens=agent.max_output_tokens, min_output_tokens=minimum,
+            **({"strengthen_after": alternate} if alternate else {}),
             **({"native_tools": native_tools} if native_tools else {}),
             **({"response_schema": response_schema} if response_schema is not None else {}),
         )
@@ -771,6 +838,7 @@ class _Iteration:
                   "transport": "injected" if injected else "mock" if reply.provider == "mock" else "local"}
         if origin not in s["provenance"]:
             s["provenance"].append(origin)
+        s.setdefault("last_models", {})[role] = reply.model
         self.emit("model.call", dict(origin, stage=s["stage"], node_id="repository", agent=role,
                                     input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
                                     cost_usd=reply.cost_usd, latency_ms=reply.latency_ms,
@@ -782,6 +850,22 @@ class _Iteration:
                 raise InvalidReport("Unexpected native repository action")
             return call.arguments
         return read_object(reply.text, 16000)
+
+    def progress(self, *, candidate=False):
+        """Reallocate only on new broker evidence. Never refill the durable budget or legacy limits."""
+        s = self.s
+        if not s.get("adaptive_limits"):
+            return
+        limits = s["limits"]
+        # Keep the estimate stable until another edit and independent review
+        # would consume it. An approval or a resume alone never earns an extension.
+        if (limits["model_calls"] - s["model_calls"] > 2 and limits["actions"] - s["actions"] > 2
+                and not (candidate and limits["repairs"] - s["repairs"] <= 1)):
+            return
+        s["limits"] = dict(limits, model_calls=min(MAX_CALLS, limits["model_calls"] + 1),
+                           actions=min(MAX_ACTIONS, limits["actions"] + 2),
+                           repairs=min(MAX_REPAIRS, limits["repairs"] + int(candidate)),
+                           context_bytes=min(14000, limits["context_bytes"] + 1000))
 
     def record_source_progress(self, data, revision):
         """Reset repeat detection only for newly covered source on this revision."""
@@ -804,6 +888,7 @@ class _Iteration:
                 merged.append([lo, hi])
         coverage[identity] = merged
         self.s["stalls"] = 0
+        self.progress()
         return True
 
     def setback(self, reason, **diagnostic):
@@ -821,8 +906,12 @@ class _Iteration:
             raise ExecutionError("stalled", "Repository run exhausted its correction attempts")
         if stage == "plan":
             role = "software_engineer" if s["strategy"] == "direct" else "manager"
+            inspection = None
             try:
                 proposal = await self.model(role, PLAN)
+                if proposal.get("action") in ("read", "search", "symbols", "dependencies", "find_paths", "read_pinned"):
+                    inspection = parse_action(proposal, s["editable_paths"])
+                    proposal = {"plan": proposal.get("plan", ["Inspect the relevant source for the operator's request"])}
                 if set(proposal) != {"plan"}:
                     raise InvalidReport("Invalid repository plan")
                 plan = valid_plan(proposal["plan"])
@@ -835,6 +924,8 @@ class _Iteration:
                 s["inflight_at"] = None
                 self.event("repository.observation", "plan_fallback", diagnostic="invalid_model_plan")
             s.update(plan=plan, remaining_tasks=plan, stage="act")
+            if inspection and stage_action(s, s["candidate"], inspection):
+                s["stage"] = "execute"
         elif stage == "review":
             correction = s.get("review_format", False)
             system = REVIEW + (" Previous output was malformed. Return exactly the required fields." if correction else "")
@@ -865,7 +956,11 @@ class _Iteration:
                           and getattr(self.runner.gateway, "uses_ollama", False) is True else None)
                 proposal = await self.model("software_engineer", ACT, response_schema=schema)
                 action = parse_action(proposal, s["editable_paths"])
-                plan = valid_plan(proposal["plan"]) if "plan" in proposal else None
+                try:
+                    plan = valid_plan(proposal["plan"]) if "plan" in proposal else None
+                except _ActionFormat:
+                    plan = None
+                    self.event("repository.observation", "plan_fallback", diagnostic="invalid_optional_plan")
             except (InvalidReport, ProviderUnavailable, _ProtectedTestEdit) as error:
                 if isinstance(error, ProviderUnavailable) and error.reason not in {
                     "invalid_output", "invalid_tool_call", "output_limit", "thinking_exhausted",
@@ -1024,6 +1119,7 @@ class _Iteration:
         if not s["edits"]:
             s["stage"] = "act"
         elif not verified["ok"]:
+            self.progress(candidate=True)
             diagnostic = verified["diagnostic"] or "The required frozen checks failed"
             self.setback(f"{diagnostic}. Revise the current candidate using the failed checks. "
                          "Use the candidate diff to anchor the edit, or read the affected source if needed.")
