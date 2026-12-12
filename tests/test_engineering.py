@@ -774,6 +774,38 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(parse_sorted_records(goal + " Save changes after reload."))
         self.assertIsNone(parse_sorted_records(goal.replace("Pine", "Fir")))
 
+    def test_hebrew_numeric_sort_preserves_names_and_freezes_localized_checks(self):
+        from orchestration.browser_sorted_records import parse_sorted_records
+
+        goal = ('בנה אפליקציית ווב אינטראקטיבית לניהול מלאי. התחל עם קקאו (5), וניל (4.5) '
+                'וקינמון (10). הוסף שדה חיפוש שמסנן את הפריטים לפי שם תוך כדי הקלדה, '
+                'וכפתור "מיון לפי מחיר" שמחליף בין סדר עולה לסדר יורד. '
+                'הצג את השמות והמחירים של הפריטים התואמים.')
+        recipe = parse_sorted_records(goal)
+        self.assertEqual(recipe.records, (("קקאו", "5"), ("וניל", "4.5"), ("קינמון", "10")))
+        source = recipe.source()
+        self.assertIn('lang="he" dir="rtl"', source["index.html"])
+        self.assertIn("סינון לפי שם", source["index.html"])
+        design = Design.model_validate(recipe.browser_plan()).model_dump()
+        plan = EngineeringRun._check_delivery_design(
+            design, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        actions = plan["browser"]["actions"]
+        self.assertEqual(actions[2]["text"], "קקאו (5)")
+        self.assertEqual(actions[4]["text"], "וניל (4.5)")
+        self.assertEqual(actions[-4]["text"], "סדר עולה")
+        self.assertEqual(actions[-3]["text"], "וניל (4.5)\nקקאו (5)\nקינמון (10)")
+        self.assertEqual(actions[-2]["text"], "סדר יורד")
+        literal = parse_sorted_records(goal.replace("וניל (4.5) וקינמון (10)", "וניל (4.5), וילון (10)"))
+        self.assertEqual(literal.records[-1][0], "וילון")
+        self.assertIsNone(parse_sorted_records(goal.replace("והמחירים", "והציונים")))
+        self.assertIsNone(parse_sorted_records(goal + " שמור את הסינון אחרי רענון."))
+        design["browser"]["actions"] = design["browser"]["actions"][:-2]
+        with self.assertRaisesRegex(InvalidReport, "same sort button twice"):
+            EngineeringRun._check_delivery_design(
+                design, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+
     def test_live_typing_requires_distinct_unsubmitted_results_and_both_sort_states(self):
         goal = ("Build an interactive browser app. Filter rows as I type. "
                 "Add a button that toggles sort between ascending and descending.")

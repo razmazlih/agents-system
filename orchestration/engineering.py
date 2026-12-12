@@ -473,8 +473,8 @@ _LIVE_TEXT_REQUEST = re.compile(
     r"|תוך כדי הקלדה|בזמן ההקלדה", re.I,
 )
 _SORT_TOGGLE_REQUEST = re.compile(
-    r"\b(?:sort|order)\b[^.!?]{0,160}\b(?:ascending and descending|descending and ascending)\b",
-    re.I,
+    r"\b(?:sort|order)\b[^.!?]{0,160}\b(?:ascending and descending|descending and ascending)\b"
+    r"|(?:מיון|מיין)[^.!?]{0,150}(?:עולה[^.!?]{0,30}יורד|יורד[^.!?]{0,30}עולה)", re.I,
 )
 _LIVE_TEXT_DESIGN = """Return JSON with design and browser.actions for a small static browser app.
 Check the whole requested workflow. For live typing, start with an exact result, use type_text twice
