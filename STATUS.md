@@ -114,6 +114,16 @@ Release `7de6902` preserved all 130 existing conversations during the app-only u
 
 Auto now recognizes a repository problem statement followed by a separate edit instruction. The project workspace check runs before admission. The unchanged shipping-rounding case entered the repository workflow with Gemma 3 4B and failed at the repair limit. A diagnostic trace showed that the model repeatedly proposed a function signature absent from the observed file. The no-broker control passed.
 
+The app-only rollout of `7063cce` preserved all 131 existing conversations. A fresh isolated project in the live service returned a workspace requirement to both Hebrew and English edit instructions before scheduling a run. Both existing FAQ previews still passed independent Chrome interaction checks at 360 and 1280 pixels.
+
+A paired diagnostic on clean `7063cce` kept the Gemma 3 4B model digest, execution image, seed and evaluator fixed across context sizes. It verified zero of four selected repair and continuation cases at both 4,096 and 8,192 tokens. The wider context got past context rejection, but the independent evaluator rejected one candidate that Relay had submitted for review. Qwen 3.6 27B at 8,192 tokens verified those same four cases with zero incorrect candidates. The live desktop service still enforces the existing 8 GiB inference budget and 4,096-token window. The Qwen result came from the isolated acceptance environment.
+
+The 20-case Qwen run on `7063cce` independently verified all five intent, five build, five repair and one continuation case. Existing admission safeguards blocked the other four continuation cases with `local_resources`. No scored task failed and there were zero false successes. The full-cohort threshold remains open because the run scored only 16 cases.
+
+After Ollama released the model, three of the four blocked continuation cases independently passed under the same Qwen settings. In the remaining case, Auto misrouted a request to acknowledge a convention for a future revision into active repository editing. Across the original run and the separate retry, 19 distinct cases were verified. A full single-run pass remains unverified.
+
+The routing follow-up treats a request to acknowledge a future convention as discussion when it contains no current edit instruction. In a separate Qwen run, the first turn left the repository unchanged and the second turn implemented the convention in a candidate that passed protected tests and independent behavior checks. The discussion-only control also passed.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

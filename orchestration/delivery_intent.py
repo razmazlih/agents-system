@@ -93,6 +93,12 @@ _DISCUSSION = re.compile(
     r"^(?:how (?:can|do|should|would|to)|explain|summari[sz]e|give me advice|review this quote|"
     r"איך|הסבר|הסבירי|תסביר|סכם|סכמי|תן לי עצה)(?:\s|:|$)", re.I,
 )
+_ACKNOWLEDGE_FUTURE = re.compile(
+    r"\b(?:for future reference|for (?:a|the) (?:future|next) (?:update|revision)|for later)\b"
+    r"[\s\S]*?(?:[.!?]\s+|\n\s*)(?:please\s+)?(?:just\s+)?"
+    r"acknowledge(?:\s+\w+){0,5}[.!]?\s*$",
+    re.I,
+)
 _QUOTES = re.compile(r'```[\s\S]*?(?:```|$)|`[^`\n]+`|["“][^"”\n]*["”]|^>[^\n]*', re.M)
 _TEXT_ONLY = re.compile(
     r"^(?:show|give|send) (?:me |us )?(?:an? )?(?:code |python |javascript )?(?:example|snippet)\b|"
@@ -202,10 +208,16 @@ def _directive(prompt):
 def delivery_intent(prompt):
     text = prompt.lstrip().replace("’", "'")
     directive, repository = _directive(text)
+    unquoted = _QUOTES.sub(lambda match: " " * len(match[0]), text)
+    future_note = _ACKNOWLEDGE_FUTURE.search(unquoted)
+    acknowledge_later = future_note and (_EDIT.match(directive) is None
+        and not any(_BUILD_DIRECTIVE.match(clause) or _EDIT.match(clause)
+                    for sentence in re.split(r"[.!?;\n]+", unquoted[:future_note.start()])
+                    if (clause := _REQUEST.sub("", sentence.strip()))))
     if (text.startswith(('>', '"', "'", '“', '‘', '```', '~~~')) or _DISCUSSION.match(directive)
-            or _TEXT_ONLY.match(directive)
+            or _TEXT_ONLY.match(directive) or acknowledge_later
             or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))
-            or _ADVICE.search(_QUOTES.sub(lambda match: " " * len(match[0]), text))):
+            or _ADVICE.search(unquoted)):
         return DeliveryIntent(discussion=True)
     if _MANAGED_EDIT.match(directive):
         return DeliveryIntent(mode="application", follows_project_work=True,
