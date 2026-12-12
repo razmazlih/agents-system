@@ -27,7 +27,9 @@ from orchestration.browser_font_size import parse_font_size_app
 from orchestration.browser_revision_edits import background_change, edit_background, edit_heading, heading_change
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_control_binding import normalize_generated_button_ids
-from orchestration.browser_echo import ground_name_echo_actions
+from orchestration.browser_echo import (
+    checks_both_input_values, ground_name_echo_actions, ground_shared_echo_result, needs_both_input_values,
+)
 from orchestration.browser_flashcards import DeckContent, parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
@@ -295,6 +297,7 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
             raise _ScenarioResultConflict(case)
         normalized.append((button, result, after, fields, {target: value for target, value in also.items()
                                                            if target != result}))
+    normalized = ground_shared_echo_result(requirements, normalized)
     targets = _changing_scenario_targets(normalized, requirements)
     saved_rows = saved_list_row_checks(normalized, requirements)
     actions = []
@@ -1144,6 +1147,12 @@ def _check_browser_behavior(goal, browser, operator_actions):
         return
 
     actions = browser["actions"]
+    if not operator_actions and needs_both_input_values(goal) and not checks_both_input_values(goal, actions):
+        raise _BrowserBehavior(
+            "Fill two different input selectors named for the requested fields with distinct sample values before clicking. "
+            "Check that both of those submitted values appear in the result after that same click.",
+            category="browser_contract",
+        )
     if asks_for_page_replay(goal) and not checks_changed_state_after_reload(browser):
         raise _BrowserBehavior(
             "Check a changed saved value, reload the same page with navigate, and assert the same exact value "
@@ -2150,7 +2159,8 @@ class EngineeringRun:
         using_scenarios = False
         named_choices = named_form_choices(data.get("requirements", "")) if scenario_retry else ()
         persistent_scenarios = scenario_retry and asks_for_page_replay(data.get("requirements", ""))
-        prefer_scenarios = bool(named_choices)
+        both_input_values = scenario_retry and needs_both_input_values(data.get("requirements", ""))
+        prefer_scenarios = bool(named_choices or both_input_values)
         truncated_design = False
         for attempt in range(1, attempts + 1):
             if scenario_retry and not using_scenarios and (
@@ -2158,6 +2168,15 @@ class EngineeringRun:
                 using_scenarios = True
                 system = (_CHOICE_FORM_SCENARIOS if named_choices else
                           _PERSISTENT_SCENARIO_DESIGN if persistent_scenarios else _SCENARIO_DESIGN) + notes
+                if both_input_values:
+                    system = (
+                        'Return JSON with design and scenarios for a responsive browser app. Each scenario '
+                        'is one submission. Put both requested inputs in fields under distinct CSS IDs. '
+                        'Check both submitted values in the result after that click. Use the requested labels. '
+                        'Example: {"design":"Display the submitted city and country","scenarios":[{"fields":'
+                        '{"#city":"Lima","#country":"Peru"},"button":"#show","result":"#location",'
+                        '"after":"Lima, Peru"}]}. Use the actual requested fields and output.'
+                    ) + notes
                 controls = data.get("required_control_labels", ())
                 if len(controls) > 1 and not persistent_scenarios and not _TEXT_ENTRY_REQUEST.search(data["requirements"]):
                     system += (
@@ -3435,7 +3454,8 @@ class EngineeringRun:
                 if direct_plan is None:
                     direct_plan = simple_append_plan(goal) or simple_counter_plan(goal) or seeded_checklist_plan(goal)
             compact_browser = (not static and not workspace["files"] and not require_state
-                               and (direct_plan or flashcards or _INTERACTIVE_REQUEST.search(goal))
+                               and (direct_plan or flashcards or _INTERACTIVE_REQUEST.search(goal)
+                                    or needs_both_input_values(goal))
                                and not _BACKEND_SERVICE.search(goal)
                                and not _CLI_REQUEST.search(goal) and not _BUILD_STACK.search(goal)
                                and (len(goal) <= 120 or _BROWSER_REQUEST.search(goal) and not _NAMED_WEB_SOURCE.search(goal))

@@ -239,6 +239,41 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    def test_browser_plan_checks_both_submitted_values(self):
+        from orchestration.engineering import _BrowserBehavior, _check_browser_behavior
+
+        goal = "Enter a name and a company, click Generate, and display both values on the badge."
+        name = {"type": "fill", "selector": "#name", "text": "Sam Rivera"}
+        company = {"type": "fill", "selector": "#company", "text": "Juniper Works"}
+        label = {"type": "expect_text_exact", "selector": "#generate", "text": "Generate"}
+        submit = {"type": "click_expect_change", "selector": "#generate", "result_selector": "#badge",
+                  "text": "Sam Rivera / Juniper Works"}
+        with self.assertRaisesRegex(_BrowserBehavior, "two different input selectors"):
+            _check_browser_behavior(goal, {"actions": [name, submit]}, [])
+        with self.assertRaisesRegex(_BrowserBehavior, "two different input selectors"):
+            _check_browser_behavior(goal, {"actions": [name, company, dict(submit, text=name["text"])]}, [])
+        with self.assertRaisesRegex(_BrowserBehavior, "two different input selectors"):
+            _check_browser_behavior(goal, {"actions": [
+                dict(name, selector="#given", text="Sam"),
+                dict(company, selector="#family", text="Rivera"),
+                dict(submit, text="Sam Rivera"),
+            ]}, [])
+        _check_browser_behavior(goal, {"actions": [name, company, label, submit]}, [])
+
+    def test_repeated_output_placeholder_is_grounded_in_both_submitted_values(self):
+        cases = [
+            {"button": "#show", "result": "#location", "after": "Location Preview",
+             "fields": {"#city": city, "#country": country}}
+            for city, country in (("Lima", "Peru"), ("Oslo", "Norway"))
+        ]
+        draft = {"design": "Show the location", "scenarios": cases}
+        goal = "Enter a city and a country, click Show, and display both values."
+        actions = _scenario_browser_proposal(draft, goal)["browser"]["actions"]
+        self.assertIn(["click_expect_change", "#show", "#location", "Lima / Peru"], actions)
+        self.assertIn(["click_expect_change", "#show", "#location", "Oslo / Norway"], actions)
+        literal = _scenario_browser_proposal(draft, goal + ' Use "Location Preview" as the exact output.')
+        self.assertNotIn(["click_expect_change", "#show", "#location", "Lima / Peru"], literal["browser"]["actions"])
+
     async def test_repeated_invalid_proposal_can_request_an_alternate_local_model(self):
         requests = []
         plan_reply = {"summary": "Fixture", "design": "Local HTML", "steps": ["Build"], "browser": BROWSER}
