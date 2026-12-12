@@ -52,6 +52,7 @@ from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_declared_temperature, parse_temperature_app
 from orchestration.browser_text_transform import explicit_text_transform_plan
 from orchestration.browser_seeded_search import parse_seeded_search
+from orchestration.browser_page_content import literal_page_plan, repair_literal_page_content
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -2657,6 +2658,13 @@ class EngineeringRun:
                                        "reason": "Include generated padding and borders in responsive element widths"})
                     return validate({"edits": [width_repair]})
                 static_path = str(PurePosixPath(entry) / "index.html")
+                if (not existing and static_path in candidate and _failed_only_browser_text(failure)
+                        and (page_content := literal_page_plan(goal))
+                        and browser["actions"] == _design_actions(page_content["browser"]["actions"])
+                        and (restored := repair_literal_page_content(goal, candidate[static_path]))):
+                    emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                       "reason": "Restore literal page content without replacing existing sections"})
+                    return validate({"edits": [{"path": static_path, "content": restored}]})
                 if static_path in candidate and (missing := _missing_static_ids(failure, candidate[static_path])):
                     markup_target, missing_ids = static_path, missing
                     if not existing and (normalized := _repair_literal_selector_ids(
@@ -3500,6 +3508,17 @@ class EngineeringRun:
                                    or simple_append_plan(goal) or simple_counter_plan(goal)
                                    or seeded_checklist_plan(goal))
             browser_request = _BROWSER_REQUEST.search(goal)
+            if (browser_request and not (static or workspace["files"] or require_state or direct_plan or flashcards
+                                         or history or older or controls or conditional_results or replies or memory)
+                    and not (_BACKEND_SERVICE.search(goal) or _CLI_REQUEST.search(goal) or _BUILD_STACK.search(goal)
+                             or _NAMED_WEB_SOURCE.search(goal) or _requested_control_labels(goal))
+                    and (content_plan := literal_page_plan(goal))):
+                proposal = self._check_delivery_design(
+                    Design.model_validate(content_plan).model_dump(), goal,
+                    require_state=False, manifest=(), entry=None,
+                )
+                emit("engineering.designed", {"node_id": step.id, "steps": 0})
+                return {"design": proposal, "workspace": workspace}
             compact_browser = (not static and not workspace["files"] and not require_state
                                and (direct_plan or flashcards or _INTERACTIVE_REQUEST.search(goal)
                                     or needs_both_input_values(goal)
