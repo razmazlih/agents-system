@@ -24,7 +24,9 @@ from orchestration.browser_division import explicit_division_plan, parse_divisio
 from orchestration.browser_queue import parse_declared_queue
 from orchestration.browser_entry_totals import parse_entry_totals
 from orchestration.browser_font_size import parse_font_size_app
-from orchestration.browser_revision_edits import background_change, edit_background, edit_heading, heading_change
+from orchestration.browser_revision_edits import (
+    append_footer, background_change, edit_background, edit_heading, footer_addition, heading_change,
+)
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_control_binding import normalize_generated_button_ids
 from orchestration.browser_echo import (
@@ -507,13 +509,14 @@ _COMPILED_STATIC_METHODS = {
     "flashcard_compiler": parse_flashcards,
 }
 _HEADING_EDIT_METHOD = "verified_heading_edit"
+_FOOTER_EDIT_METHOD = "verified_footer_edit"
 _DECLARED_SOURCE_METHODS = {
     "declared_division_compiler": parse_division,
     "declared_temperature_compiler": parse_declared_temperature,
     "declared_queue_compiler": parse_declared_queue,
 }
 _COMPILED_SOURCE_METHODS = {
-    "server_form_compiler", _HEADING_EDIT_METHOD, *_DECLARED_SOURCE_METHODS, *_COMPILED_STATIC_METHODS,
+    "server_form_compiler", _HEADING_EDIT_METHOD, _FOOTER_EDIT_METHOD, *_DECLARED_SOURCE_METHODS, *_COMPILED_STATIC_METHODS,
 }
 _PATCH_MIN_OUTPUT = 512
 _BATCH_BROWSER_ACTIONS = 8
@@ -3349,31 +3352,47 @@ class EngineeringRun:
 
     async def _heading_edit(self, project, scope, workspace, goal):
         change = heading_change(goal)
-        previous = workspace.get("verification") or {}
-        browser = previous.get("browser") or {}
-        if (not change or not scope.get("revision") or browser.get("server") != "static"
-                or previous.get("build_outputs") or browser.get("path", "/") not in {"/", "/index.html"}):
-            return None
-        actions = browser["actions"]
-        if len(actions) >= MAX_BROWSER_ACTIONS:
+        if not change:
             return None
         # A heading used by existing checks needs a model-assisted review of
         # those checks. Keep their meaning intact for the literal edit path.
         old, new = change
-        if any(old in action.get("text", "") for action in actions):
+        browser = (workspace.get("verification") or {}).get("browser") or {}
+        if any(old in action.get("text", "") for action in browser.get("actions", ())):
+            return None
+        return await self._literal_html_edit(
+            project, scope, workspace, goal, "h1", new, lambda source: edit_heading(source, old, new),
+        )
+
+    async def _footer_edit(self, project, scope, workspace, goal):
+        text = footer_addition(goal)
+        if text is None:
+            return None
+        return await self._literal_html_edit(
+            project, scope, workspace, goal, "body > footer", text, lambda source: append_footer(source, text),
+        )
+
+    async def _literal_html_edit(self, project, scope, workspace, goal, selector, new, transform):
+        previous = workspace.get("verification") or {}
+        browser = previous.get("browser") or {}
+        if (not scope.get("revision") or browser.get("server") != "static"
+                or previous.get("build_outputs") or browser.get("path", "/") not in {"/", "/index.html"}):
+            return None
+        actions = browser["actions"]
+        if len(actions) >= MAX_BROWSER_ACTIONS:
             return None
         entry = str(PurePosixPath(browser["entry"]) / "index.html")
         metadata = next((row for row in workspace["files"] if row["path"] == entry), None)
         if not metadata:
             return None
         sources = await self._sources(project, scope, workspace, {"source_files": [entry]})
-        if not sources or (changed := edit_heading(sources[0]["content"], old, new)) is None:
+        if not sources or (changed := transform(sources[0]["content"])) is None:
             return None
         plan = {
-            "design": "Update the visible main heading and replay the prior browser checks.",
+            "design": "Verify the requested page text and replay the prior browser checks.",
             "source_files": [entry],
             "browser": {**browser, "actions": [
-                *actions, {"type": "expect_text_exact", "selector": "h1", "text": new},
+                *actions, {"type": "expect_text_exact", "selector": selector, "text": new},
             ]},
         }
         checked = self._check_delivery_design(
@@ -3484,6 +3503,11 @@ class EngineeringRun:
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})
                 return {"design": checked, "workspace": workspace, "heading_edit": edit,
                         "source_method": _HEADING_EDIT_METHOD}
+            if not replies and (footer := await self._footer_edit(project, scope, workspace, goal)):
+                checked, edit = footer
+                emit("engineering.designed", {"node_id": step.id, "steps": 0})
+                return {"design": checked, "workspace": workspace, "footer_edit": edit,
+                        "source_method": _FOOTER_EDIT_METHOD}
             if revision and not replies and (background := self._literal_background_revision(goal, workspace)):
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})
                 checked, prior_color = background
@@ -3712,8 +3736,9 @@ class EngineeringRun:
                          for path, content in declared.source(manifest).items()]
                 emit("engineering.proposed", {"node_id": step.id, "files": len(edits)})
                 return {"edits": edits, "source_method": source_method}
-            if source_method == _HEADING_EDIT_METHOD:
-                edit = SourceEdit.model_validate(prior["design"]["heading_edit"]).model_dump()
+            if source_method in {_HEADING_EDIT_METHOD, _FOOTER_EDIT_METHOD}:
+                edit_key = "heading_edit" if source_method == _HEADING_EDIT_METHOD else "footer_edit"
+                edit = SourceEdit.model_validate(prior["design"][edit_key]).model_dump()
                 emit("engineering.proposed", {"node_id": step.id, "files": 1})
                 return {"edits": [edit], "source_method": source_method}
             if source_method in _COMPILED_STATIC_METHODS:

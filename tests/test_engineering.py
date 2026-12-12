@@ -1964,6 +1964,28 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(heading_change(goal + " Add a footer."))
         self.assertIsNone(await runner._heading_edit("fixture", {"conversation": "chat"}, workspace, goal))
 
+    async def test_literal_hebrew_footer_followup_retains_all_existing_checks(self):
+        from orchestration.browser_revision_edits import append_footer, footer_addition
+
+        page = '<html lang="he" dir="rtl"><body><main><h1>שוק הגינה</h1></main></body></html>'
+        goal = ('באותו עמוד, הוסף כותרת תחתונה עם הטקסט "להתראות בשוק ביום חמישי". '
+                'שמור על הכותרות, התוכן וכיוון העברית הקיימים.')
+        checks = [{"type": "expect_text_exact", "selector": "h1", "text": "שוק הגינה"},
+                  {"type": "expect_direction", "selector": "body", "direction": "rtl"}]
+        fingerprint = digest(page.encode())
+        workspace = {"base": "b" * 64, "files": [{"path": "index.html", "sha256": fingerprint}],
+                     "verification": {"browser": dict(BROWSER, actions=checks), "build_outputs": []}}
+        broker = SimpleNamespace(call=AsyncMock(return_value={"files": [{"path": "index.html", "content": page}]}))
+        runner = EngineeringRun(broker, None, AgentRegistry.load())
+        plan, edit = await runner._footer_edit("fixture", {"conversation": "chat", "revision": "v1"}, workspace, goal)
+        self.assertEqual(plan["browser"]["actions"], [*checks, {
+            "type": "expect_text_exact", "selector": "body > footer", "text": "להתראות בשוק ביום חמישי",
+        }])
+        self.assertEqual(edit["content"], page.replace("</body>", "\n<footer>להתראות בשוק ביום חמישי</footer>\n</body>"))
+        self.assertEqual(edit["expected_sha256"], fingerprint)
+        self.assertIsNone(footer_addition(goal + " שנה את הכותרת."))
+        self.assertIsNone(append_footer(edit["content"], "Another footer"))
+
     def test_categorized_price_plan_keeps_exact_cents_and_untouched_category(self):
         from orchestration.browser_entry_totals import parse_entry_totals
 
