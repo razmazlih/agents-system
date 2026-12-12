@@ -29,6 +29,7 @@ from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.browser_counter import explicit_counter_plan, simple_counter_plan
+from orchestration.browser_division import explicit_division_plan
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_flashcards import parse_flashcards
 from orchestration.browser_heading import server_heading_plan
@@ -781,6 +782,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                                       {"files": [], "wheels": []}, budget, emit)
         for path in ("index.html", "app.js"):
             self.assertEqual(requests[path], {"selectors": ["#remaining", "#first", "#second"]})
+        with_manifest = goal + ". Use exactly index.html, app.js and app.css."
+        await adapter._implementation(plan.nodes[1], with_manifest, design,
+                                      {"files": [], "wheels": []}, budget, emit)
+        for path in ("index.html", "app.js"):
+            self.assertEqual(requests[path], {"design": brief, "selectors": ["#remaining", "#first", "#second"]})
         self.assertEqual(len(design["browser"]["actions"]), 4)
 
     def test_seeded_checklist_counts_each_native_toggle_including_undo(self):
@@ -2595,6 +2601,32 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertNotIn("browser", request)
         self.assertEqual(edits[0]["path"], "index.html")
 
+    async def test_declared_division_checks_precision_two_operands_and_zero_divisor(self):
+        goal = ("Build an interactive unit price calculator. Clicking #calculate divides #cost by #units and "
+                "shows the result with three decimals in #price. Treat 0 as an invalid divisor and show —. "
+                "Use exactly index.html.")
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        generate = AsyncMock(side_effect=AssertionError("Explicit division does not need a model plan"))
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="one", run_id="fixture", emit=emit)
+        checked = result["design"]
+        self.assertEqual(checked["source_files"], ["index.html"])
+        actions = checked["browser"]["actions"]
+        self.assertEqual([action["text"] for action in actions if action["type"] == "click_expect_change"],
+                         ["4.688", "5.375", "7.167", "—"])
+        self.assertEqual(actions[-2], {"type": "fill", "selector": "#units", "text": "0"})
+        self.assertIsNone(explicit_division_plan(goal + " Include taxes.", {"#calculate"}))
+        self.assertIsNone(explicit_division_plan(goal.replace("#units", "#cost"), {"#calculate"}))
+        edits = await runner.execute_step(plan.nodes[1], plan=plan, goal=goal, context=[],
+                                          prior={"design": result}, budget=budget, project="one",
+                                          run_id="fixture", emit=emit)
+        self.assertEqual(edits["source_method"], "declared_division_compiler")
+        self.assertEqual([edit["path"] for edit in edits["edits"]], ["index.html"])
+        self.assertIn("quotient.toFixed(digits)", edits["edits"][0]["content"])
+
     async def test_truncated_design_keeps_budget_and_can_use_compact_actions(self):
         actions = [["expect_text_exact", "#slot", "Open"], ["click", "#reserve"],
                    ["expect_text_exact", "#slot", "Reserved"]]
@@ -3573,6 +3605,12 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertEqual(_repair_literal_selector_ids("index.html", files, actions,
                                                        'Use id="#entry" literally.', ["entry"]), [])
         self.assertEqual(_repair_literal_selector_ids("index.html", files, actions, "Create a name card", ["other"]), [])
+        inline = {"index.html": files["index.html"].replace('<script src="./app.js"></script>',
+                                                            "<script>" + files["app.js"] + "</script>")}
+        repaired, = _repair_literal_selector_ids("index.html", inline, actions, "Create a name card", ["entry"])
+        self.assertIn("document.getElementById('entry')", repaired["content"])
+        self.assertIn("document.getElementById('apply')", repaired["content"])
+        self.assertIn("document.querySelector('#result')", repaired["content"])
 
     def test_generated_output_repairs_keep_the_formula_and_frozen_assertions(self):
         files = {"index.html": '<button id="convert">Convert</button><output id="result"></output>'
