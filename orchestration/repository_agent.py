@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+from dataclasses import replace
 from hashlib import sha256
 import json
 import re
@@ -782,6 +783,16 @@ class _Iteration:
             system += "\n" + PYTHON_EDIT_GUIDANCE
         native_enabled = getattr(self.runner.gateway, "supports_native_tools", False) is True
         has_source = bool(s["read_paths"] or s.get("source_coverage"))
+        if role == "software_engineer":
+            # A search proposal is short. A literal replacement may need to
+            # quote the source and supply a new body in the same JSON object.
+            maximum = 512
+            if s["stage"] == "act" and has_source:
+                largest = max((len(row["content"].encode()) for row in s["read_context"]), default=0)
+                maximum = max(maximum, 256 + 2 * largest)
+                if s.get("action_format") or s["edits"]:
+                    maximum = agent.max_output_tokens
+            agent = replace(agent, max_output_tokens=min(agent.max_output_tokens, maximum))
         # Repository edits require exact, potentially long literal anchors.
         # Use the compact established patch protocol after source inspection.
         native = s["stage"] == "act" and native_enabled and not (correction or has_source)
@@ -984,6 +995,10 @@ class _Iteration:
                     code, message = error.code, str(error)
                 elif isinstance(error, _ProtectedTestEdit):
                     code, message = error.category, str(error)
+                elif isinstance(error, ProviderUnavailable) and error.reason in {"output_limit", "thinking_exhausted"}:
+                    code = error.reason
+                    message = ("The previous response ran out of output space. Return only one action. For edits "
+                               "use a single minimal, unique search and replacement. Omit plans and explanations.")
                 else:
                     code, message = "invalid_json", 'Return exactly one JSON object using an action defined above.'
                 s.update(action_format={"code": code, "message": message}, inflight_at=None)

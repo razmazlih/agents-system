@@ -182,6 +182,26 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 if inspect_first:
                     self.assertNotIn("inspected_source", json.loads(runner._generate.await_args_list[1].args[2]))
 
+    async def test_anchor_recovery_sends_one_verified_source_and_omits_unrelated_bodies(self):
+        original, other = "let score = 12;", "let unrelated = 42;"
+        files = [dict(path=name, bytes=len(body), sha256=digest(body.encode()), excerpt=body)
+                 for name, body in (("score.js", original), ("other.js", other))]
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        runner._fits = lambda *args: True
+        runner._advice = AsyncMock(return_value=[])
+        runner._model = AsyncMock(return_value={"steps": []})
+        choices = [{"action": "patch", "path": "score.js", "old": "absent", "new": "14"},
+                   {"action": "write", "path": "score.js", "content": "let score = 14;"}, {"action": "submit"}]
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(row), model="fixture")
+                                                  for row in choices])
+        await runner._work(EngineeringPlan().nodes[1], "Update the score", {"base": BASE, "files": files},
+                           SCOPE, "home", "run", RunBudget(24000), lambda *args: None,
+                           context=[], replies=None, memory=None, state=None, persist=None)
+        correction = runner._generate.await_args_list[1].args[2]
+        self.assertEqual(correction.count(original), 1)
+        self.assertNotIn(other, correction)
+        self.assertEqual([call["action"]["name"] for call in self.calls], ["inspect"])
+
     async def test_rejected_inspection_edit_leaves_no_coverage_for_a_different_decision(self):
         original = "export const size = 12;"
         workspace = {"base": BASE, "files": [{"path": "unit.js", "sha256": digest(original.encode())}]}

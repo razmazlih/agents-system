@@ -2,6 +2,10 @@
 
 ## Adaptive drafts
 
+When a conversation resumes, the broker can supply complete small files in its inspection. Relay compares both the byte length and SHA-256, checks that the target was included in the actual model request, then validates the proposed edit. A rejected edit grants no read coverage. Larger files need contiguous pages and a matching digest. A new page can justify another format correction. Repeating the same source or tool request cannot refill the action ledger.
+
+The draft can proceed to checks after a write or a complete reread when the remaining call budget needs to cover check design and a repair. Partial source, new evidence and failed probes still reach the next decision. A baseline failure in repository mode is recorded separately from a failed patch and cannot produce an adoption proof.
+
 Use Auto in a project conversation. A scoped v4 run can inspect or write before a complete design exists, including after a rejected structured plan. For a known design it can begin with an efficient source batch and switch to individual actions. Existing fast generators and older saved plans retain their original validators. A broker without the negotiated draft capability cannot receive probes.
 
 The model can inspect a draft, search literal text, page through files, write, patch one exact anchor, exercise a declared development profile, run a Python or Node entry, or probe a visible element in isolated Chromium. A read covers at most 4,000 characters. Editing a retained source through this adapter requires contiguous reads verified by its hash. Drafts have at most 24 edited paths, 32,000 characters per file and 60,000 changed bytes. The draft journal stops at 48 decisions or earlier on exhausted run budgets or repeated actions. Permission and stale revision failures stop the attempted work. A new diagnostic can trigger an alternate model, smaller request or different action. Probe results never count as delivery receipts.

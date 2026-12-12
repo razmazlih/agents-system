@@ -388,6 +388,19 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("INVALID_MODEL_ACTION", recovered["prompt"])
         self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore"])
 
+    async def test_cutoff_recovery_uses_edit_headroom_but_ordinary_inspection_stays_small(self):
+        for reason in ("output_limit", "thinking_exhausted"):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+                await self.run_agent(['{"plan":["Inspect implementation"]}', '{"action":"read","path":"a.py"}',
+                                      ProviderUnavailable("private malformed response", reason=reason),
+                                      '{"action":"stop"}'])
+            first, read, edit, correction = self.model.calls
+            self.assertEqual([row["max_output_tokens"] for row in (first, read, edit)], [512, 512, 512])
+            self.assertEqual(correction["max_output_tokens"], AgentRegistry.load()["software_engineer"].max_output_tokens)
+            self.assertGreater(correction["max_output_tokens"], edit["max_output_tokens"])
+            self.assertEqual(json.loads(correction["prompt"])["action_format"]["code"], reason)
+            self.assertNotIn("private malformed response", str(self.copies))
+
     async def test_native_invalid_output_can_recover_but_model_and_tool_denials_never_retry(self):
         failed = ProviderUnavailable('REJECTED_REPLY_SENTINEL', reason='invalid_output')
         read = '{"action":"read","path":"a.py"}'

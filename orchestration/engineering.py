@@ -3909,8 +3909,14 @@ class EngineeringRun:
             if (path := current.get("failed_patch")) and journal["feedback"] == "use_unique_existing_anchor":
                 instructions += ('\nYour patch did not match exactly once. Use write with the complete updated file '
                                  'if it fits. Preserve unrelated content. Otherwise read a smaller unique anchor first.')
-                full = current["files"].get(path, current["read"].get(path, data.get("inspected_source", {}).get(path)))
-                replacement = {**data, "observation": {"path": path, "content": full}}
+                # One exact source is more useful for this correction than
+                # duplicate bodies or competing files in a small context.
+                full = current["files"].get(path, current["read"].get(path, inspected.get(path)))
+                replacement = {k: v for k, v in data.items() if k not in {
+                    "current_source", "inspected_source", "history", "project_evidence", "advice",
+                }}
+                replacement["observation"] = {"path": path}
+                replacement["inspected_source" if path in inspected else "current_source"] = {path: full}
                 if full and self._fits(step, instructions, replacement, 3600, 256, budget):
                     data = replacement
                     if isinstance(self.gateway, Gateway) and self.gateway.uses_ollama:

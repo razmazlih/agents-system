@@ -2,6 +2,8 @@
 
 ## Engineering drafts
 
+An inspection excerpt can stand in for a separate read only for a complete file with a matching length and digest in the exact edit request. Validation failure discards the proposal and its temporary coverage. Interrupted writes retain their validated payload and are rechecked against the same base. Repeated actions are deduplicated independently of progress in reading source.
+
 `engineering.explore` operates on a disposable overlay of the pinned project or retained conversation revision. The backend binds the scope. The broker validates source paths, prior hashes, approved dependency state, action shape and execution profile. Only named build, test, lint, serve, Python or Node entry and browser operations are available. There is no ambient shell, package acquisition, host mount, adoption or delivery action in this protocol. Probe output is untrusted. Secret-shaped text and protected paths are filtered before source paging and search. Mixed protected snapshots are refused for execution and verification. Pattern filtering is defense in depth. Keep credentials outside source trees.
 
 The broker's Chromium probe reads bounded visible text in the isolated world. It cannot request arbitrary JavaScript or issue verification tickets. An independent check design uses structural locators and the user request. Repairs keep the accepted contract and applicable static replays. A submitted draft, successful probe or model claim has no publication authority. Drafts and observed output are private local run state. Software memory projections recheck project consent and revision on resume. Automatic lessons omit raw prompts, source, logs and model prose.
