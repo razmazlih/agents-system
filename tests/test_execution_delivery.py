@@ -582,6 +582,33 @@ class PreviewBrowserOCITests(TestCase):
         self.assertFalse(rejected["passed"], rejected)
         self.assertEqual(rejected["error"], "service_state_checkpoint_failed")
 
+    def test_sqlite_rename_rejects_updating_the_wrong_row(self):
+        from orchestration.browser_server_form import parse_server_append_form
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build a browser app with a Python backend using SQLite. Start with no bookmarks. "
+                "Let me enter a bookmark name and click Save. List the saved names. "
+                "Provide a Rename button beside each bookmark so I can change just that bookmark. "
+                "Keep the renamed bookmarks after the server restarts.")
+        form = parse_server_append_form(goal)
+        design = EngineeringRun._check_delivery_design(
+            Design.model_validate(form.browser_plan()).model_dump(), goal,
+            require_state=True, manifest=(), entry=None,
+        )
+        check = BrowserCheck.model_validate({**design["browser"], "viewports": [390]})
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        source = form.source()
+        good, _ = check_browser(sandbox, {form.entry: source.encode()}, check)
+        self.assertTrue(good["passed"], good)
+        self.assertEqual(good["service_state"], "restored")
+        wrong = source.replace("(json.dumps(entry), row_id)", "(json.dumps(entry), 1)")
+        bad, _ = check_browser(sandbox, {form.entry: wrong.encode()}, check)
+        self.assertFalse(bad["passed"], bad)
+        failed = [row for row in bad["viewports"][0]["checks"] if not row["passed"] and not row.get("skipped")]
+        self.assertEqual([(row["type"], row.get("observed_text")) for row in failed],
+                         [("click_expect_change", "Evening collection")])
+
     def test_row_removal_rejects_wrong_row_and_undo_on_refresh(self):
         from orchestration.browser_row_removal import parse_row_removal
         from orchestration.engineering import Design, EngineeringRun

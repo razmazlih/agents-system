@@ -786,6 +786,27 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([step.method for step in browser.api_checks], ["GET", "POST", "GET"])
         self.assertIsNone(parse_server_append_form(goal + " Also remove saved contacts."))
 
+    def test_sqlite_rename_checks_the_target_and_unchanged_row_after_restore(self):
+        from execution.browser import BrowserCheck
+        from orchestration.browser_server_form import parse_server_append_form
+
+        goal = ("Build a browser app with a Python backend using SQLite. Start with no bookmarks. "
+                "Let me enter a bookmark name and click Save. List the saved names. "
+                "Provide a Rename button beside each bookmark so I can change just that bookmark. "
+                "Keep the renamed bookmarks after the server restarts.")
+        form = parse_server_append_form(goal)
+        result = EngineeringRun._check_delivery_design(
+            Design.model_validate(form.browser_plan()).model_dump(), goal, require_state=True,
+            manifest=(), entry=None,
+        )
+        browser = BrowserCheck.model_validate(result["browser"])
+        self.assertEqual(browser.api_checks[-2].path, "/api/entries/2")
+        self.assertEqual(browser.restore_probe.expect, {"entries": [
+            {"name": "Independent restore entry"}, {"name": "Renamed restore entry"},
+        ]})
+        self.assertEqual([action.text for action in browser.actions[-2:]], ["Morning delivery", "Updated name"])
+        self.assertIsNone(parse_server_append_form(goal + " Also export as CSV."))
+
     def test_row_removal_checks_both_survivors_before_and_after_refresh(self):
         from execution.browser import observes_page_reload
         from orchestration.browser_row_removal import parse_row_removal

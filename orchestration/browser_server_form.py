@@ -23,7 +23,11 @@ _SQLITE_FORM = re.compile(
     r"\s*(?:build|create|make) an? (?:browser app|web app|website) with a Python backend using SQLite[.!]\s+"
     r"start with no (?P<plural>[a-z]{3,20})[.!]\s+"
     r"(?:let me|let users) enter an? (?P<item>[a-z]{2,19}) name and click (?P<button>save|add)[.!]\s+"
-    r"(?:list|show|display) the saved names and (?:keep|retain) them after the server restarts[.!]?\s*",
+    r"(?:list|show|display) the saved names"
+    r"(?: and (?:keep|retain) them after the server restarts[.!]?|"
+    r"[.!]\s+(?:provide|add) a (?P<rename>rename) button (?:beside|next to) each (?P=item) "
+    r"so (?:I|users) can change just that (?P=item)[.!]\s+"
+    r"(?:keep|retain) the renamed (?P=plural) after the server restarts[.!]?)\s*",
     re.I,
 )
 
@@ -36,6 +40,7 @@ class ServerAppendForm:
     button: str
     persistent: bool = False
     item: str = ""
+    rename: str = ""
 
     @property
     def entry(self):
@@ -49,19 +54,39 @@ class ServerAppendForm:
             values = sample[-len(self.fields):]
             actions.extend(["fill", f"#{field}", value] for field, value in zip(self.fields, values, strict=True))
             actions.append(["expect_text_exact", "#submit", self.button])
-            selector = f"#entries li:nth-child({index})"
+            selector = f"#entries li:nth-child({index})" + (" .entry-name" if self.rename else "")
             text = ": ".join(values)
             actions.append(["click_expect_change", "#submit", selector, text])
             results.append(["expect_text_exact", selector, text])
+        if self.rename:
+            row = "#entries li:nth-child(2)"
+            updated = "Updated name"
+            actions.extend([
+                ["fill", row + " input", updated],
+                ["expect_text_exact", row + " button", self.rename],
+                ["click_expect_change", row + " button", row + " .entry-name", updated],
+                results[0],
+            ])
+            results[1][-1] = updated
         browser = {"server": self.runtime, "entry": self.entry, "actions": [*actions, ["navigate", "/"], *results]}
         if self.persistent:
             record = {"name": "Independent restore entry"}
             browser["require_service_state"] = True
-            browser["api_checks"] = [
+            checks = [
                 {"method": "GET", "path": "/api/entries", "status": 200, "expect": {"entries": []}},
                 {"method": "POST", "path": "/api/entries", "status": 201, "request": record, "expect": record},
-                {"method": "GET", "path": "/api/entries", "status": 200, "expect": {"entries": [record]}},
             ]
+            expected = [record]
+            if self.rename:
+                second = {"name": "Second restore entry"}
+                renamed = {"name": "Renamed restore entry"}
+                checks.extend([
+                    {"method": "POST", "path": "/api/entries", "status": 201, "request": second, "expect": second},
+                    {"method": "POST", "path": "/api/entries/2", "status": 200, "request": renamed, "expect": renamed},
+                ])
+                expected.append(renamed)
+            checks.append({"method": "GET", "path": "/api/entries", "status": 200, "expect": {"entries": expected}})
+            browser["api_checks"] = checks
         return {
             "design": (
                 f"Serve {self.title} with a {self.button} action and fields for "
@@ -126,7 +151,7 @@ class ServerAppendForm:
         if self.runtime == "python":
             from .server_form_python import render_python_form
 
-            return render_python_form(self.page(), self.fields, persistent=self.persistent)
+            return render_python_form(self.page(), self.fields, persistent=self.persistent, rename=self.rename)
         from .server_form_node import render_node_form
 
         return render_node_form(self.page(), self.fields)
@@ -139,7 +164,7 @@ def parse_server_append_form(goal):
         plural = item[:-1] + "ies" if item.endswith("y") and item[-2] not in "aeiou" else item + "s"
         if sqlite["plural"].lower() == plural:
             return ServerAppendForm("python", f"{item.capitalize()} list", ("name",), sqlite["button"],
-                                    persistent=True, item=item)
+                                    persistent=True, item=item, rename=sqlite["rename"] or "")
         return None
     match = _FORM.fullmatch(goal)
     if not match or re.search(r"\b(?:and|with|plus|then)\b", match["app"], re.I):
