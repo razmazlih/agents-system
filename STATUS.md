@@ -32,6 +32,8 @@ A browser replay now checks stored results before subsequent changes when a requ
 
 The unchanged public grader verified the repair queue and the packing tally in focused runs with the pinned local model. The tally initially failed during design, then passed after the planner also collapsed redundant adjacent clicks for declared single-step numeric controls. Neither run produced a false success. A fresh full cohort on the updated runtime remains open.
 
+The local workbench and broker were upgraded to `b79657d`, preserving all 80 pre-existing conversation IDs. The ordinary Auto path delivered a running SQLite bookmark preview. The workbench's automatic Gemma 3 4B route still rejected the browser-only guest book and recipe box during design. The next candidate gives the final attempt access to an eligible alternate local model after a browser behavior rejection. Current Docker Desktop readiness reports Gemma 3 4B as the only available model under the default 8 GiB desktop-host budget. An isolated native Auto run with the local catalog selected Qwen 3.6 27B for design and delivered the recipe preview with HTTP 200.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

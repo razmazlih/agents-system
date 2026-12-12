@@ -257,6 +257,37 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["design"]["summary"], "Fixture")
         self.assertEqual(requests, [None, None, "first"])
 
+    async def test_context_recovery_leaves_final_alternate_for_rejected_browser_behavior(self):
+        requests = []
+        valid = {"design": "Saved guest names", "browser": {"actions": [
+            ["fill", "#name", "Mira"], ["click_expect_change", "#add", "#guests", "Mira"],
+            ["navigate", "/"], ["expect_text_exact", "#guests", "Mira"],
+        ]}}
+
+        async def generate(**kwargs):
+            requests.append(kwargs.get("strengthen_after"))
+            if len(requests) == 1:
+                raise ProviderUnavailable("Too much context", reason="local_context")
+            alternate = requests[-1] == "first"
+            return SimpleNamespace(
+                text=json.dumps(valid if alternate else {"design": "Guest list", "browser": BROWSER}),
+                provider="local", model="second" if alternate else "first", simulated=False,
+                input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1,
+            )
+
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "a" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate, uses_ollama=True), AgentRegistry.load())
+        goal = "Build a browser guest book. Keep saved names after refreshing the page."
+        budget = RunBudget()
+        emit = lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        result = await runner.execute_step(
+            plan.nodes[0], plan=plan, goal=goal, context=[{"role": "compacted", "content": "old" * 700}],
+            prior={}, budget=budget, project="one", run_id="fixture", emit=emit,
+        )
+        self.assertEqual(result["design"]["design"], valid["design"])
+        self.assertEqual(requests, [None, None, "first"])
+
     async def test_repair_can_fix_unchanged_file_from_verified_base(self):
         markup = '<script src="app.js"></script>'
         source = 'const total = 0;'

@@ -2183,10 +2183,10 @@ class EngineeringRun:
                         raw = _one_source_proposal(reply.text, single_path)
                     return validate(schema.model_validate(raw).model_dump())
                 except (InvalidReport, ValidationError, ExecutionError) as error:
-                    # Give the same model concrete validation feedback first.
-                    # A second malformed proposal can justify another eligible
-                    # route that still satisfies the same model requirements.
-                    if invalid_model == reply.model:
+                    # Preserve a quality retry when context recovery used an
+                    # attempt before the first actual browser behavior rejection.
+                    if (invalid_model == reply.model
+                            or attempt == attempts - 1 and isinstance(error, _BrowserBehavior)):
                         alternate = reply.model
                     invalid_model = reply.model
                     reason = (_proposal_feedback(error, schema) if isinstance(error, ValidationError) else str(error))
