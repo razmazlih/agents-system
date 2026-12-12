@@ -23,7 +23,7 @@ from pydantic import Field, ValidationError
 from .browser import observes_page_reload
 from .dependencies import ApprovedDependencies
 from .development_cache import DevelopmentCache
-from .delivery import DeferredService, PREVIEW_SECONDS
+from .delivery import DeferredService, DeliveryCapacityError, PREVIEW_SECONDS
 from .engineering_revisions import EngineeringRevision, EngineeringRevisions
 from .engineering_checks import CliCheck
 from .source_index import dependencies as inspect_dependencies, search
@@ -655,6 +655,8 @@ class Broker:
         except BaseException as error:
             if service is not None:
                 service.close(save=False)
+            if isinstance(error, DeliveryCapacityError):
+                raise
             if isinstance(error, RuntimeError):
                 raise ExecutionError("delivery_unavailable", "The local preview and download service is busy or unavailable.") from None
             raise

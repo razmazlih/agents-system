@@ -85,6 +85,8 @@ export function chatError(error) {
     revision_storage_unavailable: t("The execution broker cannot open its private revision store.",
       "שירות הביצוע אינו מצליח לפתוח את מאגר הגרסאות הפרטי."),
     revision_capacity: t("The execution broker’s private revision store is full.", "מאגר הגרסאות הפרטי של שירות הביצוע מלא."),
+    delivery_capacity: t("Preview capacity is full. Resume after an older link expires.",
+      "מכסת התצוגות מלאה. המשיכו את ההרצה אחרי שקישור קודם יפקע."),
     delivery_unavailable: t("The local preview and download service is unavailable. Try again shortly.",
       "שירות התצוגה וההורדה המקומי אינו זמין. נסו שוב בעוד רגע."),
     research_unavailable: t("Enable a matching Web integration in this project’s Integrations to check the sources.",

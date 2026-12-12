@@ -123,7 +123,7 @@ def _failure(error):
     if isinstance(error, ExecutionError):
         return {"code": error.code, "message": str(error),
                 "retryable": error.code in {"broker_unavailable", "sandbox_unavailable", "sandbox_timeout", "review_expired",
-                                              "dependency_approval_required"}}
+                                              "dependency_approval_required", "delivery_capacity"}}
     if isinstance(error, ProviderUnavailable):
         if error.reason in _LOCAL_UNAVAILABLE:
             return {"code": error.reason, "message": _LOCAL_UNAVAILABLE[error.reason] or str(error),

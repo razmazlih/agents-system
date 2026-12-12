@@ -248,7 +248,7 @@ class ConversationStore:
                                "denied", "capability_denied", "scope_denied", "dependency_approval_required",
                                "model_unavailable", "ollama_offline", "model_not_installed", "review_expired",
                                "revision_capacity", "revision_storage_unavailable", "revision_unavailable",
-                               "delivery_unavailable"}
+                               "delivery_unavailable", "delivery_capacity"}
             partial = any(step["checkpoint"] is not None for step in data["steps"].values())
             data["completion"] = {"status": "blocked" if blocked else "partial" if partial else "unverified"}
         return data

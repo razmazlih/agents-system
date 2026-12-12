@@ -36,6 +36,7 @@ MAX_SNAPSHOT_FILES = 256
 MAX_FILE_BYTES = 256 * 1024
 MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024
 MAX_PUBLICATIONS = 12
+MAX_PUBLICATION_BYTES = 100 * 1024 * 1024
 PREVIEW_SECONDS = 15 * 60
 DEFERRED_PREVIEW_SECONDS = 2 * PREVIEW_SECONDS
 _ALLOWED_HIDDEN = {".dockerignore", ".editorconfig", ".env.example", ".flake8", ".gitattributes", ".github",
@@ -110,6 +111,18 @@ class _Publication:
     service_browser: bool = False
     isolated_storage: bool = False
     storage_scope: str | None = None
+    attached: bool = False
+
+    @property
+    def resident_bytes(self):
+        return len(self.payload) + sum(map(len, self.preview.values()))
+
+
+class DeliveryCapacityError(ExecutionError):
+    """The active delivery count or payload budget has been reached."""
+
+    def __init__(self, message):
+        super().__init__("delivery_capacity", message)
 
 
 class DeferredService:
@@ -308,8 +321,11 @@ class DeliveryService:
             if self._closed:
                 raise RuntimeError("Project delivery listener is closed")
             self._purge(time.monotonic())
-            if len(self._publications) + len(publications) > MAX_PUBLICATIONS:
-                raise RuntimeError("Project delivery link limit reached")
+            active = (*self._publications.values(), *publications)
+            if sum(not item.attached for item in active) > MAX_PUBLICATIONS:
+                raise DeliveryCapacityError("Active delivery limit reached")
+            if sum(item.resident_bytes for item in active) > MAX_PUBLICATION_BYTES:
+                raise DeliveryCapacityError("Active delivery byte limit reached")
             if self._listener is None:
                 self._listener = self._start_listener()
                 self._thread = Thread(target=self._listener.serve_forever, daemon=True, name="relay-preview")
@@ -342,7 +358,7 @@ class DeliveryService:
             expires = service.deadline
         elif service is not None:
             expires = min(expires, service.deadline)
-        image = self._image(project, screenshot, expires) if screenshot is not None else None
+        image = self._image(project, screenshot, expires, attached=True) if screenshot is not None else None
         publication = _Publication(project, secrets.token_hex(16), expires,
                                    _zip(files), preview, entry if entry in preview else None,
                                    service=service, service_browser=service_browser,
@@ -361,10 +377,10 @@ class DeliveryService:
         return result
 
     @staticmethod
-    def _image(project, png, expires):
+    def _image(project, png, expires, *, attached=False):
         if type(png) is not bytes or not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > MAX_SCREENSHOT_BYTES:
             raise ValueError("Browser screenshot is missing or exceeds the delivery limit")
-        return _Publication(project, secrets.token_hex(16), expires, png, {}, None, screenshot=True)
+        return _Publication(project, secrets.token_hex(16), expires, png, {}, None, screenshot=True, attached=attached)
 
     def _image_receipt(self, origin, token, publication):
         return {**self._receipt(publication), "screenshot_url": f"{origin}/s/{token}/preview.png"}

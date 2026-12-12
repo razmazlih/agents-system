@@ -257,7 +257,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     async def execution_error(request, error):
         status = {"execution_not_configured": 503, "broker_unavailable": 503,
                   "sandbox_unavailable": 503, "parser_unavailable": 503,
-                  "delivery_unavailable": 503, "revision_storage_unavailable": 503,
+                  "delivery_unavailable": 503, "delivery_capacity": 503, "revision_storage_unavailable": 503,
                   "revision_unavailable": 404, "revision_capacity": 507, "revision_corrupt": 409,
                   "index_timeout": 504, "parser_timeout": 504, "capability_denied": 403,
                   "approval_required": 403, "destination_denied": 403, "conflict": 409,

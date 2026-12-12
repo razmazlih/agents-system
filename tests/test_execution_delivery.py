@@ -144,21 +144,42 @@ class DeliveryTests(TestCase):
         self.assertIn("attachment;", headers["Content-Disposition"])
         self.assertEqual(result["sha256"], sha256(png).hexdigest())
 
-    def test_project_and_screenshot_publish_together_or_leave_capacity_available(self):
+    def test_project_and_screenshot_share_capacity_without_sharing_permissions(self):
         source = {"index.html": b"<h1>Notes</h1>"}
         png = b"\x89PNG\r\n\x1a\npaired fixture"
         with patch.object(delivery, "MAX_PUBLICATIONS", 1):
-            with self.assertRaisesRegex(RuntimeError, "limit reached"):
-                self.service.publish("project", source, screenshot=png)
-            source_only = self.service.publish("project", source, entry=None)
-            self.assertIsNone(source_only["preview_url"])
-            self.assertEqual(self.response(source_only["download_url"])[0], 200)
-        with self.assertRaises(ValueError):
-            self.service.publish("project", source, screenshot=b"invalid")
-        paired = self.service.publish("project", source, screenshot=png)
+            with self.assertRaises(ValueError):
+                self.service.publish("project", source, screenshot=b"invalid")
+            paired = self.service.publish("project", source, screenshot=png)
+            with self.assertRaisesRegex(delivery.DeliveryCapacityError, "delivery limit"):
+                self.service.publish("project", source)
+            with self.assertRaises(delivery.DeliveryCapacityError):
+                self.service.publish_screenshot("project", png)
+        screenshot = paired["screenshot"]["screenshot_url"]
         self.assertEqual(self.response(paired["preview_url"])[0], 200)
         self.assertEqual(self.response(paired["download_url"])[0], 200)
-        self.assertEqual(self.response(paired["screenshot"]["screenshot_url"])[1], png)
+        self.assertEqual(self.response(screenshot)[1], png)
+        self.assertEqual(self.response(screenshot.replace("/s/", "/d/").replace("preview.png", "project.zip"))[0], 404)
+        expiry = max(item.expires for item in self.service._publications.values())
+        with patch.object(delivery.time, "monotonic", return_value=expiry + 1):
+            with patch.object(delivery, "MAX_PUBLICATIONS", 1):
+                self.service.publish_screenshot("project", png)
+            self.assertEqual(self.response(paired["preview_url"])[0], 404)
+            self.assertEqual(self.response(screenshot)[0], 404)
+            self.assertEqual(len(self.service._publications), 1)
+
+    def test_paired_publication_charges_all_retained_bytes_atomically(self):
+        source = {"index.html": b"<h1>Notes</h1>"}
+        png = b"\x89PNG\r\n\x1a\npaired fixture"
+        retained_bytes = len(delivery._zip(source)) + len(source["index.html"])
+        with patch.object(delivery, "MAX_PUBLICATION_BYTES", retained_bytes):
+            with self.assertRaisesRegex(delivery.DeliveryCapacityError, "byte limit"):
+                self.service.publish("project", source, screenshot=png)
+            accepted = self.service.publish("project", source)
+            with self.assertRaises(delivery.DeliveryCapacityError):
+                self.service.publish("project", source)
+            self.assertEqual(self.response(accepted["preview_url"])[0], 200)
+        self.assertEqual(len(self.service._publications), 1)
 
 
 class DeliveryPortTests(TestCase):
