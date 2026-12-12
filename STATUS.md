@@ -76,6 +76,8 @@ The local workbench runs browser-only release `dabcbdb` from the last live base,
 
 Explicit seeded search lists now build through a bounded template that preserves the supplied items and control labels. The browser checks the entire ordered list initially and after clearing it, plus a matching query and a no-match query. Packing and art-supply lists delivered HTTP 200 previews in isolated Auto chats. Chromium rejected two altered copies in which filtering left the list unchanged or resetting left the list filtered.
 
+The workbench runs browser-only release `b8b4ea8`, preserving 109 conversation IDs. All five unchanged build cases verified with zero false successes. Fresh live Auto chats delivered packing and art-supply lists. Chrome checked partial case-insensitive matches, no matches, cleared input and restored item order at 360 and 1280 pixels.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
