@@ -17,6 +17,10 @@ function previewLink(record) {
   return brokerLink(record.preview_url, "p", label);
 }
 
+function downloadLink(record) {
+  return brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP"));
+}
+
 function waitingForPreview(service) {
   return service?.status === "waiting_for_capacity"
     ? t("The preview is waiting for an available runtime.", "התצוגה ממתינה למשאבי הרצה פנויים.")
@@ -103,13 +107,17 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
         // Reserve the tab in the original activation so refresh can be asynchronous.
         const tab = window.open("about:blank", "_blank");
         if (tab) tab.opener = null;
-        void renewLinks(tab, true);
+        void renewLinks("preview", tab);
       });
     }
-    return [
-      brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
-      preview,
-    ].filter(Boolean);
+    const download = downloadLink(record);
+    if (download && retained) {
+      download.addEventListener("click", event => {
+        event.preventDefault();
+        void renewLinks("download");
+      });
+    }
+    return [download, preview].filter(Boolean);
   };
   const existing = links(delivery);
   if (!existing.length && !pending) return null;
@@ -124,7 +132,7 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     notice.hidden = false;
   }
 
-  async function renewLinks(tab = null, opening = false, automatic = false) {
+  async function renewLinks(intent = null, tab = null, automatic = false) {
     if (resolving || signal?.aborted) return;
     resolving = renew.disabled = true;
     if (!automatic) {
@@ -134,7 +142,7 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     try {
       const reopened = await api(workspacePath + "/links", "POST", undefined, signal, {localErrors: true});
       if (signal?.aborted) return;
-      const needsSecondClick = opening && (!tab || tab.closed);
+      const needsSecondClick = intent === "preview" && (!tab || tab.closed);
       const refreshed = links(reopened, needsSecondClick);
       if (pending) {
         const screenshot = brokerLink(reopened.screenshot?.screenshot_url, "s",
@@ -143,9 +151,15 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
         pending = false;
       }
       const preview = previewLink(reopened);
-      if (opening && !preview) throw new Error(t("The preview is unavailable.", "התצוגה אינה זמינה."));
+      if (intent === "preview" && !preview) throw new Error(t("The preview is unavailable.", "התצוגה אינה זמינה."));
       if (tab && !tab.closed) tab.location.replace(preview.href);
       tab = null;
+      if (intent === "download") {
+        const download = downloadLink(reopened);
+        if (!download) throw new Error(t("The ZIP is unavailable.", "קובץ ה־ZIP אינו זמין."));
+        // The broker serves the verified ZIP as an attachment, preserving the console tab.
+        window.location.assign(download.href);
+      }
       const hadFocus = downloads.contains(document.activeElement);
       downloads.replaceChildren(...refreshed);
       if (hadFocus) refreshed.at(-1)?.focus();
@@ -183,7 +197,7 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     signal?.addEventListener("abort", () => clearTimeout(timer), {once: true});
     async function checkSlot() {
       if (!pending || signal?.aborted || !section.isConnected) return;
-      if (!document.hidden) await renewLinks(null, false, true);
+      if (!document.hidden) await renewLinks(null, null, true);
       if (pending && !signal?.aborted && section.isConnected) timer = setTimeout(checkSlot, 15000);
     }
     timer = setTimeout(checkSlot, 5000);
@@ -236,7 +250,7 @@ export function engineeringDelivery(result, {withDeliveryLinks = true} = {}) {
     el("h3", {}, t("Engineering delivery", "מסירת הפרויקט")),
     el("div", { class: "row" },
       previewLink(delivery),
-      brokerLink(delivery.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
+      downloadLink(delivery),
       screenshot),
     waiting ? el("small", {class: "muted", role: "status"}, waiting) : null,
     el("small", { class: "muted" }, t(
