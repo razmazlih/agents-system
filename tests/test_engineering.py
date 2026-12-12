@@ -29,13 +29,13 @@ from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 from tests.test_hardware_resources import mac
 from tests.website_delivery_cases import CASES, plan as website_plan
 from orchestration.browser_counter import explicit_counter_plan, simple_counter_plan
-from orchestration.browser_division import explicit_division_plan
+from orchestration.browser_division import explicit_division_plan, parse_division
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_flashcards import parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_markable_list import parse_markable_list
 from orchestration.browser_server_form import parse_server_append_form
-from orchestration.browser_temperature import parse_temperature_app
+from orchestration.browser_temperature import parse_declared_temperature, parse_temperature_app
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
@@ -2626,6 +2626,33 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertEqual(edits["source_method"], "declared_division_compiler")
         self.assertEqual([edit["path"] for edit in edits["edits"]], ["index.html"])
         self.assertIn("quotient.toFixed(digits)", edits["edits"][0]["content"])
+        self.assertIsNone(parse_division(goal + " Keep a history.", manifest=("index.html",)))
+
+    async def test_declared_temperature_preserves_named_controls_and_negative_values(self):
+        goal = ("Convert Fahrenheit to Celsius. Read #temp, click #apply, and show only the number "
+                "with two decimal places in #answer. Use exactly index.html, scale.js and view.css.")
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(generate=AsyncMock(
+            side_effect=AssertionError("Declared temperature conversion does not need a model proposal"),
+        )), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="one", run_id="fixture", emit=emit)
+        self.assertEqual(result["source_method"], "declared_temperature_compiler")
+        actions = result["design"]["browser"]["actions"]
+        self.assertIn({"type": "fill", "selector": "#temp", "text": "-40"}, actions)
+        self.assertIn({"type": "click_expect_change", "selector": "#apply",
+                       "result_selector": "#answer", "text": "-40.00"}, actions)
+        created = await runner.execute_step(plan.nodes[1], plan=plan, goal=goal, context=[],
+                                             prior={"design": result}, budget=budget, project="one",
+                                             run_id="fixture", emit=emit)
+        files = {edit["path"]: edit["content"] for edit in created["edits"]}
+        self.assertEqual(set(files), {"index.html", "scale.js", "view.css"})
+        self.assertIn('id="temp"', files["index.html"])
+        self.assertIn('src="scale.js"', files["index.html"])
+        self.assertIn('querySelector("#answer")', files["scale.js"])
+        self.assertIsNone(parse_declared_temperature(goal + " Keep a history.", manifest=tuple(files)))
 
     async def test_truncated_design_keeps_budget_and_can_use_compact_actions(self):
         actions = [["expect_text_exact", "#slot", "Open"], ["click", "#reserve"],

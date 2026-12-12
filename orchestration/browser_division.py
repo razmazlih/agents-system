@@ -7,6 +7,8 @@ import json
 from pathlib import PurePosixPath
 import re
 
+from .source_actions import DECLARED_BROWSER_FILES
+
 
 _ID = r"#[A-Za-z][\w-]*"
 _SHARE = re.compile(
@@ -28,8 +30,8 @@ _CUSTOM_ARITHMETIC = re.compile(
     r"\b(?:tips?|tax(?:es)?|fees?|discounts?|surcharges?|round(?:ing)? (?:up|down)|percentage)\b", re.I,
 )
 _SOURCE_REQUEST = re.compile(
-    r"\s*(?:use (?:exactly|only)|deliver a working private preview from) [\w.,/ -]+?"
-    r"(?: without packages or external assets)?[.]"
+    rf"\s*(?:use (?:exactly|only)|deliver a working private preview from) {DECLARED_BROWSER_FILES}"
+    r"(?:,? without packages or external assets)?[.]"
     r"(?:\s*Use desktop and mobile friendly layout[.])?"
     r"(?:\s*All clicks must work without a form submission[.])?\s*",
     re.I,

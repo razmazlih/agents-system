@@ -45,7 +45,7 @@ from orchestration.browser_sorted_records import parse_sorted_records
 from orchestration.browser_submit_repair import defer_generated_input_updates
 from orchestration.browser_quantities import equivalent_output_precision, ground_conversion_actions, output_precision
 from orchestration.browser_server_form import parse_server_append_form
-from orchestration.browser_temperature import parse_temperature_app
+from orchestration.browser_temperature import parse_declared_temperature, parse_temperature_app
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -488,9 +488,12 @@ _COMPILED_STATIC_METHODS = {
     "flashcard_compiler": parse_flashcards,
 }
 _HEADING_EDIT_METHOD = "verified_heading_edit"
-_DIVISION_SOURCE_METHOD = "declared_division_compiler"
+_DECLARED_SOURCE_METHODS = {
+    "declared_division_compiler": parse_division,
+    "declared_temperature_compiler": parse_declared_temperature,
+}
 _COMPILED_SOURCE_METHODS = {
-    "server_form_compiler", _HEADING_EDIT_METHOD, _DIVISION_SOURCE_METHOD, *_COMPILED_STATIC_METHODS,
+    "server_form_compiler", _HEADING_EDIT_METHOD, *_DECLARED_SOURCE_METHODS, *_COMPILED_STATIC_METHODS,
 }
 _PATCH_MIN_OUTPUT = 512
 _BATCH_BROWSER_ACTIONS = 8
@@ -3406,8 +3409,9 @@ class EngineeringRun:
             conditional_results = list(_conditional_browser_results(goal))[:MAX_BROWSER_ACTIONS]
             static = bool(manifest and not require_state)
             if static and not (literal_actions or conditional_results or replies or history or older or memory):
-                division = parse_division(goal, controls, manifest=manifest)
-                arithmetic_plan = (division.browser_plan() if division else
+                method, declared = next(((method, recipe) for method, parse in _DECLARED_SOURCE_METHODS.items()
+                                         if (recipe := parse(goal, controls, manifest=manifest))), (None, None))
+                arithmetic_plan = (declared.browser_plan() if declared else
                                    explicit_counter_plan(goal, controls) or explicit_division_plan(goal, controls))
                 if arithmetic_plan:
                     proposal = self._check_delivery_design(
@@ -3416,7 +3420,7 @@ class EngineeringRun:
                     )
                     emit("engineering.designed", {"node_id": step.id, "steps": 0})
                     return {"design": proposal, "workspace": workspace,
-                            **({"source_method": _DIVISION_SOURCE_METHOD} if division else {})}
+                            **({"source_method": method} if method else {})}
             direct_plan = None
             direct_method = flashcards = None
             if not (history or older or replies or controls or conditional_results or memory):
@@ -3589,17 +3593,17 @@ class EngineeringRun:
                 emit("engineering.proposed", {"node_id": step.id, "files": 1})
                 return {"edits": [edit], "source_method": "server_form_compiler"}
             source_method = prior["design"].get("source_method")
-            if source_method == _DIVISION_SOURCE_METHOD:
+            if source_method in _DECLARED_SOURCE_METHODS:
                 manifest, entry = standalone_manifest(goal)
-                division = parse_division(goal, manifest=manifest) if manifest else None
-                if (division is None or workspace["files"] or replies or construction_state is not None
+                declared = _DECLARED_SOURCE_METHODS[source_method](goal, manifest=manifest) if manifest else None
+                if (declared is None or workspace["files"] or replies or construction_state is not None
                         or design != self._check_delivery_design(
-                            Design.model_validate(division.browser_plan()).model_dump(), goal,
+                            Design.model_validate(declared.browser_plan()).model_dump(), goal,
                             require_state=False, manifest=manifest, entry=entry,
                         )):
-                    raise ExecutionError("conflict", "The saved division app does not match its declared design")
+                    raise ExecutionError("conflict", "The saved app does not match its declared design")
                 edits = [SourceEdit(path=path, content=content, expected_sha256=None).model_dump()
-                         for path, content in division.source(manifest).items()]
+                         for path, content in declared.source(manifest).items()]
                 emit("engineering.proposed", {"node_id": step.id, "files": len(edits)})
                 return {"edits": edits, "source_method": source_method}
             if source_method == _HEADING_EDIT_METHOD:

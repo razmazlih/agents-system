@@ -2,6 +2,8 @@
 
 from html import escape
 import json
+from pathlib import PurePosixPath
+import re
 
 
 _UNIT_NAMES = {"celsius": "Celsius", "fahrenheit": "Fahrenheit", "kelvin": "Kelvin"}
@@ -211,3 +213,45 @@ def render_temperature_source(source_unit: str, destination_unit: str, button: s
     unit_constants = (f"const sourceUnit = {json.dumps(source_unit)};\n"
                       f"const destinationUnit = {json.dumps(destination_unit)};\n")
     return {"index.html": page, "app.js": unit_constants + _SCRIPT, "app.css": _STYLES}
+
+
+def render_declared_temperature_source(brief, manifest):
+    files = render_temperature_source(brief.source_unit, brief.destination_unit,
+                                      "המרה" if brief.hebrew else "Convert")
+    selectors = {"#quantity": brief.field, "#convert": brief.control, "#result": brief.result}
+    markup = {key[1:]: value[1:] for key, value in selectors.items()}
+    page = re.sub(r'\b(id|for)="(quantity|convert|result)"',
+                  lambda match: f'{match[1]}="{markup[match[2]]}"', files["index.html"])
+    script = re.sub(r'"(#quantity|#convert|#result)"',
+                    lambda match: json.dumps(selectors[match[1]]), files["app.js"])
+    script = script.replace("maximumFractionDigits: 8,", f"minimumFractionDigits: {brief.digits},\n"
+                            f"  maximumFractionDigits: {brief.digits},")
+    script = script.replace('display === "-0" ? "0" : display',
+                            'Object.is(converted, -0) ? formatDecimal.format(0) : display')
+    styles = files["app.css"].replace("#result {", brief.result + " {")
+    if brief.hebrew:
+        names = {"celsius": "צלזיוס", "fahrenheit": "פרנהייט", "kelvin": "קלווין"}
+        source, destination = names[brief.source_unit], names[brief.destination_unit]
+        page = page.replace('lang="en"', 'lang="he" dir="rtl"')
+        page = page.replace(f"{_UNIT_NAMES[brief.source_unit]} to {_UNIT_NAMES[brief.destination_unit]}",
+                            f"המרה מ{source} ל{destination}")
+        page = page.replace(f"Temperature in {_UNIT_NAMES[brief.source_unit]}", f"טמפרטורה ב{source}")
+        page = page.replace(f"Temperature in {_UNIT_NAMES[brief.destination_unit]}", f"טמפרטורה ב{destination}")
+        script = script.replace("Enter a valid temperature.", "יש להזין טמפרטורה תקינה.")
+        script = script.replace("This temperature is outside the supported range.", "הטמפרטורה מחוץ לטווח הנתמך.")
+    files = {}
+    css_path = next((path for path in manifest if path.endswith(".css")), None)
+    js_path = next((path for path in manifest if path.endswith(".js")), None)
+    if css_path:
+        page = page.replace("app.css", escape(PurePosixPath(css_path).name))
+        files[css_path] = styles
+    else:
+        page = page.replace('<link rel="stylesheet" href="app.css">', f"<style>\n{styles}</style>")
+    if js_path:
+        page = page.replace("app.js", escape(PurePosixPath(js_path).name))
+        files[js_path] = script
+    else:
+        page = page.replace('<script defer src="app.js"></script>', "")
+        page = page.replace("</body>", f"<script>\n{script}</script>\n</body>")
+    files[next(path for path in manifest if PurePosixPath(path).name == "index.html")] = page
+    return files

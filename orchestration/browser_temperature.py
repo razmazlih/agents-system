@@ -2,9 +2,11 @@
 
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
+from pathlib import PurePosixPath
 import re
 
 from .browser_quantities import convert_temperature
+from .source_actions import DECLARED_BROWSER_FILES
 
 
 _UNIT = r"celsius|fahrenheit|kelvin"
@@ -20,6 +22,75 @@ _TEMPERATURE_APP = re.compile(
     re.I,
 )
 _EXAMPLE = re.compile(rf"({_VALUE})\s+for\s+({_VALUE})", re.I)
+_ID = r"#[A-Za-z][\w-]*"
+_HE_UNITS = {"צלזיוס": "celsius", "פרנהייט": "fahrenheit", "קלווין": "kelvin"}
+_DECLARED_HE = re.compile(
+    rf"\s*(?:אפילו )?דפדפן פשוט יספיק לי למעבר בין מעלות "
+    rf"(?P<source>צלזיוס|פרנהייט|קלווין) ל(?P<destination>צלזיוס|פרנהייט|קלווין)[.]\s*"
+    rf"השדה (?P<field>{_ID}) מזין מספר, לחיצה על (?P<control>{_ID}) מחשבת, "
+    rf"ו[־-](?P<result>{_ID}) מציג מספר בלבד עם ספרה אחת אחרי הנקודה[.]\s*"
+    rf"(?:אני צריך משהו פעיל, כולל עבור טמפרטורות שליליות[.]\s*)?"
+    rf"(?:התצוגה המקומית צריכה לעבוד גם בנייד[.]\s*)?"
+    rf"השתמש בדיוק ב[־-]{DECLARED_BROWSER_FILES}(?:,\s*בלי חבילות, משאבים חיצוניים או שליחת טפסים)?[.]\s*",
+)
+_DECLARED_EN = re.compile(
+    rf"\s*convert (?P<source>{_UNIT}) to (?P<destination>{_UNIT})[.]\s+"
+    rf"read (?P<field>{_ID}), click (?P<control>{_ID}), and show only the number with "
+    rf"(?P<digits>one|two|three|[1-3]) decimal places? in (?P<result>{_ID})[.]\s+"
+    rf"use exactly {DECLARED_BROWSER_FILES}[.]\s*",
+    re.I,
+)
+
+
+@dataclass(frozen=True)
+class DeclaredTemperatureBrief:
+    source_unit: str
+    destination_unit: str
+    field: str
+    control: str
+    result: str
+    digits: int
+    hebrew: bool
+
+    def browser_plan(self):
+        actions = []
+        quantum = Decimal(1).scaleb(-self.digits)
+        for sample in ("0", "-40", "12.75", "-9.5"):
+            value = convert_temperature(Decimal(sample), self.source_unit, self.destination_unit)
+            rounded = value.quantize(quantum, rounding=ROUND_HALF_UP)
+            displayed = format(abs(rounded) if not rounded else rounded, "f")
+            actions.extend((["fill", self.field, sample],
+                            ["click_expect_change", self.control, self.result, displayed]))
+        return {"design": "Convert between the declared units and display the exact fixed decimal precision.",
+                "browser": {"actions": actions}}
+
+    def source(self, manifest):
+        from .browser_temperature_source import render_declared_temperature_source
+
+        return render_declared_temperature_source(self, manifest)
+
+
+def parse_declared_temperature(goal, controls=None, *, manifest=None):
+    match = _DECLARED_HE.fullmatch(goal) or _DECLARED_EN.fullmatch(goal)
+    if not match or not manifest:
+        return None
+    paths = tuple(map(PurePosixPath, manifest))
+    if (len({path.parent for path in paths}) != 1 or len({path.suffix for path in paths}) != len(paths)
+            or any(path.name != "index.html" and path.suffix not in {".js", ".css"} for path in paths)):
+        return None
+    field, control, result = (match[key] for key in ("field", "control", "result"))
+    if (len({field, control, result}) != 3 or {field, control, result} & {"#converter", "#quantity-error"}
+            or (controls and set(controls) != {control})):
+        return None
+    source, destination = (match[key].lower() for key in ("source", "destination"))
+    if source == destination:
+        return None
+    hebrew = source in _HE_UNITS
+    if hebrew:
+        source, destination = _HE_UNITS[source], _HE_UNITS[destination]
+    precision = match.groupdict().get("digits", "one").lower()
+    digits = int({"one": 1, "two": 2, "three": 3}.get(precision, precision))
+    return DeclaredTemperatureBrief(source, destination, field, control, result, digits, hebrew)
 
 
 def _display(value, source_unit, destination_unit):
