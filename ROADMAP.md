@@ -2,7 +2,7 @@
 
 ## Adaptive execution
 
-Scoped draft actions, shorter structured requests and receipt-based repair are implemented. Track the paired local runs, Chromium checks and open release gates in the [adaptive execution report](docs/validation/adaptive-execution-2026-12-12.md). Broader tool profiles still require separate isolation and authorization review.
+Scoped draft actions, shorter structured requests and receipt-based repair are implemented. The next gate is reliable completion on new tasks, particularly browser builds. The [adaptive execution report](docs/validation/adaptive-execution-2026-12-12.md) records the failed independent qualification and successful Chrome exercise. Broader tool profiles still require separate isolation and authorization review.
 
 ## Deployment target
 
