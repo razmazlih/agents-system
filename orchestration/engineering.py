@@ -51,6 +51,7 @@ from orchestration.browser_quantities import equivalent_output_precision, ground
 from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_declared_temperature, parse_temperature_app
 from orchestration.browser_text_transform import explicit_text_transform_plan
+from orchestration.browser_seeded_search import parse_seeded_search
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -500,6 +501,7 @@ _COMPILED_STATIC_METHODS = {
     "entry_totals_compiler": parse_entry_totals,
     "saved_entries_compiler": parse_saved_entries,
     "filtered_list_compiler": parse_filtered_list,
+    "seeded_search_compiler": parse_seeded_search,
     "markable_list_compiler": parse_markable_list,
     "flashcard_compiler": parse_flashcards,
 }
