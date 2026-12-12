@@ -145,6 +145,12 @@ _CAPABILITY_QUESTION = re.compile(
     r"(?:לבנות|ליצור|להריץ|לבדוק) (?:אתר(?:ים)?|אפליקצי[הת]|אפליקציות|מערכת|מערכות|תוכנה|תוכנות)))"
     r"[\s?.!]*$", re.I,
 )
+_EXPLICIT_CAPABILITY_ONLY = re.compile(
+    r"(?:(?:before i (?:send|share|give you) (?:a|my|the) (?:brief|request|specification)),\s*)?"
+    r"(?:can|could) (?:you|relay) (?:build|create|run|test|check|verify|deliver) [^.!?\n]{1,220}\?\s*"
+    r"(?:i am|i'm|i’m) (?:only asking|asking) about (?:your |the )?(?:current )?"
+    r"capabilities(?: only)?[.!]?\s*", re.I,
+)
 _WORK_REQUEST = re.compile(
     r"^(?:(?:i (?:would like|could use|want|need)|we (?:want|need)|could we|let's)\b|"
     r"(?:build|make|create|write|set up|ship|develop|implement|run|re-run|test|verify|fix|change|add|remove|try)\b|"
@@ -234,7 +240,8 @@ def delivery_mode(mode, prompt):
 
 
 def capability_question(prompt: str) -> bool:
-    return bool(_CAPABILITY_QUESTION.fullmatch(prompt.strip().replace("’", "'")))
+    text = prompt.strip().replace("’", "'")
+    return bool(_CAPABILITY_QUESTION.fullmatch(text) or _EXPLICIT_CAPABILITY_ONLY.fullmatch(text))
 
 
 def explicitly_read_only_check(prompt: str) -> bool:

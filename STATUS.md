@@ -58,6 +58,8 @@ A direct English build brief exposed an intent-routing conflict when it included
 
 The local workbench runs `caba5cd`, preserving 99 existing conversation IDs during the app update. Relay handles declared reading-time division with integer ceiling and a declared first-in, first-out queue with an exact integer count. With Gemma 3 4B at 4,096 tokens, all five frozen build cases verified with the unchanged independent grader and no false successes. Fresh live Auto chats delivered a Hebrew reading estimator and an English event queue with different selectors. In Chrome, 751 words at 250 words per minute displayed 4. After two additions, finishing the first queue entry left the second and a count of 1. The full 20-case gate and broader independent workload remain open.
 
+The full frozen Gemma 3 4B cohort at `8fae70d` verified 9 of 20 cases. Five builds and four intent cases verified. No repair or continuation case verified. There were zero false successes and one capability response exceeded the grader's observation limit. The capability-only routing fix verified that case independently and passed all 1,517 offline tests. A fresh two-field conference badge request exhausted its budget after the generated plan exercised only one input.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

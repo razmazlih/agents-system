@@ -243,17 +243,22 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         mock = Gateway.from_env({"MODEL_PROVIDER": "mock"})
         with TemporaryDirectory() as root, patch("backend.app.Gateway.from_env", return_value=mock):
             async with chat_api(root, {"MODEL_PROVIDER": "mock", "RELAY_AUTOMATIONS_DISABLED": "1"}) as api:
-                chat, response = await self.submit(api, "האם אתה יכול לבנות מערכות?")
-                self.assertEqual(response.status_code, 202, response.text)
-                row, events = await observe_run(api, f"{chat}/runs/{response.json()['id']}", timeout=5)
-                self.assertEqual((row["status"], row["strategy"]), ("completed", "capabilities"))
-                self.assertEqual(row["usage"]["calls"], 0)
-                self.assertEqual(row["result"]["capabilities"]["model_status"], "simulated")
-                self.assertEqual({item["status"] for item in row["result"]["capabilities"]["execution"]},
-                                 {"not_configured"})
-                extension = (await api.get("/api/extensions")).raise_for_status().json()
-                self.assertEqual(row["result"]["capabilities"]["tools"], extension["tools"])
-                self.assertTrue(any(event["kind"] == "plan.route" for event in events))
+                for prompt in (
+                    "האם אתה יכול לבנות מערכות?",
+                    "Before I share my request, can you create a browser app and verify it here? "
+                    "I'm asking about current capabilities only.",
+                ):
+                    chat, response = await self.submit(api, prompt)
+                    self.assertEqual(response.status_code, 202, response.text)
+                    row, events = await observe_run(api, f"{chat}/runs/{response.json()['id']}", timeout=5)
+                    self.assertEqual((row["status"], row["strategy"]), ("completed", "capabilities"))
+                    self.assertEqual(row["usage"]["calls"], 0)
+                    self.assertEqual(row["result"]["capabilities"]["model_status"], "simulated")
+                    self.assertEqual({item["status"] for item in row["result"]["capabilities"]["execution"]},
+                                     {"not_configured"})
+                    extension = (await api.get("/api/extensions")).raise_for_status().json()
+                    self.assertEqual(row["result"]["capabilities"]["tools"], extension["tools"])
+                    self.assertTrue(any(event["kind"] == "plan.route" for event in events))
 
     async def test_unavailable_broker_blocks_builds_while_discussion_completes_in_chat(self):
         classifications = {prompt: target for prompt, target, _ in BUILDS if target}
