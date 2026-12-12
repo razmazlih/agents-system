@@ -802,6 +802,15 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(actions[-1]["selector"].endswith(":not(:checked)"))
         self.assertIsNone(seeded_checklist_plan(goal.replace("Pens", "Paper")))
         self.assertIsNone(seeded_checklist_plan(goal + " Save the state after reload."))
+        natural = ("Build an interactive browser app with a travel checklist. "
+                   "Start with these items: Passport, Phone charger, Water bottle. "
+                   "Each item has a checkbox. Show the number of items still unchecked.")
+        alternative = seeded_checklist_plan(natural)
+        self.assertEqual(alternative["browser"]["actions"][0], ["expect_text_exact", "#remaining", "3"])
+        self.assertIn(["expect_text_exact", "label[for='item-2']", "Phone charger"],
+                      alternative["browser"]["actions"])
+        self.assertIsNone(seeded_checklist_plan(natural + " Allow users to add items."))
+        self.assertIsNone(seeded_checklist_plan(natural.replace("these", "four")))
 
     def test_sqlite_list_fixes_an_independent_restore_probe(self):
         from execution.browser import BrowserCheck
