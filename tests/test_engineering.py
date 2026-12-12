@@ -2629,7 +2629,8 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertIsNone(parse_division(goal + " Keep a history.", manifest=("index.html",)))
 
     async def test_declared_temperature_preserves_named_controls_and_negative_values(self):
-        goal = ("Convert Fahrenheit to Celsius. Read #temp, click #apply, and show only the number "
+        goal = ("Build an interactive temperature converter. Convert Fahrenheit to Celsius. "
+                "Read #temp, click #apply, and show only the number "
                 "with two decimal places in #answer. Use exactly index.html, scale.js and view.css.")
         broker = SimpleNamespace(call=AsyncMock(return_value={"base": "f" * 64, "files": [], "wheels": []}))
         runner = EngineeringRun(broker, SimpleNamespace(generate=AsyncMock(

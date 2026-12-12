@@ -3,12 +3,17 @@
 from dataclasses import dataclass
 import re
 
+from execution.protocol import ExecutionError
+from orchestration.reports import InvalidReport
+from orchestration.source_actions import standalone_manifest
+
 
 _REQUEST = re.compile(
     r"^(?:(?:please|can you|could you|i need you to|i want you to|now|go ahead and|בבקשה|אנא|עכשיו)\s+){1,2}",
     re.I,
 )
 _BUILD = r"^(?:build|create|implement|make|בנה|בני|תבנה|תבני|צור|צרי|תיצור|פתח|פתחי|תפתח)\s+"
+_BUILD_DIRECTIVE = re.compile(_BUILD, re.I)
 _ARTICLE = r"(?:(?:me|us|a|an|the|new|simple|small|private|לי|את)\s+){0,6}"
 _DESCRIPTORS = r"complete|responsive|offline|hebrew|rtl|full[- ]stack|database[- ]backed"
 _WEB_MODIFIERS = rf"(?:(?:{_DESCRIPTORS}|standalone|static|[a-z]{{2,24}}-[a-z]{{2,24}})\s+){{0,5}}"
@@ -197,6 +202,13 @@ def delivery_intent(prompt):
     if _MANAGED_EDIT.match(directive):
         return DeliveryIntent(mode="application", follows_project_work=True,
                               explicit_managed_edit=bool(_EXPLICIT_MANAGED_EDIT.search(directive)))
+    if _BUILD_DIRECTIVE.match(directive):
+        try:
+            manifest, _ = standalone_manifest(directive)
+        except (ExecutionError, InvalidReport):
+            manifest = ()
+        if manifest:
+            return DeliveryIntent(mode="engineering")
     if _MANAGED.match(directive):
         return DeliveryIntent(mode="application")
     if (_WEBSITE.match(directive) or _SOURCE.match(directive) or _ENTRY_REQUEST.match(directive)

@@ -34,7 +34,8 @@ _DECLARED_HE = re.compile(
     rf"השתמש בדיוק ב[־-]{DECLARED_BROWSER_FILES}(?:,\s*בלי חבילות, משאבים חיצוניים או שליחת טפסים)?[.]\s*",
 )
 _DECLARED_EN = re.compile(
-    rf"\s*convert (?P<source>{_UNIT}) to (?P<destination>{_UNIT})[.]\s+"
+    rf"\s*(?:(?:build|create|make) (?:an? )?(?:interactive )?temperature converter[.]\s+)?"
+    rf"convert (?P<source>{_UNIT}) to (?P<destination>{_UNIT})[.]\s+"
     rf"read (?P<field>{_ID}), click (?P<control>{_ID}), and show only the number with "
     rf"(?P<digits>one|two|three|[1-3]) decimal places? in (?P<result>{_ID})[.]\s+"
     rf"use exactly {DECLARED_BROWSER_FILES}[.]\s*",
