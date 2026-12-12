@@ -4,19 +4,31 @@ from html import escape, unescape
 import re
 
 
-_TITLE = re.compile(r'\b(?:the )?(?:page )?(?:title|main heading) (?:should be|must be|is)\s+([^.!?;\r\n]{1,100})[.!?;]', re.I)
-_HEADING = re.compile(r'\b(?:a |the )?section (?:headed|titled)\s+([^.!?;\r\n]{1,100})[.!?;]', re.I)
+_TITLE = re.compile(
+    r'\b(?:(?:the )?(?:page )?(?:title|main heading) (?:should be|must be|is)|'
+    r'כותרת (?:העמוד|הדף) (?:צריכה להיות|תהיה|היא))\s+([^.!?;\r\n]{1,100})[.!?;]', re.I,
+)
+_HEADING = re.compile(
+    r'\b(?:(?:a |the )?section (?:headed|titled)|(?:מקטע|חלק) (?:שכותרתו|בכותרת))'
+    r'\s+([^.!?;\r\n]{1,100})[.!?;]', re.I,
+)
 _MUTATION = re.compile(
     r'\b(?:interactive|click|button|submit|input|calculator|form|filter|save|database|log in|sign in|'
-    r'accounts?|checkout|upload|download|toggle|sort|search|play)\b', re.I,
+    r'accounts?|checkout|upload|download|toggle|sort|search|play|אינטראקטיבי|כפתור|לחצן|טופס|'
+    r'סינון|חיפוש|שמירה|התחברות)\b', re.I,
 )
 _HOURS = re.compile(
     r'\b((?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+'
     r'\d{1,2}:\d{2}\s*(?:[–—-]|to)\s*\d{1,2}:\d{2})\b',
     re.I,
 )
-_QUOTED_VISIBLE = re.compile(r'\b(?:show|display|include)\s+(?:the text\s+)?["“]([^"”\r\n]{1,140})["”]', re.I)
-_EXCLUSION = re.compile(r"\b(?:omit|without|do not|don't|exclude|hide)\b", re.I)
+_QUOTED_VISIBLE = re.compile(
+    r'\b(?:show|display|include|הצג|הציגו|כלול)\s+(?:the text\s+|את הטקסט\s+)?'
+    r'["“״]([^"”״\r\n]{1,140})["”״]', re.I,
+)
+_EXCLUSION = re.compile(r"\b(?:omit|without|do not|don't|exclude|hide|אל תציג|הסתר|בלי|ללא)\b", re.I)
+_HEBREW = re.compile(r"\b(?:בעברית|in Hebrew)\b", re.I)
+_RTL = re.compile(r"\b(?:מימין לשמאל|right.to.left|rtl)\b", re.I)
 _TEXT_ELEMENT = r"(<{tag}\b[^>]*>)([^<>]*)(</{tag}\s*>)"
 _SECTION_HEADING = re.compile(r"<(h2|p|div|span|section)\b([^<>]*)>([^<>]*)</\1\s*>", re.I)
 _SECTION_MARKER = re.compile(r"""\s+data-relay-section\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
@@ -28,22 +40,25 @@ def _section_selector(number):
 
 
 def literal_page_plan(goal):
-    if (not re.search(r"\b(?:build|create|make|design)\b", goal, re.I)
+    if (not re.search(r"\b(?:build|create|make|design|בנה|בנו|צור|צרו|עצב|הכן)\b", goal, re.I)
             or _MUTATION.search(goal) or _EXCLUSION.search(goal)):
         return None
-    titles = [match.strip(' "“”') for match in _TITLE.findall(goal)]
-    headings = [match.strip(' "“”') for match in _HEADING.findall(goal)]
+    titles = [match.strip(' "“”״') for match in _TITLE.findall(goal)]
+    headings = [match.strip(' "“”״') for match in _HEADING.findall(goal)]
     details = list(dict.fromkeys([*_HOURS.findall(goal), *_QUOTED_VISIBLE.findall(goal)]))
     if (len(titles) != 1 or len(headings) > 3 or len(set(headings)) != len(headings)
             or len(details) > 4 or not all(titles + headings + details)):
         return None
-    actions = [["expect_text_exact", "h1", titles[0]], ["expect_text_exact", "title", titles[0]]]
+    attrs = ('[lang|="he"]' if _HEBREW.search(goal) else "") + ('[dir="rtl"]' if _RTL.search(goal) else "")
+    heading = f"html{attrs} h1" if attrs else "h1"
+    actions = [["expect_text_exact", heading, titles[0]], ["expect_text_exact", "title", titles[0]]]
     actions.extend(["expect_text_exact", _section_selector(number), text]
                    for number, text in enumerate(headings, 1))
     actions.extend(["expect_text", "main", text] for text in details)
     return {
         "design": ("Render the requested title as the main heading and the literal page content inside main. "
-                   "Use h2 for each requested section heading and set the data-relay-section attribute from its check."),
+                   "Use h2 for each requested section heading and set the data-relay-section attribute from its check. "
+                   "Declare UTF-8 and a device-width viewport."),
         "source_files": ["index.html", "app.css"],
         "browser": {"server": "static", "actions": actions},
     }
@@ -55,7 +70,27 @@ def repair_literal_page_content(goal, source):
         return None
     actions = plan["browser"]["actions"]
     result = source
-    for _, tag, expected in actions[:2]:
+    wanted_attrs = {}
+    if _HEBREW.search(goal):
+        wanted_attrs["lang"] = "he"
+    if _RTL.search(goal):
+        wanted_attrs["dir"] = "rtl"
+    if wanted_attrs:
+        def localize_root(match):
+            attributes = match[1]
+            for name, value in wanted_attrs.items():
+                attributes = re.sub(rf"""\s+{name}\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", "", attributes, flags=re.I)
+                attributes += f' {name}="{value}"'
+            return f"<html{attributes}>"
+
+        result = re.sub(r"<html\b([^<>]*)>", localize_root, result, count=1, flags=re.I)
+        charset = re.compile(r"""(<meta\s+charset\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s>]+)""", re.I)
+        if charset.search(result):
+            result = charset.sub(lambda match: match[1] + '"utf-8"', result, count=1)
+        else:
+            result = re.sub(r"<head\b[^>]*>", lambda match: match[0] + '\n    <meta charset="utf-8">',
+                            result, count=1, flags=re.I)
+    for (_, _, expected), tag in zip(actions[:2], ("h1", "title"), strict=True):
         pattern = re.compile(_TEXT_ELEMENT.format(tag=tag), re.I)
         if len(pattern.findall(result)) == 1:
             result = pattern.sub(lambda match: match[1] + escape(expected) + match[3], result)
@@ -83,7 +118,7 @@ def repair_literal_page_content(goal, source):
         def restore_details(match):
             body = re.sub(r"<h2\b[^>]*>", lambda tag: _SECTION_MARKER.sub("", tag[0]), match[2], flags=re.I)
             for number, text in enumerate(_HEADING.findall(goal), 1):
-                text = text.strip(' "“”')
+                text = text.strip(' "“”״')
                 matches = [row for row in _SECTION_HEADING.finditer(body) if unescape(row[3]).strip() == text]
                 if len(matches) == 1:
                     element, = matches
