@@ -2,10 +2,10 @@
 
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
-from pathlib import PurePosixPath
 import re
 
 from .browser_quantities import convert_temperature
+from .browser_static import supported_manifest
 from .source_actions import DECLARED_BROWSER_FILES
 
 
@@ -73,11 +73,7 @@ class DeclaredTemperatureBrief:
 
 def parse_declared_temperature(goal, controls=None, *, manifest=None):
     match = _DECLARED_HE.fullmatch(goal) or _DECLARED_EN.fullmatch(goal)
-    if not match or not manifest:
-        return None
-    paths = tuple(map(PurePosixPath, manifest))
-    if (len({path.parent for path in paths}) != 1 or len({path.suffix for path in paths}) != len(paths)
-            or any(path.name != "index.html" and path.suffix not in {".js", ".css"} for path in paths)):
+    if not match or not supported_manifest(manifest, require_index=False):
         return None
     field, control, result = (match[key] for key in ("field", "control", "result"))
     if (len({field, control, result}) != 3 or {field, control, result} & {"#converter", "#quantity-error"}

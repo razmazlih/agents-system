@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from html import escape
 import re
 
+from .browser_static import static_page
+
 
 _HEBREW = re.compile(
     r"\s*(?:בנה|צור|תבנה) אפליקצי(?:ה|ית|ת) (?:אינטרנט|ווב) אינטראקטיבית לשינוי גודל הטקסט[.!]\s+"
@@ -43,19 +45,7 @@ class FontSizeBrief:
         larger, smaller = map(escape, self.labels)
         large, small = self.sizes
         title = "גודל הטקסט" if self.hebrew else "Text size"
-        language = 'lang="he" dir="rtl"' if self.hebrew else 'lang="en"'
-        return {
-            "index.html": f"""<!doctype html>
-<html {language}>
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{title}</title>
-  <link rel="stylesheet" href="app.css">
-  <script src="app.js" defer></script>
-</head>
-<body>
-  <main>
+        body = f"""  <main>
     <h1>{title}</h1>
     <p id="sample">{escape(self.sample)}</p>
     <div class="controls">
@@ -63,11 +53,10 @@ class FontSizeBrief:
       <button id="smaller" type="button" data-size="{small}">{smaller}</button>
     </div>
     <p>{title} <output id="size" aria-live="polite"></output></p>
-  </main>
-</body>
-</html>
-""",
-            "app.js": """const sample = document.querySelector("#sample");
+  </main>"""
+        return static_page(
+            title, body,
+            script="""const sample = document.querySelector("#sample");
 const output = document.querySelector("#size");
 for (const button of document.querySelectorAll("button[data-size]")) {
   button.addEventListener("click", () => {
@@ -76,7 +65,7 @@ for (const button of document.querySelectorAll("button[data-size]")) {
   });
 }
 """,
-            "app.css": """html { color-scheme: light dark; font-family: system-ui, sans-serif; background: #f6f9ff; color: #071a3a; }
+            styles="""html { color-scheme: light dark; font-family: system-ui, sans-serif; background: #f6f9ff; color: #071a3a; }
 body { margin: 0; padding: 1.25rem; }
 main { max-inline-size: 38rem; margin-inline: auto; }
 #sample { overflow-wrap: anywhere; }
@@ -95,7 +84,8 @@ button:hover { background: #124ac2; }
   html { background: #071a3a; color: #f6f9ff; }
 }
 """,
-        }
+            hebrew=self.hebrew,
+        )
 
 
 def parse_font_size_app(goal):
