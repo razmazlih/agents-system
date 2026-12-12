@@ -40,7 +40,9 @@ The frozen 20-case cohort at `37371a1` with Gemma 4 12B verified 18 cases with z
 
 The local workbench runs `9cae7ca`. It switches to a compact persistence-specific plan after context rejection and carries the verified reload requirement into JavaScript generation. The recipe box passed isolated Auto with Gemma 3 4B at 4,096 tokens and then passed live Auto with the existing 8 GiB limit. The delivered link was opened in Chrome, where adding a recipe, retaining it after refresh, and clearing it across another refresh all worked. The app upgrade preserved 85 existing conversation IDs. The guest book still failed planning in both environments, with an unresolved field reference in the isolated trace.
 
-The next candidate resolves a draft field reference to its submitted value and checks each saved row independently when a request calls for displaying each saved value in a list. Explicit result selectors and custom list ordering retain their original checks. Guest-book and reading-log builds passed isolated Auto with Gemma 3 4B and returned preview HTTP 200. Chromium verified both saved rows after reload at both viewport widths. A negative control that discarded the second row failed even though the first row survived.
+The local workbench runs `79d0b7a`. Relay resolves a draft field reference to its submitted value and checks each saved row independently when a request calls for displaying each saved value in a list. Explicit result selectors and custom list ordering retain their original checks. Guest-book and reading-log builds passed isolated Auto with Gemma 3 4B and returned preview HTTP 200. Chromium verified both saved rows after reload at both viewport widths. A negative control that discarded the second row failed even though the first row survived.
+
+The app-only update preserved 87 conversation IDs. The live guest-book build succeeded under the existing 8 GiB limit, and Chrome retained two newly entered names after reload. The live reading-log run failed browser verification when an expected row disappeared after reload. Its repair attempts did not recover the build.
 
 ## Relay Next execution recovery · 2026-12-10
 
