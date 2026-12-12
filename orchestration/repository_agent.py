@@ -73,10 +73,20 @@ ACT = POLICY + (
     'If development.authorization_request is present, {"action":"request_dependencies"} records a request '
     'for the operator to review the exact lock. You cannot fetch, install, or approve packages.'
 )
+SINGLE_SOURCE_ACT = POLICY + (
+    'Use "observation" or "recent_reads" for the exact current source. '
+    'Return {"action":"patch","edits":[{"path":"editable path","search":"literal old source","replacement":"complete new source"}]}. '
+    'Each edit needs all three keys. Preserve unrelated code and original tests. '
+    'Keep earlier user requirements that apply to this task. Do not invent source. '
+    'If the excerpt ends at a non-null next_offset, return {"action":"read","path":"editable path","offset":123} '
+    'with that offset if more source is needed. The broker verifies edits.'
+)
 REVIEW = POLICY + (
     'Independently review the candidate diff against the operator task and frozen test receipt. '
     'Check the new behavior against the current request and relevant earlier context. '
-    'The original suite may only cover behavior that existed before this request. '
+    'Trace a concrete input that exercises the changed behavior. Compare the literal actual and requested '
+    'results, including spaces, boundary conditions and defaults when applicable. Then check one existing call. '
+    'The original suite may only cover previous behavior. A passing suite cannot override a mismatch in the diff. '
     'Return {"accept":true,"reason":"..."} if supported, otherwise {"accept":false,"reason":"one required repair"}.'
 )
 
@@ -607,7 +617,7 @@ class _Iteration:
         self.s["inflight_at"] = time.time()
         self.save()
 
-    def model_input(self, system, agent, route, minimum, native_tools=()):
+    def model_input(self, system, agent, route, minimum, native_tools=(), *, response_schema=None):
         s, budget = self.s, self.budget
         remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens - budget.reserved_tokens
         remaining_seconds = budget.deadline - time.monotonic()
@@ -647,11 +657,14 @@ class _Iteration:
         if len(packed(data).encode()) + 256 > capacity:
             raise BudgetExceeded("Insufficient context for this request and its required evidence")
         preview = getattr(self.runner.gateway, "request_output_limit", None)
+        schema_bytes = (len(json.dumps(response_schema, separators=(",", ":")).encode())
+                        if response_schema is not None else 0)
 
         def fits():
             input_bytes = len(packed(data).encode())
             return input_bytes <= capacity and (preview is None or preview(
-                agent.model, route, len(system.encode()) + input_bytes, agent.max_output_tokens, budget, minimum=minimum,
+                agent.model, route, len(system.encode()) + input_bytes + schema_bytes,
+                agent.max_output_tokens, budget, minimum=minimum,
                 **({"native_tools": native_tools} if native_tools else {}),
             ))
 
@@ -724,6 +737,11 @@ class _Iteration:
 
     async def model(self, role, system, *, response_schema=None):
         s = self.s
+        compact_edit = (s["stage"] == "act" and len(s["editable_paths"]) == 1
+                        and s["editable_paths"][0] in s["read_paths"]
+                        and not ((s.get("development") or {}).get("authorization_request") or s.get("checkout")))
+        if compact_edit:
+            system = SINGLE_SOURCE_ACT
         if self.replies:
             system += "\n" + EXCERPT_INSTRUCTIONS
         if self.user_context:
@@ -745,18 +763,28 @@ class _Iteration:
         native = s["stage"] == "act" and native_enabled and not (correction or has_source)
         native_tools = (action_tool(s),) if native else ()
         minimum = min(agent.max_output_tokens, 768 if s["stage"] == "act" else 256)
-        prompt = self.model_input(system, agent, route, minimum, native_tools)
-        self.charge_model()
-        self.event("repository.stage", "model", role=role)
-        if s["stage"] == "act" and native_enabled and (correction or has_source):
-            self.event("repository.observation", "structured_correction" if correction else "structured_edit")
-        reply = await self.runner.gateway.generate(
-            agent=agent.model, system=system, prompt=prompt, budget=_CallBudget(self),
-            allow_external=False, json_object=True, requirements=route, on_route=route_event(self.emit, "repository", role),
-            max_output_tokens=agent.max_output_tokens, min_output_tokens=minimum,
-            **({"native_tools": native_tools} if native_tools else {}),
-            **({"response_schema": response_schema} if response_schema is not None else {}),
-        )
+        async def generate(schema):
+            prompt = self.model_input(system, agent, route, minimum, native_tools, response_schema=schema)
+            self.charge_model()
+            self.event("repository.stage", "model", role=role)
+            if s["stage"] == "act" and native_enabled and (correction or has_source):
+                self.event("repository.observation", "structured_correction" if correction else "structured_edit")
+            return await self.runner.gateway.generate(
+                agent=agent.model, system=system, prompt=prompt, budget=_CallBudget(self),
+                allow_external=False, json_object=True, requirements=route, on_route=route_event(self.emit, "repository", role),
+                max_output_tokens=agent.max_output_tokens, min_output_tokens=minimum,
+                **({"native_tools": native_tools} if native_tools else {}),
+                **({"response_schema": schema} if schema is not None else {}),
+            )
+
+        try:
+            reply = await generate(response_schema)
+        except ProviderUnavailable as error:
+            if response_schema is None or error.reason != "local_context":
+                raise
+            s["inflight_at"] = None
+            self.event("repository.observation", "schema_context_fallback")
+            reply = await generate(None)
         s["inflight_at"] = None
         if reply.provider not in {"local", "mock"} or reply.cost_usd != 0:
             raise ExecutionError("denied", "Unexpected repository model route")
@@ -874,6 +902,16 @@ class _Iteration:
                     code, message = error.category, str(error)
                 else:
                     code, message = "invalid_json", 'Return exactly one JSON object using an action defined above.'
+                paths = s["editable_paths"]
+                existing = s["existing_scope"] if s["existing_scope"] is not None else s["inventory"]
+                if (code == "invalid_edit_fields" and len(paths) == 1
+                        and paths[0] in existing and paths[0] not in s["read_paths"]):
+                    read = parse_action({"action": "read", "path": paths[0]}, paths)
+                    if stage_action(s, s["candidate"], read):
+                        s.update(stage="execute", inflight_at=None)
+                        self.event("repository.observation", "read_before_patch_retry")
+                        self.save()
+                        return
                 s.update(action_format={"code": code, "message": message}, inflight_at=None)
                 self.save()
                 self.event("repository.observation", "action_format", diagnostic=code,

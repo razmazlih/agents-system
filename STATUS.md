@@ -64,6 +64,8 @@ For requests explicitly asking to display both submitted values, Relay checks th
 
 A live pickup slip delivered on `650265e` and both inputs were checked in Chrome. A live badge build produced the two values with labels on separate lines, but the generated check expected a slash. Format-free combined output checks require both submitted values to be visible after the click. Isolated Chromium verified the labeled multiline output at 390 and 1280 pixels and rejected missing, prefilled and hidden results. Explicit formatting keeps exact assertions.
 
+A repository-only recovery experiment included provider-schema size in context estimates, retried context rejection through the same locally validated JSON protocol, and read the sole authorized existing file before retrying malformed patches. On the unchanged Gemma 3 4B repair and continuation groups, 2 of 10 cases verified and four incorrect candidates were reported as complete. The boundary comparison and stock reservation verified. The Hebrew prefix, delivery discount, label trimming and archival behavior had false successes. Existing tests and model review passed incorrect candidates. This experiment is excluded from the local workbench update pending trustworthy verification of changed behavior.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

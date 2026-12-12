@@ -110,6 +110,32 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("native_tools", self.model.calls[2])
         self.assertIn("repository.explore", self.broker.ops)
 
+    async def test_context_retry_without_provider_schema_keeps_history_and_action_validation(self):
+        context = ["Apply the earlier rounding convention to the selected source."]
+        responses = ['{"plan":["Inspect source"]}', ProviderUnavailable("Malformed action", reason="invalid_output"),
+                     ProviderUnavailable("Schema does not fit", reason="local_context"),
+                     '{"action":"read","path":"a.py"}', '{"action":"stop"}']
+        with patch.object(Decisions, "uses_ollama", True, create=True):
+            with self.assertRaisesRegex(ExecutionError, "stopped before a verified candidate"):
+                await self.run_agent(responses, user_context=context)
+        self.assertIn("response_schema", self.model.calls[2])
+        retry = self.model.calls[3]
+        self.assertNotIn("response_schema", retry)
+        self.assertTrue(retry["json_object"])
+        self.assertEqual(json.loads(retry["prompt"])["earlier_user_context"], context)
+        self.assertEqual(self.broker.ops.count("repository.explore"), 1)
+
+    async def test_invalid_first_patch_reads_the_single_authorized_existing_file(self):
+        responses = ['{"plan":["Inspect source"]}',
+                     '{"action":"patch","edits":[{"path":"a.py","search":"invented"}]}',
+                     '{"action":"stop"}']
+        with self.assertRaisesRegex(ExecutionError, "stopped before a verified candidate"):
+            await self.run_agent(responses)
+        self.assertEqual(self.broker.ops.count("repository.explore"), 1)
+        observation = json.loads(self.model.calls[-1]["prompt"])["observation"]
+        self.assertEqual(observation["data"]["path"], "a.py")
+        self.assertIn("return 1", observation["data"]["content"])
+
     async def test_repeated_requests_with_changed_plan_stall_before_second_broker_dispatch(self):
         read = '{"action":"read","path":"a.py"}'
         equivalent = '{"action":"read","path":"a.py","offset":0,"plan":["Another wording"]}'
