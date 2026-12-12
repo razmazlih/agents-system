@@ -10,9 +10,13 @@ from orchestration.reports import InvalidReport
 
 _MANIFEST_REQUEST = re.compile(
     r"(?:^|(?<=[.!?;\n]))\s*(?:(?:please\s+)?(?:use (?:exactly|only)|"
-    r"(?:deliver|serve|provide)\s+[^.!?;\n]{0,80}\bpreview\s+from)\s+|"
-    r"(?:השתמש|השתמשי|תשתמש|תשתמשי) (?:בדיוק|רק) ב[-־]?)\s*", re.I,
+    r"(?:deliver|serve|provide)\s+[^.!?;\n]{0,80}\bpreview\s+from|"
+    r"(?:deliver|provide)\s+(?:[^.!?;\n]{1,80}\band )?(?:(?:a|an|the) )?(?:downloadable )?"
+    r"(?P<archive>archive|zip|bundle)\s+(?:containing|with) (?:exactly|only))\s+|"
+    r"(?:השתמש|השתמשי|תשתמש|תשתמשי) (?:בדיוק|רק) ב[-־]?|"
+    r"(?:מסור|ספק|צור) (?P<archive_he>ארכיון|zip) (?:שכולל|שמכיל) (?:בדיוק|רק) (?:את )?)\s*", re.I,
 )
+QUOTED_EXAMPLE = re.compile(r'```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|["“][^"”\n]*["”]|^>[^\n]*', re.M)
 _WEB_FILENAME = re.compile(
     r"`?(?P<path>[A-Za-z0-9_-][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,16})`?"
     r"(?=$|[\s,;:!?)]|\.(?![\w./]))", re.I,
@@ -24,6 +28,7 @@ DECLARED_BROWSER_FILES = rf"{_STANDALONE_BROWSER_FILE}(?:{_FILES_JOIN.pattern}{_
 
 def standalone_manifest(goal):
     """Bind explicit static deliverable inventories while leaving open briefs flexible."""
+    goal = QUOTED_EXAMPLE.sub("…", goal)
     for request in _MANIFEST_REQUEST.finditer(goal):
         start = request.end()
         paths = []
@@ -33,6 +38,9 @@ def standalone_manifest(goal):
             if join is None:
                 break
             start = join.end()
+        if ((request["archive"] or request["archive_he"]) and
+                (match is None or not re.match(r"[ \t]*(?:$|\n|[.!?;](?:\s|$))", goal[match.end():]))):
+            continue
         if any(path.rsplit("/", 1)[-1] == "index.html" for path in paths):
             if len(paths) > 24 or len({path.casefold() for path in paths}) != len(paths):
                 raise InvalidReport("Use a distinct list of up to 24 source files")

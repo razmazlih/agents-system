@@ -14,6 +14,7 @@ from execution.repository_edits import (
 )
 from models import BudgetExceeded, ModelError, ProviderUnavailable, ToolSpec
 from orchestration.auto_routing import warrants_deliberation
+from orchestration.delivery_intent import restricted_edit_path
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
 from orchestration.action_engine import stage_action
 from orchestration.model_requirements import action_route, depth_receipt, project_evidence, route_event
@@ -520,6 +521,12 @@ class _Iteration:
             raise ExecutionError("conflict", "The prior repository candidate is not the active revision. Adopt it, or start from the current checkout.")
         if args and set(paths) != set(args["editable_paths"]):
             raise ExecutionError("denied", "Broker returned an unexpected editable scope")
+        target = restricted_edit_path(self.goal)
+        if target and not self.scope.get("test_only"):
+            if target not in paths or not any(row["path"] == target for row in receipt["files"]):
+                raise ExecutionError("scope_denied", "The named edit is outside the existing editable files")
+            paths = [target]
+            self.scope = dict(self.scope, editable_paths=paths)
         original = receipt.get("source_sha256")
         if not isinstance(original, str) or not BASE.fullmatch(original):
             raise InvalidReport("Missing original source fingerprint")

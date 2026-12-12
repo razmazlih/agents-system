@@ -849,6 +849,13 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         paths = ("index.html", "theme.css", "app/main.mjs")
         self.assertEqual(standalone_manifest("השתמש בדיוק ב־`index.html`, theme.css ו־app/main.mjs."), (paths, "."))
+        self.assertEqual(standalone_manifest("Deliver a bundle containing exactly index.html, theme.css and app/main.mjs."),
+                         (paths, "."))
+        self.assertEqual(standalone_manifest("Provide an archive containing index.html and other files."), ((), None))
+        self.assertEqual(standalone_manifest("Provide an archive with only index.html + lib.js."), ((), None))
+        self.assertEqual(standalone_manifest(
+            "Create a checklist. Provide a description of an archive containing exactly index.html and app.js."),
+            ((), None))
         self.assertEqual(standalone_manifest("Build a site and include index.html, theme.css and app/main.mjs."),
                          ((), None))
 

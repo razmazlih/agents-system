@@ -77,6 +77,26 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
                                 budget=RunBudget(16000, timeout_seconds=timeout_seconds), persist=self.copies.append,
                                 emit=lambda *event: self.events.append(event), state=state, user_context=user_context)
 
+    async def test_literal_scope_can_only_narrow_existing_broker_paths(self):
+        async def run(target, scope):
+            runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+            await runner.run(project="p", goal=f"Update the repository. Edit only {target} and keep doc.md unchanged.",
+                             scope=scope, budget=RunBudget(), emit=lambda *_: None, persist=self.copies.append)
+
+        self.broker.paths = ["a.py", "b.py"]
+        for target, scope in (("b.py", {"editable_paths": self.broker.paths}), ("missing.py", {})):
+            model = Decisions([])
+            with self.assertRaises(ExecutionError) as error:
+                await run(target, scope)
+            self.assertEqual(error.exception.code, "scope_denied")
+            self.assertEqual(model.calls, [])
+        model = Decisions(['{"plan":["Read the value"]}', '{"action":"patch","edits":['
+                           '{"path":"b.py","search":"1","replacement":"2"}]}'])
+        with self.assertRaisesRegex(ExecutionError, "outside the operator"):
+            await run("a.py", {})
+        self.assertEqual(json.loads(model.calls[0]["prompt"])["editable_paths"], ["a.py"])
+        self.assertEqual(set(self.broker.ops), {"repository.inspect"})
+
     async def test_advisory_plan_output_failure_keeps_authorized_continuation_context(self):
         context = ["Preserve the existing ocean label when updating the selected report."]
         read = '{"action":"read","path":"a.py"}'

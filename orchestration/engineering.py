@@ -4305,7 +4305,10 @@ class EngineeringRun:
                                              response_schema=response_schema,
                                              attempts=(2 if response_schema else 1) if adaptive else 3,
                                              allow_action=adaptive,
-                                             scenario_retry=compact_browser and not _LIVE_TEXT_REQUEST.search(goal))
+                                             scenario_retry=(
+                                                 compact_browser or adaptive and static and not literal_actions
+                                                 and bool(controls or _INTERACTIVE_REQUEST.search(goal))
+                                             ) and not _LIVE_TEXT_REQUEST.search(goal))
             except InvalidReport as error:
                 if not adaptive:
                     raise

@@ -125,6 +125,31 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(delivery_intent(request).discussion)
         self.assertTrue(explicitly_read_only_check("Run the tests without changing anything."))
 
+    def test_scoped_file_preservation_requires_a_distinct_repository_instruction(self):
+        from orchestration.delivery_intent import delivery_intent, restricted_edit_path
+
+        request = "Fix the typo. Edit only a.py and keep b.py unchanged."
+        self.assertEqual(delivery_intent(request, mode="repository").mode, "repository")
+        self.assertTrue(delivery_intent(request).discussion)
+        for prompt, target in (
+            ("Fix this repository. Edit only ui/tabs.js and leave theme.css and main.js unchanged.", "ui/tabs.js"),
+            ("עדכן בריפו את המבנה. שנה רק את parser.py והשאר את api.py ואת docs.md ללא שינוי.", "parser.py"),
+        ):
+            self.assertEqual(restricted_edit_path(prompt), target)
+            self.assertEqual(delivery_intent(prompt).mode, "repository")
+            self.assertTrue(delivery_intent(prompt, mode="engineering").discussion)
+            self.assertTrue(delivery_intent(prompt, mode="application").discussion)
+            self.assertTrue(delivery_intent(prompt + " Do not write any files.").discussion)
+            self.assertTrue(delivery_intent(prompt + " רק הסבר.").discussion)
+            self.assertIsNone(restricted_edit_path('The quote is "' + prompt + '"'))
+        for prompt in (
+            "Fix this repository. Edit only app.py and leave APP.py unchanged.",
+            "תקן בריפו. שנה רק את parser.py והשאר את כל הקוד ללא שינוי.",
+            "תקן בריפו. שנה רק את a.py והשאר את b.py ללא שינוי. שנה רק את b.py והשאר את a.py ללא שינוי.",
+            "Update this repository. Do not change anything. Edit only view.js and keep data.js unchanged.",
+        ):
+            self.assertTrue(delivery_intent(prompt).discussion)
+
     async def test_auto_intent_rejects_mismatched_transport_before_submission(self):
         from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 
@@ -164,6 +189,11 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         from backend.strategy_routing import select_strategy
 
         notes = ("The next build needs dark mode. Just acknowledge receipt.",
+                 "Update this repository tomorrow. Just acknowledge receipt and wait.",
+                 "Update this repository tomorrow but for now just acknowledge receipt.",
+                 "עדכן מחר את החישוב בריפו. כרגע רק אשר שקיבלת והמתן.",
+                 "Run the checks tomorrow without editing. For now, only confirm receipt.",
+                 "הרץ את הבדיקות מחר בלי לערוך. כרגע רק אשר שקיבלת.",
                  "נוסיף תמיכה בשדות מותאמים בעתיד. כרגע רק אשרי את קבלת ההנחיה.",
                  "בהמשך נתקן את אופן המיון. כעת רק אשר שהבנת.",
                  "עדכן את הטופס בריפו בלי לערוך.",
@@ -182,9 +212,11 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     choice = await select_strategy(ConversationMessage(prompt="Now update the parser in this repo."),
                                                    context, gateway=None, capacity=None, limits=None)
                     self.assertEqual((choice.mode, choice.intent), ("repository", "edit"))
-        choice = await select_strategy(ConversationMessage(prompt='Update the parser in this repo. The title is "Just acknowledge".'),
-                                       {"artifact": None, "recent": []}, gateway=None, capacity=None, limits=None)
-        self.assertEqual(choice.mode, "repository")
+        for suffix in ('The title is "Just acknowledge".', 'Do not just acknowledge the request.',
+                       'Just acknowledge and then run the tests.'):
+            choice = await select_strategy(ConversationMessage(prompt="Update the parser in this repo. " + suffix),
+                                           {"artifact": None, "recent": []}, gateway=None, capacity=None, limits=None)
+            self.assertEqual((choice.mode, choice.intent), ("repository", "edit"))
 
     async def test_compact_intent_window_keeps_vocabulary_and_validates_current_artifact(self):
         from backend.schemas import ConversationMessage

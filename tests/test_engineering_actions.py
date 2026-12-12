@@ -230,6 +230,36 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         runner._generate.assert_awaited_once()
         self.assertTrue(all(c.args[1] == "engineering.inspect" for c in broker.call.await_args_list))
 
+    async def test_static_interaction_can_replan_missing_effect_without_extra_attempts(self):
+        plan = EngineeringPlan(adaptive=True)
+        broker = SimpleNamespace(call=AsyncMock(return_value={
+            "base": BASE, "files": [], "wheels": [], "engineering_explore": 1,
+        }))
+        runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        goal = ("Build an interactive timer. Click #pause to show Paused in #state. "
+                "Use exactly public/index.html and timer.js.")
+        for button, accepted in (("#pause", True), ("#other", False)):
+            runner._generate = AsyncMock(side_effect=[SimpleNamespace(
+                text=json.dumps(proposal), model="local", output_tokens=40) for proposal in (
+                    {"design": "Timer", "browser": {"actions": [["expect_text_exact", "#state", "Running"]]}},
+                    {"design": "Timer", "scenarios": [
+                        {"button": button, "result": "#state", "after": "Paused", "fields": {}}]},
+                )])
+            result = await runner.execute_step(
+                plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=RunBudget(24000),
+                project="home", run_id="run", emit=lambda *args: self.events.append(args),
+                conversation=SCOPE["conversation"], intent="build")
+            self.assertEqual(runner._generate.await_count, 2)
+            self.assertIn("scenarios", runner._generate.await_args.kwargs["response_schema"]["required"])
+            if accepted:
+                browser = result["design"]["browser"]
+                self.assertEqual(browser["entry"], "public")
+                self.assertEqual(browser["actions"][-1]["type"], "click_expect_change")
+                self.assertEqual(browser["actions"][-1]["selector"], "#pause")
+            else:
+                self.assertTrue(result["adaptive"])
+                self.assertEqual(result["design"], {})
+
     async def test_compact_checks_inherit_a_retained_entry_and_reject_a_different_one(self):
         plan = EngineeringPlan(adaptive=True)
         runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())

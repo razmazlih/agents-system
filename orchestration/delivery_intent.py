@@ -6,7 +6,7 @@ import re
 from execution.protocol import ExecutionError
 from orchestration.browser_revision_edits import footer_addition
 from orchestration.reports import InvalidReport
-from orchestration.source_actions import standalone_manifest
+from orchestration.source_actions import QUOTED_EXAMPLE, standalone_manifest
 
 
 _REQUEST = re.compile(
@@ -99,6 +99,33 @@ _TEST_CONSTRAINT = re.compile(
     r"ה?בדיקות(?: ה?(?:קיימות|מקוריות))? (?:בלי|ללא) שינוי(?:ים)?)"
     r"\s*[.!?]?\s*\Z", re.I,
 )
+# Recognize an explicit partition of existing files. A literal target can
+# narrow an inspected inventory. It must never become a creation permission.
+_LITERAL_FILE = r"[\w/-][\w./-]{0,171}\.[a-z0-9]{1,7}"
+_FILE_PARTITION = re.compile(
+    rf"(?:^|(?<=[.!?;\n]))[ \t]*(?:(?:edit|change|modify|update) only |(?:שנה|עדכן|ערוך) רק (?:את )?)"
+    rf"(?P<target>{_LITERAL_FILE})(?:,? and (?:keep|leave) | והשאר (?:את )?)"
+    rf"(?P<keep>{_LITERAL_FILE}(?:(?:, | and | ואת ){_LITERAL_FILE}){{0,23}})"
+    r" (?:unchanged|בלי שינוי|ללא שינוי)(?=[.!?;](?:\s|$)|\s*$)", re.I,
+)
+_OTHER_BAN = re.compile(
+    r"\b(?:no|never|do not|don't|without|read[- ]only|discussion only|"
+    r"אל|בלי|ללא|לא|לקריאה בלבד)\b", re.I,
+)
+
+
+def restricted_edit_path(prompt):
+    """Only a distinct literal target in the user's own instruction is usable."""
+    matches = list(_FILE_PARTITION.finditer(_QUOTES.sub("…", prompt.lstrip().replace("’", "'"))))
+    if len(matches) != 1:
+        return None
+    match = matches[0]
+    target = match["target"]
+    if target.casefold() in re.split(r", | and | ואת ", match["keep"].casefold()):
+        return None
+    return target
+
+
 _DISCUSSION = re.compile(
     r"^(?:how (?:can|do|should|would|to)|explain|summari[sz]e|give me advice|review this quote|"
     r"איך|הסבר|הסבירי|תסביר|סכם|סכמי|תן לי עצה)(?:\s|:|$)", re.I,
@@ -112,11 +139,12 @@ _ACKNOWLEDGE_FUTURE = re.compile(
 # A request for a receipt alone does not authorize executing the work
 # described in a note, even in a conversation with an active project.
 _ACKNOWLEDGE_ONLY = re.compile(
-    r"\b(?:(?:only|just) (?:acknowledge|confirm receipt|confirm you (?:got|received|understood))"
-    r"|רק (?:ת?אשר(?:י)?|אשרו|אישור קבלה))\b"
-    r"(?:\s+\w+){0,6}[.!]?\s*$", re.I,
+    r"(?:^|[.!?;:,\n]|\bbut\b|\bאבל\b)\s*(?:(?:for now|now|כרגע|בינתיים|כעת)[,\s]+)?(?:please |אנא |בבקשה )?"
+    r"(?:(?:only|just) (?:acknowledge|confirm receipt|confirm you (?:got|received|understood))"
+    r"(?:\s+(?!and\b|then\b)\w+){0,5}(?:,? and wait)?"
+    r"|רק (?:ת?אשר(?:י)?|אשרו|אישור קבלה)(?:\s+(?!ו\w)\w+){0,5}(?:,? והמת[ןי])?)[.!]?\s*$", re.I,
 )
-_QUOTES = re.compile(r'```[\s\S]*?(?:```|$)|`[^`\n]+`|["“][^"”\n]*["”]|^>[^\n]*', re.M)
+_QUOTES = re.compile(QUOTED_EXAMPLE.pattern + r'|`[^`\n]+`', re.M)
 _TEXT_ONLY = re.compile(
     r"^(?:show|give|send) (?:me |us )?(?:an? )?(?:code |python |javascript )?(?:example|snippet)\b|"
     r"^(?:תן|תני|תראה|תראי|הראה|הראי)(?: לי)? (?:דוגמה|דוגמא|קטע קוד)\b|"
@@ -227,7 +255,8 @@ def delivery_intent(prompt, *, mode="auto"):
     directive, repository = _directive(text)
     unquoted = _QUOTES.sub(lambda match: " " * len(match[0]), text)
     line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
-    repository_edit = _REPOSITORY_EDIT.match(line) and (repository or _REPO.search(_QUOTES.sub("", line)))
+    edit_directive = _REPOSITORY_EDIT.match(line)
+    repository_edit = edit_directive and (repository or _REPO.search(_QUOTES.sub("", line)))
     future_note = _ACKNOWLEDGE_FUTURE.search(unquoted)
     acknowledge_later = future_note and (_EDIT.match(directive) is None
         and not any(_BUILD_DIRECTIVE.match(clause) or _EDIT.match(clause)
@@ -237,19 +266,25 @@ def delivery_intent(prompt, *, mode="auto"):
             or _TEXT_ONLY.match(directive) or acknowledge_later or _ACKNOWLEDGE_ONLY.search(unquoted)
             or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))):
         return DeliveryIntent(discussion=True)
+    scoped_edit = (mode in {"auto", "repository"} and (repository_edit or mode == "repository" and edit_directive)
+                   and not (_MANAGED_EDIT.match(directive) or _BUILD_DIRECTIVE.match(directive)))
+    if _FILE_PARTITION.search(unquoted):
+        remaining = _FILE_PARTITION.sub(" ", unquoted)
+        if (not scoped_edit or not restricted_edit_path(text) or _ADVICE.search(remaining)
+                or _NO_MUTATION.search(remaining) or _OTHER_BAN.search(remaining)):
+            return DeliveryIntent(discussion=True)
+        return DeliveryIntent(mode="repository")
     if _ADVICE.search(unquoted) or _NO_MUTATION.search(unquoted):
         # Resolve the target before treating a test-only restriction as compatible.
         # Match the raw clause so a hidden quoted object cannot narrow a wider ban.
         constraint = _TEST_CONSTRAINT.search(text)
-        if (mode not in {"auto", "repository"} or not repository_edit or not constraint
-                or _MANAGED_EDIT.match(directive) or _BUILD_DIRECTIVE.match(directive)):
+        if not scoped_edit or not constraint:
             return DeliveryIntent(discussion=True)
         remaining = unquoted[:constraint.start()].rstrip().rstrip(".!?;")
         if constraint["default"]:
             remaining += " " + constraint["default"]
         if (re.search(r"[.!?;](?:\s|$)|\n", remaining) or _ADVICE.search(remaining)
-                or re.search(r"\b(?:no|never|do not|don't|without|read[- ]only|discussion only|"
-                             r"אל|בלי|ללא|לא|לקריאה בלבד)\b", remaining, re.I)):
+                or _OTHER_BAN.search(remaining)):
             return DeliveryIntent(discussion=True)
     if _MANAGED_EDIT.match(directive):
         return DeliveryIntent(mode="application", follows_project_work=True,
@@ -301,7 +336,8 @@ def explicitly_read_only_check(prompt: str) -> bool:
     """An instruction to run an existing check with an explicit ban on changes."""
     text = _QUOTES.sub("", prompt.lstrip().replace("’", "'"))
     directive, _ = _directive(text)
-    return bool(_CHECK_REQUEST.match(directive) and _NO_MUTATION.search(text))
+    return bool(_CHECK_REQUEST.match(directive) and _NO_MUTATION.search(text)
+                and not (_ACKNOWLEDGE_ONLY.search(text) or _ACKNOWLEDGE_FUTURE.search(text)))
 
 
 def short_factual_question(prompt: str) -> bool:
