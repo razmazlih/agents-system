@@ -12,6 +12,15 @@ _CHANGE = re.compile(
     re.I,
 )
 _EXTRA_CHANGE = re.compile(r"\b(?:add|remove|delete|change|replace|instead|also|except|new)\b", re.I)
+_ADD_FOOTER = re.compile(
+    r'\s*(?:(?:in the same (?:page|app)|באותו עמוד),?\s*)?'
+    r'(?:(?:add|append) (?:a |an )?footer (?:with (?:the )?text|saying)|'
+    r'(?:הוסף|הוסיפו|תוסיף) (?:בסוף העמוד )?(?:כותרת תחתונה|פוטר) עם הטקסט)'
+    r'\s+["“״]([^"”״<>\r\n]{1,160})["”״][.!]?'
+    r'(?:\s+((?:keep|preserve|שמור על|שמרו על) [^.!?<>\r\n]{1,155})[.!]?)?\s*',
+    re.I,
+)
+_ADDITIONAL_EDIT = re.compile(r"\b(?:הוסף|הסר|החלף|שנה|תוסיף|תסיר|תחליף|תשנה|במקום|חוץ)\b")
 
 
 def heading_change(goal):
@@ -56,6 +65,43 @@ def edit_heading(source, old, new):
     if "<" in current or unescape(current).strip() != old:
         return None
     return source[:start] + escape(new) + source[end:]
+
+
+def footer_addition(goal):
+    match = _ADD_FOOTER.fullmatch(goal)
+    if match is None or _EXTRA_CHANGE.search(match[2] or "") or _ADDITIONAL_EDIT.search(match[2] or ""):
+        return None
+    return match[1].strip() or None
+
+
+class _FooterLocation(HTMLParser):
+    def __init__(self, source):
+        super().__init__()
+        self.offsets = [0, *(match.end() for match in re.finditer("\n", source))]
+        self.body_ends = []
+        self.has_footer = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "footer":
+            self.has_footer = True
+
+    def handle_endtag(self, tag):
+        if tag == "body":
+            row, column = self.getpos()
+            self.body_ends.append(self.offsets[row - 1] + column)
+
+
+def append_footer(source, text):
+    parser = _FooterLocation(source)
+    try:
+        parser.feed(source)
+        parser.close()
+    except AssertionError:
+        return None
+    if parser.has_footer or len(parser.body_ends) != 1:
+        return None
+    position, = parser.body_ends
+    return source[:position] + f'\n<footer>{escape(text)}</footer>\n' + source[position:]
 
 
 _COLOR_VALUE = r"#[a-f0-9]{6}|[a-z ]{3,24}?"
