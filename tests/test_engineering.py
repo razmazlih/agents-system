@@ -1319,6 +1319,56 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(parse_monthly_choice(goal + " Add checkout."))
         self.assertEqual(calls, [{"topic": "music theory", "count": 3}])
 
+    def test_literal_background_revision_keeps_old_interactions_and_checks_the_new_color(self):
+        from orchestration.browser_revision_edits import edit_background
+
+        runner = EngineeringRun(None, None, AgentRegistry.load())
+        action = {"type": "expect_text_exact", "selector": "#result", "text": "Ready"}
+        workspace = {"files": [{"path": "index.html"}, {"path": "theme.css"}],
+                     "verification": {"browser": dict(BROWSER, actions=[action])}}
+        goal = "In the same app, change the background to pale gold. Keep everything else unchanged."
+        checked = runner._literal_background_revision(goal, workspace)
+        css = "body { margin: 0 }\n@media (prefers-color-scheme: dark) { html { color: white } }"
+        amended = edit_background(css, "#eee8aa")
+        self.assertTrue(amended.startswith(css))
+        self.assertTrue(amended.endswith("html { background-color: #eee8aa; color: #071a3a; }\n"))
+        self.assertIn("color: #ffffff", edit_background(css, "#071a3a"))
+        self.assertEqual(checked["source_files"], ["theme.css"])
+        self.assertEqual(checked["browser"]["actions"], [
+            action, {"type": "expect_background_color", "selector": "html", "color": "#eee8aa"},
+        ])
+        self.assertIsNone(runner._literal_background_revision(goal + " Add a new view.", workspace))
+        self.assertIsNone(runner._literal_background_revision(
+            goal, {**workspace, "files": [*workspace["files"], {"path": "other.css"}]},
+        ))
+
+    async def test_compact_revision_plan_keeps_prior_checks_and_binds_reasonable_edit_scope(self):
+        prior = {"type": "click_expect_change", "selector": "#add", "result_selector": "#count", "text": "1"}
+        workspace = {"files": [{"path": "index.html"}, {"path": "style.css"}],
+                     "verification": {"browser": dict(BROWSER, actions=[prior])}}
+        proposal = {"design": "Use a gold background", "source_files": ["style.css"],
+                    "checks": [["expect_background_color", "html", "#eee8aa"]]}
+
+        async def propose(*args, validate, **kwargs):
+            self.assertNotIn("previous_verification", args[2])
+            self.assertIn("#count", args[2]["retained_selectors"])
+            with self.assertRaisesRegex(InvalidReport, "supplied paths"):
+                validate({**proposal, "source_files": ["other.css"]})
+            with self.assertRaisesRegex(InvalidReport, "observable result"):
+                validate({**proposal, "checks": [["click", "#add"]]})
+            return validate(proposal)
+
+        runner = EngineeringRun(None, None, AgentRegistry.load())
+        runner._model = propose
+        plan = await runner._compact_static_revision(
+            None, "Change the app background to pale gold", workspace, RunBudget(), lambda *_: None,
+        )
+        self.assertEqual(plan["source_files"], ["style.css"])
+        self.assertEqual(plan["browser"]["actions"], [
+            prior, {"type": "expect_background_color", "selector": "html", "color": "#eee8aa"},
+        ])
+        self.assertEqual(workspace["verification"]["browser"]["actions"], [prior])
+
     def test_followup_context_compresses_prior_actions_without_losing_the_contract(self):
         from orchestration.engineering import _design_actions
 
@@ -1337,7 +1387,7 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_literal_heading_followup_replays_prior_browser_plan_with_one_extra_check(self):
         from hashlib import sha256
-        from orchestration.browser_heading_edit import edit_heading, heading_change
+        from orchestration.browser_revision_edits import edit_heading, heading_change
 
         page = "<title>Kitchen tools</title><h1 id='title'>Kitchen tools</h1>"
         fingerprint = sha256(page.encode()).hexdigest()

@@ -62,7 +62,7 @@ For an explicit temperature converter between Celsius, Fahrenheit and Kelvin, Re
 
 For a fresh list with explicit add, mark, all-items and remaining-items views, Relay can verify the whole interaction in one browser session. It adds two entries, marks just one, switches views in both directions and checks that the remaining count and marked status are preserved. Supported examples include read books and completed tasks.
 
-A literal main-heading edit to a retained static revision changes the visible heading in the selected parent and reruns its existing browser checks, plus a check for the new heading. For model-assisted follow-ups that exceed the model context, Relay can send the previous actions in compact form without dropping their inputs or expected values.
+A literal main-heading edit to a retained static revision changes the visible heading in the selected parent and reruns its existing browser checks, plus a check for the new heading. When a retained static revision has one stylesheet, an explicit page-background change can target that stylesheet, replay all earlier checks and verify the computed color. If normal planning exceeds the local context, Relay can request only the source paths and new browser assertions for the revision while keeping the previous test plan in the runner.
 
 For a fully specified two-button text-size app, Relay verifies the visible sample text and both sizes. Chromium checks the computed font size on the sample after each click, in addition to the numeric readout.
 

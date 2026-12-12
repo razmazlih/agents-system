@@ -1,4 +1,4 @@
-"""Apply a literal heading change to a verified static page."""
+"""Recognize literal presentation edits to a verified static page."""
 
 from html import escape, unescape
 from html.parser import HTMLParser
@@ -56,3 +56,30 @@ def edit_heading(source, old, new):
     if "<" in current or unescape(current).strip() != old:
         return None
     return source[:start] + escape(new) + source[end:]
+
+
+_BACKGROUND = re.compile(
+    r"\s*(?:in the same app,\s*)?change the (?:page |app )?background(?: color)? to "
+    r"(?P<color>#[a-f0-9]{6}|[a-z ]{3,24})[.!]?"
+    r"(?:\s+(?P<keep>keep [^.!?<>\r\n]{1,135})[.!]?)?\s*",
+    re.I,
+)
+_COLOR_NAMES = {"pale gold": "#eee8aa", "ivory": "#fffff0", "lavender": "#e6e6fa", "alice blue": "#f0f8ff"}
+
+
+def background_change(goal):
+    match = _BACKGROUND.fullmatch(goal)
+    if match is None or _EXTRA_CHANGE.search(match["keep"] or ""):
+        return None
+    color = match["color"].strip().casefold()
+    return color if color.startswith("#") else _COLOR_NAMES.get(color)
+
+
+def edit_background(source, color):
+    if not color or not re.fullmatch(r"#[a-f0-9]{6}", color):
+        raise ValueError("A literal background edit requires a six-digit color")
+    rgb = [int(color[start:start + 2], 16) / 255 for start in (1, 3, 5)]
+    linear = [value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4 for value in rgb]
+    luminance = sum(value * weight for value, weight in zip(linear, (.2126, .7152, .0722), strict=True))
+    text = "#071a3a" if luminance >= .2 else "#ffffff"
+    return source + f"\nhtml {{ background-color: {color}; color: {text}; }}\n"
