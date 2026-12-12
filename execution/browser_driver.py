@@ -671,3 +671,8 @@ if __name__ == "__main__":
         result = run(arguments, sys.argv[2:] == ["attach-isolated-server"])
     print(json.dumps(result, allow_nan=False))
 '''
+
+_STORAGE_POLICY = preview_content_policy(_STATIC_ORIGIN + "/", _STATIC_ORIGIN, isolated_storage=True)
+STORAGE_BROWSER_DRIVER = BROWSER_DRIVER.replace(
+    f"STATIC_PREVIEW_POLICY = {_STATIC_POLICY!r}", f"STATIC_PREVIEW_POLICY = {_STORAGE_POLICY!r}", 1,
+)

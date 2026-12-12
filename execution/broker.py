@@ -20,6 +20,7 @@ from typing import Annotated
 
 from pydantic import Field, ValidationError
 
+from .browser import observes_page_reload
 from .dependencies import ApprovedDependencies
 from .development_cache import DevelopmentCache
 from .delivery import DeferredService, PREVIEW_SECONDS
@@ -642,6 +643,7 @@ class Broker:
         try:
             result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry,
                                            screenshot=snapshot.screenshot,
+                                           **({"isolated_storage": True} if observes_page_reload(snapshot.checks.get("browser")) else {}),
                                            **({"service": service, "service_browser": getattr(service, "browser_page", False)}
                                               if service else {}))
         except BaseException as error:

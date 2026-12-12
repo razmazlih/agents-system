@@ -7,6 +7,7 @@ from unittest.mock import Mock, call, patch
 from urllib.parse import urlsplit
 from zipfile import ZipFile
 import json
+import re
 import os
 
 from pydantic import ValidationError
@@ -59,6 +60,30 @@ class DeliveryTests(TestCase):
         self.assertNotIn("allow-same-origin", headers["Content-Security-Policy"])
         self.assertEqual(self.response(base + "content/app.js")[2]["Access-Control-Allow-Origin"], "null")
         self.assertEqual(self.response(base + "content/app.py")[0], 404)
+
+    def test_browser_storage_preview_has_its_own_origin_and_no_network_or_downloads(self):
+        files = {"index.html": b"<h1>Stored notes</h1>", "app.js": b"void 0", "server.py": b"print(1)"}
+        first = self.service.publish("project", files, isolated_storage=True)
+        second = self.service.publish("project", files, isolated_storage=True)
+        urls = []
+        for publication in (first, second):
+            status, wrapper, headers = self.response(publication["preview_url"])
+            self.assertEqual(status, 200)
+            self.assertIn(b'sandbox="allow-scripts allow-same-origin"', wrapper)
+            child = re.search(rb'src="([^"]+)"', wrapper)[1].decode()
+            host = urlsplit(child).netloc
+            self.assertTrue(host.endswith(".localhost:45431"), host)
+            urls.append(child)
+            self.assertEqual(self.response(child, host=host)[0], 404)
+            status, html, receipt = self.response(child, host=host, dest="iframe")
+            self.assertEqual((status, html), (200, files["index.html"]))
+            self.assertIn("connect-src 'none'", receipt["Content-Security-Policy"])
+            self.assertIn("form-action 'none'", receipt["Content-Security-Policy"])
+            self.assertIn("frame-ancestors http://127.0.0.1:45431", receipt["Content-Security-Policy"])
+            self.assertEqual(self.response(publication["download_url"], host=host)[0], 404)
+            self.assertEqual(self.response("/content/server.py", host=host)[0], 404)
+            self.assertEqual(self.response("/content/index.html", dest="iframe")[0], 404)
+        self.assertNotEqual(urlsplit(urls[0]).netloc, urlsplit(urls[1]).netloc)
 
     def test_denies_wrong_host_invalid_paths_and_expired_links(self):
         result = self.service.publish("project", {"index.html": b"test"})

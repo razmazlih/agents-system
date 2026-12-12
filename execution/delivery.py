@@ -21,8 +21,9 @@ from .private_service import REQUEST_LIMIT, PrivateService, local_target, valida
 from .protocol import ExecutionError
 
 
-def preview_content_policy(allowed, frame_origin):
-    return ("default-src 'none'; sandbox allow-scripts; "
+def preview_content_policy(allowed, frame_origin, *, isolated_storage=False):
+    sandbox = "allow-scripts allow-same-origin" if isolated_storage else "allow-scripts"
+    return (f"default-src 'none'; sandbox {sandbox}; "
             f"script-src 'unsafe-inline' {allowed}; style-src 'unsafe-inline' {allowed}; "
             f"img-src {allowed} data:; font-src {allowed}; frame-ancestors {frame_origin}; "
             "base-uri 'none'; form-action 'none'; connect-src 'none'")
@@ -105,6 +106,7 @@ class _Publication:
     screenshot: bool = False
     service: PrivateService | DeferredService | None = None
     service_browser: bool = False
+    isolated_storage: bool = False
 
 
 class DeferredService:
@@ -275,7 +277,8 @@ class DeliveryService:
         return {"artifact_id": publication.id, "bytes": len(publication.payload),
                 "sha256": sha256(publication.payload).hexdigest(), "expires_seconds": PREVIEW_SECONDS}
 
-    def publish(self, project, snapshot, entry="index.html", *, screenshot=None, service=None, service_browser=False):
+    def publish(self, project, snapshot, entry="index.html", *, screenshot=None, service=None,
+                service_browser=False, isolated_storage=False):
         files = _snapshot_files(snapshot)
         if entry is not None and (not _safe_path(entry) or PurePosixPath(entry).suffix.lower() not in {".html", ".htm"}):
             raise ValueError("Preview entry must name a relative HTML document")
@@ -296,7 +299,8 @@ class DeliveryService:
         image = self._image(project, screenshot, expires) if screenshot is not None else None
         publication = _Publication(project, secrets.token_hex(16), expires,
                                    _zip(files), preview, entry if entry in preview else None,
-                                   service=service, service_browser=service_browser)
+                                   service=service, service_browser=service_browser,
+                                   isolated_storage=isolated_storage and service is None)
         origin, tokens = self._register(publication, image) if image else self._register(publication)
         token = tokens[0]
         result = {**self._receipt(publication), "files": len(files),
@@ -385,16 +389,20 @@ class DeliveryService:
                 return missing
             self._purge(time.monotonic())
             hosts = headers.get_all("Host")
-            if hosts != [f"127.0.0.1:{port}"]:
-                browser_service = next((self._browser_runtime(item) for token, item in self._publications.items()
-                                        if hosts == [_service_host(token, port)]), None)
-            else:
-                browser_service = None
             shared_host = hosts == [f"127.0.0.1:{port}"]
+            separate = None if shared_host else next(
+                (item for token, item in self._publications.items() if hosts == [_service_host(token, port)]), None,
+            )
         if not shared_host:
+            if separate is None:
+                return missing
+            child_origin = f"http://{hosts[0]}"
+            if separate.isolated_storage and separate.entry:
+                return self._storage_asset(separate, origin, child_origin, headers, method, target, missing)
+            browser_service = self._browser_runtime(separate)
             if browser_service is None:
                 return missing
-            return self._browser_service_response(browser_service, origin, f"http://{hosts[0]}",
+            return self._browser_service_response(browser_service, origin, child_origin,
                                                   headers, method, target, body, missing)
         with self._lock:
             try:
@@ -467,6 +475,12 @@ class DeliveryService:
             return self._service_response(service, origin, headers, method, target, body, missing)
         if kind != "p" or item.entry is None or method == "POST":
             return missing
+        if item.isolated_storage:
+            if name:
+                return missing
+            allowed = f"http://{_service_host(token, port)}/content/"
+            entry = escape(quote(item.entry, safe="/"), quote=True)
+            return self._preview_frame(allowed + entry, allowed, "allow-scripts allow-same-origin")
         allowed = f"{origin}/p/{token}/content/"
         if name == "":
             entry = escape(quote(item.entry, safe="/"), quote=True)
@@ -488,6 +502,33 @@ class DeliveryService:
             # ES modules and fonts in the opaque frame use its serialized null origin.
             headers["Access-Control-Allow-Origin"] = "null"
         return 200, payload, headers
+
+    @staticmethod
+    def _storage_asset(item, parent, child_origin, headers, method, target, missing):
+        if method not in {"GET", "HEAD"}:
+            return missing
+        try:
+            parsed = urlsplit(target)
+            path = unquote(parsed.path, errors="strict")
+        except (UnicodeError, ValueError):
+            return missing
+        if parsed.scheme or parsed.netloc or parsed.fragment or not path.startswith("/content/"):
+            return missing
+        asset = path.removeprefix("/content/")
+        payload = item.preview.get(asset)
+        if payload is None:
+            return missing
+        content_type = _PREVIEW_TYPES[PurePosixPath(asset).suffix.lower()]
+        html = content_type.startswith("text/html")
+        if html and headers.get("Sec-Fetch-Dest") != "iframe":
+            return missing
+        return 200, payload, {
+            "Content-Type": content_type,
+            "Cross-Origin-Resource-Policy": "cross-origin" if html else "same-origin",
+            "Content-Security-Policy": preview_content_policy(
+                f"{child_origin}/content/", parent, isolated_storage=True,
+            ),
+        }
 
     @staticmethod
     def _waiting_page():

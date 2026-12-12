@@ -300,6 +300,33 @@ class _Report(Strict):
                                           exclude_if=lambda results: not results)
 
 
+def observes_page_reload(browser):
+    """Recognize a checked mutation followed by an exact same-page replay."""
+    browser = browser or {}
+    if browser.get("server") != "static":
+        return False
+    page = browser.get("path", "/")
+    actions = browser.get("actions", ())
+    observed = set()
+    reloading = False
+    submitted = False
+    for action in actions:
+        kind = action["type"]
+        if kind == "click_expect_change":
+            submitted = True
+            reloading = False
+            observed.add((action["result_selector"], action["text"]))
+        elif kind == "navigate":
+            reloading = submitted and action["path"] == page
+        elif kind in {"expect_text", "expect_text_exact"}:
+            assertion = (action["selector"], action["text"])
+            if reloading and assertion in observed:
+                return True
+            if submitted and not reloading:
+                observed.add(assertion)
+    return False
+
+
 def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout=35):
     """Return actual observations and a PNG read from the isolated command scratch area."""
     if not isinstance(check, BrowserCheck):

@@ -1421,6 +1421,26 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(heading_change(goal + " Add a footer."))
         self.assertIsNone(await runner._heading_edit("fixture", {"conversation": "chat"}, workspace, goal))
 
+    def test_saved_entries_reload_contract_keeps_each_fields_exact_value(self):
+        from execution.browser import observes_page_reload
+        from orchestration.browser_saved_entries import parse_saved_entries
+
+        goal = ("Build an interactive website for a travel journal. Let me save a trip name and its notes, "
+                "and show both together in the trip list. Keep the saved trips after reloading the page.")
+        brief = parse_saved_entries(goal)
+        result = EngineeringRun._check_delivery_design(
+            Design.model_validate(brief.browser_plan()).model_dump(), goal, require_state=False,
+            manifest=(), entry=None, compact_browser=True,
+        )
+        actions = result["browser"]["actions"]
+        reload_index = next(i for i, action in enumerate(actions) if action["type"] == "navigate")
+        self.assertEqual([action["text"] for action in actions[reload_index + 1:]],
+                         ["First trip", "Fresh notes", "Second trip", "Prepared notes"])
+        self.assertTrue(observes_page_reload(result["browser"]))
+        no_reload = {**result, "browser": {**result["browser"], "actions": actions[:reload_index]}}
+        self.assertFalse(observes_page_reload(no_reload["browser"]))
+        self.assertIsNone(parse_saved_entries(goal + " Add export to a spreadsheet."))
+
     def test_filtered_list_keeps_counter_and_checks_each_view(self):
         from orchestration.browser_markable_list import parse_filtered_list
 
