@@ -14,6 +14,7 @@ from decimal import Decimal
 from backend.chat_research import select_research_query, submit_research
 from backend.extensions import execution_capabilities
 from backend.local_page import run_local_page
+from backend.pending_delivery import publish_pending_deliveries
 from memory.conversation_research import cancel_review
 from execution.protocol import ExecutionError, source_path
 from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, AttemptLimit, ConversationConflict
@@ -176,6 +177,7 @@ class ConversationRuns:
         self.execution_broker = execution_broker
         self.capacity = capacity or JobCapacity(limits)
         self._jobs = {}
+        self._delivery_worker = None
         self._started = False
 
     async def start(self):
@@ -184,9 +186,17 @@ class ConversationRuns:
         if not self._started:
             self.store.recover()
             self._started = True
+            if self.execution_broker is not None:
+                self._delivery_worker = asyncio.create_task(
+                    publish_pending_deliveries(self.execution_broker, self.store), name="relay-delivery"
+                )
 
     async def close(self):
         self._started = False
+        if self._delivery_worker is not None:
+            self._delivery_worker.cancel()
+            await asyncio.gather(self._delivery_worker, return_exceptions=True)
+            self._delivery_worker = None
         outcomes = await asyncio.gather(*(
             self._stop(run_id, job, "interrupted") for run_id, job in tuple(self._jobs.items())
         ), return_exceptions=True)

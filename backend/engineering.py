@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import Field
 
+from backend.pending_delivery import reopen_delivery
 from backend.schemas import Input, Project
 from execution.protocol import ExecutionError, SHA, digest
 from security.ingress import administrator, writer
@@ -98,15 +99,8 @@ async def delivered_files(request: Request, project: Project, conversation: RunI
 @router.post(_DELIVERED_RUN + "/links")
 async def delivered_links(request: Request, project: Project, conversation: RunID, run_id: RunID):
     delivery = _delivered_run(request, project, conversation, run_id)
-    result = await _broker(request, project).call(project, "engineering.reopen", {
-        "conversation": conversation, "revision": delivery["revision"],
-    })
-    if (result.get("revision"), result.get("sha256"), result.get("source_sha256")) != (
-            delivery["revision"], delivery.get("sha256"), delivery["source_sha256"]):
-        raise ExecutionError("digest_mismatch", "The restored artifact differs from the delivered revision.")
-    if delivery.get("status") == "waiting_for_delivery":
-        request.app.state.store.conversations.resolve_delivery(project, conversation, run_id, result)
-    return result
+    return await reopen_delivery(_broker(request, project), request.app.state.store.conversations,
+                                 project, conversation, run_id, delivery)
 
 
 @router.post("/approval")

@@ -730,6 +730,21 @@ class ConversationStore:
         with self._store._write():
             self._finish(run_id, status, result, error, usage, actor)
 
+    def pending_deliveries(self, after, limit):
+        """Read only retained, completed conversation runs awaiting publication."""
+        with self._store._lock:
+            rows = self._db.execute("""
+                SELECT r.rowid AS position, r.id, r.conversation, c.project,
+                       json_extract(r.result, '$.delivery') AS delivery
+                FROM conversation_runs AS r
+                JOIN conversations AS c ON c.id=r.conversation
+                WHERE r.rowid>? AND r.status='completed'
+                  AND json_extract(r.result, '$.completion.status')='waiting_for_delivery'
+                  AND json_extract(r.result, '$.delivery.status')='waiting_for_delivery'
+                ORDER BY r.rowid LIMIT ?
+            """, (after, limit)).fetchall()
+            return [decoded(row, "delivery") for row in rows]
+
     def resolve_delivery(self, project, conversation, run_id, delivery):
         """Attach issued links once to the corresponding completed, verified revision."""
         with self._store._write():
