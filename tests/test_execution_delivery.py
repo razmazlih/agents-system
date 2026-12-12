@@ -537,6 +537,35 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_seeded_numeric_sort_rejects_a_wrong_middle_row(self):
+        from orchestration.browser_sorted_records import parse_sorted_records
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build an interactive browser app for a score board. Start with "
+                "Quartz (20), Flint (2), Granite (11), and Marble (4.5). "
+                "Provide a text box that filters the rows by name as I type, and a Sort by score button "
+                "that toggles between ascending and descending. Display the matching names and scores.")
+        recipe = parse_sorted_records(goal)
+        plan = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan()).model_dump(), goal,
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        check = BrowserCheck.model_validate({**plan["browser"], "viewports": [390]})
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        sources = {path: content.encode() for path, content in recipe.source().items()}
+        good, _ = check_browser(sandbox, sources, check)
+        self.assertTrue(good["passed"], good)
+        sources["app.js"] = sources["app.js"].replace(
+            b"  const list =",
+            b"  if (order === 1) [matches[1], matches[2]] = [matches[2], matches[1]];\n  const list =",
+        )
+        bad, _ = check_browser(sandbox, sources, check)
+        self.assertFalse(bad["passed"], bad)
+        report = bad["viewports"][0]["checks"]
+        self.assertTrue(report[9]["passed"], report)
+        self.assertEqual(report[10]["failure_reason"], "text_mismatch")
+
     def test_input_only_typing_rejects_a_change_only_listener(self):
         check = BrowserCheck(viewports=[390], actions=[
             {"type": "type_text", "selector": "#query", "text": "lamp"},

@@ -753,6 +753,27 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(seeded_checklist_plan(goal.replace("Pens", "Paper")))
         self.assertIsNone(seeded_checklist_plan(goal + " Save the state after reload."))
 
+    def test_seeded_numeric_sort_checks_full_order_after_clearing_partial_filters(self):
+        from orchestration.browser_sorted_records import parse_sorted_records
+
+        goal = ('Build an interactive web app for a reading score board. Start with '
+                'Fern (5.25), Fir (10), Moss (-2), and Pine (5.2). '
+                'Add a search box that filters the records by name while typing, and a "Sort by score" button '
+                'that toggles between ascending and descending score. Show the matching names and scores.')
+        recipe = parse_sorted_records(goal)
+        self.assertEqual(recipe.records[-1], ("Pine", "5.2"))
+        plan = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan()).model_dump(), goal,
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        actions = plan["browser"]["actions"]
+        self.assertEqual(actions[5]["text"], "")
+        self.assertEqual(actions[6]["text"], "Fern (5.25)\nFir (10)\nMoss (-2)\nPine (5.2)")
+        self.assertEqual(actions[-3]["text"], "Moss (-2)\nPine (5.2)\nFern (5.25)\nFir (10)")
+        self.assertEqual(actions[-1]["text"], "Fir (10)\nFern (5.25)\nPine (5.2)\nMoss (-2)")
+        self.assertIsNone(parse_sorted_records(goal + " Save changes after reload."))
+        self.assertIsNone(parse_sorted_records(goal.replace("Pine", "Fir")))
+
     def test_live_typing_requires_distinct_unsubmitted_results_and_both_sort_states(self):
         goal = ("Build an interactive browser app. Filter rows as I type. "
                 "Add a button that toggles sort between ascending and descending.")

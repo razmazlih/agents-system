@@ -35,6 +35,7 @@ from orchestration.browser_seeded_checklist import seeded_checklist_items, seede
 from orchestration.browser_selections import (
     choice_preview_script, choice_source_contract, covers_form_choices, ground_named_choice_scenarios, named_form_choices,
 )
+from orchestration.browser_sorted_records import parse_sorted_records
 from orchestration.browser_submit_repair import defer_generated_input_updates
 from orchestration.browser_quantities import equivalent_output_precision, ground_conversion_actions, output_precision
 from orchestration.browser_server_form import parse_server_append_form
@@ -448,6 +449,7 @@ _DESIGN_MIN_OUTPUT = 864
 _SOURCE_MIN_OUTPUT = 1024
 _STYLESHEET_MIN_OUTPUT = 512
 _COMPILED_STATIC_METHODS = {
+    "sorted_records_compiler": parse_sorted_records,
     "monthly_choice_compiler": parse_monthly_choice,
     "font_size_compiler": parse_font_size_app,
     "swatch_choice_compiler": parse_swatch_choice,
