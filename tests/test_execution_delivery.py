@@ -537,6 +537,36 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_row_removal_rejects_wrong_row_and_undo_on_refresh(self):
+        from orchestration.browser_row_removal import parse_row_removal
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build an interactive browser app for a recipe list. Start with no recipes. "
+                "Enter a recipe name and click Add. Show the name in the list and a Remove button "
+                "beside each recipe. Each Remove button removes only its own recipe. "
+                "Keep the remaining recipes after refreshing the page.")
+        recipe = parse_row_removal(goal)
+        plan = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan()).model_dump(), goal,
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        check = BrowserCheck.model_validate({**plan["browser"], "viewports": [390]})
+        files = {path: source.encode() for path, source in recipe.source().items()}
+        script = files["app.js"]
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, files, check)
+        self.assertTrue(good["passed"], good)
+        for source, after_reload in (
+            (script.replace(b"position !== index", b"position !== 0"), False),
+            (script.replace(b"localStorage.setItem", b"if (updated.length > entries.length) localStorage.setItem"), True),
+        ):
+            with self.subTest(after_reload=after_reload):
+                bad, _ = check_browser(sandbox, {**files, "app.js": source}, check)
+                self.assertFalse(bad["passed"], bad)
+                self.assertTrue(any(row["type"] == "navigate" and row["passed"]
+                                    for row in bad["viewports"][0]["checks"]) == after_reload)
+
     def test_seeded_numeric_sort_rejects_a_wrong_middle_row(self):
         from orchestration.browser_sorted_records import parse_sorted_records
         from orchestration.engineering import Design, EngineeringRun

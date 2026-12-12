@@ -700,17 +700,18 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_tight_context_groups_repeated_source_bindings_without_changing_checks(self):
         requests = {}
+        brief = "Use independent checkboxes and show the remaining count."
         actions = [{"type": "expect_text_exact", "selector": "#remaining", "text": "3"}]
         actions.extend({"type": "click_expect_change", "selector": control,
                         "result_selector": "#remaining", "text": result}
                        for control, result in (("#first", "2"), ("#second", "1"), ("#first", "2")))
         sources = {"index.html": "<main></main>", "app.js": "const model = [];", "app.css": "main {}"}
         design = {"browser": dict(BROWSER, actions=actions), "single_file": False,
-                  "source_files": list(sources), "build_outputs": []}
+                  "source_files": list(sources), "build_outputs": [], "design": brief}
 
         async def generate(**kwargs):
             request = json.loads(kwargs["prompt"])
-            requests[request["target_file"]] = request["design"]["browser"]
+            requests[request["target_file"]] = request["design"]
             return SimpleNamespace(text=sources[request["target_file"]], provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
 
@@ -725,13 +726,24 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         plan = await adapter.prepare(goal, [], "engineering", budget, emit)
         await adapter._implementation(plan.nodes[1], goal, design, {"files": [], "wheels": []}, budget, emit)
         for path in ("index.html", "app.js"):
-            self.assertEqual(requests[path]["bindings"], {
+            self.assertEqual(requests[path]["browser"]["bindings"], {
                 "expect_text_exact": [["#remaining", ["3"]]],
                 "click_expect_change": [["#first", "#remaining", ["2"]], ["#second", "#remaining", ["1"]]],
             })
-        self.assertNotIn("bindings", requests["app.css"])
+        self.assertNotIn("bindings", requests["app.css"]["browser"])
         self.assertEqual(design["browser"]["actions"], actions)
         self.assertEqual(len(actions), 4)
+
+        class SmallerContext(SmallContext):
+            def _fits(self, step, system, data, *args, **kwargs):
+                return (super()._fits(step, system, data, *args, **kwargs)
+                        and "bindings" not in data.get("design", {}).get("browser", {}))
+
+        adapter = SmallerContext(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        await adapter._implementation(plan.nodes[1], goal, design, {"files": [], "wheels": []}, budget, emit)
+        for path in ("index.html", "app.js"):
+            self.assertEqual(requests[path], {"design": brief})
+        self.assertEqual(len(design["browser"]["actions"]), 4)
 
     def test_seeded_checklist_counts_each_native_toggle_including_undo(self):
         from orchestration.browser_seeded_checklist import seeded_checklist_plan
@@ -752,6 +764,29 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(actions[-1]["selector"].endswith(":not(:checked)"))
         self.assertIsNone(seeded_checklist_plan(goal.replace("Pens", "Paper")))
         self.assertIsNone(seeded_checklist_plan(goal + " Save the state after reload."))
+
+    def test_row_removal_checks_both_survivors_before_and_after_refresh(self):
+        from execution.browser import observes_page_reload
+        from orchestration.browser_row_removal import parse_row_removal
+
+        goal = ("Build an interactive web app for a task list. Start with no tasks. "
+                "Enter a task name and click Save. Display the name in the list and a Delete button "
+                "next to each task. Each Delete button removes only its own task. "
+                "Retain the remaining tasks after reloading the page.")
+        draft = parse_row_removal(goal).browser_plan()
+        plan = EngineeringRun._check_delivery_design(
+            Design.model_validate(draft).model_dump(), goal,
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        actions = plan["browser"]["actions"]
+        self.assertTrue(observes_page_reload(plan["browser"]))
+        self.assertEqual(actions[-5]["selector"], "#entries > li:nth-child(2) button.remove")
+        self.assertEqual(actions[-5]["text"], "Cobalt task")
+        self.assertEqual(actions[-4], actions[-2])
+        self.assertEqual(actions[-3], {"type": "navigate", "path": "/"})
+        self.assertEqual(actions[-1], {"type": "expect_text_exact",
+                                      "selector": actions[-5]["result_selector"], "text": "Cobalt task"})
+        self.assertIsNone(parse_row_removal(goal + " Also make removal undoable."))
 
     def test_seeded_numeric_sort_checks_full_order_after_clearing_partial_filters(self):
         from orchestration.browser_sorted_records import parse_sorted_records
