@@ -59,6 +59,15 @@ def repair_literal_page_content(goal, source):
         pattern = re.compile(_TEXT_ELEMENT.format(tag=tag), re.I)
         if len(pattern.findall(result)) == 1:
             result = pattern.sub(lambda match: match[1] + escape(expected) + match[3], result)
+        elif not re.search(rf"<{tag}\b", result, re.I):
+            parent = "body" if tag == "h1" else "head"
+            opening = re.compile(rf"<{parent}\b[^>]*>", re.I)
+            if len(opening.findall(result)) == 1:
+                result = opening.sub(lambda match: match[0] + f"\n    <{tag}>{escape(expected)}</{tag}>", result)
+    if not re.search(r"<main\b", result, re.I):
+        body = re.compile(r"(<body\b[^>]*>)(.*?)(</body\s*>)", re.I | re.S)
+        if len(body.findall(result)) == 1:
+            result = body.sub(lambda match: f"{match[1]}\n    <main>{match[2]}</main>\n{match[3]}", result)
     if len(re.findall(r"<main\b", result, re.I)) > 1:
         def restore_main_landmark(match):
             opening = match[1]

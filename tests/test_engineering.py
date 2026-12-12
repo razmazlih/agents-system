@@ -267,6 +267,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                                              '</main><main data-relay-section="2"><h2>New Releases</h2></main></main>')
         self.assertEqual(nested.count("<main"), 1)
         self.assertIn('<section><h2 data-relay-section="2">New Releases</h2></section>', nested)
+        no_main = repair_literal_page_content(goal, '<html><head></head><body><p>Weekend Reading</p></body></html>')
+        self.assertIn('<title>Paper Current</title>', no_main)
+        self.assertIn('<main>', no_main)
+        self.assertIn('<h1>Paper Current</h1>', no_main)
+        self.assertIn('<h2 data-relay-section="1">Weekend Reading</h2>', no_main)
         self.assertIsNone(literal_page_plan(goal + " Add a button to save a book."))
 
     def test_seeded_search_plan_checks_order_filter_empty_and_reset(self):

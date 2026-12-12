@@ -86,6 +86,8 @@ The next live bookshop preview contained the requested section label in ordinary
 
 A separate art-fair build exposed a second structure error. The model placed each section marker on a nested main element. The repair now converts marked inner containers into sections and applies each marker to its matching h2. Chromium rejected the original two-section candidate and accepted the repaired document at both viewport widths.
 
+Browser-only release `08dbcb4` preserved 116 conversations. Fresh live studio and two-section art-fair previews passed independent Chrome heading checks at 360 and 1280 pixels. A fresh bookshop turn still failed because its heading selector was missing. The repair also handles documents where generated markup omitted the main landmark, document title or main heading.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)
