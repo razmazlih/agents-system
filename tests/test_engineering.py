@@ -742,7 +742,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         adapter = SmallerContext(None, SimpleNamespace(generate=generate), AgentRegistry.load())
         await adapter._implementation(plan.nodes[1], goal, design, {"files": [], "wheels": []}, budget, emit)
         for path in ("index.html", "app.js"):
-            self.assertEqual(requests[path], {"design": brief})
+            self.assertEqual(requests[path], {"design": brief, "selectors": ["#remaining", "#first", "#second"]})
+        await adapter._implementation(plan.nodes[1], goal, dict(design, design=None),
+                                      {"files": [], "wheels": []}, budget, emit)
+        for path in ("index.html", "app.js"):
+            self.assertEqual(requests[path], {"selectors": ["#remaining", "#first", "#second"]})
         self.assertEqual(len(design["browser"]["actions"]), 4)
 
     def test_seeded_checklist_counts_each_native_toggle_including_undo(self):
@@ -845,6 +849,40 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             {"type": "expect_text_exact", "selector": "#items", "text": "Lemon"},
         ])
         self.assertEqual(actions[-1]["selector"], "#clear")
+
+    def test_saved_submission_uses_one_checked_click_before_reload(self):
+        goal = ("Build a guest book with a name and Add button. "
+                "Keep the saved names after refreshing the page.")
+        draft = Design(design="Save guest names", browser={"actions": [
+            ["fill", "#name", "Mira"], ["click", "#add"],
+            ["click_expect_change", "#add", "#guests", "Mira"],
+            ["navigate", "/"], ["expect_text_exact", "#guests", "Mira"],
+        ]}).model_dump()
+        result = EngineeringRun._check_delivery_design(
+            draft, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        self.assertEqual([step["type"] for step in result["browser"]["actions"]],
+                         ["fill", "click_expect_change", "navigate", "expect_text_exact"])
+        repeated = EngineeringRun._check_delivery_design(
+            draft, goal + " Click Add twice.", require_state=False, manifest=(), entry=None,
+            compact_browser=True,
+        )
+        self.assertEqual([step["type"] for step in repeated["browser"]["actions"]],
+                         ["fill", "click", "click_expect_change", "navigate", "expect_text_exact"])
+
+    def test_declared_single_count_step_uses_one_checked_click(self):
+        goal = ("Build a browser counter. Start with 0 guests in #count (just the number). "
+                "#enter adds one and #leave removes one.")
+        draft = Design(design="Guest count", browser={"actions": [
+            ["expect_text_exact", "#count", "0"],
+            ["click", "#enter"], ["click_expect_change", "#enter", "#count", "1"],
+            ["click", "#leave"], ["click_expect_change", "#leave", "#count", "0"],
+        ]}).model_dump()
+        result = EngineeringRun._check_delivery_design(
+            draft, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        self.assertEqual([step["type"] for step in result["browser"]["actions"]],
+                         ["expect_text_exact", "click_expect_change", "click_expect_change"])
 
     def test_sqlite_rename_checks_the_target_and_unchanged_row_after_restore(self):
         from execution.browser import BrowserCheck

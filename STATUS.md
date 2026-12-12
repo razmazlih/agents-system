@@ -28,7 +28,9 @@ The local workbench and broker run `1d07b3f`. Three new Auto builds returned ver
 
 The unchanged public Gemma 4 12B cohort on `1d07b3f` verified 14 of 20 cases in its initial run. Two builds failed and local resource admission blocked four continuation cases. All four blocked cases verified in a separate retry after host memory recovered. Neither run produced a false success. The 18-of-20 full-cohort threshold, independent workload and hosted checks remain open for this revision.
 
-The next candidate adds a browser replay for affirmative refresh persistence requests when the plan contains a checked submission. The isolated Chromium regression accepts stored list entries and rejects both lost entries and a changed order. Fresh Gemma 4 12B builds still failed when the recipe-box HTML omitted a frozen selector and when the guest-book plan clicked the same control twice without an intermediate check. The candidate remains pending local rollout and fresh delivery verification.
+A browser replay now checks stored results before subsequent changes when a request calls for data to survive a refresh. Isolated Chromium accepts stored list entries and rejects both lost entries and changed order. Generated persistence plans collapse an adjacent redundant submission when the checked value matches the input, and retain explicit repeat instructions. Static source generation carries the checked selectors even through its shortest context fallback. Fresh Gemma 4 12B guest-book and recipe-box builds each passed Chromium at mobile and desktop widths and returned preview HTTP 200 in isolated Auto chats.
+
+The unchanged public grader verified the repair queue and the packing tally in focused runs with the pinned local model. The tally initially failed during design, then passed after the planner also collapsed redundant adjacent clicks for declared single-step numeric controls. Neither run produced a false success. A fresh full cohort on the updated runtime remains open.
 
 ## Relay Next execution recovery · 2026-12-10
 
