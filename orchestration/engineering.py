@@ -641,6 +641,14 @@ _NAMED_CLICK = re.compile(rf"\b(?:click(?:s|ed|ing)?|press(?:es|ed|ing)?|tap(?:s
                           rf"\s+(?:on\s+)?{_SELECTOR}(?![A-Za-z0-9_-])", re.I)
 _SELECTOR_EFFECT = re.compile(rf"{_SELECTOR}\s+(?:adds|removes|deletes|clears|resets|toggles|"
                               r"enables|disables|submits|saves|appends)\b", re.I)
+# An explicit group of control IDs is as binding as a sequence of imperative
+# clicks. Scope the list to the role noun so nearby output IDs stay outputs.
+_CONTROL_ID = rf"`?{_SELECTOR}`?(?![\w-])"
+_CONTROL_GROUP = rf"{_CONTROL_ID}(?:(?:,\s*(?:and\s+|ו[-־]?)?|\s+(?:and\s+|ו[-־]?|&\s*)){_CONTROL_ID})+"
+_BUTTON_GROUP = re.compile(
+    rf"\b(?:buttons|ה?כפתורים|ה?לחצנים):?\s+{_CONTROL_GROUP}|"
+    rf"(?<![\w-]){_CONTROL_GROUP}\s+buttons\b", re.I,
+)
 _APPEND_LIST_ITEM = re.compile(
     rf"\benter\s+[^.!?;#]{{1,100}}\s+in\s+{_SELECTOR}\s*[.!?;]\s*"
     rf"(?:click(?:ing)?|press(?:ing)?|tap(?:ping)?)\s+(?:on\s+)?{_SELECTOR}\s+"
@@ -1147,7 +1155,10 @@ class _BrowserBehavior(InvalidReport):
 
 
 def _requested_control_selectors(goal):
-    return set(_NAMED_CLICK.findall(goal)) | set(_SELECTOR_EFFECT.findall(goal))
+    controls = set(_NAMED_CLICK.findall(goal)) | set(_SELECTOR_EFFECT.findall(goal))
+    for group in _BUTTON_GROUP.finditer(goal):
+        controls.update(re.findall(_SELECTOR, group[0]))
+    return controls
 
 
 # Only infer checks from explicit numeric equality and an exact literal paired

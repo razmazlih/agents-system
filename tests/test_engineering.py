@@ -3457,6 +3457,27 @@ function render() { output.textContent = price.value * quantity.value; }
             design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
             self.assertEqual(EngineeringRun._check_design(design, goal)["browser"]["actions"], actions)
 
+    def test_grouped_control_ids_cannot_be_renamed_in_both_source_and_checks(self):
+        from orchestration.engineering import _requested_control_selectors
+
+        for goal in ("Use #raise and #lower buttons to update #reading.",
+                     "Provide buttons: `#raise`, `#lower`. Show output in #reading.",
+                     "בנה מד עם הכפתורים #raise ו־#lower ועדכן את #reading."):
+            self.assertEqual(_requested_control_selectors(goal), {"#raise", "#lower"})
+            for second in ("#lower", "#alias"):
+                plan = Design(design="Display measurement", browser={"actions": [
+                    ["click_expect_change", "#raise", "#reading", "5"],
+                    ["click_expect_change", second, "#reading", "0"],
+                ]}).model_dump()
+                if second == "#lower":
+                    EngineeringRun._check_design(plan, goal)
+                else:
+                    with self.assertRaisesRegex(InvalidReport, "Missing change evidence for #lower"):
+                        EngineeringRun._check_design(plan, goal)
+        self.assertEqual(_requested_control_selectors("Show #one and #two as output fields."), set())
+        self.assertEqual(_requested_control_selectors("Use #first, #middle, and #last buttons."),
+                         {"#first", "#middle", "#last"})
+
     def test_each_naturally_named_control_needs_its_own_bound_result(self):
         def expect(selector, value):
             return {"type": "expect_text_exact", "selector": selector, "text": value}
