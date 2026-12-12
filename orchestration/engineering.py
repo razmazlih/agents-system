@@ -50,6 +50,7 @@ from orchestration.browser_submit_repair import defer_generated_input_updates
 from orchestration.browser_quantities import equivalent_output_precision, ground_conversion_actions, output_precision
 from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_declared_temperature, parse_temperature_app
+from orchestration.browser_text_transform import explicit_text_transform_plan
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, route_event
@@ -1738,6 +1739,30 @@ def _failed_static_reload(failure, path):
                  if (row.get("verified_before_reload") or {}).get("path") == path), None)
 
 
+def _repair_generated_width(failure, candidate, goal):
+    if not failure or re.search(r"\b(?:content-box|box-sizing)\b", goal, re.I):
+        return None
+    try:
+        evidence = json.loads(failure)
+    except ValueError:
+        return None
+    browser = evidence.get("browser") or {}
+    failed = {check for viewport in browser.get("viewports", ()) for check in viewport["failed_checks"]}
+    if failed != {"responsive"} or browser.get("error") or any(
+        command["exit_code"] for command in evidence.get("commands", ())
+    ):
+        return None
+    stylesheets = [path for path in candidate if PurePosixPath(path).suffix.lower() == ".css"]
+    if len(stylesheets) != 1:
+        return None
+    path, = stylesheets
+    rule = "*, *::before, *::after { box-sizing: border-box; }"
+    content = candidate[path]
+    if rule in content:
+        return None
+    return {"path": path, "content": content.rstrip() + "\n\n" + rule + "\n"}
+
+
 def _missing_output_after_verified_click(failure):
     if not failure:
         return None
@@ -2625,6 +2650,10 @@ class EngineeringRun:
             if (browser and browser["server"] == "static" and not design.get("build_outputs")
                     and browser.get("path", "/") in {"/", "/index.html"}
                     and not any(action["type"] == "navigate" for action in browser.get("actions", ()))):
+                if not existing and (width_repair := _repair_generated_width(failure, candidate, goal)):
+                    emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                       "reason": "Include generated padding and borders in responsive element widths"})
+                    return validate({"edits": [width_repair]})
                 static_path = str(PurePosixPath(entry) / "index.html")
                 if static_path in candidate and (missing := _missing_static_ids(failure, candidate[static_path])):
                     markup_target, missing_ids = static_path, missing
@@ -3465,13 +3494,18 @@ class EngineeringRun:
                         direct_method = method
                         break
                 if direct_plan is None:
-                    direct_plan = simple_append_plan(goal) or simple_counter_plan(goal) or seeded_checklist_plan(goal)
+                    direct_plan = (explicit_text_transform_plan(goal, _literal_control_labels(goal))
+                                   or simple_append_plan(goal) or simple_counter_plan(goal)
+                                   or seeded_checklist_plan(goal))
+            browser_request = _BROWSER_REQUEST.search(goal)
             compact_browser = (not static and not workspace["files"] and not require_state
                                and (direct_plan or flashcards or _INTERACTIVE_REQUEST.search(goal)
-                                    or needs_both_input_values(goal))
+                                    or needs_both_input_values(goal)
+                                    or browser_request and (controls or _requested_control_labels(goal)
+                                                            or _TEXT_ENTRY_REQUEST.search(goal)))
                                and not _BACKEND_SERVICE.search(goal)
                                and not _CLI_REQUEST.search(goal) and not _BUILD_STACK.search(goal)
-                               and (len(goal) <= 120 or _BROWSER_REQUEST.search(goal) and not _NAMED_WEB_SOURCE.search(goal))
+                               and (len(goal) <= 120 or browser_request and not _NAMED_WEB_SOURCE.search(goal))
                                and getattr(self.gateway, "uses_ollama", False) is True)
             if compact_browser and direct_plan is not None:
                 proposal = self._check_delivery_design(
