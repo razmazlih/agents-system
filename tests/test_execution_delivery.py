@@ -537,6 +537,31 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_category_prices_reject_updates_to_the_wrong_total(self):
+        from orchestration.browser_entry_totals import parse_entry_totals
+        from orchestration.engineering import _design_actions
+
+        brief = parse_entry_totals(
+            "Build an interactive website for a theatre supply budget. "
+            "Enter a supply name and a price, choose Costumes or Props, and click Add. "
+            "Show each supply with its price and show a separate total for each category."
+        )
+        check = BrowserCheck.model_validate({"viewports": [390],
+            "actions": _design_actions(brief.browser_plan()["browser"]["actions"])})
+        files = {path: text.encode() for path, text in brief.source().items()}
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, files, check)
+        self.assertTrue(good["passed"], good)
+        edited = files["app.js"].replace(b'totals.get(category?.value || "")', b'totals.get("1")')
+        self.assertNotEqual(edited, files["app.js"])
+        bad, _ = check_browser(sandbox, {**files, "app.js": edited}, check)
+        self.assertFalse(bad["passed"], bad)
+        failures = [(a.result_selector, row.get("failure_reason"))
+                    for a, row in zip(check.actions, bad["viewports"][0]["checks"][1:])
+                    if not row["passed"] and not row.get("skipped")]
+        self.assertEqual(failures, [("#total-2", "text_unchanged")])
+
     def test_entry_totals_reject_reset_sum_and_overwritten_earlier_rows(self):
         from orchestration.browser_entry_totals import parse_entry_totals
         from orchestration.engineering import _design_actions
@@ -553,7 +578,7 @@ class PreviewBrowserOCITests(TestCase):
                                    socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
         for script, expected_reason in (
             (js, None),
-            (js.replace(b"const next = sum + quantity;", b"const next = quantity;"), "text_mismatch"),
+            (js.replace(b"const next = target.sum + quantity;", b"const next = quantity;"), "text_mismatch"),
             (js.replace(b"entries.append(row);", b"entries.prepend(row);"), "text_mismatch"),
         ):
             with self.subTest(expected_reason=expected_reason):

@@ -62,7 +62,7 @@ For a two-swatch palette with supported CSS color names and explicit selection t
 
 For an explicit temperature converter between Celsius, Fahrenheit and Kelvin, Relay checks the supplied examples against the unit formula. It verifies the initial blank result, the requested conversions and an additional fractional input before returning the running preview.
 
-For an explicit list of labeled whole amounts, Relay verifies two submissions, each name and quantity, the running sum, and the first row again after the second submission. Browser plans can check an indexed cell inside an indexed row with a bounded selector.
+For an explicit list of labeled whole amounts, Relay verifies two submissions, each name and quantity, the running sum, and the first row again after the second submission. For a two-category price list, Relay selects and exercises both categories, computes totals in integer cents, and verifies that a later purchase in one category leaves the other total unchanged. Browser plans can check an indexed cell inside an indexed row with a bounded selector.
 
 For a fresh list with explicit add, mark, all-items and remaining-items views, Relay can verify the whole interaction in one browser session. It adds two entries, marks just one, switches views in both directions and checks that the remaining count and marked status are preserved. Supported examples include read books and completed tasks.
 

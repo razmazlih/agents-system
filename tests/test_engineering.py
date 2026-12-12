@@ -1421,6 +1421,26 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(heading_change(goal + " Add a footer."))
         self.assertIsNone(await runner._heading_edit("fixture", {"conversation": "chat"}, workspace, goal))
 
+    def test_categorized_price_plan_keeps_exact_cents_and_untouched_category(self):
+        from orchestration.browser_entry_totals import parse_entry_totals
+
+        goal = ("Build an interactive browser app for a studio materials budget. "
+                "Enter a material name and a cost, choose Paper or Ink, and click Record. "
+                "Show each material with its cost and show a separate total for each category.")
+        brief = parse_entry_totals(goal)
+        checked = EngineeringRun._check_delivery_design(
+            Design.model_validate(brief.browser_plan()).model_dump(), goal, require_state=False,
+            manifest=(), entry=None, compact_browser=True,
+        )
+        actions = checked["browser"]["actions"]
+        self.assertEqual([a["text"] for a in actions if a.get("selector") == "#category"], ["1", "2", "1"])
+        self.assertEqual([(a["result_selector"], a["text"]) for a in actions if a["type"] == "click_expect_change"],
+                         [("#total-1", "1.25"), ("#total-2", "3.20"), ("#total-1", "4.00")])
+        self.assertEqual(actions[-2]["text"], "3.20")
+        self.assertIn('option value="2">Ink', brief.source()["index.html"])
+        self.assertIsNone(parse_entry_totals(goal.replace("Paper or Ink", "Paper or Paper")))
+        self.assertIsNone(parse_entry_totals(goal + " Include a monthly graph."))
+
     def test_numeric_entries_rerun_the_accumulated_total_and_keep_the_first_pair(self):
         from orchestration.browser_entry_totals import parse_entry_totals
 
