@@ -1,13 +1,17 @@
 """Bounded, revision-bound model decisions over the broker's repository maintenance surface."""
 
 import asyncio
+import ast
 import copy
 from hashlib import sha256
 import json
 import re
 import time
 
+from pydantic import ValidationError
+
 from execution.protocol import ExecutionError, source_path
+from execution.repository_behavior import PythonBehaviorCheck
 from execution.repository_edits import (
     AMBIGUOUS_EDIT, BUILTINS, SOURCE_PROFILE_DIAGNOSTICS, SOURCE_PROFILE_ERROR, is_public_test_path, node_test_path,
 )
@@ -55,6 +59,16 @@ POLICY = (
     "services. Only the application can run checks and only the operator can adopt a change. Return only JSON. "
 )
 PLAN = POLICY + 'Understand the request and inventory. Return {"plan":["concrete outstanding task", ...]} (1 to 6 items).'
+BEHAVIOR_PLAN = POLICY + (
+    'Derive two concrete behavior checks from the current task and relevant earlier user context before editing. '
+    'Return a JSON object with path, function and examples. Each example has arguments (an array of '
+    'positional values) and expected (one return value). Use the named function and actual scope path. '
+    'Use complete positional arguments including any new optional arguments. Numbers and booleans must be literal '
+    'JSON numbers and booleans, never quoted or used as placeholders. '
+    'Calculate the expected values for your concrete inputs from the operator requirements. '
+    'Add an edge or compatibility example only when its expected result follows from the conversation.'
+)
+BEHAVIOR_SCHEMA = PythonBehaviorCheck.model_json_schema()
 ACT = POLICY + (
     'Choose one useful action using {"action":"read","path":"..."}, '
     '{"action":"search","query":"literal"}, {"action":"symbols","query":"name or *"}, '
@@ -374,6 +388,14 @@ def check_receipt(receipt, state):
     if (isinstance(coverage, dict) and set(coverage) == {"original", "added"}
             and all(type(number) is int and 0 <= number <= 256 for number in coverage.values())):
         summary["test_files"] = coverage
+    if state.get("behavior") and state["edits"]:
+        behavior = receipt.get("behavior")
+        if receipt["ok"] and (not isinstance(behavior, dict) or behavior.get("passed") is not True
+                              or behavior.get("distinguishes_base") is not True
+                              or behavior.get("examples") != len(state["behavior"]["examples"])):
+            raise InvalidReport("Successful candidate lacks the requested behavior checks")
+        if behavior:
+            summary["behavior"] = behavior
     adoption = receipt.get("adoption")
     if receipt["ok"] and state["edits"]:
         if (not isinstance(adoption, dict) or set(adoption) != {"candidate_id", "base_revision", "candidate_revision"}
@@ -387,8 +409,9 @@ def check_receipt(receipt, state):
 
 
 class RepositoryAgent:
-    def __init__(self, broker, gateway, registry):
+    def __init__(self, broker, gateway, registry, *, behavior_checks=False):
         self.broker, self.gateway, self.registry = broker, gateway, registry
+        self.behavior_checks = behavior_checks
 
     async def run(self, *, project, goal, scope, budget, emit, persist, state=None, replies=None, user_context=(),
                   strength=None):
@@ -551,6 +574,12 @@ class _Iteration:
                                        "dependencies": packed(receipt.get("dependencies", []))[:800]},
                           guidance=packed(receipt.get("guidance"))[:2000],
                           remaining_tasks=["Plan the change using the inspected inventory"])
+            if self.runner.behavior_checks and len(paths) == 1:
+                symbols = sorted({row["symbol"] for row in receipt.get("symbols", ())
+                                  if row.get("path") == paths[0] and isinstance(row.get("symbol"), str)
+                                  and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", row["symbol"])})
+                named = [name for name in symbols if re.search(r"\b" + re.escape(name) + r"\b", self.goal)]
+                self.s["behavior_symbols"] = (named or symbols)[:8]
         if (not paths and not self.scope.get("test_only")) or not receipt["checks"]["files"]:
             if development and development["authorization_request"]:
                 self.request_dependencies("inspection")
@@ -642,6 +671,8 @@ class _Iteration:
             data["development"] = s["development"]
         if s.get("action_format"):
             data["action_format"] = s["action_format"]
+        if s["stage"] == "act" and s.get("behavior"):
+            data["behavior_examples"] = s["behavior"]
         if s["stage"] == "review":
             data["diff"] = s["diff"]
             if s["diff"]["truncated"] or len(packed(data).encode()) > capacity:
@@ -843,6 +874,46 @@ class _Iteration:
         if s["repairs"] > s["limits"]["repairs"] or s["stalls"] >= 2:
             raise ExecutionError("stalled", "Repository run exhausted its correction attempts")
         if stage == "plan":
+            paths = s["editable_paths"]
+            if (self.runner.behavior_checks and "behavior" not in s and len(paths) == 1
+                    and paths[0].endswith(".py") and paths[0] in s["inventory"] and not s.get("checkout")):
+                try:
+                    read = parse_action({"action": "read", "path": paths[0]}, paths)
+                    raw_source = await self.broker("explore", {
+                        **self.args(), "kind": "read", **{key: read[key] for key in ("path", "offset", "limit")},
+                    })
+                    original = source_observation(raw_source, read, s["candidate_revision"])
+                    s["read_paths"] = [paths[0]]
+                    s["read_context"] = [original]
+                    self.record_source_progress(original, s["candidate_revision"])
+                    schema = copy.deepcopy(BEHAVIOR_SCHEMA)
+                    schema["properties"]["path"] = {"type": "string", "enum": paths}
+                    symbols = s.get("behavior_symbols", [])
+                    try:
+                        definitions = ast.parse(original["content"]).body
+                    except SyntaxError:
+                        definitions = []
+                    signatures = [f"{node.name}({ast.unparse(node.args)})" for node in definitions
+                                  if isinstance(node, ast.FunctionDef) and (not symbols or node.name in symbols)]
+                    if symbols:
+                        schema["properties"]["function"] = {"type": "string", "enum": symbols}
+                    instruction = BEHAVIOR_PLAN
+                    if signatures:
+                        instruction += "\nOriginal signatures: " + ", ".join(signatures)[:240] + "."
+                    elif symbols:
+                        instruction += "\nAvailable function names: " + ", ".join(symbols) + "."
+                    behavior = PythonBehaviorCheck.model_validate(
+                        await self.model("software_engineer", instruction,
+                                         response_schema=(schema if
+                                                          getattr(self.runner.gateway, "uses_ollama", False) is True
+                                                          else None)))
+                except (ValidationError, InvalidReport) as error:
+                    raise ExecutionError("checks_unavailable", "Could not derive the requested behavior examples") from error
+                if behavior.path != paths[0] or symbols and behavior.function not in symbols:
+                    raise ExecutionError("checks_unavailable", "Behavior examples target a different source function")
+                s["behavior"] = behavior.model_dump()
+                self.save()
+                self.event("repository.observation", "behavior_planned", examples=len(behavior.examples))
             role = "software_engineer" if s["strategy"] == "direct" else "manager"
             try:
                 proposal = await self.model(role, PLAN)
@@ -1041,7 +1112,10 @@ class _Iteration:
         if (s.get("development") or {}).get("authorization_request"):
             self.request_dependencies("verification")
         try:
-            verified, adoption = await self.broker("verify", self.args())
+            args = self.args()
+            if s.get("behavior") and s["edits"]:
+                args["behavior"] = s["behavior"]
+            verified, adoption = await self.broker("verify", args)
         except ExecutionError as error:
             if error.code != "policy_denied" or error.category not in PATCH_POLICY_GUIDANCE or not s["edits"]:
                 raise
@@ -1058,6 +1132,8 @@ class _Iteration:
             s["stage"] = "act"
         elif not verified["ok"]:
             diagnostic = verified["diagnostic"] or "The required frozen checks failed"
+            if diagnostic == "behavior_not_distinguishing":
+                raise ExecutionError("checks_unavailable", "Behavior examples do not distinguish the original revision")
             self.setback(f"{diagnostic}. Revise the current candidate using the failed checks. "
                          "Use the candidate diff to anchor the edit, or read the affected source if needed.")
         elif s["strategy"] == "reviewed" or self.user_context:
@@ -1074,6 +1150,7 @@ class _Iteration:
                 "repository": {k: s[k] for k in ("base", "adoption", "diff", "plan", "remaining_tasks",
                                                   "strategy", "provenance", "actions", "repairs")},
                 "verification": {"status": "passed", "method": "broker", "tests": s["verification"]["tests"],
+                                 **({"behavior": s["verification"]["behavior"]} if "behavior" in s["verification"] else {}),
                                  **({"test_files": s["verification"]["test_files"]} if "test_files" in s["verification"] else {}),
                                  **({"checkout": s["verification"]["checkout"]} if "checkout" in s["verification"] else {})},
                 "completion": {"status": "review_required"},

@@ -69,9 +69,10 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.copies = []
         self.events = []
 
-    async def run_agent(self, responses, state=None, scope=None, *, timeout_seconds=10, user_context=()):
+    async def run_agent(self, responses, state=None, scope=None, *, timeout_seconds=10, user_context=(),
+                        behavior_checks=False):
         self.model = Decisions(responses)
-        runner = RepositoryAgent(self.broker, self.model, AgentRegistry.load())
+        runner = RepositoryAgent(self.broker, self.model, AgentRegistry.load(), behavior_checks=behavior_checks)
         return await runner.run(project='p', goal='Update the existing value.',
                                 scope={'editable_paths': ['a.py']} if scope is None else scope,
                                 budget=RunBudget(16000, timeout_seconds=timeout_seconds), persist=self.copies.append,
@@ -99,6 +100,38 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             await self.run_agent(['{"plan":["Inspect source"]}', '{"action":"stop"}'], user_context=context)
         self.assertEqual(json.loads(self.model.calls[-1]["prompt"])["earlier_user_context"], context)
         self.assertIn("Only the current request authorizes this task", self.model.calls[-1]["system"])
+
+    async def test_behavior_examples_are_frozen_before_repository_edit(self):
+        behavior = {"path": "a.py", "function": "value", "examples": [
+            {"arguments": [4], "expected": 2}, {"arguments": [8], "expected": 4},
+        ]}
+        source, revision = "c" * 64, "d" * 64
+        receipt = {"passed": True, "distinguishes_base": True, "examples": 2}
+        inspect = self.broker.call
+
+        async def broker(project, operation, arguments):
+            if operation == "repository.explore" and arguments.get("kind") == "diff":
+                return {"source_sha256": source, "candidate_revision": revision, "truncated": False,
+                        "changes": [{"path": "a.py", "diff": "-return 1\n+return 2", "truncated": False}]}
+            if operation == "repository.verify":
+                self.assertEqual(arguments["behavior"], behavior)
+                return {"ok": True, "source_sha256": source, "base": BASE, "exit_code": 0,
+                        "tests": dict(run=1, failures=0, errors=0, skipped=0,
+                                      expected_failures=0, unexpected_successes=0),
+                        "adoption": {"candidate_id": "1" * 32, "base_revision": BASE,
+                                     "candidate_revision": revision}, "behavior": receipt}
+            return await inspect(project, operation, arguments)
+
+        with patch.object(self.broker, "call", broker):
+            result = await self.run_agent([json.dumps(behavior), '{"plan":["Update value"]}',
+                                           '{"action":"patch","edits":[{"path":"a.py","search":"return 1",'
+                                           '"replacement":"return 2"}]}',
+                                           '{"accept":true,"reason":"Behavior verified"}'],
+                                          behavior_checks=True, user_context=["Use half the input."])
+        plan_input = json.loads(self.model.calls[0]["prompt"])
+        self.assertNotIn("diff", plan_input)
+        self.assertEqual(plan_input["earlier_user_context"], ["Use half the input."])
+        self.assertEqual(result["verification"]["behavior"], receipt)
 
     async def test_invalid_native_decision_switches_the_following_action_to_structured(self):
         responses = ['{"plan":["Inspect source"]}', ProviderUnavailable("Bad tool call", reason="invalid_tool_call"),
@@ -732,6 +765,14 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         state = dict(base=BASE, base_source=ORIGINAL, candidate=source, candidate_revision=revision, edits=[{}])
         good = dict(ok=True, source_sha256=source, base=BASE, exit_code=0, tests=counts, adoption=proof)
         self.assertEqual(check_receipt(good, state)[1], proof)
+        behavior = {"path": "a.py", "function": "value", "examples": [
+            {"arguments": [4], "expected": 2}, {"arguments": [8], "expected": 4},
+        ]}
+        with self.assertRaisesRegex(InvalidReport, "lacks the requested behavior checks"):
+            check_receipt(good, dict(state, behavior=behavior))
+        self.assertEqual(check_receipt(dict(good, behavior={
+            "passed": True, "distinguishes_base": True, "examples": 2,
+        }), dict(state, behavior=behavior))[1], proof)
         for change in (dict(tests=dict(counts, run=0)), dict(tests=dict(counts, skipped=1)),
                        dict(adoption=dict(proof, candidate_revision=source)), dict(exit_code=1), dict(adoption=None)):
             with self.subTest(change=change), self.assertRaises(InvalidReport):
