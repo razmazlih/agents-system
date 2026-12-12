@@ -36,6 +36,10 @@ The local workbench and broker were upgraded to `b79657d`, preserving all 80 pre
 
 The compact browser-plan fallback also supports refresh persistence. Relay converts a checked submission into a same-page reload followed by an exact value assertion. The fallback still goes through the same browser behavior validation and execution before delivery.
 
+The frozen 20-case cohort at `37371a1` with Gemma 4 12B verified 18 cases with zero false successes. The repair queue exhausted its run budget and the empty-choice continuation was blocked by local resource admission. On the live `01f8dc9` workbench, the broker and a running SQLite preview survived the app update and all 83 existing conversation IDs were preserved. The live 8 GiB Gemma 3 4B path still failed the guest-book and recipe-box plans before generating source.
+
+The next candidate switches to a compact persistence-specific plan after context rejection and carries the verified reload requirement into JavaScript generation. In isolated Auto with Gemma 3 4B at 4,096 tokens, the recipe box passed Chromium and returned HTTP 200. The guest book still failed planning with an unresolved field reference instead of visible text.
+
 ## Relay Next execution recovery · 2026-12-10
 
 The latest verified integration baseline is `d87dd02`. Its pinned Gemma receipt scored 13 of 20, with zero false successes and zero blocked cases. The feature runtime at `60f0ca1` scored 15 of 20 with zero false successes and zero blocks after cooling between cases. It gained three passing cases and lost one. The 18-of-20 threshold and independent release gates remain open. [Diagnostics and restart](docs/validation/relay-execution-recovery-2026-12-10.md)

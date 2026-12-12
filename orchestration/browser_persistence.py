@@ -52,7 +52,7 @@ def add_page_replay(browser, *, limit):
 
 def checks_changed_state_after_reload(browser):
     """Match the latest checked mutation to a nondefault value after navigation."""
-    page = browser["path"]
+    page = browser.get("path", "/")
     initial = {}
     candidate = None
     replay = None

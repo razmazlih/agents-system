@@ -265,10 +265,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 raise ProviderUnavailable("Too much context", reason="local_context")
             alternate = requests[-1] == "first"
             scenario = {"design": "Saved guest names", "scenarios": [
-                {"button": "#add", "result": "#guests", "fields": {"#name": "Mira"}, "after": "Mira"},
+                {"button": "#add", "result": "#guests", "fields": {"#name": "Mira"},
+                 "after": "Mira" if alternate else "Saved"},
             ]}
             return SimpleNamespace(
-                text=json.dumps(scenario if alternate else {"design": "Guest list", "browser": BROWSER}),
+                text=json.dumps(scenario),
                 provider="local", model="second" if alternate else "first", simulated=False,
                 input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1,
             )
