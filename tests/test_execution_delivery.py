@@ -558,6 +558,55 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_reload_checks_saved_list_entries_in_order_before_clearing(self):
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = ("Build a browser recipe box with Add and Clear buttons. "
+                "Keep saved recipes after refreshing the page.")
+        draft = Design(design="Recipe list", browser={"actions": [
+            ["fill", "#name", "Lemon"], ["click", "#add"], ["expect_text_exact", "#items", "Lemon"],
+            ["fill", "#name", "Orange"], ["click_expect_change", "#add", "#items", "Lemon\nOrange"],
+            ["click_expect_change", "#clear", "#items", ""],
+        ]})
+        plan = EngineeringRun._check_delivery_design(
+            draft.model_dump(), goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        check = BrowserCheck.model_validate({**plan["browser"], "viewports": [390]})
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        page = b"""<input id="name"><button id="add">Add</button><button id="clear">Clear</button>
+        <ul id="items"></ul><script src="app.js"></script>"""
+        script = b"""
+        const get = id => document.getElementById(id);
+        let names = JSON.parse(localStorage.getItem("recipes") || "[]");
+        function render() {
+            const rows = names.map(name => {
+                const item = document.createElement("li");
+                item.textContent = name;
+                return item;
+            });
+            get("items").replaceChildren(...rows);
+        }
+        function save() {
+            localStorage.setItem("recipes", JSON.stringify(names));
+            render();
+        }
+        get("add").onclick = () => { names.push(get("name").value); save(); };
+        get("clear").onclick = () => { names = []; save(); };
+        render();
+        """
+        for source, expected in (
+            (script, None),
+            (script.replace(b'localStorage.setItem("recipes", JSON.stringify(names));', b""), 4),
+            (script.replace(b"replaceChildren(...rows)", b"replaceChildren(...rows.reverse())"), 6),
+        ):
+            with self.subTest(failure_at=expected):
+                report, _ = check_browser(sandbox, {"index.html": page, "app.js": source}, check)
+                self.assertEqual(report["passed"], expected is None, report)
+                if expected is not None:
+                    self.assertEqual(report["viewports"][0]["checks"][expected]["failure_reason"],
+                                     "text_mismatch", report)
+
     def test_sqlite_list_rejects_a_store_that_only_survives_page_reload(self):
         from orchestration.browser_server_form import parse_server_append_form
         from orchestration.engineering import Design, EngineeringRun

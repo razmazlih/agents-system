@@ -27,6 +27,19 @@ import time
 ORIGIN = "http://127.0.0.1:4173"
 HEIGHT = 800
 EVIDENCE = Path("/tmp/relay-controller/browser-evidence")
+EXACT_TEXT = r"""
+var exactText = (element, expected) => {
+    if (!element) return null;
+    const raw = element.textContent.trim();
+    if (!expected.includes('\n') || !element.matches('ul, ol')) return raw;
+    const nodes = Array.from(element.childNodes).filter(node =>
+        node.nodeType === Node.ELEMENT_NODE ||
+        (node.nodeType === Node.TEXT_NODE && node.textContent.trim()));
+    if (!nodes.every(node => node.nodeName === 'LI')) return raw;
+    const rows = nodes.map(node => node.textContent.trim()).join('\n');
+    return raw === expected ? raw : rows;
+};
+"""
 CHROMIUM = ("/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/google-chrome",
             "/opt/google/chrome/chrome")
 STATIC_SERVER = """
@@ -240,7 +253,7 @@ class Chrome:
             }
             if (!element) return 'selector_missing';
             if (ACTION.type === 'expect_text') return element.textContent.includes(ACTION.text) || 'text_mismatch';
-            if (ACTION.type === 'expect_text_exact') return element.textContent.trim() === ACTION.text || 'text_mismatch';
+            if (ACTION.type === 'expect_text_exact') return exactText(element, ACTION.text) === ACTION.text || 'text_mismatch';
             if (ACTION.type === 'click') {
                 if (element.disabled) return 'control_disabled';
                 if (!element.getClientRects().length) return 'control_hidden';
@@ -268,7 +281,7 @@ class Chrome:
         end = min(self.deadline, time.monotonic() + 1.5)
         observed = None
         while time.monotonic() < end:
-            observed = self.evaluate(prefix + script)
+            observed = self.evaluate(prefix + EXACT_TEXT + script)
             if observed is True:
                 return True
             time.sleep(.05)
@@ -276,7 +289,7 @@ class Chrome:
 
     def click_expect_change(self, step):
         """Sample live state, click once, then poll the exact postcondition."""
-        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step) + "; "
+        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step) + "; " + EXACT_TEXT
         click = """(() => {
             if (location.origin !== ORIGIN) return 'wrong_document';
             try {
@@ -284,7 +297,7 @@ class Chrome:
                 if (!control) return 'selector_missing';
                 if (control.disabled) return 'control_disabled';
                 if (!control.getClientRects().length) return 'control_hidden';
-                const before = document.querySelector(ACTION.result_selector)?.textContent.trim().slice(0, ACTION.text.length + 1) ?? null;
+                const before = exactText(document.querySelector(ACTION.result_selector), ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null;
                 control.click();
                 return [before];
             } catch (error) {
@@ -303,7 +316,7 @@ class Chrome:
             return before if isinstance(before, str) else "page_unavailable"
         observe = """(() => {
             if (location.origin !== ORIGIN) return 'wrong_document';
-            return [document.querySelector(ACTION.result_selector)?.textContent.trim().slice(0, ACTION.text.length + 1) ?? null];
+            return [exactText(document.querySelector(ACTION.result_selector), ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null];
         })()"""
         outcome = "page_unavailable"
         while time.monotonic() < end:

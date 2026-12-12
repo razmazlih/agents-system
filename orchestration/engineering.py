@@ -30,6 +30,9 @@ from orchestration.browser_flashcards import DeckContent, parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_markable_list import parse_filtered_list, parse_markable_list
+from orchestration.browser_persistence import (
+    add_page_replay, asks_for_page_replay, checks_changed_state_after_reload,
+)
 from orchestration.browser_row_removal import parse_row_removal
 from orchestration.browser_saved_entries import parse_saved_entries
 from orchestration.browser_seeded_checklist import seeded_checklist_items, seeded_checklist_plan, seeded_checklist_script
@@ -1080,6 +1083,11 @@ def _check_browser_behavior(goal, browser, operator_actions):
         return
 
     actions = browser["actions"]
+    if asks_for_page_replay(goal) and not checks_changed_state_after_reload(browser):
+        raise _BrowserBehavior(
+            "Check a changed saved value, reload the same page with navigate, and assert the same exact value "
+            "before clearing or changing it again.", category="browser_reload_missing",
+        )
     if operator_actions and not _has_operator_sequence(actions, operator_actions):
         raise _BrowserBehavior("The browser plan omits part of the explicit operator checks",
                                category="browser_contract")
@@ -2224,6 +2232,9 @@ class EngineeringRun:
                     if grounded_plan["actions"] != actions:
                         browser = BrowserCheck.model_validate(grounded_plan)
                 _check_static_assertion_consistency(browser.actions, goal)
+            if asks_for_page_replay(goal) and not operator_actions:
+                replay = add_page_replay(browser.model_dump(), limit=MAX_BROWSER_ACTIONS)
+                browser = BrowserCheck.model_validate(replay)
             if not browser.api_checks and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"}
                                                   for action in browser.actions):
                 raise InvalidReport("Add a browser text assertion or an isolated backend API check")
@@ -3331,6 +3342,10 @@ class EngineeringRun:
                 system += ("\nThe short change action checks numeric_result_selector. Supply just the control "
                            "and its expected numeric text. Use separate exact assertions for item text and order. "
                            "For controls that change other outputs, use an exact before check, click and exact after check.")
+            if asks_for_page_replay(goal):
+                system += ("\nAdd a checked click confirming a saved value, navigate to the same page, "
+                           "and assert the same exact value before clearing or changing it again. "
+                           "For multiple list entries, assert each li in order with its own selector.")
             if conditional_results:
                 system += ("\nFor each required_conditional_results entry, fill its field with value, "
                            "resolve the named input if field is empty, use the requested control once, "
@@ -3367,7 +3382,8 @@ class EngineeringRun:
                                                  compact_browser=compact_browser),
                                              minimum=_DESIGN_MIN_OUTPUT,
                                              response_schema=response_schema,
-                                             scenario_retry=compact_browser and not _LIVE_TEXT_REQUEST.search(goal))
+                                             scenario_retry=(compact_browser and not _LIVE_TEXT_REQUEST.search(goal)
+                                                             and not asks_for_page_replay(goal)))
             except ProviderUnavailable as error:
                 saved = workspace.get("verification") or {}
                 previous_browser = saved.get("browser") or {}

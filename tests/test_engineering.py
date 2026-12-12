@@ -786,6 +786,66 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([step.method for step in browser.api_checks], ["GET", "POST", "GET"])
         self.assertIsNone(parse_server_append_form(goal + " Also remove saved contacts."))
 
+    def test_affirmative_reload_intent_has_a_scoped_language_boundary(self):
+        from orchestration.browser_persistence import asks_for_page_replay
+
+        self.assertTrue(asks_for_page_replay("שמור את הנתונים אחרי רענון."))
+        self.assertTrue(asks_for_page_replay("Build a list. Retain the records across a reload."))
+        self.assertFalse(asks_for_page_replay("Build a list. Do not keep records after a refresh."))
+        self.assertFalse(asks_for_page_replay("Build a list. Keep records until the page resets after a reload."))
+        self.assertFalse(asks_for_page_replay("Build an app. Show the welcome screen after a reload."))
+        self.assertFalse(asks_for_page_replay("Build a form. Restore defaults after a refresh."))
+
+    def test_mixed_list_requires_nondefault_state_after_same_page_reload(self):
+        goal = ("Build an interactive browser app for a recipe box. Enter a recipe name and click Add. "
+                "Allow clearing the list with Clear. Keep saved recipes after refreshing the page.")
+        setup = [
+            ["expect_text_exact", "#items", "0"],
+            ["fill", "#name", "Lemon"], ["expect_text_exact", "#add", "Add"],
+            ["click_expect_change", "#add", "#items", "1"],
+            ["fill", "#name", "Orange"], ["expect_text_exact", "#add", "Add"],
+            ["click_expect_change", "#add", "#items", "2"],
+        ]
+        clear = [["expect_text_exact", "#clear", "Clear"], ["click_expect_change", "#clear", "#items", "0"]]
+
+        def check(actions):
+            return EngineeringRun._check_delivery_design(
+                Design(design="Save and clear recipes", browser={"actions": actions}).model_dump(), goal,
+                require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+
+        with self.assertRaisesRegex(InvalidReport, "reload the same page"):
+            check(setup + clear)
+        with self.assertRaisesRegex(InvalidReport, "reload the same page"):
+            check(setup + clear + [["navigate", "/"], ["expect_text_exact", "#items", "0"]])
+        with self.assertRaisesRegex(InvalidReport, "reload the same page"):
+            check(setup + clear + [["navigate", "/"], ["expect_text_exact", "#items", "2"]])
+        check(setup + [["navigate", "/"], ["expect_text_exact", "#items", "2"]] + clear)
+
+    def test_checked_text_submission_supplies_missing_page_replay(self):
+        goal = ("Build an interactive browser app for a recipe box. Enter a recipe name and click Add. "
+                "Add a Clear button. Keep saved recipes after refreshing the page.")
+        draft = Design(design="Recipe list", browser={"actions": [
+            ["expect_text_exact", "#items", ""],
+            ["fill", "#name", "Lemon"], ["expect_text_exact", "#add", "Add"], ["click", "#add"],
+            ["expect_text_exact", "#items", "Lemon"],
+            ["fill", "#name", "Orange"], ["expect_text_exact", "#add", "Add"],
+            ["click_expect_change", "#add", "#items", "Lemon, Orange"],
+            ["expect_text_exact", "#clear", "Clear"], ["click_expect_change", "#clear", "#items", ""],
+        ]}).model_dump()
+        from execution.browser import observes_page_reload
+        plan = EngineeringRun._check_delivery_design(
+            draft, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        actions = plan["browser"]["actions"]
+        self.assertTrue(observes_page_reload(plan["browser"]))
+        self.assertEqual(actions[3:6], [
+            {"type": "click_expect_change", "selector": "#add", "result_selector": "#items", "text": "Lemon"},
+            {"type": "navigate", "path": "/"},
+            {"type": "expect_text_exact", "selector": "#items", "text": "Lemon"},
+        ])
+        self.assertEqual(actions[-1]["selector"], "#clear")
+
     def test_sqlite_rename_checks_the_target_and_unchanged_row_after_restore(self):
         from execution.browser import BrowserCheck
         from orchestration.browser_server_form import parse_server_append_form
