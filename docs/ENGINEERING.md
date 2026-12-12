@@ -58,6 +58,8 @@ For a fresh, explicit Python or Node form that appends messages or notes and ret
 
 For an explicit choice between two monthly plans, Relay derives the page and its checks from the named plans and prices. It verifies the initial unselected state, both choices, and a switch back. For a small flashcard brief with named navigation controls, the local model supplies the topic's questions and answers in a structured deck. Relay builds the page from those cards and checks initial display, every flip, forward navigation and return to the previous question before publishing.
 
+For a compact browser brief with two explicitly named choices before submitting a form, verification must select both values in the same native control and check the selected label after the checked submit. At least one comparison holds the other submitted fields constant.
+
 For a two-swatch palette with supported CSS color names and explicit selection text, the same choice flow verifies both the text transition and the visible swatch's computed, opaque RGB background. The color assertion uses a strict selector and six-digit RGB value.
 
 For an explicit temperature converter between Celsius, Fahrenheit and Kelvin, Relay checks the supplied examples against the unit formula. It verifies the initial blank result, the requested conversions and an additional fractional input before returning the running preview.

@@ -1459,6 +1459,62 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(parse_entry_totals(goal.replace("its pages", "its minutes")))
         self.assertIsNone(parse_entry_totals(goal + " Let me change previous entries."))
 
+    def test_named_choice_requires_each_value_to_be_selected_before_submission(self):
+        from orchestration.browser_selections import choice_preview_script, choice_source_contract, ground_named_choice_scenarios
+
+        goal = ("Build an interactive browser app for a sign preview. Enter a title, choose Small or Wide, "
+                "then click Preview. Show the title and chosen size. Start with no preview.")
+        raw = {"design": "Preview a sign", "scenarios": [
+            {"button": "#Preview", "result": "#title", "after": name,
+             "fields": {"#name": name}, "also": {"#size": size}}
+            for name, size in (("Studio", "Small"), ("Workshop", "Wide"))
+        ]}
+
+        def check(proposal):
+            return EngineeringRun._check_delivery_design(
+                Design.model_validate(_scenario_browser_proposal(
+                    proposal, goal, control_labels={"Preview"},
+                )).model_dump(), goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+
+        malformed = {**raw, "scenarios": [{**raw["scenarios"][0], "button": []}, raw["scenarios"][1]]}
+        self.assertIs(ground_named_choice_scenarios(malformed, goal), malformed)
+        self.assertIs(ground_named_choice_scenarios(raw, goal.replace("Small or Wide", "Small or Small")), raw)
+        with self.assertRaisesRegex(InvalidReport, "each requested option"):
+            check(raw)
+        grounded = ground_named_choice_scenarios(raw, goal)
+        fragments = {"design": raw["design"], "scenarios": [
+            {"button": "#Preview", "result": result, "after": value,
+             "fields": {field: value}, "also": {result: value}}
+            for field, value, result in (
+                ("#name", "Studio", "#title"), ("#width", "Wide", "#size"),
+                ("#name", "Workshop", "#title"), ("#width", "Small", "#size"),
+            )
+        ]}
+        from_fragments = check(ground_named_choice_scenarios(fragments, goal))
+        self.assertEqual(choice_source_contract(from_fragments["browser"]["actions"])["select_values"],
+                         {"select#width": ["small", "wide"]})
+        result = check(grounded)
+        self.assertEqual([(action["selector"], action["text"]) for action in result["browser"]["actions"]
+                          if action.get("selector") == "select#choice"], [
+            ("select#choice", "small"), ("select#choice", "wide"), ("select#choice", "small"),
+        ])
+        self.assertEqual(result["browser"]["actions"][0]["text"], "")
+        self.assertEqual(choice_source_contract(result["browser"]["actions"]), {
+            "initial_text": {"#size": ""},
+            "select_values": {"select#choice": ["small", "wide"]},
+            "input_selectors": ["#name"], "submit_buttons": ["#preview"], "text_outputs": ["#size", "#title"],
+        })
+        script = choice_preview_script(goal, result["browser"]["actions"])
+        self.assertIn('document.querySelector("select#choice")', script)
+        self.assertIn("choice.selectedOptions[0]", script)
+        self.assertIsNone(choice_preview_script(goal + " Also draw an image.", result["browser"]["actions"]))
+        second = grounded["scenarios"][1]["fields"]
+        self.assertEqual(second["#name"], "Studio")
+        second["#name"] = "Reading room"
+        with self.assertRaisesRegex(InvalidReport, "each requested option"):
+            check(grounded)
+
     def test_model_scenario_can_assert_an_indexed_cell_within_a_row(self):
         scenario = {"design": "Append a record", "scenarios": [
             {"button": "#save", "result": "#total", "after": "7",

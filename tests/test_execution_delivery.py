@@ -537,6 +537,46 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_named_form_choice_rejects_output_based_on_name_instead_of_selection(self):
+        from orchestration.browser_selections import ground_named_choice_scenarios
+        from orchestration.engineering import Design, EngineeringRun, _scenario_browser_proposal
+
+        goal = ("Build an interactive browser app for a sign preview. Enter a title, choose Small or Wide, "
+                "then click Preview. Show the title and chosen size. Start with no preview.")
+        fragments = {"design": "Preview a sign", "scenarios": [
+            {"button": "#Preview", "result": target, "after": value, "fields": {field: value}}
+            for field, value, target in (
+                ("#name", "Studio", "#title"), ("#width", "Wide", "#size"),
+                ("#name", "Workshop", "#title"), ("#width", "Small", "#size"),
+            )
+        ]}
+        design = EngineeringRun._check_delivery_design(
+            Design.model_validate(_scenario_browser_proposal(
+                ground_named_choice_scenarios(fragments, goal), goal, control_labels={"Preview"},
+            )).model_dump(), goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        check = BrowserCheck.model_validate({**design["browser"], "viewports": [390]})
+        page = (b'<input id="name"><select id="width"><option value="small">Small</option>'
+                b'<option value="wide">Wide</option></select><button id="preview">Preview</button>'
+                b'<p id="title"></p><p id="size"></p><script src="app.js"></script>')
+        script = (b'const name = document.querySelector("#name");'
+                  b'document.querySelector("#preview").addEventListener("click", () => {'
+                  b'document.querySelector("#title").textContent = name.value;'
+                  b'document.querySelector("#size").textContent = document.querySelector("#width").selectedOptions[0].text;'
+                  b'});')
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        good, _ = check_browser(sandbox, {"index.html": page, "app.js": script}, check)
+        self.assertTrue(good["passed"], good)
+        wrong = script.replace(b'document.querySelector("#width").selectedOptions[0].text',
+                               b'name.value === "Studio" ? "Small" : "Wide"')
+        bad, _ = check_browser(sandbox, {"index.html": page, "app.js": wrong}, check)
+        self.assertFalse(bad["passed"], bad)
+        failed = [step for step, row in zip(check.actions, bad["viewports"][0]["checks"][1:])
+                  if not row["passed"] and not row.get("skipped")]
+        self.assertEqual([(step.type, step.result_selector, step.text) for step in failed],
+                         [("click_expect_change", "#size", "Wide")])
+
     def test_category_prices_reject_updates_to_the_wrong_total(self):
         from orchestration.browser_entry_totals import parse_entry_totals
         from orchestration.engineering import _design_actions
