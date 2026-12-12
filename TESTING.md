@@ -456,6 +456,21 @@ The offline tests use sandbox, browser or model transport fixtures for deny case
 
 ## Offline regression
 
+### Optional Mac checks before push
+
+On the trusted Apple Silicon checkout, start Docker Desktop with at least 4 CPUs and 6 GiB available to containers. Install GitHub CLI and authenticate as the repository administrator with permission to manage Actions variables. From a clean, reviewed main checkout after setup, run once:
+
+```sh
+./scripts/enable-mac-checks
+```
+
+This builds the local arm64 test image, pins its ID, creates a local Ed25519 key and registers the public key and image in the repository variable `RELAY_MAC_TRUST`. It replaces only Relay's standard post-commit and post-merge hooks and adds pre-push. Existing custom hooks stop installation. The new hooks belong to this Git repository on this Mac, including linked worktrees. Other clones retain their existing behavior. Reinstall after changing the lockfiles, image recipe or validation helper scripts. The install replaces the previous trusted machine registration.
+
+- Commit and merge start validation in the background. Inspect `$(git rev-parse --git-common-dir)/relay-mac/checks.log`. A normal branch push to razmazlih/agents-system waits for the exact tip, reuses a signed pass for one hour or runs checks synchronously. Failed local checks block the push. If Docker is unavailable, use `git push --no-verify` only when intentionally relying on hosted CI. This bypasses all pre-push hooks.
+- `scripts/mac_push.py` publishes the signed result before Git sends the update. `scripts/mac_snapshot.py` packs only the committed tree and runs Linux unit, integration with disposable PostgreSQL, Node and scripted Chromium checks. The offline and browser suites run concurrently. No Codex or live model call is required.
+- On a branch push, `scripts/mac_receipt.py` checks the repository, exact SHA, image, time and signature. The three matching jobs retain signed receipts. A missing, expired or invalid receipt falls back to hosted tests. Changed installation inputs also fall back to hosted CI. A single variable, `RELAY_MAC_RECEIPT`, holds the latest result. Concurrent pushes or multiple tips may therefore trigger extra hosted checks. PR merge revisions, manual runs, intermediate commits, host, container and OCI policy checks retain their normal CI coverage.
+- To revoke reuse, delete `RELAY_MAC_TRUST` in the repository Actions variables. To disable local automation, move the three installed hooks out of the hooks directory after checking their contents, then run `.venv/bin/python -m scripts.commit_checks --install` to restore the original Relay hooks. Protect the private key in the Git directory.
+
 ### Per-commit checks
 
 `./scripts/setup` on macOS and `RELAY_LINUX_VALIDATION=1 ./scripts/setup` for Linux validation install repository-local `post-commit` and `post-merge` hooks. To enable them in an already configured checkout, run `.venv/bin/python -m scripts.commit_checks --install`. With an existing hook or a custom hooks directory, add `.venv/bin/python -m scripts.commit_checks` to the existing post-commit hook and to post-merge for non-squash merges. Run setup in each worktree that needs a Python environment.
