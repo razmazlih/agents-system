@@ -78,10 +78,21 @@ async (page) => {
   const path = endpoint + "/" + room.id;
   await page.route(path, route => route.fulfill({json: {...room, next_cursor: null, messages, runs}}));
   const linksPath = new URL(`/api/projects/default/engineering/conversations/${room.id}/runs/${completed.id}/links`, endpoint).href;
-  await page.route(linksPath, route => route.fulfill({json: {
-    ...completed.result.delivery,
-    service: {status: "running", transport: "browser_loopback", runtime_state: "ephemeral"},
-  }}));
+  let renewals = 0;
+  let denyRenewal = false;
+  const renewedPreview = "http://127.0.0.1:8783/p/" + "r".repeat(43) + "/";
+  await page.context().route(renewedPreview, route => route.fulfill({
+    contentType: "text/html", body: "<h1>Restored verified preview</h1>",
+  }));
+  await page.route(linksPath, route => {
+    renewals++;
+    if (denyRenewal) return route.fulfill({status: 409, json: {code: "revision_unavailable"}});
+    return route.fulfill({json: {
+      ...completed.result.delivery,
+      preview_url: renewedPreview,
+      service: {status: "running", transport: "browser_loopback", runtime_state: "ephemeral"},
+    }});
+  });
   let releaseStream;
   const holdStream = new Promise(resolve => { releaseStream = resolve; });
   for (const run of [completed, reviewed, failed, dynamic]) {
@@ -175,8 +186,35 @@ async (page) => {
   ensure(await previewStatus.getAttribute("href") === completed.result.delivery.preview_url,
     "Queued preview must link to the broker status page");
   await delivery.getByText("התצוגה ממתינה למשאבי הרצה פנויים.", {exact: true}).waitFor();
+  const popupPromise = page.waitForEvent("popup");
+  await previewStatus.click();
+  const popup = await popupPromise;
+  await popup.getByRole("heading", {name: "Restored verified preview"}).waitFor();
+  ensure(popup.url() === renewedPreview && renewals === 1,
+    "Opening the retained preview must use the renewed URL on the first click");
+  ensure(await popup.evaluate(() => window.opener === null), "The preview retained an opener");
+  await popup.close();
+  const livePreview = delivery.getByRole("link", {name: "פתיחת תצוגה מקומית"});
+  await livePreview.waitFor();
+  await page.evaluate(() => {
+    const originalOpen = window.open;
+    window.open = () => { window.open = originalOpen; return null; };
+  });
+  await livePreview.click();
+  await delivery.getByText("הקישור מוכן. לחצו שוב על התצוגה כדי לפתוח אותה.", {exact: true}).waitFor();
+  ensure(renewals === 2 && await livePreview.getAttribute("href") === renewedPreview,
+    "A blocked popup must leave a renewed, usable link in the conversation");
   await delivery.getByRole("button", {name: "פתיחה מחדש של השירות"}).click();
-  await delivery.getByRole("link", {name: "פתיחת תצוגה מקומית"}).waitFor();
+  await delivery.getByText("הקישורים זמינים.", {exact: true}).waitFor();
+  ensure(renewals === 3, "Manual renewal remains available");
+  denyRenewal = true;
+  const errorPopupPromise = page.waitForEvent("popup");
+  await livePreview.click();
+  const errorPopup = await errorPopupPromise;
+  await delivery.getByText("הגרסה השמורה אינה זמינה בסביבת העבודה הזאת.", {exact: true}).waitFor();
+  if (!errorPopup.isClosed()) await errorPopup.waitForEvent("close");
+  ensure(errorPopup.isClosed() && renewals === 4, "A denied renewal must close the reserved tab");
+  denyRenewal = false;
   ensure(await previewStatus.count() === 0 && await download.count() === 1,
     "Renewing a ready preview should replace the queued label and keep the ZIP");
   await summary.getByText("תהליך החשיבה", {exact: true}).waitFor();

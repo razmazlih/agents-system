@@ -84,36 +84,72 @@ function workspaceFiles(path, signal) {
 export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
   const delivery = result?.delivery;
   if (!delivery || !result?.engineering) return null;
-  const links = (record) => [
-    brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
-    previewLink(record),
-  ].filter(Boolean);
-  const existing = links(delivery);
-  if (!existing.length) return null;
   const retained = delivery.revision && workspacePath;
-  const downloads = el("span", { class: "row" }, existing);
   const notice = el("small", { class: "muted", role: "status", hidden: true });
   const serviceNote = el("small", { class: "muted", role: "status", hidden: !delivery.service },
     serviceDescription(delivery.service));
+  let resolving = false;
+  const links = (record, allowDirectOpen = false) => {
+    const preview = previewLink(record);
+    if (preview && retained) {
+      preview.addEventListener("click", event => {
+        if (allowDirectOpen) {
+          allowDirectOpen = false;
+          return;
+        }
+        event.preventDefault();
+        if (resolving || signal?.aborted) return;
+        // Reserve the tab in the original activation so refresh can be asynchronous.
+        const tab = window.open("about:blank", "_blank");
+        if (tab) tab.opener = null;
+        void renewLinks(tab, true);
+      });
+    }
+    return [
+      brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP")),
+      preview,
+    ].filter(Boolean);
+  };
+  const existing = links(delivery);
+  if (!existing.length) return null;
+  const downloads = el("span", { class: "row" }, existing);
   const renew = retained ? button(delivery.service
-    ? t("Reopen service", "פתיחה מחדש של השירות") : t("Renew links", "חידוש קישורים"), async () => {
-    renew.disabled = true;
+    ? t("Reopen service", "פתיחה מחדש של השירות") : t("Renew links", "חידוש קישורים"),
+    () => renewLinks()) : null;
+
+  async function renewLinks(tab = null, opening = false) {
+    if (resolving || signal?.aborted) return;
+    resolving = renew.disabled = true;
+    notice.textContent = "";
+    notice.hidden = true;
     try {
       const reopened = await api(workspacePath + "/links", "POST", undefined, signal, {localErrors: true});
-      downloads.replaceChildren(...links(reopened));
+      if (signal?.aborted) return;
+      const needsSecondClick = opening && (!tab || tab.closed);
+      const refreshed = links(reopened, needsSecondClick);
+      const preview = previewLink(reopened);
+      if (opening && !preview) throw new Error(t("The preview is unavailable.", "התצוגה אינה זמינה."));
+      if (tab && !tab.closed) tab.location.replace(preview.href);
+      tab = null;
+      const hadFocus = downloads.contains(document.activeElement);
+      downloads.replaceChildren(...refreshed);
+      if (hadFocus) refreshed.at(-1)?.focus();
       serviceNote.textContent = serviceDescription(reopened.service);
       serviceNote.hidden = !reopened.service;
-      notice.textContent = waitingForPreview(reopened.service) ? ""
-        : reopened.service?.transport === "private_loopback"
-          ? t("The private API is ready.", "ה־API הפרטי זמין.")
-          : t("Links are ready.", "הקישורים זמינים.");
+      notice.textContent = needsSecondClick
+        ? t("The link is ready. Select the preview again to open it.", "הקישור מוכן. לחצו שוב על התצוגה כדי לפתוח אותה.")
+        : waitingForPreview(reopened.service) ? ""
+          : reopened.service?.transport === "private_loopback"
+            ? t("The private API is ready.", "ה־API הפרטי זמין.")
+            : t("Links are ready.", "הקישורים זמינים.");
     } catch (error) {
       if (!signal?.aborted) notice.textContent = chatError(error);
     } finally {
+      if (tab && !tab.closed) tab.close();
       notice.hidden = !notice.textContent;
-      renew.disabled = false;
+      resolving = renew.disabled = false;
     }
-  }) : null;
+  }
   return el("section", {class:"chat-delivery", "aria-label":t("Project delivery", "תוצר הפרויקט")},
     el("strong", {}, t("Project delivery", "תוצר הפרויקט"), retained ? [" · ",
       el("code", {dir: "ltr", title: delivery.revision}, delivery.revision.slice(0, 12))] : null),
