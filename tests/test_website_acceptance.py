@@ -14,7 +14,10 @@ import unittest
 from unittest.mock import patch
 
 from execution.delivery import DeliveryService
+from orchestration.engineering import _has_operator_sequence
 from scripts import accept_website as gate
+from scripts.accept_repository_model import observe_run
+from tests.website_delivery_replay import MODEL as SCRIPTED_MODEL, provider
 from tests.website_fixture import SOURCE, fixture_bytes
 
 
@@ -33,7 +36,57 @@ def rendered():
         {"width": w, "status": 200, "document_width": w, "checks": deepcopy(checks)} for w in (390, 1280)]}
 
 
+class WebsiteRunTests(unittest.IsolatedAsyncioTestCase):
+    async def test_checked_click_reaches_source_generation_but_empty_source_never_delivers(self):
+        prompt = ('Build an offline website with a Save button. Use index.html, styles.css and app.js. '
+                  'Fill #note with "Cloud note", click #save, and expect "Cloud note" in #entries.')
+        design = {
+            "design": "Save the entered note in the visible list.",
+            "source_files": ["index.html", "styles.css", "app.js"],
+            "browser": {"server": "static", "entry": ".", "actions": [
+                ["fill", "#note", "Cloud note"], ["expect_text_exact", "#save", "Save"],
+                ["click_expect_change", "#save", "#entries", "Cloud note"],
+            ]},
+        }
+        responses = []
+        with patch("tests.website_delivery_replay.plan", return_value=design), TemporaryDirectory(dir="/tmp") as tmp:
+            # The scripted provider proposes a design, then returns no file edits.
+            with provider("journal", prompt, {}, responses) as url:
+                settings = {"MODEL_PROVIDER": "local", "MODEL_LOCAL_URL": url, "MODEL_LOCAL_NAME": SCRIPTED_MODEL}
+                async with gate.services(Path(tmp), None, model_settings=settings, client_role="OPERATOR") as (api, publisher):
+                    base = "/api/projects/default/conversations"
+                    conversation = (await api.post(base, json={"title": "Empty source"})).raise_for_status().json()
+                    chat = f"{base}/{conversation['id']}"
+                    start = (await api.post(chat + "/messages", json={"prompt": prompt})).raise_for_status().json()
+                    self.assertEqual(start["strategy"], "engineering")
+                    run, events = await observe_run(api, f"{chat}/runs/{start['id']}", timeout=15)
+                    stages = {event["kind"] for event in events}
+                    self.assertIn("engineering.designed", stages)
+                    self.assertTrue(any(row["stage"] == "generate" for row in responses))
+                    self.assertEqual(run["status"], "failed")
+                    self.assertFalse((run.get("result") or {}).get("delivery"))
+                    self.assertNotIn("engineering.proposed", stages)
+                    self.assertNotIn("engineering.delivered", stages)
+                    self.assertEqual(publisher.publish_count, 0)
+
+
 class WebsiteAcceptanceTests(unittest.TestCase):
+    def test_checked_click_preserves_the_requested_control_result_and_order(self):
+        click = {"type": "click", "selector": "#save"}
+        result = {"type": "expect_text", "selector": "#entries", "text": "Cloud note"}
+        required = [click, result]
+        checked = {"type": "click_expect_change", "selector": "#save",
+                   "result_selector": "#entries", "text": "Cloud note"}
+        self.assertTrue(_has_operator_sequence([checked], required))
+        count_change = dict(checked, result_selector="#count", text="1")
+        self.assertTrue(_has_operator_sequence([count_change, result], required))
+        for actions in ([dict(checked, selector="#other")], [count_change], [dict(checked, text="Rain note")],
+                        [dict(checked, text_parts=["Cloud", "note"])],
+                        [count_change, {"type": "click", "selector": "#clear"}, result],
+                        [{"type": "click", "selector": "#clear"}, checked]):
+            with self.subTest(actions=actions):
+                self.assertFalse(_has_operator_sequence(actions, required))
+
     def test_model_stage_proof_rejects_simulated_wrong_and_unsettled_calls(self):
         row, events = real_result()
         self.assertEqual(gate.model_proof(row, events, gate.MODEL)["model_calls"], 2)

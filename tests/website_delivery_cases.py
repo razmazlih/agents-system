@@ -180,7 +180,13 @@ def plan(case, date):
             click("#sample"), total("8"),
         ]
     elif case == "journal":
-        actions = [fill("note", "Sample log"), click("#add"), expect("#entries", "Sample log")]
+        actions = [
+            {"type": "expect_text_exact", "selector": "#count", "text": "0"},
+            fill("note", "Sample log"),
+            {"type": "expect_text_exact", "selector": "#add", "text": "Add"},
+            {"type": "click_expect_change", "selector": "#add", "result_selector": "#count", "text": "1"},
+            expect("#entries", "Sample log"),
+        ]
     else:
         actions = [fill("target", "9"), click("#scale"), expect("#result", "562.50 g")]
     return {

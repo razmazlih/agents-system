@@ -800,6 +800,25 @@ def _has_operator_sequence(actions, expected):
                 and actual.get("type") == "expect_text_exact"
                 and actual.get("selector") == required["selector"] and actual.get("text") == required["text"])
 
+    def is_text_check(action):
+        return isinstance(action, dict) and action.get("type") in {"expect_text", "expect_text_exact"}
+
+    # A checked click performs one click and can also prove the next assertion.
+    # Use this equivalence only for the operator's exact sequence of interactions.
+    # Extra model-authored clicks must not become part of a literal workflow.
+    steps = []
+    for action in actions:
+        if isinstance(action, dict) and action.get("type") == "click_expect_change":
+            steps.append({"type": "click", "selector": action.get("selector")})
+            if not action.get("text_parts"):
+                steps.append({"type": "expect_text_exact", "selector": action.get("result_selector"),
+                              "text": action.get("text")})
+        else:
+            steps.append(action)
+    proposed_inputs = [step for step in steps if not is_text_check(step)]
+    required_inputs = [step for step in expected if not is_text_check(step)]
+    if proposed_inputs == required_inputs:
+        actions = steps
     for start in range(len(actions)):
         if not matches(actions[start], expected[0]):
             continue
@@ -809,7 +828,7 @@ def _has_operator_sequence(actions, expected):
                 break
             if matches(action, expected[matched]):
                 matched += 1
-            elif not isinstance(action, dict) or action.get("type") not in {"expect_text", "expect_text_exact"}:
+            elif not is_text_check(action):
                 break
         if matched == len(expected):
             return True
