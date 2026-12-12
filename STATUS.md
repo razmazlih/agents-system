@@ -54,7 +54,7 @@ The local workbench runs `c7aad8e`. Relay derives checks for explicit two-input 
 
 The local workbench was upgraded to `e13e1b2`, preserving 96 conversation IDs. It reuses the temperature renderer for declared conversions with exact selectors, fixed decimal precision and an explicit file manifest. The Hebrew converter delivered through live Auto and displayed 0.5 for −17.5 Celsius in Chrome. The unchanged five-case build group on Gemma 3 4B verified the bill splitter, temperature converter and packing tally. Reading time and the repair queue still failed during design. No false successes were recorded.
 
-A direct English build brief exposed an intent-routing conflict when it included both click instructions and an explicit HTML manifest. The candidate treats an explicit build with a declared manifest as source delivery while preserving interactions explicitly scoped to an existing page. The reverse conversion delivered an HTTP 200 preview through Auto in the isolated check.
+A direct English build brief exposed an intent-routing conflict when it included both click instructions and an explicit HTML manifest. The local workbench now runs `f149445`, which treats an explicit build with a declared manifest as source delivery while preserving interactions explicitly scoped to an existing page. The reverse conversion delivered through both isolated Auto and live Auto. Chrome displayed 37.00 for 98.6 Fahrenheit. The app-only routing update preserved 98 conversation IDs.
 
 ## Relay Next execution recovery · 2026-12-10
 
