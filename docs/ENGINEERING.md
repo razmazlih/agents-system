@@ -62,6 +62,8 @@ For a two-swatch palette with supported CSS color names and explicit selection t
 
 For an explicit temperature converter between Celsius, Fahrenheit and Kelvin, Relay checks the supplied examples against the unit formula. It verifies the initial blank result, the requested conversions and an additional fractional input before returning the running preview.
 
+For an explicit list of labeled whole amounts, Relay verifies two submissions, each name and quantity, the running sum, and the first row again after the second submission. Browser plans can check an indexed cell inside an indexed row with a bounded selector.
+
 For a fresh list with explicit add, mark, all-items and remaining-items views, Relay can verify the whole interaction in one browser session. It adds two entries, marks just one, switches views in both directions and checks that the remaining count and marked status are preserved. Supported examples include read books and completed tasks.
 
 A literal main-heading edit to a retained static revision changes the visible heading in the selected parent and reruns its existing browser checks, plus a check for the new heading. When a retained static revision has one stylesheet, an explicit page-background change can target that stylesheet, replay all earlier checks and verify the computed color. A later background edit replaces the prior background expectation while replaying the remaining checks. If normal planning exceeds the local context, Relay can request only the source paths and new browser assertions for the revision while keeping the previous test plan in the runner.

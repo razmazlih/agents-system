@@ -1421,6 +1421,35 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(heading_change(goal + " Add a footer."))
         self.assertIsNone(await runner._heading_edit("fixture", {"conversation": "chat"}, workspace, goal))
 
+    def test_numeric_entries_rerun_the_accumulated_total_and_keep_the_first_pair(self):
+        from orchestration.browser_entry_totals import parse_entry_totals
+
+        goal = ("Create an interactive browser app for tracking reading pages. "
+                "Enter a book name and a number of pages, and click Save. "
+                "Show each book and its pages in the list, and show the total pages.")
+        brief = parse_entry_totals(goal)
+        checked = EngineeringRun._check_delivery_design(
+            Design.model_validate(brief.browser_plan()).model_dump(), goal, require_state=False,
+            manifest=(), entry=None, compact_browser=True,
+        )
+        actions = checked["browser"]["actions"]
+        self.assertEqual([row["text"] for row in actions if row.get("result_selector") == "#total"], ["17", "41"])
+        self.assertEqual([row["text"] for row in actions[-2:]], ["First entry", "17"])
+        self.assertIn("Pages", brief.source()["index.html"])
+        self.assertIsNone(parse_entry_totals(goal.replace("its pages", "its minutes")))
+        self.assertIsNone(parse_entry_totals(goal + " Let me change previous entries."))
+
+    def test_model_scenario_can_assert_an_indexed_cell_within_a_row(self):
+        scenario = {"design": "Append a record", "scenarios": [
+            {"button": "#save", "result": "#total", "after": "7",
+             "fields": {"#title": "Maps", "#amount": "7"}, "also": {"#rows > :nth-child(1) > :nth-child(2)": "7"}},
+        ]}
+        actions = _scenario_browser_proposal(scenario)["browser"]["actions"]
+        self.assertEqual(actions[-1], ["expect_text_exact", "#rows > :nth-child(1) > :nth-child(2)", "7"])
+        scenario["scenarios"][0]["also"] = {"#rows > :nth-child(1) > :nth-child(2) > :nth-child(3)": "7"}
+        with self.assertRaisesRegex(InvalidReport, "indexed selector"):
+            _scenario_browser_proposal(scenario)
+
     def test_saved_entries_reload_contract_keeps_each_fields_exact_value(self):
         from execution.browser import observes_page_reload
         from orchestration.browser_saved_entries import parse_saved_entries

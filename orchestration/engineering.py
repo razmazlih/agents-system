@@ -20,6 +20,7 @@ from models.budget import BudgetExceeded
 from models.gateway import Gateway
 from models.providers import ProviderUnavailable
 from orchestration.browser_counter import simple_counter_plan
+from orchestration.browser_entry_totals import parse_entry_totals
 from orchestration.browser_font_size import parse_font_size_app
 from orchestration.browser_revision_edits import background_change, edit_background, edit_heading, heading_change
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
@@ -224,7 +225,8 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
         raise InvalidReport("Return a bounded list of single-click scenarios")
     normalized = []
     selector = r"#[A-Za-z][A-Za-z0-9_-]*"
-    detail_selector = selector + r"(?:(?: > (?:li)?:nth-child| li:nth-of-type)\([1-9][0-9]?\))?"
+    index = r"\([1-9][0-9]?\)"
+    detail_selector = selector + rf"(?:(?: > (?:li)?:nth-child| li:nth-of-type){index}(?: > :nth-child{index})?)?"
     named_captions = _captions_by_id(control_labels)
     planned_buttons = {case["button"] for case in scenarios
                        if isinstance(case, dict) and isinstance(case.get("button"), str)}
@@ -247,7 +249,7 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
                 for key, value in mapping.items())
                 for mapping, pattern in ((fields, selector), (also, detail_selector))):
             raise InvalidReport("Use literal text values and #id selectors. To check a list item, use an indexed "
-                                "selector such as #entries > :nth-child(1), without repeating the same key.")
+                                "selector such as #entries > :nth-child(1), optionally followed by one indexed cell, without repeating a key.")
         fields = {field: value for field, value in fields.items()
                   if not (field in planned_buttons and field not in operator_ids and value
                           and _control_label(value) == _control_label(named_captions.get(field.casefold(), "")))}
@@ -432,6 +434,7 @@ _COMPILED_STATIC_METHODS = {
     "font_size_compiler": parse_font_size_app,
     "swatch_choice_compiler": parse_swatch_choice,
     "temperature_compiler": parse_temperature_app,
+    "entry_totals_compiler": parse_entry_totals,
     "saved_entries_compiler": parse_saved_entries,
     "filtered_list_compiler": parse_filtered_list,
     "markable_list_compiler": parse_markable_list,

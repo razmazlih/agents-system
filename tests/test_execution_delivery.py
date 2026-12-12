@@ -537,6 +537,32 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_entry_totals_reject_reset_sum_and_overwritten_earlier_rows(self):
+        from orchestration.browser_entry_totals import parse_entry_totals
+        from orchestration.engineering import _design_actions
+
+        brief = parse_entry_totals(
+            "Build an interactive web app for tracking session points. Enter a session name and points, and click Record. "
+            "Show each session and its points in the list, and show the total points."
+        )
+        check = BrowserCheck.model_validate({"viewports": [390],
+            "actions": _design_actions(brief.browser_plan()["browser"]["actions"])})
+        files = {path: text.encode() for path, text in brief.source().items()}
+        js = files["app.js"]
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        for script, expected_reason in (
+            (js, None),
+            (js.replace(b"const next = sum + quantity;", b"const next = quantity;"), "text_mismatch"),
+            (js.replace(b"entries.append(row);", b"entries.prepend(row);"), "text_mismatch"),
+        ):
+            with self.subTest(expected_reason=expected_reason):
+                report, _ = check_browser(sandbox, {**files, "app.js": script}, check)
+                self.assertIs(report["passed"], expected_reason is None, report)
+                if expected_reason:
+                    self.assertIn(expected_reason, [row.get("failure_reason")
+                                                    for row in report["viewports"][0]["checks"]])
+
     def test_filtered_list_rejects_filter_that_only_changes_its_own_button_state(self):
         from orchestration.browser_markable_list import parse_filtered_list
         from orchestration.engineering import _design_actions

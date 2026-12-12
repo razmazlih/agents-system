@@ -70,7 +70,7 @@ class SavedEntries:
 </html>
 """,
             "app.js": _SCRIPT,
-            "app.css": _STYLE,
+            "app.css": ENTRY_FORM_STYLE,
         }
 
 
@@ -152,7 +152,7 @@ name.addEventListener("keydown", event => {
 form.addEventListener("submit", event => event.preventDefault());
 """
 
-_STYLE = """:root { color-scheme: light dark; background: #f6f9ff; color: #071a3a; font: 1rem/1.5 system-ui; }
+ENTRY_FORM_STYLE = """:root { color-scheme: light dark; background: #f6f9ff; color: #071a3a; font: 1rem/1.5 system-ui; }
 body { margin: 0; padding: 1.25rem; }
 main { max-inline-size: 36rem; margin-inline: auto; }
 form, label { display: grid; gap: .5rem; }
