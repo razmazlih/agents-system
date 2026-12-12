@@ -37,9 +37,11 @@ from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_markable_list import parse_markable_list
 from orchestration.browser_server_form import parse_server_append_form
 from orchestration.browser_temperature import parse_declared_temperature, parse_temperature_app
+from orchestration.browser_text_transform import explicit_text_transform_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.engineering import (Design, EngineeringRun, Implementation, _one_source_proposal,
                                        _repair_evidence, _scenario_browser_proposal, _initial_static_output,
+                                       _repair_generated_width,
                                        _align_generated_output_precision, _rebind_generated_output,
                                        _python_entry_failure_excerpt, _repair_literal_selector_ids,
                                        _wire_generated_script,
@@ -239,6 +241,30 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    def test_layout_only_repair_keeps_interaction_source(self):
+        evidence = {"browser": {"viewports": [{"failed_checks": ["responsive"]}, {"failed_checks": []}]}}
+        files = {"index.html": "<main>Example</main>", "app.js": "const ready = true;",
+                 "app.css": "main { width: 100%; padding: 20px; }"}
+        repaired = _repair_generated_width(json.dumps(evidence), files, "Build a phone-friendly page.")
+        self.assertEqual(repaired["path"], "app.css")
+        self.assertTrue(repaired["content"].startswith(files["app.css"]))
+        self.assertIn("box-sizing: border-box", repaired["content"])
+        evidence["browser"]["viewports"][1]["failed_checks"] = ["click_expect_change"]
+        self.assertIsNone(_repair_generated_width(json.dumps(evidence), files, "Build a phone-friendly page."))
+
+    def test_explicit_text_transform_plan_has_exact_outputs_for_each_input(self):
+        for goal, label, outputs in [
+            ("Display characters in reverse order.", "Reverse", ["!24 nooM", "?tac-eulB"]),
+            ("Convert entered text to uppercase.", "Convert", ["MOON 42!", "BLUE-CAT?"]),
+            ("Convert entered text to lowercase.", "Convert", ["moon 42!", "blue-cat?"]),
+        ]:
+            with self.subTest(goal=goal):
+                plan = explicit_text_transform_plan(goal, {label})
+                actions = plan["browser"]["actions"]
+                self.assertEqual([step[-1] for step in actions if step[0] == "click_expect_change"], outputs)
+                self.assertIn(["expect_text_exact", "#" + label.lower(), label], actions)
+        self.assertIsNone(explicit_text_transform_plan("Reverse the text and copy it to the clipboard.", {"Reverse"}))
+
     def test_browser_plan_checks_both_submitted_values(self):
         from orchestration.engineering import _BrowserBehavior, _check_browser_behavior
 
@@ -295,6 +321,26 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                                            budget=budget, project="one", run_id="fixture", emit=lambda *_: None)
         self.assertEqual(result["design"]["summary"], "Fixture")
         self.assertEqual(requests, [None, None, "first"])
+
+    async def test_new_browser_build_with_named_click_uses_compact_design(self):
+        goal = ("Build a responsive browser app where I enter a line of text, click Join, "
+                "and see spaces replaced with dashes. Make it usable on a phone.")
+        proposal = {"design": "Join words with dashes", "browser": {"actions": [
+            ["fill", "#text", "two words"], ["expect_text_exact", "#join", "Join"],
+            ["click_expect_change", "#join", "#result", "two-words"],
+        ]}}
+        generate = AsyncMock(return_value=SimpleNamespace(
+            text=json.dumps(proposal), provider="local", model="fixture", simulated=False,
+            input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1,
+        ))
+        broker = SimpleNamespace(call=AsyncMock(return_value={"base": "a" * 64, "files": [], "wheels": []}))
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate, uses_ollama=True), AgentRegistry.load())
+        budget = RunBudget()
+        plan = await runner.prepare(goal, [], "engineering", budget, lambda *_: None)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="one", run_id="fixture", emit=lambda *_: None)
+        self.assertIn("response_schema", generate.await_args.kwargs)
+        self.assertEqual(result["design"]["source_files"], ["index.html", "app.js", "app.css"])
 
     async def test_context_recovery_leaves_final_alternate_for_rejected_browser_behavior(self):
         requests = []
