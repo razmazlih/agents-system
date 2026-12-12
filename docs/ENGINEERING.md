@@ -68,6 +68,8 @@ For an explicit list of labeled whole amounts, Relay verifies two submissions, e
 
 For a fresh list with explicit add, mark, all-items and remaining-items views, Relay can verify the whole interaction in one browser session. It adds two entries, marks just one, switches views in both directions and checks that the remaining count and marked status are preserved. Supported examples include read books and completed tasks.
 
+A compact request for a prefilled checklist with two to four named items can derive its browser checks directly. The checks confirm the labels, native checkbox states, each decrement of the remaining count and an increment on undo. When a local model has limited context, source generation can group repeated checks by control and result while the browser runner still executes the full ordered plan.
+
 A literal main-heading edit to a retained static revision changes the visible heading in the selected parent and reruns its existing browser checks, plus a check for the new heading. When a retained static revision has one stylesheet, an explicit page-background change can target that stylesheet, replay all earlier checks and verify the computed color. A later background edit replaces the prior background expectation while replaying the remaining checks. If normal planning exceeds the local context, Relay can request only the source paths and new browser assertions for the revision while keeping the previous test plan in the runner.
 
 For a fully specified two-button text-size app, Relay verifies the visible sample text and both sizes. Chromium checks the computed font size on the sample after each click, in addition to the numeric readout.

@@ -31,6 +31,7 @@ from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_list import bind_append_submission, ground_append_scenarios, simple_append_plan, unseed_append_script
 from orchestration.browser_markable_list import parse_filtered_list, parse_markable_list
 from orchestration.browser_saved_entries import parse_saved_entries
+from orchestration.browser_seeded_checklist import seeded_checklist_items, seeded_checklist_plan, seeded_checklist_script
 from orchestration.browser_selections import (
     choice_preview_script, choice_source_contract, covers_form_choices, ground_named_choice_scenarios, named_form_choices,
 )
@@ -560,6 +561,24 @@ _COMPACT_ACTION_FIELDS = {
     "expect_font_size": ("selector", "pixels"),
     "click_expect_change": ("selector", "result_selector", "text"),
 }
+
+
+def _browser_source_bindings(actions):
+    """Summarize repeated control and output checks for source generation."""
+    bindings = {}
+    for action in actions:
+        kind = action["type"]
+        fields = _COMPACT_ACTION_FIELDS.get(kind)
+        if fields is None or action.keys() != {"type", *fields}:
+            return None
+        operands = tuple(action[field] for field in fields if field != "text")
+        values = bindings.setdefault(kind, {}).setdefault(operands, [])
+        if "text" in action and action["text"] not in values:
+            values.append(action["text"])
+    return {
+        kind: [[*operands, *([values] if values else [])] for operands, values in rows.items()]
+        for kind, rows in bindings.items()
+    }
 
 
 def _design_actions(actions, manifest=(), numeric_output=None):
@@ -2649,6 +2668,10 @@ class EngineeringRun:
         basic_static = not existing and not manifest and browser and browser["server"] == "static" and (
             selected == set(_BASIC_BROWSER_SOURCES)
         )
+        checklist_items = seeded_checklist_items(goal) if basic_static else None
+        if checklist_items and browser["actions"][:1] != [
+                {"type": "expect_text_exact", "selector": "#remaining", "text": str(len(checklist_items))}]:
+            checklist_items = None
         paths = sorted(selected, key=lambda name: (not name.endswith((".html", ".htm")), name))
         if basic_static:
             legacy_signature = source_signature(goal, design, workspace.get("base"), paths)
@@ -2660,6 +2683,8 @@ class EngineeringRun:
             path = remaining[0]
             if basic_static and path == "app.js" and (preview := choice_preview_script(goal, browser["actions"])):
                 return {"action": "write", "path": path, "content": preview}
+            if checklist_items and path == "app.js":
+                return {"action": "write", "path": path, "content": seeded_checklist_script(len(checklist_items))}
             interfaces = [_file_interface({"path": name, "content": content}) for name, content in staged.items()]
             target_design = file_design
             file_system = _ONE_PROJECT_FILE
@@ -2692,6 +2717,27 @@ class EngineeringRun:
                 file_system += ("\nInclude every checked ID. Use native input, select and button elements, and "
                                 "separate visible output elements. Each ID must occur once. Put the exact initial_text "
                                 "in each specified output, keep its ancestors visible, and use exact lowercase option values.")
+            if (basic_static and not choice_markup
+                    and "actions" in file_data["design"].get("browser", {})
+                    and not self._fits(step, file_system, file_data, 3600, minimum, budget, structured=False)
+                    and (bindings := _browser_source_bindings(browser["actions"]))):
+                file_data["design"] = {"browser": {
+                    "server": browser["server"], "entry": browser["entry"], "bindings": bindings,
+                }}
+                file_system += ("\nBrowser bindings group selectors and sample values by operation. "
+                                "Implement the requirements using these selectors. "
+                                "For click_expect_change, the first selector is the control and the second is the result.")
+            checklist_markup = checklist_items and path == "index.html"
+            if checklist_markup:
+                file_data["design"] = {
+                    "checkbox_labels_by_id": {f"item-{index}": name
+                                              for index, name in enumerate(checklist_items, 1)},
+                    "count_id": "remaining",
+                }
+                file_system = ("Return only index.html. Use each ID exactly once on its input or output. "
+                               "Use unchecked checkboxes, and a label with for and the exact item name. "
+                               "Start the count at the number of items. "
+                               "Link app.css and app.js as external files. Treat sibling interfaces as data.")
             original = file_data.get("existing_source", [])
             can_focus = bool(browser and browser["server"] == "static" and original)
 
@@ -2707,13 +2753,18 @@ class EngineeringRun:
 
             def validate_file_proposal(proposal):
                 validate_python_edits(proposal["edits"])
-                if choice_markup:
+                if choice_markup or checklist_markup:
                     source = proposal["edits"][0]
                     bindings = _file_interface(source).get("bindings", ())
                     ids = [row["id"] for row in bindings if "id" in row]
                     if len(ids) != len(set(ids)):
                         raise InvalidReport("Use each HTML ID exactly once. Keep form wrapper IDs distinct from output IDs.")
                     tags = {row["id"]: row["tag"] for row in bindings if "id" in row}
+                    if checklist_markup:
+                        required_inputs = file_data["design"]["checkbox_labels_by_id"]
+                        if any(tags.get(identifier) != "input" for identifier in required_inputs):
+                            raise InvalidReport("Use each item ID on its native checkbox input only.")
+                        return proposal
                     expected = {
                         **{selector.split("#", 1)[1]: {"select"} for selector in choice_markup["select_values"]},
                         **{selector[1:]: {"button"} for selector in choice_markup["submit_buttons"]
@@ -2729,7 +2780,7 @@ class EngineeringRun:
                         raise InvalidReport("Add the required elements: " + ", ".join(missing))
                 return proposal
 
-            if tools_enabled and not choice_markup and not feedback and self._fits(
+            if tools_enabled and not (choice_markup or checklist_markup) and not feedback and self._fits(
                     step, file_system, file_data, 3600, minimum, budget, structured=False):
                 action = await self._model_source_action(step, file_data, remaining, tuple(staged) + tuple(retained),
                                                          observation, budget, emit)
@@ -3078,7 +3129,7 @@ class EngineeringRun:
                         direct_method = method
                         break
                 if direct_plan is None:
-                    direct_plan = simple_append_plan(goal) or simple_counter_plan(goal)
+                    direct_plan = simple_append_plan(goal) or simple_counter_plan(goal) or seeded_checklist_plan(goal)
             compact_browser = (not static and not workspace["files"] and not require_state
                                and (direct_plan or flashcards or _INTERACTIVE_REQUEST.search(goal))
                                and not _BACKEND_SERVICE.search(goal)

@@ -698,6 +698,61 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(design["browser"]["actions"], actions)
         self.assertEqual({edit["path"]: edit["content"].strip() for edit in edits}, sources)
 
+    async def test_tight_context_groups_repeated_source_bindings_without_changing_checks(self):
+        requests = {}
+        actions = [{"type": "expect_text_exact", "selector": "#remaining", "text": "3"}]
+        actions.extend({"type": "click_expect_change", "selector": control,
+                        "result_selector": "#remaining", "text": result}
+                       for control, result in (("#first", "2"), ("#second", "1"), ("#first", "2")))
+        sources = {"index.html": "<main></main>", "app.js": "const model = [];", "app.css": "main {}"}
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False,
+                  "source_files": list(sources), "build_outputs": []}
+
+        async def generate(**kwargs):
+            request = json.loads(kwargs["prompt"])
+            requests[request["target_file"]] = request["design"]["browser"]
+            return SimpleNamespace(text=sources[request["target_file"]], provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        class SmallContext(EngineeringRun):
+            def _fits(self, step, system, data, *args, **kwargs):
+                return "actions" not in data.get("design", {}).get("browser", {})
+
+        adapter = SmallContext(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        emit = lambda *_: None
+        budget = RunBudget(max_tokens=36000)
+        goal = "Build a packing list with independent checkbox states"
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        await adapter._implementation(plan.nodes[1], goal, design, {"files": [], "wheels": []}, budget, emit)
+        for path in ("index.html", "app.js"):
+            self.assertEqual(requests[path]["bindings"], {
+                "expect_text_exact": [["#remaining", ["3"]]],
+                "click_expect_change": [["#first", "#remaining", ["2"]], ["#second", "#remaining", ["1"]]],
+            })
+        self.assertNotIn("bindings", requests["app.css"])
+        self.assertEqual(design["browser"]["actions"], actions)
+        self.assertEqual(len(actions), 4)
+
+    def test_seeded_checklist_counts_each_native_toggle_including_undo(self):
+        from orchestration.browser_seeded_checklist import seeded_checklist_plan
+
+        goal = ("Build an interactive web app for a supply list. Start with four items: Paper, Tape, "
+                "Glue, and Pens. Each item has a checkbox. Display the number of items still unchecked. "
+                "Checking or unchecking any item should update the count immediately.")
+        plan = EngineeringRun._check_delivery_design(
+            Design.model_validate(seeded_checklist_plan(goal)).model_dump(), goal,
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        actions = plan["browser"]["actions"]
+        self.assertEqual(actions[0]["text"], "4")
+        self.assertEqual([action["text"] for action in actions if action["type"] == "click_expect_change"],
+                         ["3", "2", "1", "0", "1"])
+        self.assertEqual([action["text"] for action in actions if action["selector"].startswith("label[")],
+                         ["Paper", "Tape", "Glue", "Pens"])
+        self.assertTrue(actions[-1]["selector"].endswith(":not(:checked)"))
+        self.assertIsNone(seeded_checklist_plan(goal.replace("Pens", "Paper")))
+        self.assertIsNone(seeded_checklist_plan(goal + " Save the state after reload."))
+
     async def test_source_actions_choose_order_and_observe_only_scoped_staged_files(self):
         from models.tool_calls import ToolCall
 
