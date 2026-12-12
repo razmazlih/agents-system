@@ -38,7 +38,7 @@ The compact browser-plan fallback also supports refresh persistence. Relay conve
 
 The frozen 20-case cohort at `37371a1` with Gemma 4 12B verified 18 cases with zero false successes. The repair queue exhausted its run budget and the empty-choice continuation was blocked by local resource admission. On the live `01f8dc9` workbench, the broker and a running SQLite preview survived the app update and all 83 existing conversation IDs were preserved. The live 8 GiB Gemma 3 4B path still failed the guest-book and recipe-box plans before generating source.
 
-The next candidate switches to a compact persistence-specific plan after context rejection and carries the verified reload requirement into JavaScript generation. In isolated Auto with Gemma 3 4B at 4,096 tokens, the recipe box passed Chromium and returned HTTP 200. The guest book still failed planning with an unresolved field reference instead of visible text.
+The local workbench runs `9cae7ca`. It switches to a compact persistence-specific plan after context rejection and carries the verified reload requirement into JavaScript generation. The recipe box passed isolated Auto with Gemma 3 4B at 4,096 tokens and then passed live Auto with the existing 8 GiB limit. The delivered link was opened in Chrome, where adding a recipe, retaining it after refresh, and clearing it across another refresh all worked. The app upgrade preserved 85 existing conversation IDs. The guest book still failed planning in both environments, with an unresolved field reference in the isolated trace.
 
 ## Relay Next execution recovery · 2026-12-10
 
