@@ -82,6 +82,7 @@ class DeliveryTests(TestCase):
             self.assertEqual((status, html), (200, files["index.html"]))
             self.assertIn("connect-src 'none'", receipt["Content-Security-Policy"])
             self.assertIn("form-action 'none'", receipt["Content-Security-Policy"])
+            self.assertIn("worker-src 'none'", receipt["Content-Security-Policy"])
             self.assertIn("frame-ancestors http://127.0.0.1:45431", receipt["Content-Security-Policy"])
             self.assertEqual(self.response(publication["download_url"], host=host)[0], 404)
             self.assertEqual(self.response("/content/server.py", host=host)[0], 404)
