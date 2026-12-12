@@ -60,12 +60,15 @@ def repair_literal_page_content(goal, source):
         if len(pattern.findall(result)) == 1:
             result = pattern.sub(lambda match: match[1] + escape(expected) + match[3], result)
     if len(re.findall(r"<main\b", result, re.I)) > 1:
-        result = _MARKED_MAIN.sub(
-            lambda match: ("<section" + _SECTION_MARKER.sub("", match[1])[5:]
-                           + re.sub(r"</main\s*>$", "</section>", match[0][len(match[1]):], flags=re.I))
-            if _SECTION_MARKER.search(match[1]) else match[0],
-            result,
-        )
+        def restore_main_landmark(match):
+            opening = match[1]
+            if not _SECTION_MARKER.search(opening):
+                return match[0]
+            attributes = _SECTION_MARKER.sub("", opening)[5:]
+            content = re.sub(r"</main\s*>$", "", match[0][len(opening):], flags=re.I)
+            return f"<section{attributes}{content}</section>"
+
+        result = _MARKED_MAIN.sub(restore_main_landmark, result)
     main_pattern = re.compile(r"(<main\b[^>]*>)(.*?)(</main\s*>)", re.I | re.S)
     if len(main_pattern.findall(result)) == 1:
         def restore_details(match):
