@@ -3816,6 +3816,9 @@ class EngineeringRun:
             'When edits are ready return {"action":"submit"} immediately. Relay then builds, tests and requests repairs.'
         )
         memory_items = project_evidence(memory)
+        if (workspace.get("verification") or {}).get("browser"):
+            system += ('\nPreserve existing interactions and responsive layout on narrow and wide screens. '
+                       'Prior browser checks will run again. Use the draft source below instead of rereading it.')
         if failure:
             system += ('\nThe draft failed verification. Do not submit it unchanged. Repair the source against '
                        'failure_evidence, including prior behavior. Your next edit triggers verification. '
@@ -3858,10 +3861,14 @@ class EngineeringRun:
                     data["unread"] = [p for p in known if p not in current["files"] and p not in current["read"]][:16]
             if budget.max_calls is not None:
                 data["model_calls_left_including_checks"] = budget.max_calls - budget.calls
-                # Keep room to derive checks and act on a diagnostic. A draft
-                # sent early must pass exactly the same independent verifier.
+                # Reserve two design attempts and one repair after a write or
+                # a full reread of our draft. New source, partial reads and
+                # failed probes still need an informed decision first.
+                last = observation or {}
+                reread = (last.get("action") == "read" and last.get("ok") and last.get("content")
+                          and current["files"].get(last["path"]) == last["content"])
                 if (contract is None and current["files"] and not missing and
-                        budget.max_calls - budget.calls <= 3 and (current["observation"] or {}).get("written")):
+                        budget.max_calls - budget.calls <= 3 and (last.get("written") or reread)):
                     return {"action": "submit"}
             if memory_items:
                 data["project_evidence"] = memory_items

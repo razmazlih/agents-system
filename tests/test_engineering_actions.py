@@ -119,6 +119,38 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             plan = EngineeringPlan(strength)
             self.assertEqual(EngineeringPlan.parse(plan.as_data(), strength=strength).as_data(), plan.as_data())
 
+    async def test_budget_reserves_checks_after_full_draft_reread_but_not_partial_evidence(self):
+        source = 'print("sample")'
+        for complete in (True, False):
+            with self.subTest(complete=complete):
+                budget = RunBudget(24000, timeout_seconds=60)
+                budget.limit_calls(5)
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                decisions = iter([{"action": "write", "path": "report.py", "content": source},
+                                  {"action": "read", "path": "report.py"}, {"action": "submit"}])
+
+                async def decide(*args, **kwargs):
+                    budget.calls += 1
+                    return SimpleNamespace(text=json.dumps(next(decisions)), model="fixture")
+
+                async def observe(project, op, args):
+                    result = await self.probe(project, op, args)
+                    if result["action"] == "read":
+                        result.update(path="report.py", offset=0, content=source if complete else source[:4],
+                                      next_offset=None if complete else 4)
+                    return result
+
+                self.broker.call.side_effect = observe
+                runner._generate = decide
+                await runner._work(EngineeringPlan().nodes[1], "Produce a short report", {"base": BASE, "files": []},
+                                   SCOPE, "home", "run", budget, lambda *args: None, context=[], replies=None,
+                                   memory=None, state=None, persist=None)
+                self.assertEqual(budget.calls, 2 if complete else 3)
+                runner._model.assert_awaited_once()
+
     async def test_frozen_inventory_cannot_be_dropped_by_submitting_or_repairing(self):
         put = {"action": "write", "path": "entry.js", "content": "let x = 1"}
         submit = {"action": "submit"}
