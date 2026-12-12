@@ -208,9 +208,11 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
                 raise ExecutionError("invalid_source", "The broker rejected the source draft")
             current["files"] = files
             current["read"].pop(action["path"], None)
-            # A correction can go straight back to the frozen verifier. The
-            # model may request further probes or a coordinated multi-file edit.
-            if failure and contract and not action.get("continue"):
+            # Only a closed inventory or a repair has a known end. Hand the
+            # exact draft to the verifier without spending another decision on
+            # a submit envelope. Open projects can still grow incrementally.
+            complete = manifest and set(files) == set(manifest) and required <= files.keys()
+            if (complete or failure and contract) and not action.get("continue"):
                 _checked({"action": "submit"}, current, existing, manifest, required)
                 current["submitted"] = True
         if name == "read" and result["ok"]:

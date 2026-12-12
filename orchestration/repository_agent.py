@@ -549,16 +549,20 @@ class _Iteration:
                 for name in ("tokens", "seconds"):
                     limits[name] = self.s["limits"][name]
             # An explicit scope may include new files. Preserve this apart from the bounded display.
+            strategy = select_strategy(len(paths), self.budget, strength=self.strength,
+                                       complex_goal=warrants_deliberation(self.goal))
+            # A native action can carry its own optional plan. No manager handoff
+            # or separate planning round is needed for a direct assignment.
+            direct = strategy == "direct" and getattr(self.runner.gateway, "supports_native_tools", False) is True
             self.s.update(base=base, base_source=original, candidate=original, candidate_revision=base,
                           editable_paths=paths, existing_scope=sorted(existing.intersection(paths)) if args else None,
-                          stage="plan", inventory=path_window(existing, 2800, self.goal), inventory_count=len(existing),
-                          limits=limits, strategy=select_strategy(
-                              len(paths), self.budget, strength=self.strength,
-                              complex_goal=warrants_deliberation(self.goal)),
+                          stage="act" if direct else "plan", inventory=path_window(existing, 2800, self.goal),
+                          inventory_count=len(existing), limits=limits, strategy=strategy,
                           observation={"checks": receipt["checks"], "symbols": packed(receipt.get("symbols", []))[:800],
                                        "dependencies": packed(receipt.get("dependencies", []))[:800]},
                           guidance=packed(receipt.get("guidance"))[:2000],
-                          remaining_tasks=["Plan the change using the inspected inventory"])
+                          remaining_tasks=["Inspect source, implement and verify the requested change" if direct
+                                           else "Plan the change using the inspected inventory"])
         if (not paths and not self.scope.get("test_only")) or not receipt["checks"]["files"]:
             if development and development["authorization_request"]:
                 self.request_dependencies("inspection")
@@ -625,7 +629,7 @@ class _Iteration:
         self.s["inflight_at"] = time.time()
         self.save()
 
-    def model_input(self, system, agent, route, minimum, native_tools=(), response_schema=None):
+    def model_input(self, system, agent, route, minimum, native_tools=(), response_schema=None, *, reserve_edit=False):
         s, budget = self.s, self.budget
         remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens - budget.reserved_tokens
         remaining_seconds = budget.deadline - time.monotonic()
@@ -665,20 +669,24 @@ class _Iteration:
         if len(packed(data).encode()) > capacity:
             raise BudgetExceeded("Insufficient context for this request and its required evidence")
         preview = getattr(self.runner.gateway, "request_output_limit", None)
+        target = minimum
 
-        def fits():
+        def fits(*, essential=False):
             input_bytes = len(packed(data).encode())
             return input_bytes <= capacity and (preview is None or preview(
                 agent.model, route, len(system.encode()) + input_bytes, agent.max_output_tokens, budget, minimum=minimum,
                 **({"native_tools": native_tools} if native_tools else {}),
                 **({"response_schema": response_schema} if response_schema is not None else {}),
-            ))
+            ) >= (minimum if essential else target))
 
         # Discovery can be unavailable before the first real dispatch. Keep its
         # optional fields governed by the same byte bound until the gateway has an inventory.
         if preview is not None and s["model_calls"] == 0 and not fits():
             preview = None
-        if self.user_context:
+
+        def include_history():
+            if not self.user_context:
+                return
             data["earlier_user_context"] = self.user_context
             if s["stage"] == "review":
                 # A cached route preview can also be unavailable for resource
@@ -688,9 +696,14 @@ class _Iteration:
                     raise ExecutionError("review_incomplete", "The earlier requirements and candidate diff exceed the reviewer context")
             elif not fits():
                 data["earlier_user_context"] = self.user_context[-1:]
-                data["earlier_user_context_truncated"] = True
-                if not fits():
+                if len(self.user_context) > 1:
+                    data["earlier_user_context_truncated"] = True
+                if not fits(essential=True):
                     data.pop("earlier_user_context")
+                    data["earlier_user_context_truncated"] = True
+                    if not fits(essential=True):
+                        data.pop("earlier_user_context_truncated")
+
         current_read = observation.get("data") if observation.get("action") in {"read", "read_pinned"} else None
         recent = [r for r in s["read_context"] if r != current_read]
         # Edits invalidate previous excerpts for their paths. The broker diff
@@ -698,14 +711,13 @@ class _Iteration:
         rejected_by_review = s.get("rejected_candidate") == s["candidate"]
         failed_diff = s["diff"] if (s["stage"] == "act" and s["edits"] and s["verification"]
                                     and (not s["verification"]["ok"] or rejected_by_review)) else None
-        for name, value, maximum in (("diff", failed_diff, 3000), ("observation", observation, 4600),
-                                     ("recent_reads", recent, 3000), ("inventory", s["inventory"], 2400),
-                                     ("untrusted_repository_guidance", s["guidance"], 2000)):
+
+        def include(name, value, maximum):
             if not value:
-                continue
+                return
             data[name] = value
             if len(packed(value).encode()) <= maximum and fits():
-                continue
+                return
             data.pop(name)
             if name == "recent_reads":
                 # A verification or search can displace the last observation.
@@ -738,6 +750,29 @@ class _Iteration:
                         break
                 else:
                     data.pop(name)
+
+        if reserve_edit and self.user_context:
+            # Size the read window around the latest user requirement. Older
+            # turns may be restored below if they leave room for the edit.
+            data["earlier_user_context"] = self.user_context[-1:]
+            if not fits():
+                data.pop("earlier_user_context")
+        else:
+            include_history()
+        include("diff", failed_diff, 3000)
+        include("observation", observation, 4600)
+        need_recent = reserve_edit and not current_read and not data.get("diff")
+        if need_recent:
+            include("recent_reads", recent, 3000)
+        if reserve_edit:
+            # Preserve the current source, correction and latest user requirement
+            # before letting optional fields consume a literal edit's allowance.
+            target = agent.max_output_tokens
+            include_history()
+        if not need_recent:
+            include("recent_reads", recent, 3000)
+        include("inventory", s["inventory"], 2400)
+        include("untrusted_repository_guidance", s["guidance"], 2000)
         # Do not displace source excerpts or verification evidence with a summary.
         completed_reads = [{field: read.get(field) for field in ("path", "offset", "next_offset")}
                            for read in s["read_context"]]
@@ -783,13 +818,13 @@ class _Iteration:
             system += "\n" + PYTHON_EDIT_GUIDANCE
         native_enabled = getattr(self.runner.gateway, "supports_native_tools", False) is True
         has_source = bool(s["read_paths"] or s.get("source_coverage"))
+        cutoff = (s.get("action_format") or {}).get("code") in {"output_limit", "thinking_exhausted"}
         if role == "software_engineer" and s["stage"] == "act":
             # A search proposal is short. A literal replacement may need to
             # quote the source and supply a new body in the same JSON object.
             ceiling = agent.max_edit_tokens or agent.max_output_tokens
             largest = max((len(row["content"].encode()) for row in s["read_context"]), default=0)
             maximum = max(agent.max_output_tokens, 256 + 2 * largest)
-            cutoff = (s.get("action_format") or {}).get("code") in {"output_limit", "thinking_exhausted"}
             if cutoff or (has_source and (s.get("action_format") or s["edits"])):
                 maximum = ceiling
             agent = replace(agent, max_output_tokens=min(ceiling, maximum))
@@ -802,15 +837,20 @@ class _Iteration:
             await self.runner.gateway.refresh_local_models()
         preview = getattr(self.runner.gateway, "request_output_limit", None)
 
+        reserve_edit = s["stage"] == "act" and (has_source or cutoff)
+
         def build_prompt(*, require_read=False):
-            data = self.model_input(system, agent, route, minimum, native_tools, response_schema)
+            data = self.model_input(system, agent, route, minimum, native_tools, response_schema,
+                                     reserve_edit=reserve_edit)
             prompt = packed(data)
+            if reserve_edit and not require_read and self.user_context and not data.get("earlier_user_context"):
+                return prompt, 0
             # A syntactically valid action without the source it needs is not useful.
             if s["observation"].get("action") in {"read", "read_pinned"}:
                 shown = data.get("observation", {}).get("data", {}).get("content")
                 if not shown and s["observation"]["data"].get("content"):
                     if not require_read:
-                        return prompt, False
+                        return prompt, 0
                     # An unavailable preview can also mean resource pressure.
                     # Give live admission a minimal real observation so a call
                     # can never proceed with a read receipt but no source.
@@ -821,24 +861,27 @@ class _Iteration:
                     data["observation"] = dict(s["observation"], data=dict(
                         original, content=part, end_offset=end, next_offset=more))
                     prompt = packed(data)
-            return prompt, preview is None or preview(
+            return prompt, agent.max_output_tokens if preview is None else preview(
                 agent.model, route, len((system + prompt).encode()), agent.max_output_tokens,
                 self.budget, minimum=minimum, native_tools=native_tools, response_schema=response_schema)
 
         try:
-            prompt, fits = build_prompt()
+            prompt, allowance = build_prompt()
         except BudgetExceeded:
             if s["stage"] != "act":
                 raise
-            fits = False
-        if not fits and s["stage"] == "act":
+            allowance = 0
+        # On a cutoff, use the existing single correction to reclaim space
+        # from the instructions and then the schema before shrinking the edit.
+        preferred = agent.max_output_tokens if cutoff else minimum
+        if allowance < preferred and s["stage"] == "act":
             system = system.replace(ACT, COMPACT_ACT, 1).replace("\n" + PYTHON_EDIT_GUIDANCE, "")
-            prompt, fits = build_prompt(require_read=response_schema is None)
-        if response_schema is not None and not fits:
+            prompt, allowance = build_prompt(require_read=response_schema is None)
+        if response_schema is not None and allowance < preferred:
             # Preserve the complete review diff or the latest source observation.
             # Plain JSON goes through the same action, scope and review validators.
             response_schema = None
-            prompt, fits = build_prompt(require_read=True)
+            prompt, _ = build_prompt(require_read=True)
         alternate = s.get("last_models", {}).get(role) if correction or s.get("review_format") else None
         self.charge_model()
         self.event("repository.stage", "model", role=role)
@@ -975,14 +1018,31 @@ class _Iteration:
             try:
                 # The existing format retry uses the same closed action schema as
                 # native proposals, without asking Ollama to dispatch a tool.
-                schema = (action_tool(s).parameters if s.get("action_format")
-                          and getattr(self.runner.gateway, "uses_ollama", False) is True else None)
-                if schema and s["action_format"]["code"] in {"output_limit", "thinking_exhausted"}:
+                retry = s.get("action_format") or s["observation"].get("warning")
+                schema = (action_tool(s).parameters if retry and getattr(self.runner.gateway, "uses_ollama", False) is True
+                          else None)
+                if schema and s["verification"] and not s["edits"]:
+                    # The original checks already ran. A patch will rerun them
+                    # automatically. Do not sample the identical baseline again.
+                    schema["properties"]["action"]["enum"].remove("verify")
+                if schema and s["editable_paths"] and len(packed(s["editable_paths"]).encode()) <= 512:
+                    # Limit only patch targets. Reads and searches can still
+                    # address other visible project files under broker policy.
+                    edit = schema["properties"]["edits"]["items"]
+                    edit["properties"]["path"] = {"type": "string", "enum": list(s["editable_paths"])}
+                if schema and (s.get("action_format") or {}).get("code") in {"output_limit", "thinking_exhausted"}:
                     # Limit only the recovery proposal, never the candidate
                     # or its checks. The next decision can continue the edit.
                     schema["properties"].pop("plan")
                     schema["properties"]["edits"]["maxItems"] = 1
                 proposal = await self.model("software_engineer", ACT, response_schema=schema)
+                if s["model_calls"] == 1 and set(proposal) == {"plan"}:
+                    # Preserve a voluntary first plan without treating it as
+                    # action evidence or allowing a second planning loop.
+                    plan = valid_plan(proposal["plan"])
+                    s.update(plan=plan, remaining_tasks=plan)
+                    self.save()
+                    return
                 action = parse_action(proposal, s["editable_paths"])
                 try:
                     plan = valid_plan(proposal["plan"]) if "plan" in proposal else None
@@ -1084,6 +1144,15 @@ class _Iteration:
                     self.setback("Multiple exact matches. Read the offsets for this digest or split the patch and read again.",
                                  path=ambiguous[1], sha256=ambiguous[2], matches=ambiguous[3],
                                  offsets=[int(offset) for offset in ambiguous[4].split(", ")])
+                elif error.code == "invalid_edit":
+                    # The attempted edit never became a candidate. A matching
+                    # read is still valid, even after intervening probes.
+                    targets = {edit["path"] for edit in action["edits"]}
+                    read = next((row for row in reversed(s["read_context"])
+                                 if row["path"] in targets and row["candidate_revision"] == s["candidate_revision"]), None)
+                    self.setback("No unique changed range. Copy a literal search string including whitespace from "
+                                 "the current source. Supply a different replacement. Read only missing lines.",
+                                 **({"action": "read", "data": read} if read else {}))
                 else:
                     self.setback("The broker rejected the proposed source edits. Inspect the current source and revise them.")
                 return

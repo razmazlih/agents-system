@@ -3819,6 +3819,9 @@ class EngineeringRun:
         if (workspace.get("verification") or {}).get("browser"):
             system += ('\nPreserve existing interactions and responsive layout on narrow and wide screens. '
                        'Prior browser checks will run again. Use the draft source below instead of rereading it.')
+        if manifest and not failure:
+            system += ('\nWriting the last required file starts verification. Include "continue":true '
+                       'on the edit to make further changes or run a probe first.')
         if failure:
             system += ('\nThe draft failed verification. Do not submit it unchanged. Repair the source against '
                        'failure_evidence, including prior behavior. Your next edit triggers verification. '
@@ -3840,7 +3843,11 @@ class EngineeringRun:
             if current.get("needs_read") and journal["feedback"] == "read_entire_file_before_edit":
                 path = current["needs_read"]
                 return {"action": "read", "path": path, "offset": len(current["partial"].get(path, ""))}
-            if "advice" not in current and not previous:
+            # Spend the first decision on the project itself. Optional advice
+            # is useful after a setback or when the operator requests depth.
+            if ("advice" not in current and not previous and
+                    (journal["feedback"] or (current["observation"] or {}).get("ok") is False
+                     or step.strength in {"deep", "strong"})):
                 current["advice"] = await self._advice(step, goal, budget, emit)
                 if current["advice"]:
                     emit("engineering.advised", {"node_id": step.id,
@@ -4247,9 +4254,9 @@ class EngineeringRun:
             # Team selection does not determine whether checks can be planned.
             # Keep a usable constrained proposal, then fall through to drafting
             # on rejection. Open-ended work can choose a first action directly.
-            if adaptive and response_schema is None:
-                if not workspace["files"] and route_goal(
-                        goal, self.registry, needs_memory=False).mode in {"multi_agent", "workflow"}:
+            if adaptive and response_schema is None and not _NAMED_WEB_SOURCE.search(goal):
+                if (not workspace["files"] and not require_state
+                        and getattr(self.gateway, "supports_native_tools", False) is True):
                     return start_work("incremental_build")
                 system += ('\nAlternatively start work now with one JSON action, e.g. '
                            '{"action":"write","path":"index.html","content":"..."} or '

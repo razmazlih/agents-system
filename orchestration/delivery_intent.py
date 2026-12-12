@@ -89,6 +89,16 @@ _ADVICE = re.compile(
     r"(?:אל|לא) (?:תיצור|תצרי|תכתוב|תכתבי|תשנה|תשני|תערוך|תערכי|תבנה|תבני|תתקן|תתקני)"
     r"(?:\s+(?:שום |את )?(?:ה?קובץ|ה?קבצים|index\.html|ה?אתר|ה?קוד)|\s*$))\b", re.I,
 )
+# Original tests are already immutable in the repository broker. A prohibition
+# scoped to those tests is compatible with an independent edit directive. Only
+# remove a complete, unambiguous constraint when checking for broader bans.
+_TEST_CONSTRAINT = re.compile(
+    r"\b(?:(?:(?:do not|don't|never) (?:modify|edit)|without (?:changing|editing)) "
+    r"(?:(?:the|any|original|existing|current|protected) ){0,3}(?:tests|test suite)"
+    r"|(?:השאר|השאירי|הותר) (?:את )?(?:(?P<default>[\w -]{1,80}) כברירת מחדל ואת )?"
+    r"ה?בדיקות(?: ה?(?:קיימות|מקוריות))? (?:בלי|ללא) שינוי(?:ים)?)"
+    r"\s*[.!?]?\s*\Z", re.I,
+)
 _DISCUSSION = re.compile(
     r"^(?:how (?:can|do|should|would|to)|explain|summari[sz]e|give me advice|review this quote|"
     r"איך|הסבר|הסבירי|תסביר|סכם|סכמי|תן לי עצה)(?:\s|:|$)", re.I,
@@ -205,10 +215,12 @@ def _directive(prompt):
     return text, False
 
 
-def delivery_intent(prompt):
+def delivery_intent(prompt, *, mode="auto"):
     text = prompt.lstrip().replace("’", "'")
     directive, repository = _directive(text)
     unquoted = _QUOTES.sub(lambda match: " " * len(match[0]), text)
+    line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
+    repository_edit = _REPOSITORY_EDIT.match(line) and (repository or _REPO.search(_QUOTES.sub("", line)))
     future_note = _ACKNOWLEDGE_FUTURE.search(unquoted)
     acknowledge_later = future_note and (_EDIT.match(directive) is None
         and not any(_BUILD_DIRECTIVE.match(clause) or _EDIT.match(clause)
@@ -216,9 +228,22 @@ def delivery_intent(prompt):
                     if (clause := _REQUEST.sub("", sentence.strip()))))
     if (text.startswith(('>', '"', "'", '“', '‘', '```', '~~~')) or _DISCUSSION.match(directive)
             or _TEXT_ONLY.match(directive) or acknowledge_later
-            or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))
-            or _ADVICE.search(unquoted)):
+            or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))):
         return DeliveryIntent(discussion=True)
+    if _ADVICE.search(unquoted):
+        # Resolve the target before treating a test-only restriction as compatible.
+        # Match the raw clause so a hidden quoted object cannot narrow a wider ban.
+        constraint = _TEST_CONSTRAINT.search(text)
+        if (mode not in {"auto", "repository"} or not repository_edit or not constraint
+                or _MANAGED_EDIT.match(directive) or _BUILD_DIRECTIVE.match(directive)):
+            return DeliveryIntent(discussion=True)
+        remaining = unquoted[:constraint.start()].rstrip().rstrip(".!?;")
+        if constraint["default"]:
+            remaining += " " + constraint["default"]
+        if (re.search(r"[.!?;](?:\s|$)|\n", remaining) or _ADVICE.search(remaining)
+                or re.search(r"\b(?:no|never|do not|don't|without|read[- ]only|discussion only|"
+                             r"אל|בלי|ללא|לא|לקריאה בלבד)\b", remaining, re.I)):
+            return DeliveryIntent(discussion=True)
     if _MANAGED_EDIT.match(directive):
         return DeliveryIntent(mode="application", follows_project_work=True,
                               explicit_managed_edit=bool(_EXPLICIT_MANAGED_EDIT.search(directive)))
@@ -234,8 +259,7 @@ def delivery_intent(prompt):
     if (_WEBSITE.match(directive) or _SOURCE.match(directive) or _ENTRY_REQUEST.match(directive)
             or _DEMO_REQUEST.match(directive)):
         return DeliveryIntent(mode="engineering")
-    line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
-    if _REPOSITORY_EDIT.match(line) and (repository or _REPO.search(_QUOTES.sub("", line))):
+    if repository_edit:
         return DeliveryIntent(mode="repository")
     # A problem statement can identify the repository before a separate
     # instruction tells Relay to edit it.

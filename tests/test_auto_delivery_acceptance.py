@@ -87,6 +87,146 @@ class CliSandbox:
 
 
 class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    def test_protected_test_constraints_do_not_cancel_a_separate_repository_edit(self):
+        from orchestration.delivery_intent import delivery_intent, explicitly_read_only_check
+
+        for request in (
+            "Refactor the parser in this repository without changing the original tests.",
+            "In this codebase, update the importer. Do not edit any tests.",
+            "שנה במאגר את מיון התוצאות. השאר את הבדיקות הקיימות ללא שינוי.",
+            "עדכן במאגר את התצוגה. השאר את מצב הלילה כברירת מחדל ואת הבדיקות ללא שינוי.",
+        ):
+            with self.subTest(request=request):
+                self.assertEqual(delivery_intent(request).mode, "repository")
+                for mode in ("engineering", "application"):
+                    self.assertTrue(delivery_intent(request, mode=mode).discussion)
+        for request in (
+            "Update the parser in this repo without editing any files.",
+            "Update the parser in this repo. Do not edit test.py or any other files.",
+            "Update the parser in this repo. Do not edit tests.py or any other files.",
+            "Update the parser in this repo. Do not edit tests. Do not change any files.",
+            "Update the parser in this repo. Never write anything. Do not edit tests.",
+            "Update the parser in this repo. Read only. Do not edit tests.",
+            "Update the parser in this repo. No code changes. Do not edit tests.",
+            "Update the parser in this repo. Do not make any changes. Do not edit tests.",
+            "In this repository, implement a static app. Do not modify tests.",
+            "עדכן במאגר את החישוב. השאר את הפרויקט ואת הבדיקות ללא שינוי.",
+            "עדכן במאגר את החישוב. השאר את הקוד ללא שינוי כברירת מחדל ואת הבדיקות ללא שינוי.",
+            "עדכן במאגר את החישוב. השאר את 'parser.py' ואת הבדיקות ללא שינוי.",
+            "Update the parser in this repo. Do not modify tests or source files.",
+            "Update the parser in this repo without changing tests. Explanation only.",
+            "Explain how to fix this repository without changing the tests.",
+            "עדכן במאגר את החישוב. השאר את הקוד ואת הבדיקות ללא שינוי.",
+            "עדכן בריפו את החישוב. רק הסבר, בלי שינוי.",
+            "תקן את הקוד במאגר. אל תשנה את הקבצים. השאר את הבדיקות ללא שינוי.",
+        ):
+            with self.subTest(request=request):
+                self.assertTrue(delivery_intent(request).discussion)
+        self.assertTrue(explicitly_read_only_check("Run the tests without changing anything."))
+
+    async def test_auto_intent_constrains_pairs_and_rejects_mismatched_transport_before_submission(self):
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        prompt = "I need an offline tool for scheduling the staff rota"
+        formats = []
+
+        def reply(payload):
+            formats.append(payload["format"])
+            self.assertEqual(json.loads(payload["messages"][-1]["content"])["request"], prompt)
+            text = json.dumps({"intent": intent, "target": target})
+            return httpx.Response(200, json=native(payload["model"], text))
+
+        gateway = make_gateway(reply, pinned_model=LIGHT)
+        with TemporaryDirectory() as root, patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with chat_api(root, {"MODEL_PROVIDER": "local", "RELAY_AUTOMATIONS_DISABLED": "1"}) as api:
+                for intent, target, code in (("edit", "source", "intent_unavailable"),
+                                             ("build", "current", "intent_unavailable"),
+                                             ("plan", "managed", "intent_unavailable"),
+                                             ("build", "source", "execution_not_configured")):
+                    with self.subTest(intent=intent, target=target):
+                        count = len(formats)
+                        request_id = secrets.token_hex(16)
+                        chat, response = await self.submit(api, prompt, request_id=request_id)
+                        self.assertEqual((response.status_code, response.json()["code"]), (503, code))
+                        self.assertEqual(len(formats), count + 1)
+                        receipt = (await api.get(f"{chat}/messages/receipts/{request_id}")).raise_for_status()
+                        self.assertIsNone(receipt.json()["run_id"])
+                        self.assertEqual((await api.get(chat)).raise_for_status().json()["runs"], [])
+
+        expected = {("build", "managed"), ("build", "source")}
+        expected.update((i, t) for i in ("edit", "repair", "test", "continue")
+                        for t in ("current", "managed", "repository"))
+        expected.update((i, "none") for i in ("capabilities", "explain", "example", "plan", "other", "unclear"))
+        for schema in formats:
+            pairs = set()
+            self.assertIn("anyOf", schema)
+            for branch in schema["anyOf"]:
+                self.assertFalse(branch["additionalProperties"])
+                self.assertEqual(set(branch["required"]), {"intent", "target"})
+                fields = branch["properties"]
+                pairs.update((i, t) for i in fields["intent"]["enum"] for t in fields["target"]["enum"])
+            self.assertEqual(pairs, expected)
+
+    async def test_compact_intent_window_keeps_vocabulary_and_validates_current_artifact(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.capacity import JobCapacity
+        from orchestration.planning import EngineLimits
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        formats = []
+
+        def reply(payload):
+            formats.append(payload["format"])
+            text = json.dumps({"intent": intent, "target": target})
+            return httpx.Response(200, json=native(payload["model"], text))
+
+        gateway = make_gateway(reply, pinned_model=LIGHT)
+        limits = EngineLimits(max_tokens=9600)
+        capacity = JobCapacity(limits)
+        for prior, prompt, intent, target, expected in (
+            ("engineering", "I need to run the tests on this", "test", "current", ("engineering", "test", None)),
+            ("engineering", "I need to run the tests on this", "test", "source", ("auto", None, "intent_unavailable")),
+            ("application", "I need a tool to import licensed fonts", "build", "source", ("engineering", "build", None)),
+        ):
+            with self.subTest(prior=prior, target=target):
+                context = {"artifact": {"mode": prior}, "recent": []}
+                chosen = await select_strategy(ConversationMessage(prompt=prompt), context, gateway=gateway,
+                                               capacity=capacity, limits=limits)
+                self.assertEqual((chosen.mode, chosen.intent, chosen.blocker), expected)
+                self.assertEqual(chosen.model_usage["calls"], 1)
+                self.assertIn(intent, formats[-1]["properties"]["intent"]["enum"])
+                self.assertIn(target, formats[-1]["properties"]["target"]["enum"])
+        self.assertEqual(len(formats), 3)
+
+    async def test_auto_scope_cannot_supply_a_missing_project_workspace(self):
+        from execution.client import BrokerClient
+
+        with TemporaryDirectory() as root:
+            broker = Broker(Path(root) / "broker", None, None)
+            operations = []
+
+            async def call(project, operation, args=None):
+                operations.append((project, operation))
+                return broker.dispatch(project, operation, args or {})
+
+            socket = "/tmp/relay-unused-auto-scope.sock"
+            client = BrokerClient(socket)
+            client.call = call
+            settings = {"MODEL_PROVIDER": "mock", "RELAY_AUTOMATIONS_DISABLED": "1", "RELAY_EXECUTION_SOCKET": socket}
+            with patch("backend.app.BrokerClient", return_value=client):
+                async with chat_api(root, settings) as api:
+                    route = "/api/projects/default/conversations"
+                    created = (await api.post(route, json={"title": "Narrow scope"})).raise_for_status().json()
+                    chat = f"{route}/{created['id']}"
+                    response = await api.post(chat + "/messages", json={
+                        "mode": "auto", "prompt": "Implement a discount cap on line items.", "editable_paths": ["price.py"],
+                    })
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertEqual(response.json()["code"], "workspace_required")
+                    self.assertEqual((await api.get(chat)).raise_for_status().json()["runs"], [])
+            self.assertEqual(set(operations), {("default", op) for op in ("probe", "checkout.status", "files.list")})
+
     async def test_local_page_auto_routes_scoped_import_and_asks_on_ambiguity(self):
         from scripts.accept_repository_model import action
 

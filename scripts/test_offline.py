@@ -26,7 +26,7 @@ SELECTORS = {
         "test_hardware_resources",
         "test_automation_triggers",
         "test_engine.ProfileTest",
-        "test_execution_delivery.BrowserProtocolTests",
+        "test_execution_delivery.BrowserProtocolTests", "test_execution_observations",
         "test_browser_control_binding",
         "test_lab_evaluation.DatasetTests",
         "test_lab_proposals.FailureAnalysisTests",

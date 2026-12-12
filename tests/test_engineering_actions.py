@@ -182,6 +182,23 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 if inspect_first:
                     self.assertNotIn("inspected_source", json.loads(runner._generate.await_args_list[1].args[2]))
 
+    async def test_open_native_work_begins_after_inspection_without_a_team_or_plan_call(self):
+        plan = EngineeringPlan(adaptive=True)
+        broker = SimpleNamespace(call=AsyncMock(return_value={
+            "base": BASE, "files": [], "wheels": [], "engineering_explore": 1,
+        }))
+        runner = EngineeringRun(broker, SimpleNamespace(supports_native_tools=True), AgentRegistry.load())
+        runner._generate = AsyncMock()
+        with patch("orchestration.engineering.route_goal") as route:
+            result = await runner.execute_step(
+                plan.nodes[0], plan=plan, goal="Create a local command line program to parse sensor readings.",
+                context=[], prior={}, budget=RunBudget(24000), project="home", run_id="run",
+                emit=lambda *args: self.events.append(args), conversation=SCOPE["conversation"], intent="build")
+        self.assertTrue(result["adaptive"])
+        self.assertEqual(broker.call.await_args.args[1], "engineering.inspect")
+        runner._generate.assert_not_awaited()
+        route.assert_not_called()
+
     async def test_team_route_uses_available_schema_then_can_start_an_incremental_draft(self):
         plan = EngineeringPlan(adaptive=True)
         broker = SimpleNamespace(call=AsyncMock(return_value={
@@ -303,6 +320,25 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                                    memory=None, state=None, persist=None)
                 self.assertEqual(budget.calls, 2 if complete else 3)
                 runner._model.assert_awaited_once()
+
+    async def test_closed_inventory_moves_to_verification_only_after_last_confirmed_write(self):
+        manifest = ["index.html", "theme.css"]
+        first = {"action": "write", "path": manifest[0], "content": "<p>Draft</p>"}
+        last = {"action": "write", "path": manifest[1], "content": "p {color: red}"}
+        result = await self.work(first, last, manifest=manifest, required=manifest)
+        self.assertEqual([row["path"] for row in result], manifest)
+        self.assertEqual(self.records[-1]["action_engine"]["decisions"], 2)
+        self.assertTrue(self.records[-1]["submitted"])
+        self.assertEqual([row["action"]["name"] for row in self.calls], ["inspect", "inspect"])
+        # A model can still probe or coordinate further edits before verification.
+        revised = await self.work(first, {**last, "continue": True}, {"action": "lint"},
+                                  {**first, "content": "<p>Complete</p>"}, manifest=manifest)
+        self.assertEqual(revised[0]["content"], "<p>Complete</p>")
+        self.assertEqual(self.calls[-2]["action"]["name"], "lint")
+        self.broker.call.side_effect = ExecutionError("scope_denied", "No authority")
+        with self.assertRaisesRegex(ExecutionError, "No authority"):
+            await self.work(first, manifest=[first["path"]])
+        self.assertFalse(self.records[-1]["submitted"])
 
     async def test_frozen_inventory_cannot_be_dropped_by_submitting_or_repairing(self):
         put = {"action": "write", "path": "entry.js", "content": "let x = 1"}
