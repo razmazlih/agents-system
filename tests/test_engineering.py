@@ -268,11 +268,13 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         ]
         draft = {"design": "Show the location", "scenarios": cases}
         goal = "Enter a city and a country, click Show, and display both values."
-        actions = _scenario_browser_proposal(draft, goal)["browser"]["actions"]
-        self.assertIn(["click_expect_change", "#show", "#location", "Lima / Peru"], actions)
-        self.assertIn(["click_expect_change", "#show", "#location", "Oslo / Norway"], actions)
+        actions = _scenario_browser_proposal(draft, json.dumps({"requirements": goal}), operator_goal=goal)[
+            "browser"]["actions"]
+        self.assertEqual([action["text_parts"] for action in actions if isinstance(action, dict)],
+                         [["Lima", "Peru"], ["Oslo", "Norway"]])
         literal = _scenario_browser_proposal(draft, goal + ' Use "Location Preview" as the exact output.')
-        self.assertNotIn(["click_expect_change", "#show", "#location", "Lima / Peru"], literal["browser"]["actions"])
+        self.assertIn(["click_expect_change", "#show", "#location", "Location Preview"],
+                      literal["browser"]["actions"])
 
     async def test_repeated_invalid_proposal_can_request_an_alternate_local_model(self):
         requests = []

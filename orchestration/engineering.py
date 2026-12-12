@@ -29,6 +29,7 @@ from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choi
 from orchestration.browser_control_binding import normalize_generated_button_ids
 from orchestration.browser_echo import (
     checks_both_input_values, ground_name_echo_actions, ground_shared_echo_result, needs_both_input_values,
+    permits_free_echo_format,
 )
 from orchestration.browser_flashcards import DeckContent, parse_flashcards
 from orchestration.browser_heading import server_heading_plan
@@ -254,7 +255,7 @@ class _ScenarioResultConflict(InvalidReport):
         self.scenario = scenario
 
 
-def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
+def _scenario_browser_proposal(raw, requirements="", *, control_labels=(), operator_goal=None):
     if not isinstance(raw, dict) or set(raw) != {"design", "scenarios"}:
         raise InvalidReport("Return a design and scenarios")
     scenarios = raw["scenarios"]
@@ -297,7 +298,9 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
             raise _ScenarioResultConflict(case)
         normalized.append((button, result, after, fields, {target: value for target, value in also.items()
                                                            if target != result}))
-    normalized = ground_shared_echo_result(requirements, normalized)
+    goal = requirements if operator_goal is None else operator_goal
+    normalized = ground_shared_echo_result(goal, normalized)
+    free_echo_format = permits_free_echo_format(goal)
     targets = _changing_scenario_targets(normalized, requirements)
     saved_rows = saved_list_row_checks(normalized, requirements)
     actions = []
@@ -318,14 +321,22 @@ def _scenario_browser_proposal(raw, requirements="", *, control_labels=()):
                 actions.append(["navigate", "/"])
                 actions.extend(["expect_text_exact", *row] for row in saved_rows.values())
         else:
-            actions.append(["click_expect_change", button, target, after if target == result else also[target]])
+            parts = list(fields.values())
+            if (free_echo_format and not also and target == result and len(parts) == 2
+                    and all(0 < len(part.strip()) <= 128 and part in after for part in parts)
+                    and parts[0] not in parts[1] and parts[1] not in parts[0]):
+                actions.append({"type": "click_expect_change", "selector": button, "result_selector": target,
+                                "text": after, "text_parts": parts})
+            else:
+                actions.append(["click_expect_change", button, target, after if target == result else also[target]])
             if target != result:
                 actions.append(["expect_text_exact", result, after])
         actions.extend(["expect_text_exact", field, value] for field, value in also.items() if field != target)
         if len(actions) > MAX_BROWSER_ACTIONS:
             raise InvalidReport("Keep the browser actions within the verification limit")
     description = raw["design"]
-    if isinstance(description, str) and any(action[0] == "fill" and action[1].startswith("select#") for action in actions):
+    if isinstance(description, str) and any(isinstance(action, list) and action[0] == "fill"
+                                           and action[1].startswith("select#") for action in actions):
         description += " Use a native select with the checked ID and exact option values."
     return {"design": description, "browser": {"actions": actions}}
 
@@ -629,7 +640,7 @@ def _browser_source_bindings(actions):
     for action in actions:
         kind = action["type"]
         fields = _COMPACT_ACTION_FIELDS.get(kind)
-        if fields is None or action.keys() != {"type", *fields}:
+        if fields is None or action.keys() - {"text_parts"} != {"type", *fields}:
             return None
         operands = tuple(action[field] for field in fields if field != "text")
         values = bindings.setdefault(kind, {}).setdefault(operands, [])
@@ -1204,7 +1215,8 @@ def _check_browser_behavior(goal, browser, operator_actions):
             if labels:
                 record_label(control, baseline.get(control))
             pending = None
-            baseline = {result: {"type": "expect_text_exact", "selector": result, "text": action["text"]}}
+            baseline = ({} if action.get("text_parts") else
+                        {result: {"type": "expect_text_exact", "selector": result, "text": action["text"]}})
         elif kind in {"click", "fill", "type_text"}:
             pending = (kind, action["selector"], baseline)
             baseline = {}  # Observations before a preceding action are not fresh proof.
@@ -2248,6 +2260,7 @@ class EngineeringRun:
                             raw = _scenario_browser_proposal(
                                 ground_named_choice_scenarios(ground_append_scenarios(raw, goal), goal), assertion_context,
                                 control_labels=_literal_control_labels(goal),
+                                operator_goal=goal,
                             )
                     else:
                         raw = _one_source_proposal(reply.text, single_path)

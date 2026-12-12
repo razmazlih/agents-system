@@ -92,8 +92,21 @@ class _Text(_SelectorAction):
 class _ClickExpectChange(_Text):
     type: Literal["click_expect_change"]
     result_selector: Annotated[str, Field(min_length=1, max_length=160)]
+    text_parts: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        default_factory=list, max_length=2, exclude_if=lambda parts: not parts,
+    )
 
     _valid_result = field_validator("result_selector")(_valid_selector)
+
+    @field_validator("text_parts")
+    @classmethod
+    def distinct_parts(cls, parts):
+        if parts and (len(parts) != 2 or not all(part.strip() and "\0" not in part for part in parts)
+                      or parts[0] in parts[1] or parts[1] in parts[0]):
+            raise ValueError("Use two distinct, nonoverlapping text parts")
+        for part in parts:
+            part.encode("utf-8")
+        return parts
 
 
 class _FillClickReadNumber(_SelectorAction):

@@ -26,9 +26,16 @@ def needs_both_input_values(goal):
     return bool(_BOTH_INPUT_VALUES.search(goal))
 
 
+def permits_free_echo_format(goal):
+    return needs_both_input_values(goal) and not (
+        _FORMAT_REQUEST.search(goal)
+        or re.search(r"\b(?:separat\w*|delimit\w*|exact\w*|order|followed by|before|after)\b", goal, re.I)
+    )
+
+
 def ground_shared_echo_result(goal, scenarios):
     """Replace a repeated result placeholder with the inputs it was meant to display."""
-    if not needs_both_input_values(goal) or len(scenarios) < 2:
+    if not permits_free_echo_format(goal) or len(scenarios) < 2:
         return scenarios
     first = scenarios[0]
     if first[4] or any(case[0:3] != first[0:3] or case[4] or len(case[3]) != 2 for case in scenarios):
@@ -76,7 +83,7 @@ def checks_both_input_values(goal, actions):
         if kind == "fill":
             fields[action["selector"]] = action["text"]
         elif kind in {"click", "click_expect_change"}:
-            outputs.append(action.get("text") or "")
+            outputs.extend(action.get("text_parts") or [action.get("text") or ""])
         elif outputs and kind in {"expect_text", "expect_text_exact"}:
             outputs.append(action["text"])
     return observes_submission()

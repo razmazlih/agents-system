@@ -290,6 +290,18 @@ class Chrome:
     def click_expect_change(self, step):
         """Sample live state, click once, then poll the exact postcondition."""
         prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step) + "; " + EXACT_TEXT
+        prefix += """
+        function sampleResult() {
+            const element = document.querySelector(ACTION.result_selector);
+            if (!ACTION.text_parts?.length) {
+                return exactText(element, ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null;
+            }
+            if (!element) return null;
+            if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
+            const text = element.innerText ?? '';
+            return ACTION.text_parts.every(part => text.includes(part));
+        }
+        """
         click = """(() => {
             if (location.origin !== ORIGIN) return 'wrong_document';
             try {
@@ -297,7 +309,7 @@ class Chrome:
                 if (!control) return 'selector_missing';
                 if (control.disabled) return 'control_disabled';
                 if (!control.getClientRects().length) return 'control_hidden';
-                const before = exactText(document.querySelector(ACTION.result_selector), ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null;
+                const before = sampleResult();
                 control.click();
                 return [before];
             } catch (error) {
@@ -316,7 +328,7 @@ class Chrome:
             return before if isinstance(before, str) else "page_unavailable"
         observe = """(() => {
             if (location.origin !== ORIGIN) return 'wrong_document';
-            return [exactText(document.querySelector(ACTION.result_selector), ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null];
+            return [sampleResult()];
         })()"""
         outcome = "page_unavailable"
         while time.monotonic() < end:
@@ -324,6 +336,10 @@ class Chrome:
             if isinstance(after, list) and len(after) == 1:
                 if after[0] is None:
                     outcome = "selector_missing"
+                elif step.get("text_parts"):
+                    if after[0] is True and before[0] is not True:
+                        return True
+                    outcome = "text_unchanged" if after[0] is True else "text_mismatch"
                 elif after == before and len(after[0]) <= len(step["text"].encode("utf-16-le")) // 2:
                     outcome = "text_unchanged"
                 elif after[0] == step["text"]:
