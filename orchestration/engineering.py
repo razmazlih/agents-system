@@ -2862,7 +2862,7 @@ class EngineeringRun:
 
     async def _implementation(self, step, goal, design, workspace, budget, emit, *,
                               previous=None, failure=None, replies=None, repair_round=0, sources=None,
-                              construction_state=None, persist_construction=None, offer_actions=False):
+                              construction_state=None, persist_construction=None, offer_actions=False, recovery=None):
         browser, cli = design.get("browser"), design.get("cli")
         entry = (browser or cli)["entry"]
         existing = {row["path"]: row["sha256"] for row in workspace["files"]}
@@ -2942,10 +2942,9 @@ class EngineeringRun:
                 raise InvalidReport("Source proposal contains invalid text encoding") from None
             if len(merged) > 24 or size > 60000:
                 raise InvalidReport("Source proposal exceeds the engineering edit limit")
-            proposal = list(merged.values())
-            if previous is not None and proposal == previous:
-                raise InvalidReport("The repair must change the source that failed")
-            return proposal
+            # Verification owns candidate identity and can switch methods
+            # when a well-formed repair produces already rejected source.
+            return list(merged.values())
 
         system = _SINGLE_FILE if single_path else _IMPLEMENT if previous is None else _REPAIR
         if single_path and not existing:
@@ -2956,6 +2955,17 @@ class EngineeringRun:
             # cannot prevent even a small correction from being proposed.
             if isinstance(self.gateway, Gateway):
                 await self.gateway.refresh_local_models()
+            if recovery:
+                # Older brokers can provide revision-bound source but cannot
+                # explore a draft. Switch away from the normal patch heuristics.
+                guidance = ("Use the current source and observed failure to correct the smallest affected component."
+                            if recovery["strategy"] == "inspect_and_repair" else
+                            "Rework the failing component using a different implementation of the requested behavior.")
+                system += ("\nA repair reproduced rejected source. Use candidate_recovery and rolled_back in "
+                           "failure_evidence to avoid that approach. " + guidance +
+                           " Keep passing behavior and the verification contract intact.")
+                return await self._model(step, system, data, Implementation, 3600, budget, emit,
+                                         validate=validate, single_path=single_path, minimum=_PATCH_MIN_OUTPUT, attempts=1)
             if browser and browser["server"] == "static" and failure and checks_changed_state_after_reload(browser):
                 lost = _failed_static_reload(failure, browser.get("path", "/"))
                 scripts = [path for path in candidate if path.endswith((".js", ".mjs"))]
@@ -3862,8 +3872,13 @@ class EngineeringRun:
 
     @staticmethod
     def _failed_verification(evidence, *, test_only=False):
-        error = evidence.get("error") or (evidence.get("browser") or {}).get("error")
-        if error in {"chromium_unavailable", "browser_isolation_required", "browser_sandbox_failed",
+        browser = evidence.get("browser") or {}
+        if evidence.get("error") == "retained_browser_replay_failed":
+            if not evidence.get("browser_replays"):
+                return ExecutionError("invalid_evidence", "The broker did not return the failed retained browser check")
+            browser = evidence["browser_replays"][-1]
+        error = browser.get("error") or evidence.get("error")
+        if error in {"chromium_unavailable", "browser_isolation_required", "browser_sandbox_failed", "browser_runtime_error",
                      "invalid_browser_receipt"}:
             return ExecutionError("sandbox_unavailable", "The browser runtime did not provide isolated checks. Check broker readiness.")
         if error == "dependency_install_failed":
@@ -4038,9 +4053,23 @@ class EngineeringRun:
             system += ('\nThe draft failed verification. Do not submit it unchanged. Repair the source against '
                        'failure_evidence, including prior behavior. Your next edit triggers verification. '
                        'For coordinated changes include "continue":true in each non-final edit.')
-            if "rolled_back" in json.loads(failure):
+            diagnostics = json.loads(failure)
+            if "rolled_back" in diagnostics:
                 system += ('\nThe rolled_back change did not improve verification. The best source was restored. '
                            'Use the failed steps to try a different correction or inspect the cause first.')
+            recovery = diagnostics.get("candidate_recovery")
+            if recovery:
+                system += ('\nA repair reproduced already rejected source. Preserve passing behavior and all checks. '
+                           'Use candidate_recovery and rolled_back to avoid repeating rejected changes. ')
+                if recovery["strategy"] == "inspect_and_repair":
+                    system += ('Use the broker inspection to locate the failing implementation. Read or search if needed, '
+                               'then make a targeted change that explains the observed failure.')
+                else:
+                    system += ('Reconsider how the failing behavior is implemented. Replace that part with a different '
+                               'implementation, keeping related interfaces and unrelated source intact.')
+                system += (' Only use inspect, read and search to investigate. Relay will run the checks on changed source.')
+        else:
+            recovery = None
         last_model = None
 
         def read_fits(observation, current):
@@ -4113,7 +4142,7 @@ class EngineeringRun:
                 data["project_evidence"] = memory_items
             if failure:
                 data["failure_evidence"] = failure
-            if (failure and observation is None) or (known and (current["files"] or current["read"])):
+            if (failure and (observation is None or recovery)) or (known and (current["files"] or current["read"])):
                 excerpts = {}
                 sources = {**current["read"], **current["files"]}
                 for name, text in sorted(sources.items(), key=lambda pair: (pair[0] not in current["files"], len(pair[1]))):
@@ -4208,7 +4237,7 @@ class EngineeringRun:
             workspace=workspace, scope=scope, project=project, goal=goal, broker=self.broker, propose=propose,
             emit=emit, node_id=step.id, persist=persist, state=state, manifest=manifest, contract=contract,
             initial=initial, previous=previous, failure=failure, binding=[run_id, replies, step.strength],
-            required=required, read_fits=read_fits,
+            required=required, read_fits=read_fits, investigation_only=bool(recovery),
         )
         if contract is None:
             # Pass interface structure, never observed answers or the draft body, to the check designer.
@@ -4708,28 +4737,49 @@ class EngineeringRun:
                     raise blocked
                 raise ExecutionError("checks_failed", "Checks failed on the existing revision. Review the recorded sandbox results.")
 
-            async def repair(edits, failure, repair_round):
-                if adaptive:
+            async def repair_with_actions(edits, failure, repair_round, *, initial=None):
+                try:
                     repaired = await self._work(step, goal, workspace, scope, project, run_id, budget, emit,
                                                 context=context, replies=replies, memory=memory,
-                                                previous=edits, failure=failure, contract=design,
+                                                previous=edits, failure=failure, contract=design, initial=initial,
                                                 state=(draft_repair if draft_repair and
                                                        draft_repair.get("round") == repair_round else None),
                                                 persist=(lambda data: persist_draft_repair(dict(data, round=repair_round)))
                                                 if persist_draft_repair else None)
-                    return repaired["edits"]
+                except Correction as error:
+                    if error.reason not in {"unchanged_source", "repair_before_resubmitting"}:
+                        raise
+                    # The action engine rejects repeat no-ops before a candidate
+                    # can be submitted. Treat this as the same stalled repair.
+                    return edits
+                return repaired["edits"]
+
+            async def repair(edits, failure, repair_round):
+                if adaptive:
+                    return await repair_with_actions(edits, failure, repair_round)
                 sources = await self._sources(project, scope, workspace, design)
                 return await self._implementation(step, goal, design, workspace, budget, emit,
                                                   previous=edits, failure=failure, replies=replies,
                                                   repair_round=repair_round, sources=sources)
 
+            async def recover(edits, failure, repair_round, recovery):
+                diagnostic = json.dumps({**json.loads(failure), "candidate_recovery": recovery},
+                                        ensure_ascii=False, separators=(",", ":"))
+                if workspace.get("engineering_explore") != 1:
+                    sources = await self._sources(project, scope, workspace, design)
+                    return await self._implementation(step, goal, design, workspace, budget, emit, previous=edits,
+                                                      failure=diagnostic, replies=replies, sources=sources,
+                                                      recovery=recovery)
+                initial = {"action": "inspect"} if recovery["strategy"] == "inspect_and_repair" else None
+                return await repair_with_actions(edits, diagnostic, repair_round, initial=initial)
+
             actions = (design.get("browser") or {}).get("actions", [])
             implementation = prior["implementation"]
             verified = await verify_candidates(
                 implementation["edits"], base=(action_key(workspace["base"], [scope, design])
-                                                if adaptive else workspace["base"]), verify=verify, repair=repair,
+                                                if adaptive else workspace["base"]), verify=verify, repair=repair, recover=recover,
                 blocker=self._failed_verification, failure_text=lambda result: _repair_evidence(result, actions),
-                describe_setback=_describe_setback if adaptive else None,
+                describe_setback=_describe_setback,
                 emit=emit, node_id=step.id, state=repair_state, persist=persist_repair,
             )
             if (implementation.get("source_method") in _COMPILED_SOURCE_METHODS

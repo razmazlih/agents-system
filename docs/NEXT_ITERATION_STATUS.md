@@ -2,6 +2,10 @@
 
 The current product target is native Relay on Apple Silicon with native Ollama. Historical Linux/Cloud and Ubuntu/NVIDIA rows report their original environment. The [Mac acceptance checklist](MAC_ACCEPTANCE.md) tracks current deployment requirements.
 
+## Engineering candidate recovery · 2026-12-13
+
+The feature base and live GitHub `main` matched `f2f996a2a34423c0a3c869147e4de080930f6eba`. The original local run was diagnosed read-only. Resume from the [candidate recovery validation](validation/candidate-recovery-2026-12-13.md) for the synthetic and hybrid receipts, learning handoff and remaining unscripted acceptance gate.
+
 ## Local static page actions on PR #39 · 2026-12-11
 
 The focused regression starts at `3cce1bf71905bc662b2ef77efcfd7e5ce630e8c2` and covers retained previews and approved imports on Mac. [Validation and reproduction](validation/local-page-auto-2026-12-11.md)

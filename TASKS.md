@@ -4,6 +4,9 @@
 
 ## Software execution
 
+- [x] Switch repair method on repeated rejected source, retain evidence through resume and surface terminal recovery counts. [Candidate recovery checks](docs/validation/candidate-recovery-2026-12-13.md)
+- [ ] Qualify recovery on new unscripted Auto jobs with installed models and curate reviewed failure patterns into existing learning cases.
+
 - [x] Connect the React/Vite TypeScript profile to Auto, draft probes, browser checks, preview and retained edits.
 - [x] Pass [enforcing OCI](https://github.com/razmazlih/agents-system/actions/runs/49101597648/job/151043732693) on the React/Vite feature revision `ac303dfd`.
 - [ ] Run the separate [installed-model Auto check](docs/validation/react-vite-2026-12-13.md#reproduce-and-qualify) for React creation, continuation and retesting.

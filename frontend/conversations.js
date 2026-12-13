@@ -1373,7 +1373,7 @@ export function conversationsPage(
           if (latest() && runRecord.error?.code !== "research_search_unavailable")
             reportFailedRun("Conversation run failed", runRecord, path, origin, progressFacts(),
               conversation.messages.find(item => item.run_id === runId && item.role === "user")?.content);
-          runError.textContent = chatError(runRecord.error);
+          runError.textContent = chatError(runRecord.error, {resumable: latest() && runRecord.resumable});
           runError.dir = "auto";
           runError.hidden = !runRecord.error?.message;
           const sharedDegraded = runRecord.result?.memory?.shared_status === "degraded";

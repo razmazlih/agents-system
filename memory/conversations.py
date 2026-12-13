@@ -681,6 +681,9 @@ class ConversationStore:
             # Persist the verified repair starting point if the staged proposal
             # and the starting point together exceed the existing byte limit.
             compact = {key: value for key, value in state.items() if key != "repair_anchor"}
+            if state.get("version") == 2:
+                # Reuse the same repair slot when its staged candidate does not fit.
+                compact["repair_pending"] = True
             cursor = packed(dict(compact, **anchor), maximum=maximum)
         with self._store._write():
             changed = self._db.execute("""

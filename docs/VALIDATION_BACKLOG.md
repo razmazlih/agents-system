@@ -6,6 +6,8 @@ Qualify the feature revision with the pinned Gemma profile and unchanged externa
 
 The [focused local page regression](validation/local-page-auto-2026-12-11.md) provides two target bindings and a false-success control. Independent acceptance still uses its own inputs and evaluator.
 
+The [candidate recovery regression](validation/candidate-recovery-2026-12-13.md) proves duplicate suppression and verified recovery through the Auto API with controlled failures. Exercise the same transition on fresh, unscripted installed-model tasks before qualification. Review recurring private recovery summaries before registering synthetic learning cases.
+
 ## Software delivery through Auto chat
 
 The authenticated API, scripted Chromium and CLI gates cover natural-language dispatch, failed-check repair, read-only retest, delivery and same-conversation continuation. Repeat with an identified installed local model and an enforcing broker, including independent checks on the exact downloaded artifacts. For a paired comparison, keep context, budgets and hardware constant and include a privately held task set. [Scope and reproducible command](validation/execution-first-chat.md)

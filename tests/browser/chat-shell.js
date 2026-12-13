@@ -490,25 +490,39 @@ async (page) => {
     document.documentElement.scrollWidth <= innerWidth && node.getBoundingClientRect().bottom <= innerHeight),
     "English mobile composer overflowed or was outside the viewport");
   // Exercise the same localized formatter the conversation uses for stored run failures.
-  const modelErrors = async () => page.evaluate(async () => {
+  const runErrors = async () => page.evaluate(async () => {
     const resource = performance.getEntriesByType("resource").find(entry =>
       new URL(entry.name).pathname.endsWith("/chat-research.js"));
     if (!resource) throw new Error("Chat error module was not loaded");
     const {chatError} = await import(resource.name);
-    return ["timeout", "out_of_memory", "invalid_output", "output_limit", "thinking_exhausted", "future_reason",
+    const model = ["timeout", "out_of_memory", "invalid_output", "output_limit", "thinking_exhausted", "future_reason",
       undefined].map(reason => chatError({code: "model_unavailable", reason, message: "private diagnostic sentinel"}));
+    const failure = {message: "private diagnostic sentinel", recovery: {checked_candidates: 2, repair_attempts: 3, strategy_switches: 1}};
+    const recovery = chatError({...failure, code: "checks_failed", reason: "no_progress", retryable: false});
+    const timedOut = chatError({...failure, code: "deadline", retryable: true}, {resumable: true});
+    return {model, recovery, timedOut};
   });
   checkpoint = "localized_errors";
-  const englishModelErrors = await modelErrors();
+  const {model: englishModelErrors, recovery: englishRecovery, timedOut: englishTimedOut} = await runErrors();
   ensure(englishModelErrors[0].includes("did not answer in time") && englishModelErrors[1].includes("ran out of memory"),
     "English chat did not distinguish timeout from memory limits");
   await shell.account("עברית");
-  const hebrewModelErrors = await modelErrors();
+  const {model: hebrewModelErrors, recovery: hebrewRecovery, timedOut: hebrewTimedOut} = await runErrors();
   ensure(hebrewModelErrors[0].includes("לא ענה בזמן") && hebrewModelErrors[1].includes("נגמר הזיכרון") &&
     hebrewModelErrors[2].includes("תשובה חלקית") && hebrewModelErrors[3].includes("מגבלת אורך") &&
     hebrewModelErrors[4].includes("זמן החשיבה") && hebrewModelErrors[5] === hebrewModelErrors[6] &&
     ![...englishModelErrors, ...hebrewModelErrors].some(message => message.includes("private diagnostic sentinel")),
     "Hebrew chat did not distinguish safe reasons or leaked raw details");
+  ensure(englishRecovery.includes("stopped making progress") && englishRecovery.includes("Strategy changes (1)") &&
+    englishRecovery.includes("source inspection and targeted repair") && hebrewRecovery.includes("לחקירת הקוד ולתיקון ממוקד") &&
+    englishRecovery.includes("best draft and its check results are saved") && englishRecovery.includes("send a follow-up") &&
+    hebrewRecovery.includes("הפסיקו לקדם") && hebrewRecovery.includes("שינויי אסטרטגיה (1)") &&
+    hebrewRecovery.includes("תוצאות הבדיקות שלה נשמרו") && hebrewRecovery.includes("הודעת המשך") &&
+    ![englishRecovery, hebrewRecovery].some(message => message.includes("private diagnostic sentinel")),
+    "Chat did not explain the recovery stop, saved draft, and next step in both languages");
+  ensure(englishTimedOut.includes("execution deadline") && englishTimedOut.includes("Resume run") &&
+    hebrewTimedOut.includes("זמן הביצוע תם") && hebrewTimedOut.includes("המשך הרצה"),
+    "Chat did not describe how to resume a recovery that timed out before the lifetime deadline");
   await page.locator('.chat-run').nth(2).locator('.run-status[data-active="false"]').waitFor({state:"attached"});
   // The server accepts the message but its response and the first transcript check are lost.
   // Retrying must recover the accepted turn without a second POST.

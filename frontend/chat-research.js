@@ -48,7 +48,46 @@ export function researchPlan(run, caps) {
     approval ? el("p", {class: "muted"}, el("bdi", {}, approval.integration), " · ", decisionLabel(approval.status)) : null);
 }
 
-export function chatError(error) {
+function recoveryError(error, resumable) {
+  const {checked_candidates, repair_attempts, strategy_switches} = error.recovery;
+  const reasons = {
+    no_progress: t("Repairs stopped making progress toward passing the required checks.",
+      "ניסיונות התיקון הפסיקו לקדם את התוצר לקראת מעבר הבדיקות הנדרשות."),
+    check_limit: t("The verification limit was reached before a draft passed the required checks.",
+      "מכסת האימות נוצלה לפני שנמצאה טיוטה שעוברת את הבדיקות הנדרשות."),
+    repair_limit: t("The repair limit was reached before a draft passed the required checks.",
+      "מכסת התיקונים נוצלה לפני שנמצאה טיוטה שעוברת את הבדיקות הנדרשות."),
+    deadline: t("The run reached its execution deadline during recovery.", "זמן הביצוע תם במהלך ההתאוששות."),
+    budget_exhausted: t("The run used its available budget during recovery.", "ההרצה ניצלה את התקציב הזמין במהלך ההתאוששות."),
+  };
+  const reason = error.code === "checks_failed" ? error.reason : error.code;
+  const counts = [checked_candidates, repair_attempts, strategy_switches].every(n => Number.isSafeInteger(n) && n >= 0)
+    ? t(`Drafts checked (${checked_candidates}) · Repair attempts (${repair_attempts}) · Strategy changes (${strategy_switches}).`,
+        `טיוטות שנבדקו (${checked_candidates}) · ניסיונות תיקון (${repair_attempts}) · שינויי אסטרטגיה (${strategy_switches}).`)
+    : "";
+  const strategies = ["",
+    t("Recovery switched to source inspection and targeted repair.", "ההתאוששות עברה לחקירת הקוד ולתיקון ממוקד."),
+    t("Recovery switched to targeted repair and then to revising the failing behavior.",
+      "ההתאוששות עברה לתיקון ממוקד ואחר כך לשינוי המימוש של ההתנהגות שנכשלה.")];
+  const next = resumable ? t("Use Resume run to continue from the saved work.", "אפשר לבחור ״המשך הרצה״ כדי להמשיך מהעבודה שנשמרה.")
+    : error.code === "checks_failed" ? t("To try again, send a follow-up with the expected behavior.",
+      "לניסיון נוסף, אפשר לשלוח הודעת המשך עם פירוט ההתנהגות הרצויה.")
+    : t("Start a new request with a smaller scope.", "אפשר להתחיל בקשה חדשה בהיקף מצומצם יותר.");
+  return [Object.hasOwn(reasons, reason) ? reasons[reason]
+    : t("The required checks still failed after recovery.", "הבדיקות הנדרשות עדיין נכשלו אחרי ניסיונות ההתאוששות."),
+    Number.isInteger(strategy_switches) ? strategies[strategy_switches] : "", counts,
+    t("The best draft and its check results are saved in this run.", "הטיוטה הטובה ביותר ותוצאות הבדיקות שלה נשמרו בהרצה."), next]
+    .filter(Boolean).join(" ");
+}
+
+export function chatError(error, {resumable = false} = {}) {
+  if (error?.recovery && ["checks_failed", "budget_exhausted", "deadline"].includes(error.code)) {
+    return recoveryError(error, resumable);
+  }
+  if (error?.code === "deadline" && error.retryable === false) {
+    return t("This run used all its execution time. Start a new request with a smaller scope.",
+      "ההרצה ניצלה את כל זמן הביצוע. אפשר להתחיל בקשה חדשה בהיקף מצומצם יותר.");
+  }
   if (error?.code === "broker_upgrade_required") {
     return t("Restart the local execution broker from the same Relay checkout as the backend.",
       "יש להפעיל מחדש את שירות הביצוע המקומי מאותו עותק של Relay שממנו פועל השרת.");

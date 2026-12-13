@@ -28,7 +28,7 @@ class EngineeringLearningTests(unittest.IsolatedAsyncioTestCase):
         state = SimpleNamespace(store=self.store, memory=self.memory, execution_broker=self.broker)
         self.request = SimpleNamespace(app=SimpleNamespace(state=state), state=SimpleNamespace(role="admin"))
 
-    def finish(self, strategy, *, result=None, error=None, simulated=False):
+    def finish(self, strategy, *, result=None, error=None, simulated=False, recovery_events=()):
         options = ({"engineering": True} if strategy == "engineering" else
                    {"plan": dict(strategy=strategy, version=1, mode="workflow", nodes=[])})
         run = self.chats.create_run("default", self.chat, "PRIVATE_PROMPT", "workflow", 4000,
@@ -40,6 +40,8 @@ class EngineeringLearningTests(unittest.IsolatedAsyncioTestCase):
         self.chats.event(identifier, "engineering.adapting", {"reason": "plan_rejected", "text": "PRIVATE_TEXT"})
         self.chats.event(identifier, "execution.action", {"status": "observed", "action": "read"})
         self.chats.event(identifier, "execution.action", {"status": "observed", "action": "PRIVATE_ACTION"})
+        for kind, detail in recovery_events:
+            self.chats.event(identifier, kind, detail)
         self.chats.finish(identifier, "failed" if error else "completed", result=result, error=error,
                           usage={"elapsed_ms": 2345, "calls": 1})
         self.memory.record_outcome(run, result=result, error=error)
@@ -75,6 +77,49 @@ class EngineeringLearningTests(unittest.IsolatedAsyncioTestCase):
         for fact in ("context", "read", "incremental", "2345"):
             self.assertIn(fact, lesson["content"])
         self.assertFalse(self.memory.knowledge.candidates("default", "context", context=True))
+
+    def test_exhausted_candidate_recovery_records_one_project_lesson(self):
+        failure = {"code": "checks_failed", "reason": "repair_limit", "message": "PRIVATE_FAILURE", "retryable": False}
+        recovery = {"status": "exhausted", "strategy": "rework_behavior", "checked_candidates": 2,
+                    "repair_attempts": 4, "strategy_switches": 2, "failure_profile": "commands",
+                    "evidence": "PRIVATE_STDERR"}
+        events = [("engineering.recovery", recovery)]
+        self.finish("engineering", error=failure, simulated=True, recovery_events=events)
+        self.assertFalse(self.entries())
+        run = self.finish("engineering", error=failure, recovery_events=events)
+        self.memory.record_outcome(run, error=failure)
+        lesson, = self.entries()
+        self.assertEqual(lesson["category"], "lesson")
+        for fact in ("build or test commands", "redesign of the failing behavior", "2 candidates checked", "4 repair attempts",
+                     "2 strategy changes", "repair limit was reached"):
+            self.assertIn(fact, lesson["content"])
+        self.assertFalse(self.memory.knowledge.candidates("default", "repeated candidate", context=True))
+
+    def test_candidate_recovery_is_learned_as_a_solution_only_after_verified_delivery(self):
+        summary = {"status": "verified", "strategy": "inspect_and_repair", "checked_candidates": 2,
+                   "repair_attempts": 2, "strategy_switches": 1, "failure_profile": "PRIVATE_PROFILE"}
+        events = [("engineering.recovery", summary)]
+        self.finish("engineering", result=self.engineering(pending=True), recovery_events=events)
+        self.assertFalse(self.entries("solution"))
+        self.finish("engineering", result=self.engineering(), recovery_events=events)
+        solution, = self.entries("solution")
+        self.assertIn("source inspection and targeted repair", solution["content"])
+        self.assertIn("2 candidates checked", solution["content"])
+
+    def test_blocked_recovery_keeps_only_allowlisted_progress(self):
+        start = {"stage": "correct", "reason": "repeated_candidate", "strategy": "inspect_and_repair", "attempt": 3}
+        malformed = {"status": "exhausted", "strategy": "rework_behavior", "checked_candidates": -1,
+                     "repair_attempts": 200, "strategy_switches": 2, "extra": "PRIVATE_FEEDBACK"}
+        events = [("run.stage", start), ("run.stage", dict(start, strategy="PRIVATE_STRATEGY")),
+                  ("run.stage", dict(start, strategy="rework_behavior", attempt=True)),
+                  ("engineering.recovery", malformed)]
+        failure = {"code": "broker_unavailable", "message": "PRIVATE_FAILURE", "retryable": True}
+        self.finish("engineering", error=failure, recovery_events=events)
+        lesson, = self.entries("lesson")
+        self.assertIn("source inspection and targeted repair", lesson["content"])
+        self.assertIn("Recovery reached repair attempt 3", lesson["content"])
+        self.assertNotIn("candidates checked", lesson["content"])
+        self.assertFalse(self.entries("solution"))
 
     async def test_pending_is_not_delivery_and_reopening_requires_the_exact_archive(self):
         pending = self.engineering(pending=True)

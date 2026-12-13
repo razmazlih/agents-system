@@ -23,6 +23,7 @@ from memory.store import packed
 from models import BudgetExceeded, ModelError, ProviderIdentityError, ProviderUnavailable, RunBudget
 from orchestration.capacity import EngineUnavailable, JobCapacity
 from orchestration.adaptive import DYNAMIC_MODEL_CALLS
+from orchestration.candidate_loop import CandidateRecoveryExhausted
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
 from orchestration.exact_checks import arithmetic_result
 from orchestration.finite_selection import selection_problem
@@ -121,6 +122,10 @@ def _failure(error):
         # TaskGroup can interrupt siblings on a hard failure. Prefer the hard cause if present.
         details = [_failure(item) for item in error.exceptions]
         return next((item for item in details if not item["retryable"]), details[0])
+    if isinstance(error, CandidateRecoveryExhausted):
+        return {"code": error.code, "reason": error.reason, "message": str(error), "retryable": False,
+                "recovery": {"checked_candidates": error.checked_candidates, "repair_attempts": error.repair_attempts,
+                             "strategy_switches": error.strategy_switches}}
     if isinstance(error, ExecutionError):
         return {"code": error.code, "message": str(error),
                 "retryable": error.code in {"broker_unavailable", "sandbox_unavailable", "sandbox_timeout", "review_expired",
@@ -384,6 +389,7 @@ class ConversationRuns:
         run_id = record["id"]
         job = self._jobs[run_id]
         budget = None
+        engineering_lifetime_timeout = None
         try:
             async with self.capacity.slots:
                 self.store.start(run_id)
@@ -403,7 +409,10 @@ class ConversationRuns:
                     timeout = min(timeout, remaining)
                 # Give the scheduler priority when the shared time limit expires,
                 # even if a provider call also uses the remaining budget as its timeout.
-                async with asyncio.timeout(timeout):
+                dispatch_timeout = asyncio.timeout(timeout)
+                if strategy == "engineering" and timeout == remaining:
+                    engineering_lifetime_timeout = dispatch_timeout
+                async with dispatch_timeout:
                     budget = DurableBudget(record, self.limits, lambda usage: self.store.set_usage(run_id, usage),
                                            token_ceiling=job.token_ceiling, timeout_seconds=timeout)
                     if self.model_call_limit is not None:
@@ -421,6 +430,17 @@ class ConversationRuns:
             raise
         except Exception as error:
             failure = _failure(error)
+            if (isinstance(error, TimeoutError) and engineering_lifetime_timeout is not None
+                    and engineering_lifetime_timeout.expired()):
+                failure["retryable"] = False
+            if record.get("strategy") == "engineering" and failure["code"] in {"budget_exhausted", "deadline"}:
+                cursor = self.store.engineering_progress(run_id, "engineering") or {}
+                checked = cursor.get("checked")
+                attempts, switches = cursor.get("repair_attempts"), cursor.get("strategy_switches")
+                if (cursor.get("version") == 2 and isinstance(checked, list) and checked
+                        and type(attempts) is int and type(switches) is int and 0 < switches <= attempts):
+                    failure["recovery"] = {"checked_candidates": len(checked), "repair_attempts": attempts,
+                                           "strategy_switches": switches}
             self.store.finish(run_id, "failed", error=failure,
                               usage=budget.snapshot() if budget else None)
             self._learn(record, error=failure)
@@ -755,10 +775,9 @@ class ConversationRuns:
                         retrieved["persist_construction"] = lambda state: self.store.save_engineering_progress(
                             run_id, "engineering", state, budget.snapshot(), slot="engineering_build")
                     if runner is self.engineering and step.id == "verification" and not plan.test_only:
-                        if "contract" in prior["implementation"]:
-                            retrieved["draft_repair"] = self.store.engineering_progress(run_id, "engineering_repair")
-                            retrieved["persist_draft_repair"] = lambda state: self.store.save_engineering_progress(
-                                run_id, "engineering", state, budget.snapshot(), slot="engineering_repair")
+                        retrieved["draft_repair"] = self.store.engineering_progress(run_id, "engineering_repair")
+                        retrieved["persist_draft_repair"] = lambda state: self.store.save_engineering_progress(
+                            run_id, "engineering", state, budget.snapshot(), slot="engineering_repair")
                         retrieved["repair_state"] = self.store.engineering_progress(run_id, "engineering")
                         retrieved["persist_repair"] = lambda state: self.store.save_engineering_progress(
                             run_id, "engineering", state, budget.snapshot())
