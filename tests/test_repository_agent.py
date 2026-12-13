@@ -122,7 +122,8 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.broker.paths = ["a.py", "b.py"]
         change = {"path": "a.py", "search": "return 1", "replacement": "return 2"}
         model = Decisions([asyncio.CancelledError(), '{"action":"read","path":"a.py"}',
-                           json.dumps({"action": "patch", "edits": [change]})])
+                           json.dumps({"action": "patch", "edits": [change]}),
+                           '{"accept":true,"reason":"Correct across the requested range"}'])
         runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
         goal = "Fix this repo. Leave b.py unchanged. Run the tests before and after the fix and keep them unchanged."
         kwargs = dict(project="p", goal=goal, scope={}, emit=lambda *_: None, persist=self.copies.append)
@@ -130,10 +131,19 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await runner.run(**kwargs, budget=RunBudget())
             self.assertEqual(checks, [[]])
+            self.assertTrue(self.copies[-1]["baseline_without_pass"])
             result = await runner.run(**kwargs, budget=RunBudget(), state=self.copies[-1])
+        self.assertEqual(json.loads(model.calls[-1]["prompt"])["stage"], "review")
+        self.assertIn("contrasting boundary input", model.calls[-1]["system"])
         self.assertEqual(checks, [[], [change]])
         self.assertEqual(result["completion"]["status"], "review_required")
         self.assertEqual(result["repository"]["repairs"], 0)
+        pending = next(s for s in self.copies if s["stage"] == "review")
+        model.responses = iter(['{"accept":false,"reason":"Breaks a boundary condition"}', '{"action":"stop"}'])
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await runner.run(**kwargs, budget=RunBudget(), state=pending)
+        self.assertIsNone(self.copies[-1]["adoption"])
+        self.assertEqual(checks, [[], [change]])
 
     async def test_partial_target_authorization_and_protected_only_scope_fail_before_inference(self):
         model = Decisions([])
@@ -745,6 +755,23 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             await self.run_agent([plan, forbidden, forbidden])
         self.assertEqual(self.broker.ops.count("repository.explore"), 1)
 
+    async def test_extra_fields_are_discarded_with_the_whole_proposal_before_one_correction(self):
+        plan = '{"plan":["Read source"]}'
+        malformed = '{"action":"verify","argv":["PRIVATE_COMMAND"],"plan":["PRIVATE_PLAN"]}'
+        read = '{"action":"read","path":"a.py"}'
+        with self.assertRaisesRegex(ExecutionError, "stopped before"):
+            await self.run_agent([plan, malformed, read, '{"action":"stop"}'])
+        self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore"])
+        prompt = self.model.calls[2]["prompt"]
+        self.assertEqual(json.loads(prompt)["action_format"]["code"], "unexpected_fields")
+        self.assertNotIn("PRIVATE_", prompt + str(self.events) + str(self.copies))
+        with self.assertRaisesRegex(ExecutionError, "Unexpected action fields"):
+            await self.run_agent([plan, malformed, '{"action":"read","path":"a.py","approved":true}'])
+        with self.assertRaisesRegex(ExecutionError, "outside the repository tool policy"):
+            await self.run_agent([plan, '{"action":"adopt"}'])
+        self.assertEqual(self.broker.ops.count("repository.explore"), 1)
+        self.assertNotIn("repository.verify", self.broker.ops)
+
     async def test_lost_broker_reply_does_not_retry_an_action_automatically(self):
         original = self.broker.call
 
@@ -844,7 +871,8 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.broker = SimpleNamespace(call=call)
         actions = [{"plan": ["Check and repair carton rounding"]}, {"action": "verify"},
                    {"action": "read", "path": "test_cartons.py"}, {"action": "read", "path": "cartons.py"},
-                   proposal(imported), proposal(corrected)]
+                   proposal(imported), proposal(corrected),
+                   {"accept": True, "reason": "Correct rounding and zero behavior preserved"}]
         await self.run_agent(map(json.dumps, actions), scope={}, timeout_seconds=30)
         denied = [v for k, v in self.events if k == "repository.receipt" and v["outcome"] == "denied"]
         self.assertEqual([(v["kind"], v["error"], v["policy_category"]) for v in denied],
@@ -852,6 +880,7 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         payloads = [json.loads(call["prompt"]) for call in self.model.calls]
         self.assertIn("visible source inventory", payloads[3]["correction"]["repair"])
         self.assertIn("avoid new imports", payloads[5]["correction"]["repair"])
+        self.assertEqual(payloads[-1]["stage"], "review")
         self.assertNotIn("class CartonTests", json.dumps(payloads))
         self.assertEqual(exits, [1, 0])
         self.assertTrue(self.copies[-1]["adoption"])

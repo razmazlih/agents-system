@@ -31,3 +31,14 @@ CASES = (
              ("expect_text_exact", "#board", "Departed"), ("click", "#arrive"),
              ("expect_text_exact", "#board", "Boarding"))),
 )
+
+
+# A separate transfer check, frozen after the original seven development probes.
+TRANSFER = repository(
+    "tier-price", "repair",
+    ("Fix the attached repository. Run the original tests before and after your edit. "
+     "The service charges 8 credits per item for the first 5 items, then 3 per additional item. "
+     "A zero or negative quantity costs nothing. Preserve the tests and the public signature.",),
+    "price", "def price(quantity):\n    return quantity * 8\n",
+    ((7,), 46), (((-2,), 0), ((0,), 0), ((1,), 8), ((5,), 40), ((6,), 43), ((16,), 73)),
+)

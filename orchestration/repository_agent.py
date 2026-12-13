@@ -176,8 +176,8 @@ class _ActionFormat(InvalidReport):
         self.code = code
 
 
-class _ProtectedTestEdit(ExecutionError):
-    """A proposed test edit failed scope admission before any broker call."""
+class _RejectedProposal(ExecutionError):
+    """A known action failed validation before dispatch. Never salvage its arguments."""
 
 
 def valid_plan(value):
@@ -199,8 +199,11 @@ def parse_action(value, editable):
                "patch": {"edits"}, "stop": set()}
     if not isinstance(action, str):
         raise _ActionFormat("action_required", 'Use a JSON object with an "action" string.')
-    if action not in allowed or set(value) - ({"action", "plan"} | allowed[action]):
+    if action not in allowed:
         raise ExecutionError("denied", "The proposed operation is outside the repository tool policy")
+    if set(value) - ({"action", "plan"} | allowed[action]):
+        raise _RejectedProposal("denied", "Unexpected action fields. Submit a new action using only its documented "
+                                 "fields. Check commands are fixed by the broker.")
     args = {k: v for k, v in value.items() if k not in {"action", "plan"}}
     if action in {"read", "read_pinned"}:
         if not isinstance(args.get("path"), str) or not args["path"]:
@@ -237,7 +240,7 @@ def parse_action(value, editable):
             path = source_path(edit["path"])
             if path not in editable:
                 if is_public_test_path(path) or node_test_path(path):
-                    raise _ProtectedTestEdit("denied", "Omit test edits outside editable_paths; the original checks run automatically.",
+                    raise _RejectedProposal("denied", "Omit test edits outside editable_paths; the original checks run automatically.",
                                              category="edit_scope")
                 raise ExecutionError("denied", "The proposed edit is outside the operator's path scope", category="edit_scope")
         try:
@@ -1057,6 +1060,10 @@ class _Iteration:
         elif stage == "review":
             correction = s.get("review_format", False)
             system = REVIEW + (" Previous output was malformed. Return exactly the required fields." if correction else "")
+            if s.get("baseline_without_pass"):
+                system += (" No original check passed before the edit. Trace the diff for an ordinary input and "
+                           "a contrasting boundary input from the request. Reject a fix that only satisfies "
+                           "the failing example. Give a concrete counterexample if you reject it.")
             try:
                 schema = REVIEW_SCHEMA if getattr(self.runner.gateway, "uses_ollama", False) is True else None
                 review = await self.model("quality_assurance", system, response_schema=schema)
@@ -1111,7 +1118,7 @@ class _Iteration:
                 except _ActionFormat:
                     plan = None
                     self.event("repository.observation", "plan_fallback", diagnostic="invalid_optional_plan")
-            except (InvalidReport, ProviderUnavailable, _ProtectedTestEdit) as error:
+            except (InvalidReport, ProviderUnavailable, _RejectedProposal) as error:
                 if isinstance(error, ProviderUnavailable) and error.reason not in {
                     "invalid_output", "invalid_tool_call", "output_limit", "thinking_exhausted",
                 }:
@@ -1120,8 +1127,8 @@ class _Iteration:
                     raise
                 if isinstance(error, _ActionFormat):
                     code, message = error.code, str(error)
-                elif isinstance(error, _ProtectedTestEdit):
-                    code, message = error.category, str(error)
+                elif isinstance(error, _RejectedProposal):
+                    code, message = error.category or "unexpected_fields", str(error)
                 elif isinstance(error, ProviderUnavailable) and error.reason in {"output_limit", "thinking_exhausted"}:
                     code = error.reason
                     message = ("The previous response ran out of output space. Return only one action. For edits "
@@ -1131,7 +1138,7 @@ class _Iteration:
                 s.update(action_format={"code": code, "message": message}, inflight_at=None)
                 self.save()
                 self.event("repository.observation", "action_format", diagnostic=code,
-                           **({"policy_category": error.category} if isinstance(error, _ProtectedTestEdit) else {}))
+                           **({"policy_category": error.category} if isinstance(error, _RejectedProposal) and error.category else {}))
                 return
             s.pop("action_format", None)
             if plan is not None:
@@ -1290,9 +1297,16 @@ class _Iteration:
             # a rejected edit nor a verified delivery, and consumes no repair.
             s["observation"]["baseline"] = True
             if not verified["ok"]:
+                tests = verified["tests"]
+                if tests["run"] <= sum(tests[key] for key in TEST_COUNTS[1:]):
+                    # Passing this suite after the edit supplies no regression
+                    # witness for previously working behavior. Escalate within
+                    # the same budget and retain the decision across resume.
+                    s.update(strategy="reviewed", baseline_without_pass=True)
                 s["observation"]["repair"] = (
-                    "Baseline checks failed before any edit. Use verification and recent_reads to patch the "
-                    "cause. Inspect only missing source. The patch will automatically rerun the checks."
+                    "Baseline checks failed before any edit. Do not repeat the command. Read missing source, "
+                    "then patch the cause. Preserve working behavior and cover each condition in the request, "
+                    "including boundary inputs. The patch automatically reruns the checks."
                 )
             s["stage"] = "act"
         elif not verified["ok"]:

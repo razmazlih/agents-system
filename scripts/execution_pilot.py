@@ -16,9 +16,9 @@ from scripts.acceptance_profile import AcceptanceProfile
 from scripts.execution_observations import ObservedBroker, summarize_events
 from scripts.fixtures.execution_controls import CASES as CONTROLS
 from scripts.fixtures.execution_pilot import CASES as PILOT
-from scripts.fixtures.execution_reliability import CASES as RELIABILITY
+from scripts.fixtures.execution_reliability import CASES as RELIABILITY, TRANSFER
 
-CASES = PILOT + RELIABILITY + CONTROLS
+CASES = PILOT + RELIABILITY + CONTROLS + (TRANSFER,)
 
 
 class TraceClient:

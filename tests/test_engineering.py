@@ -1181,6 +1181,31 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(asks_for_page_replay("Build an app. Show the welcome screen after a reload."))
         self.assertFalse(asks_for_page_replay("Build a form. Restore defaults after a refresh."))
 
+    def test_contrasting_submission_separates_equal_results_without_dropping_invalid_inputs(self):
+        def submit(x, y, result):
+            return [["fill", "#left", x], ["fill", "#right", y],
+                    ["click_expect_change", "#compute", "#total", result]]
+
+        def design(steps):
+            return EngineeringRun._check_design(
+                Design(design="Compare both numbers", browser={"actions": steps}).model_dump(),
+                "Build a local calculator with two input fields.", check_static_plan=True,
+            )["browser"]["actions"]
+
+        good = submit("3", "2", "5")
+        first, second = submit("?", "2", "Invalid"), submit("3", "?", "Invalid")
+        original = good + first + second
+        actual = design(original)
+        self.assertEqual(actual, design(good + first + good + second))
+        self.assertEqual([step["text"] for step in actual if step["type"] == "click_expect_change"],
+                         ["5", "Invalid", "5", "Invalid"])
+        self.assertEqual(design(actual), actual)
+        self.assertEqual(len(design(good + first + second[1:])), 8)
+        self.assertEqual(len(design(good + first + [["navigate", "/"]] + second)), 10)
+        self.assertEqual(len(design(good + first + first)), 9)
+        with self.assertRaisesRegex(InvalidReport, "action limit"):
+            design(original + first + second)
+
     def test_mixed_list_requires_nondefault_state_after_same_page_reload(self):
         goal = ("Build an interactive browser app for a recipe box. Enter a recipe name and click Add. "
                 "Allow clearing the list with Clear. Keep saved recipes after refreshing the page.")

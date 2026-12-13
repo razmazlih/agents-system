@@ -1024,6 +1024,39 @@ def _deduplicate_generated_clicks(browser, goal):
     return dict(browser, actions=[action for index, action in enumerate(actions) if index not in redundant])
 
 
+def _separate_repeated_results(actions):
+    """Replay a contrasting complete form submission between equal change assertions."""
+    result, fields, samples = [], [], []
+    previous_key = None
+    for action in actions:
+        if action["type"] == "fill":
+            fields.append(action)
+            continue
+        selectors = tuple(field["selector"] for field in fields)
+        sample = [*fields, action]
+        if action["type"] == "click_expect_change" and fields and len(set(selectors)) == len(fields):
+            key = (selectors, action["selector"], action["result_selector"])
+            if key != previous_key:
+                samples.clear()
+            if samples and samples[-1][-1]["text"] == action["text"] and samples[-1] != sample:
+                # A no-op on the second submission must still fail the change assertion.
+                for prior in reversed(samples):
+                    if prior[-1]["text"] != action["text"] and prior[:-1] != fields:
+                        result.extend(prior)
+                        break
+            samples.append(sample)
+            previous_key = key
+        else:
+            samples.clear()
+        result.extend(sample)
+        fields = []
+    result.extend(fields)
+    if len(result) > MAX_BROWSER_ACTIONS:
+        raise _BrowserBehavior("Alternate contrasting complete submissions so each change is observable "
+                               "within the action limit.", category="browser_state_conflict")
+    return result
+
+
 def _check_static_assertion_consistency(actions, goal):
     observations = {}
     previous_plain_click = None
@@ -2693,6 +2726,8 @@ class EngineeringRun:
                 raise InvalidReport("Invalid browser design: " + _proposal_feedback(error, BrowserCheck)) from None
             if not operator_actions and not _OPERATOR_REPEAT.search(goal):
                 grounded_browser = _deduplicate_generated_clicks(browser.model_dump(), goal)
+                if browser.server == "static" and not asks_for_page_replay(goal):
+                    grounded_browser["actions"] = _separate_repeated_results(grounded_browser["actions"])
                 browser = BrowserCheck.model_validate(grounded_browser)
             if (manifest or check_static_plan) and not operator_actions:
                 if check_static_plan and browser.server == "static":
