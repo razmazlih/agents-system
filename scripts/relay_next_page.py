@@ -134,17 +134,22 @@ class ObservedPageBroker(Broker):
         record = {"operation": operation}
         self._evaluator_calls.append(record)
         report = super().dispatch(project, operation, args, cancel=cancel)
-        if operation == "browser.check":
-            views = report.get("viewports") or []
-            checks = views[0].get("checks", []) if len(views) == 1 else []
-            step = checks[1] if len(checks) == 2 else {}
-            actions = (args.get("check") or {}).get("actions") or []
-            requested = actions[0] if len(actions) == 1 else {}
-            record.update(revision=args.get("revision"), conversation=args.get("conversation"),
-                          typed=step.get("type") == "fill_click_read_number",
-                          action={key: requested.get(key) for key in _OPERATION_FIELDS},
-                          guard=step.get("failure_reason"), observation=step.get("observation"))
+        observe_page_reply(record, args, report)
         return report
+
+
+def observe_page_reply(record, args, report):
+    """Apply the same projection to direct dispatches and observed socket replies."""
+    if record["operation"] == "browser.check":
+        views = report.get("viewports") or []
+        checks = views[0].get("checks", []) if len(views) == 1 else []
+        step = checks[1] if len(checks) == 2 else {}
+        actions = (args.get("check") or {}).get("actions") or []
+        requested = actions[0] if len(actions) == 1 else {}
+        record.update(revision=args.get("revision"), conversation=args.get("conversation"),
+                      typed=step.get("type") == "fill_click_read_number",
+                      action={key: requested.get(key) for key in _OPERATION_FIELDS},
+                      guard=step.get("failure_reason"), observation=step.get("observation"))
 
 
 async def _observe_saved(client, scope, saved, *, initial=False):
@@ -371,6 +376,8 @@ async def exercise(client, sandbox, publication, scope, case, profile, row, seed
                 count += await gate.grade_browser(sandbox, replace(case, check=step["browser"]),
                                                   run, publication, row, seed)
             else:
+                if isinstance(publication, gate.custody.BrokerObserver):
+                    publication.verify_delivery(delivery)
                 manifest = await _download_manifest(delivery, publication.last_url)
                 require(manifest == step["files"], "page_download_content_incorrect")
                 row["artifact"] = {"source_sha256": delivery["source_sha256"], "zip_sha256": delivery["sha256"],

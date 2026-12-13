@@ -150,6 +150,57 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertTrue(delivery_intent(prompt).discussion)
 
+    async def test_repository_constraints_resolve_only_local_unambiguous_test_references(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+
+        accepted = (
+            "בריפו המצורף יש תקלה בחישוב. תקן את המחיר. הרץ את הבדיקות המקוריות לפני התיקון ואחריו והשאר אותן ללא שינוי.",
+            "The count in my repository is wrong. Please fix it. Run the existing tests before and after the fix and leave them unchanged.",
+            "Refactor the importer in this repo. Run the tests without modifying them.",
+            "Run the tests first, then fix the importer in this repo without changing the original tests.",
+            "Fix pricing.py in this repository. Keep the signature unchanged. Run the tests and leave them intact.",
+            "עדכן בריפו את החישוב. שנה רק את main.py. הרץ את הבדיקות והשאר אותן בלי שינוי.",
+            "Fix this repository. Edit only src/a.py and src/b.py and keep other.py unchanged. Never edit tests.",
+            "Update the parser in this repository. The tests are passing. Leave them intact.",
+            "תקן במאגר את שיטת החיפוש. הבדיקות מוכנות, השאר אותן ללא שינוי.",
+            "Fix the lookup in this repo. Never return a duplicate ID. Preserve the tests.",
+        )
+        rejected = (
+            "Fix this repository. Leave them unchanged.",
+            "Fix this repo. Tests and documents are present. Leave them unchanged.",
+            "Update this repository. Tests are ready. Never return null. Do not edit files.",
+            "תקן במאגר את החישוב. הבדיקות והתבניות מוכנות, השאר אותן ללא שינוי.",
+            "Fix this repository. Run the tests and scripts and keep them unchanged.",
+            "Update the importer in this repo. Run the tests and leave them unchanged. Do not edit anything.",
+            'Update the importer in this repo. "Run the tests" and keep them unchanged.',
+            "Fix this repo. Do not run tests first. Leave the original tests unchanged.",
+            "Update the importer in this repo. Edit only app.py and other.py. Leave OTHER.py unchanged.",
+            "Fix this repository. Edit only a.py or b.py and keep c.py unchanged.",
+            "Fix this repository. Edit only ../other.py. Leave a.py unchanged.",
+            "תקן בריפו את הקוד. הרץ את הבדיקות ואת הדוגמאות והשאר אותן ללא שינוי.",
+            "בריפו המצורף יש בעיה. הסבר איך לתקן אותה. הרץ את הבדיקות והשאר אותן ללא שינוי.",
+            "תקן בריפו. אל תשנה שום קובץ. הרץ את הבדיקות והשאר אותן ללא שינוי.",
+        )
+        context = {"artifact": {"mode": "repository"}, "recent": ["Run the tests."]}
+        for mode in ("auto", "repository"):
+            for prompt in (*accepted, *rejected):
+                with self.subTest(mode=mode, prompt=prompt):
+                    choice = await select_strategy(ConversationMessage(prompt=prompt, mode=mode), context,
+                                                   gateway=None, capacity=None, limits=None)
+                    if prompt in accepted:
+                        self.assertEqual(choice.mode, "repository")
+                        self.assertEqual(choice.intent, "edit" if mode == "auto" else None)
+                        self.assertEqual(choice.blocker, "workspace_required" if mode == "auto" else None)
+                    else:
+                        self.assertEqual(choice.mode, mode)
+                        self.assertEqual(choice.blocker, "discussion_requested" if mode == "repository" else None)
+                    self.assertIsNone(choice.model_usage)
+        page = ConversationMessage(prompt='Add a footer with the text "Contact". Keep the heading unchanged.')
+        choice = await select_strategy(page, {"artifact": {"mode": "engineering"}, "recent": []},
+                                       gateway=None, capacity=None, limits=None)
+        self.assertEqual((choice.mode, choice.intent), ("engineering", "edit"))
+
     async def test_auto_intent_rejects_mismatched_transport_before_submission(self):
         from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 

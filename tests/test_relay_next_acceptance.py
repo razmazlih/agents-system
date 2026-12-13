@@ -1,18 +1,24 @@
 """Check the Auto cohort's independent scoring and verification boundaries."""
 
 import ast
+import asyncio
 from contextlib import redirect_stderr, redirect_stdout
 from collections import Counter
 from hashlib import sha256
 import io
 import json
+import os
+import secrets
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
 
+import httpx
+
 from scripts import accept_relay_next as gate
+from scripts import relay_next_runtime as runtime
 from scripts.acceptance_profile import AcceptanceProfile
 from scripts.fixtures.relay_next import CASES
 
@@ -118,6 +124,92 @@ class RelayNextAcceptanceTests(unittest.TestCase):
 
 
 class RelayNextAcceptanceRouteTests(unittest.IsolatedAsyncioTestCase):
+    async def test_standalone_child_public_mock_http_transport_only(self):
+        # Exercise the standalone child directly. Same-user transport is not a custody test.
+        with TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory).resolve()
+            request = {"token": secrets.token_urlsafe(32), "role": "OPERATOR", "execution": None,
+                       "settings": {"MODEL_PROVIDER": "mock", "MODEL_LOCAL_NAME": "fixture",
+                                    "RELAY_AUTOMATIONS_DISABLED": "1"}}
+            ready = asyncio.Event()
+            writer = SimpleNamespace(write=lambda data: ready.set(), drain=AsyncMock())
+            reader = asyncio.StreamReader()
+            job = asyncio.create_task(runtime.run_child(Path(__file__).resolve().parents[1], root,
+                                                       request, writer, reader))
+            try:
+                await asyncio.wait_for(ready.wait(), timeout=5)
+                transport = httpx.AsyncHTTPTransport(uds=str(root / "api.sock"))
+                async with httpx.AsyncClient(base_url="http://127.0.0.1", transport=transport, timeout=15) as client:
+                    self.assertEqual((await client.get("/api/projects/default")).status_code, 401)
+                    client.headers["Authorization"] = "Bearer " + request["token"]
+                    self.assertTrue((await client.get("/api/readiness")).json()["scheduler"]["ready"])
+                    fixture = case("quick-arithmetic")
+                    self.assertEqual(await gate.exercise(client, None, None, fixture, AcceptanceProfile(),
+                                                         gate.public_row(fixture), 241029), 1)
+            finally:
+                reader.feed_eof()
+                await job
+            with self.assertRaises(ValueError):
+                async with gate.custody.session(SimpleNamespace(uid=os.geteuid()), {}, None, "OPERATOR"):
+                    self.fail("A runtime with the evaluator's identity cannot receive a private request")
+
+    async def test_broker_observations_come_from_wire_replies(self):
+        from execution.broker import UnixBroker
+        from execution.client import BrokerClient
+
+        with TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory).resolve()
+            real, observed = root / "broker.sock", root / "observed.sock"
+            uid = os.geteuid()
+            url = "http://127.0.0.1:1/d/" + "a" * 43 + "/project.zip"
+            artifact = {"download_url": url, "sha256": "f" * 64, "source_sha256": "d" * 64,
+                        "artifact_id": "a" * 32, "bytes": 461}
+
+            def dispatch(project, operation, arguments, *, cancel):
+                if operation == "files.list":
+                    return {"files": [], "download_url": "ignored"}
+                return artifact
+            endpoint = UnixBroker(SimpleNamespace(dispatch=dispatch))
+            observer = gate.custody.BrokerObserver(uid, real)
+            async with await asyncio.start_unix_server(endpoint.handle, str(real)):
+                real.chmod(0o660)
+                async with gate.custody.observed_socket(observer, observed):
+                    client = BrokerClient(observed)
+                    self.assertEqual((await client.call("demo", "files.list"))["files"], [])
+                    self.assertIsNone(observer.last_url)
+                    with self.assertRaises(ValueError):
+                        observer.verify_delivery(artifact)
+                    await client.call("demo", "engineering.deliver")
+                    observer.verify_delivery(artifact)
+                    with self.assertRaises(ValueError):
+                        observer.verify_delivery({**artifact, "sha256": "0" * 64})
+                    await client.call("demo", "engineering.reopen")
+                    self.assertEqual(observer.last_url, url)
+                    self.assertEqual(observer.publish_count, 1)
+                    self.assertEqual([call["operation"] for call in observer.page_calls],
+                                     ["files.list", "engineering.deliver", "engineering.reopen"])
+            self.assertFalse(observed.exists())
+
+    async def test_protected_measurement_cannot_fall_back_to_in_process_runtime(self):
+        fixture = gate.relay_next_package.PrivateCase("item", "intent", ("hello",), "answer", ("hi",),
+                                                   {}, needs_broker=False)
+        report = {"suite": "relay-next-rotating-cohort", "model": {}, "sandbox": {},
+                  "cases": [gate.public_row(fixture)]}
+        args = SimpleNamespace(image=None, run_local_model=True, seed=123, runtime=object(), context=8192,
+                               judge_packets=None)
+        profile = AcceptanceProfile()
+        with (patch.object(AcceptanceProfile, "inventory", return_value=("sha256:" + "b" * 64, "installed")),
+              patch.object(gate.local, "ready_model", return_value={}),
+              patch.object(gate.custody, "session", side_effect=ValueError("runtime unavailable")) as session,
+              patch.object(gate.local, "chat_api") as chat, patch.object(gate, "services") as services,
+              patch.object(gate, "exercise") as exercise, redirect_stdout(io.StringIO())):
+            await gate.measure(args, [fixture], profile, report, lambda: None)
+        session.assert_called_once()
+        chat.assert_not_called()
+        services.assert_not_called()
+        exercise.assert_not_called()
+        self.assertNotEqual(report["cases"][0]["status"], "VERIFIED")
+
     async def test_both_acceptance_transports_pin_the_model_before_scoring(self):
         fixtures = [case("short-followup"), case("reading-time")]
         report = {"model": {}, "sandbox": {}, "cases": [gate.public_row(fixture) for fixture in fixtures]}
@@ -453,6 +545,101 @@ class RotatingRelayAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         init.assert_not_called()
         self.assertFalse((self.root / "out.json").exists())
 
+    def test_custody_failure_precedes_any_private_claim_or_dispatch(self):
+        package, digest = self.write_package(_dummy_package(1), "package.json")
+        output = self.root / "receipt.json"
+        args = ["accept_relay_next", "--package", str(package), "--package-sha256", digest,
+                "--ledger", str(self.ledger), "--run-local-model", "--output", str(output),
+                "--image", "sha256:" + "b" * 64, "--expected-digest", "sha256:" + "c" * 64]
+        for extra in ([], ["--custody", str(self.root / "operator.json"), "--custody-sha256", "f" * 64]):
+            with (patch("sys.argv", args + extra), redirect_stderr(io.StringIO()),
+                  patch.object(gate.custody, "approved_arm", return_value=SimpleNamespace(revision="b" * 40)),
+                  patch.object(gate.custody, "preflight", side_effect=ValueError("authorization missing")) as probe,
+                  patch.object(gate.relay_next_rounds, "claim_round") as claim,
+                  patch.object(gate, "measure") as dispatch, self.assertRaises(SystemExit)):
+                gate.main()
+            self.assertEqual(probe.await_count, int(bool(extra)))
+            claim.assert_not_called()
+            dispatch.assert_not_called()
+            self.assertFalse(output.exists())
+            self.assertFalse(self.ledger.exists())
+
+    def test_original_history_and_independent_principals_required(self):
+        rounds = gate.relay_next_rounds
+        with self.assertRaises(rounds.RoundError):
+            rounds.check_history(self.ledger)
+        self.assertFalse(self.ledger.exists())
+        rounds.initialize_ledger(self.ledger)
+        with self.assertRaises(rounds.RoundError):
+            rounds.check_history(self.ledger)
+        self.claim(self.load(_dummy_package(1), "earlier.json"))
+        rounds.check_history(self.ledger)
+        spec = {"runtime_uid": os.geteuid(), "developer_uid": os.geteuid() + 1,
+                "control": "unused", "bridge": "unused", "ledger": str(self.ledger),
+                "baseline": "b" * 40, "candidate": "c" * 40, "evaluator": "e" * 40,
+                "evaluator_sha256": "1" * 64, "controls": {}, "runtime_engine": "12:34", "history_sha256": "a" * 64}
+        path, digest = self.write_package(spec, "operator.json")
+        with (patch.object(rounds, "check_history") as history, self.assertRaises(ValueError)):
+            gate.custody.approved_arm(path, "candidate", self.ledger, (spec["evaluator"], False),
+                                      digest, "1" * 64, "incoming", "sha256:" + "c" * 64)
+        history.assert_not_called()
+
+    def test_previous_history_is_stable_across_arms_and_bound_inside_claim(self):
+        rounds = gate.relay_next_rounds
+        rounds.initialize_ledger(self.ledger)
+        self.claim(self.load(_dummy_package(1), "historic.json"))
+        frozen = rounds.check_history(self.ledger)
+        package = self.load(_dummy_package(2), "current.json")
+        args = {"revision": self.current_revision, "evaluator_digest": self.evaluator_digest,
+                "settings_digest": self.settings_digest}
+        with self.assertRaises(rounds.RoundError):
+            rounds.claim_round(self.ledger, package, mode="new", arm="candidate", history="0" * 64, **args)
+        rounds.claim_round(self.ledger, package, mode="new", arm="candidate", history=frozen, **args)
+        self.assertEqual(rounds.check_history(self.ledger, package.round_id), frozen)
+        self.assertNotEqual(rounds.check_history(self.ledger), frozen)
+        rounds.claim_round(self.ledger, package, mode="paired", arm="baseline", history=frozen, **args)
+
+    def test_controls_require_positive_denial_and_operator_approved_bytes(self):
+        custody = self.root / "operator.json"
+        spec = {"controls": {}, "developer_uid": 123, "runtime_uid": 234}
+        for name in gate.custody.PROBES:
+            info = {"uid": 123 if name.startswith("developer_") else 234, "probe": name,
+                    "positive_control": "passed", "outcome": "denied", "evidence_sha256": "e" * 64}
+            path, spec["controls"][name] = self.write_package(info, name + ".json")
+        gate.custody.verify_controls(custody, spec)
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaises(ValueError):
+            gate.custody.verify_controls(custody, spec)
+        for key, invalid in (("positive_control", "failed"), ("outcome", "allowed"), ("uid", 0)):
+            _, spec["controls"][name] = self.write_package({**info, key: invalid}, name + ".json")
+            with self.assertRaises(ValueError):
+                gate.custody.verify_controls(custody, spec)
+
+    def test_workspace_symlinks_and_shared_engine_are_rejected(self):
+        root = self.root / "child"
+        root.mkdir()
+        (root / "state" / "workspace").mkdir(parents=True)
+        with gate.custody.observed_workspace(root, os.geteuid()) as fd:
+            self.assertTrue(gate.relay_next_judgment._workspace_empty(fd, "item"))
+        (root / "state").rename(root / "outside")
+        (root / "state").symlink_to(root / "outside")
+        with self.assertRaises(OSError), gate.custody.observed_workspace(root, os.geteuid()):
+            self.fail("Intermediate component symlink was followed")
+        with (patch.object(gate.custody, "engine_identity", return_value="1:2"),
+              self.assertRaises(ValueError)):
+            asyncio.run(gate.custody.preflight(SimpleNamespace(engine="1:2"), {}, {"engine": "docker"},
+                                               None, SimpleNamespace(socket="synthetic")))
+
+    def test_unobservable_cases_are_rejected_without_substitution(self):
+        for grade, check, archive in [
+            ("page_state", {}, {"id": "saved"}),
+            ("cancellation", {"require_late_output": True, "observe_artifacts": False}, None),
+            ("cancellation", {"require_late_output": False, "observe_artifacts": True}, None),
+            ("recovery", {"delivery": {}}, None),
+        ]:
+            with self.subTest(grade=grade), self.assertRaises(ValueError):
+                gate.custody.check_observations([SimpleNamespace(grade=grade, check=check, archive=archive)])
+
     def test_cli_scores_complete_fresh_rounds_and_keeps_one_blocked_row(self):
         from scripts.relay_next_rounds import initialize_ledger
 
@@ -473,8 +660,11 @@ class RotatingRelayAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             output = self.root / f"receipt-{round_index}.json"
             argv = ["accept_relay_next", "--package", str(path), "--package-sha256", digest,
                     "--ledger", str(self.ledger), "--run-local-model", "--output", str(output),
-                    "--image", "sha256:" + "b" * 64, "--expected-digest", "sha256:" + "c" * 64]
+                    "--image", "sha256:" + "b" * 64, "--expected-digest", "sha256:" + "c" * 64,
+                    "--custody", str(self.root / "operator.json"), "--custody-sha256", "f" * 64]
+            arm = SimpleNamespace(revision="b" * 40, history=None)
             with (patch("sys.argv", argv), patch.object(gate, "revision", return_value=(self.current_revision, False)),
+                  patch.object(gate.custody, "approved_arm", return_value=arm), patch.object(gate.custody, "preflight"),
                   patch.object(gate, "measure", side_effect=measure) as dispatch,
                   patch.object(AcceptanceProfile, "inventory", side_effect=AssertionError("live model probe")),
                   redirect_stdout(io.StringIO())):
@@ -482,6 +672,8 @@ class RotatingRelayAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             dispatch.assert_awaited_once()
             receipt = json.loads(output.read_bytes())
             self.assertEqual(receipt["cohort_sha256"], digest)
+            self.assertEqual(receipt["commit_sha"], arm.revision)
+            self.assertEqual(receipt["evaluator_revision"], self.current_revision)
             self.assertTrue(receipt["round"]["counts_as_new_round"])
             self.assertEqual(receipt["summary"]["selected"], 20)
             self.assertEqual(receipt["summary"]["scored"], 21 - round_index)

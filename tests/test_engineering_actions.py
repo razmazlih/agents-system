@@ -13,10 +13,11 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from agents import AgentRegistry
+from execution.engineering_checks import verification_digest
 from execution.protocol import ExecutionError, digest, fingerprint
 from execution.source_index import source_excerpt
 from models import Gateway, RunBudget
-from orchestration.engineering import EngineeringRun, EngineeringPlan
+from orchestration.engineering import Design, EngineeringRun, EngineeringPlan
 from orchestration.engineering_actions import InspectedEdit, develop
 from orchestration.model_requirements import engineering_memory
 from orchestration.reports import InvalidReport
@@ -269,6 +270,28 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(result["adaptive"])
                 self.assertEqual(result["design"], {})
 
+    async def test_initial_assertions_survive_both_retry_formats_without_a_file_manifest(self):
+        goal = "Initially #signal shows Low. Click #calibrate to show High in #signal."
+        opening = ["expect_text_exact", "#signal", "Low"]
+        click = ["click_expect_change", "#calibrate", "#signal", "High"]
+        scenario = {"design": "Inspect signal", "initial": {"#signal": "Low"}, "scenarios": [
+            {"button": "#calibrate", "result": "#signal", "after": "High", "fields": {}}]}
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        for first, second, attempts in (
+                ([opening], {"design": "Inspect signal", "browser": {"actions": [click]}}, 3),
+                ([["click", "#calibrate"]], scenario, 2)):
+            runner._generate = AsyncMock(side_effect=[SimpleNamespace(
+                text=json.dumps(proposal), model="local", output_tokens=40) for proposal in (
+                    {"design": "Inspect signal", "browser": {"actions": first}}, second,
+                )])
+            result = await runner._model(
+                EngineeringPlan().nodes[0], "Design", {"requirements": goal}, Design, 1200, RunBudget(24000),
+                lambda *_: None, validate=lambda value: runner._check_design(value, goal),
+                scenario_retry=True, attempts=attempts,
+            )
+            self.assertEqual([action["text"] for action in result["browser"]["actions"]], ["Low", "High"])
+            self.assertEqual(runner._generate.await_count, 2)
+
     async def test_compact_checks_inherit_a_retained_entry_and_reject_a_different_one(self):
         plan = EngineeringPlan(adaptive=True)
         runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
@@ -431,22 +454,41 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         receipts = [{"id": str(i).zfill(32), "argv": ["node", "--check", f"file{i}.js"],
                      "duration_ms": 2, "exit_code": 0} for i in range(160)]
         self.broker.call.side_effect = None
-        async def verify(replays):
+        plan = {"browser": {"entry": "."}, "replay_previous_browser": True}
+        request = runner._verification_request(BASE, [], plan, None, False)
+        expected = [{"actions": [["expect_text_exact", "h1", title]]} for title in ("Start", "Next")]
+
+        async def verify(replays, contracts=expected):
             self.broker.call.return_value = {
                 "ok": True, "browser": {"passed": True}, "browser_replays": replays, "commands": receipts,
+                "verification_sha256": verification_digest("home", request, contracts), "archive_sha256": "b" * 64,
                 "source_sha256": BASE, "ticket": "a" * 32}
-            return await runner._verify("home", EngineeringPlan().nodes[2], BASE, [],
-                                        {"browser": {"entry": "."}, "replay_previous_browser": True},
-                                        lambda _, d: self.events.append(d), retained_replays=1)
+            return await runner._verify("home", EngineeringPlan().nodes[2], BASE, [], plan,
+                                        lambda _, d: self.events.append(d), expected_replays=expected)
 
         passed = {"passed": True}
         for missing in ([], [passed], [passed, {"passed": False}]):
             with self.assertRaises(ExecutionError):
                 await verify(missing)
+        with self.assertRaisesRegex(ExecutionError, "required verification evidence"):
+            await verify([passed, passed], contracts=[expected[0], expected[0]])
         result = await verify([passed, passed])
         self.assertEqual(result["commands"], receipts)
         self.assertEqual(self.events[-1]["command_count"], len(receipts))
         self.assertLess(len(json.dumps(self.events[-1]).encode()), 16384)
+
+    def test_an_older_replay_does_not_prove_the_immediate_parent_was_checked(self):
+        def contract(title):
+            return {"browser": {"actions": [{"type": "expect_text_exact", "selector": "h1", "text": title}]}}
+
+        evidence = {"commands": [], "browser": {"passed": True}, "source_sha256": BASE,
+                    "archive_sha256": "b" * 64, "browser_replays": [{"passed": True}]}
+        parent = dict(contract("Second"), browser_replays=[contract("First")["browser"]])
+        delivery = {"source_sha256": BASE, "download_url": "/d/fixture"}
+        result = EngineeringRun._result(EngineeringPlan(), "Revise", contract("Third"), evidence,
+                                        delivery=delivery, earlier_checks=parent)
+        self.assertEqual(result["engineering"]["coverage"]["previous"], "not_run")
+        self.assertIn("not rerun", result["answer"])
 
     def test_attribution_excludes_repository_mirrors_and_credentials(self):
         memory = engineering_memory({"method": "lexical", "items": [

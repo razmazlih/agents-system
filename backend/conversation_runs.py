@@ -646,20 +646,21 @@ class ConversationRuns:
         if ((result.get("verification") or {}).get("status") != "passed"
                 or not isinstance(source, str) or not re.fullmatch(r"[a-f0-9]{64}", source)):
             raise ExecutionError("verification_failed", "No passing verification receipt matched the software source.")
+        prior = (route.get("base") or {}).get("revision")
         if read_only:
-            prior = (route.get("base") or {}).get("revision")
             if proof or prior and evidence.get("revision") != prior:
                 raise ExecutionError("digest_mismatch", "The checks did not match the selected source revision.")
             return dict(result, completion={"status": "verified_checks"})
+        archive = evidence.get("archive_sha256")
+        bound = (proof.get("source_sha256") == source and isinstance(archive, str)
+                 and re.fullmatch(r"[a-f0-9]{64}", archive) and proof.get("sha256") == archive
+                 and proof.get("parent_revision") == prior and proof.get("revision") == evidence.get("revision")
+                 and (not route or re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))))
         if proof.get("status") == "waiting_for_delivery":
-            if (proof.get("source_sha256") != source or proof.get("download_url") is not None
-                    or proof.get("preview_url") is not None or not route
-                    or not re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))
-                    or not re.fullmatch(r"[a-f0-9]{64}", str(proof.get("sha256")))):
+            if not bound or proof.get("download_url") is not None or proof.get("preview_url") is not None or not route:
                 raise ExecutionError("digest_mismatch", "The pending deliverable does not match the verified revision.")
             return dict(result, completion={"status": "waiting_for_delivery"})
-        if (proof.get("source_sha256") != source or not proof.get("download_url")
-                or route and not re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))):
+        if not bound or not proof.get("download_url"):
             raise ExecutionError("digest_mismatch", "The deliverable does not match the verified source revision.")
         return dict(result, completion={"status": "verified"})
 

@@ -14,7 +14,11 @@ from scripts import accept_relay_next as evaluation
 from scripts.accept_local_execution import idle_workbench, ready_model, settings
 from scripts.acceptance_profile import AcceptanceProfile
 from scripts.execution_observations import ObservedBroker, summarize_events
-from scripts.fixtures.execution_pilot import CASES
+from scripts.fixtures.execution_controls import CASES as CONTROLS
+from scripts.fixtures.execution_pilot import CASES as PILOT
+from scripts.fixtures.execution_reliability import CASES as RELIABILITY
+
+CASES = PILOT + RELIABILITY + CONTROLS
 
 
 class TraceClient:

@@ -10,7 +10,7 @@ from pydantic import Field
 
 from .protocol import ExecutionError, Strict, digest, fingerprint, source_revision
 from .repository_edits import (
-    editable_sources, eligible_source_path, is_public_test_path, prepare_repository_edits, readable_sources, visible_sources,
+    eligible_source_path, is_public_test_path, prepare_repository_edits, readable_sources, visible_sources,
 )
 from . import repository_node
 from .repository_edits import NODE_SUFFIXES, new_test_allowed, node_test_path
@@ -45,14 +45,15 @@ class RepositoryProof(Strict):
     candidate_revision: Revision
 
 
-def scope_for(files, requested, framework=None):
+def scope_for(files, requested, framework=None, *, repairable=None):
     if framework is not None:
         allowed = {framework.path, *(name for name in framework.new_tests if name not in files)}
         if (framework.path not in files or requested is not None and
                 (not requested or len(set(requested)) != len(requested) or not set(requested) <= allowed)):
             raise ExecutionError("scope_denied", "The requested paths differ from the enrolled function profile")
         return set(requested) if requested is not None else {framework.path}
-    existing = editable_sources(files)
+    repairable = set() if repairable is None else repairable
+    existing = set(visible_sources(files, repairable=repairable)) | repairable
     if requested is None:
         return existing
     selected = set(requested)
@@ -99,7 +100,8 @@ def dependency_summary(files, visible):
 
 def inspect(files, base, arguments, *, framework=None):
     value = RepositoryScope.model_validate(arguments)
-    allowed = scope_for(files, value.editable_paths, framework)
+    repairable = set()
+    allowed = scope_for(files, value.editable_paths, framework, repairable=repairable)
     visible = {path: files[path] for path in allowed if path in files} if framework else readable_sources(files)
     guide = files.get("AGENTS.md")
     guidance = None if guide is None else {
@@ -112,6 +114,7 @@ def inspect(files, base, arguments, *, framework=None):
         "candidate_revision": base,
         "files": [{"path": path, "sha256": digest(content), "bytes": len(content)} for path, content in sorted(visible.items())],
         "editable_paths": sorted(allowed),
+        **({"repair_only": sorted(allowed & repairable)} if allowed & repairable else {}),
         "symbols": search(visible, "*", "symbol")["matches"][:24],
         "dependencies": dependency_info["manifests"],
         "local_imports": dependency_info["local_imports"],
@@ -380,7 +383,8 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
     value = schema.model_validate(args)
     if value.base != base:
         raise ExecutionError("conflict", "Source or approved dependencies changed after inspection")
-    allowed = scope_for(original, value.editable_paths, framework)
+    repairable = set()
+    allowed = scope_for(original, value.editable_paths, framework, repairable=repairable)
     try:
         candidate = prepare_repository_edits(original, value.edits, allowed, framework=framework) if value.edits else original
     except ExecutionError as error:
@@ -390,6 +394,8 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
     candidate_revision = source_revision(candidate, wheels)
     if operation == "repository.explore":
         return dict(explore(original, candidate, value, framework=framework), candidate_revision=candidate_revision)
+    if not value.edits and allowed & repairable:
+        raise ExecutionError("checks_unavailable", "The selected source requires repair before isolated verification")
     if (not framework and any(edit["path"].endswith(".py") for edit in value.edits)
             and not any(is_public_test_path(name) for name in original)):
         raise ExecutionError("checks_unavailable", "Python changes require existing public Python unittest files")

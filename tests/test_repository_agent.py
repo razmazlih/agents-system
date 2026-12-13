@@ -97,6 +97,54 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(model.calls[0]["prompt"])["editable_paths"], ["a.py"])
         self.assertEqual(set(self.broker.ops), {"repository.inspect"})
 
+    async def test_requested_baseline_and_preservation_bind_the_broker_across_resume(self):
+        original = self.broker.call
+        checks = []
+
+        async def broker(project, operation, args):
+            if operation == "repository.inspect":
+                return dict(await original(project, operation, args),
+                            files=[{"path": path} for path in self.broker.paths])
+            self.assertEqual(args["editable_paths"], ["a.py"])
+            if operation == "repository.verify":
+                checks.append(args["edits"])
+                return dict(ok=bool(args["edits"]), source_sha256="c" * 64 if args["edits"] else ORIGINAL,
+                            base=BASE, exit_code=0 if args["edits"] else 1,
+                            tests=dict(run=1, failures=int(not args["edits"]), errors=0, skipped=0,
+                                       expected_failures=0, unexpected_successes=0),
+                            adoption=dict(candidate_id="e" * 32, base_revision=BASE,
+                                          candidate_revision="d" * 64) if args["edits"] else None)
+            if args["kind"] == "diff":
+                return dict(source_sha256="c" * 64, candidate_revision="d" * 64,
+                            changes=[{"path": "a.py", "diff": "changed", "truncated": False}])
+            return await original(project, operation, args)
+
+        self.broker.paths = ["a.py", "b.py"]
+        change = {"path": "a.py", "search": "return 1", "replacement": "return 2"}
+        model = Decisions([asyncio.CancelledError(), '{"action":"read","path":"a.py"}',
+                           json.dumps({"action": "patch", "edits": [change]})])
+        runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+        goal = "Fix this repo. Leave b.py unchanged. Run the tests before and after the fix and keep them unchanged."
+        kwargs = dict(project="p", goal=goal, scope={}, emit=lambda *_: None, persist=self.copies.append)
+        with patch.object(self.broker, "call", broker):
+            with self.assertRaises(asyncio.CancelledError):
+                await runner.run(**kwargs, budget=RunBudget())
+            self.assertEqual(checks, [[]])
+            result = await runner.run(**kwargs, budget=RunBudget(), state=self.copies[-1])
+        self.assertEqual(checks, [[], [change]])
+        self.assertEqual(result["completion"]["status"], "review_required")
+        self.assertEqual(result["repository"]["repairs"], 0)
+
+    async def test_partial_target_authorization_and_protected_only_scope_fail_before_inference(self):
+        model = Decisions([])
+        runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+        for constraint in ("Edit only a.py and b.py.", "Keep A.py unchanged.", "Edit only a.py. Leave a.py unchanged."):
+            with self.subTest(constraint=constraint), self.assertRaises(ExecutionError) as error:
+                await runner.run(project="p", goal="Fix this repo. " + constraint, scope={"editable_paths": ["a.py"]},
+                                 budget=RunBudget(), emit=lambda *_: None, persist=self.copies.append)
+            self.assertEqual(error.exception.code, "scope_denied")
+        self.assertEqual(model.calls, [])
+
     async def test_advisory_plan_output_failure_keeps_authorized_continuation_context(self):
         context = ["Preserve the existing ocean label when updating the selected report."]
         read = '{"action":"read","path":"a.py"}'
@@ -230,6 +278,52 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         source = evidence[-1]["observation"]["data"]
         self.assertGreater(len(source["content"]), 0)
         self.assertEqual(source["next_offset"], len(source["content"]))
+
+    async def test_compacted_page_continues_from_the_first_unseen_character_without_refetch(self):
+        import httpx
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+        from execution.source_index import source_excerpt
+        from orchestration.repository_agent import _cached_page
+
+        calls, prompts = [], []
+        source = "abcאבג" * 300
+        inspect = self.broker.call
+
+        async def broker(project, operation, args):
+            if operation == "repository.explore":
+                calls.append(args)
+                return source_excerpt("a.py", source, args["offset"], args["limit"])
+            return await inspect(project, operation, args)
+
+        def reply(payload):
+            prompts.append(json.loads(payload["messages"][-1]["content"]))
+            if len(prompts) == 1:
+                action = dict(action="read", path="a.py", limit=1800)
+            elif len(prompts) == 2:
+                offset = prompts[-1]["observation"]["data"]["next_offset"]
+                self.assertTrue(0 < offset < len(source))
+                action = dict(action="read", path="a.py", offset=offset, limit=37)
+            else:
+                action = dict(action="stop")
+            return httpx.Response(200, json=native(payload["model"], json.dumps(action)))
+
+        gateway = make_gateway(reply, pinned_model=LIGHT, env={"MODEL_CONTEXT_TOKENS": "2048"})
+        runner = RepositoryAgent(self.broker, gateway, AgentRegistry.load())
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await runner.run(project="p", goal="Fix the value.", scope={"editable_paths": ["a.py"]},
+                             budget=RunBudget(14000), persist=self.copies.append, emit=lambda *event: self.events.append(event))
+        first, second = (prompt["observation"]["data"] for prompt in prompts[1:])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(second["offset"], first["next_offset"])
+        self.assertEqual(second["content"], source[second["offset"]:second["offset"] + 37])
+        self.assertEqual(first["sha256"], second["sha256"])
+        self.assertNotIn("warning", prompts[-1]["observation"])
+        self.assertEqual(sum(k == "repository.dispatch" for k, _ in self.events), 2)
+        saved = json.loads(json.dumps(self.copies[-1]))
+        action = dict(path="a.py", offset=second["next_offset"], limit=30)
+        self.assertIsNotNone(_cached_page(saved, action))
+        self.assertIsNone(_cached_page(saved, dict(action, path="b.py")))
+        self.assertIsNone(_cached_page(dict(saved, candidate_revision="f" * 64), action))
 
     async def test_small_context_keeps_source_and_policy_when_action_schema_cannot_fit(self):
         import httpx

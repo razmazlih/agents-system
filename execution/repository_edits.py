@@ -70,6 +70,7 @@ SOURCE_PROFILE_DIAGNOSTICS = {
     "python_syntax": "The edited Python source is not syntactically valid.",
     "python_import": "A proposed Python import is outside the approved local dependency profile.",
     "python_call": "A proposed Python function call is outside the approved builtins and local helpers.",
+    "python_range": "Use direct iteration, zip or enumerate instead of a variable range bound.",
     "python_format": "Use a literal integer f-string format with a bounded width, without conversions.",
     "no_change": "At least one edited file has the same bytes as the base after applying the ordered changes.",
 }
@@ -283,6 +284,21 @@ class Module:
     functions: dict[str, set[str]]
     imports: dict[str, tuple[str, str]]
     constants: set[str]
+    repair_only: bool = False
+
+
+def _index_loop(node, nodes):
+    """Recognize an existing sequence traversal, never a general dynamic range."""
+    if node.keywords or not 1 <= len(node.args) <= 2:
+        return False
+    if len(node.args) == 2:
+        start = node.args[0]
+        if not _constant(start) or type(start.value) is not int or not 0 <= start.value <= 4096:
+            return False
+    stop = node.args[-1]
+    return (isinstance(stop, ast.Call) and isinstance(stop.func, ast.Name) and stop.func.id == "len"
+            and not stop.keywords and len(stop.args) == 1 and isinstance(stop.args[0], ast.Name)
+            and any(isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node for parent in nodes))
 
 
 def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=False):
@@ -341,7 +357,9 @@ def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=F
                 if target == "range" and (not 1 <= len(node.args) <= 3 or node.keywords or not all(
                     _constant(arg) and type(arg.value) is int and abs(arg.value) <= 4096 for arg in node.args
                 )):
-                    _reject()
+                    if not _index_loop(node, nodes):
+                        _reject("python_range")
+                    module.repair_only = True
                 calls.add(target)
             elif not isinstance(node.func, ast.Attribute) or node.func.attr not in allowed_methods:
                 _reject()
@@ -401,7 +419,7 @@ def _import_path(path, node):
     return str(base.joinpath(*parts).with_suffix(".py"))
 
 
-def _inspect(path, data):
+def _inspect(path, data, *, allow_repair=False):
     if not isinstance(data, bytes) or len(data) > MAX_MODULE_BYTES:
         _reject()
     # Parse text as UTF-8 irrespective of encoding cookies. Compile without executing
@@ -451,13 +469,15 @@ def _inspect(path, data):
         module.functions[fn.name] = _inspect_function(fn, module)
     for definition in classes:
         module.functions[definition.name] = _inspect_class(definition, module)
+    if module.repair_only and not allow_repair:
+        _reject("python_range")
     graph = {name: calls & module.functions.keys() for name, calls in module.functions.items()}
     tuple(TopologicalSorter(graph).static_order())
     return module
 
 
-def visible_sources(files: dict[str, bytes], *, diagnostics=None) -> dict[str, bytes]:
-    """Return sources eligible for the edit and test profiles, including their validated import graph."""
+def visible_sources(files: dict[str, bytes], *, diagnostics=None, repairable=None) -> dict[str, bytes]:
+    """Return only executable sources. Optionally report non-executable repair targets separately."""
     if len(files) > MAX_FILES or sum(map(len, files.values())) > MAX_PROJECT_BYTES:
         raise ExecutionError("limit", "Repository exceeds the project limits")
     # Package initialization precedes importing any nested module. Only byte-empty
@@ -468,7 +488,7 @@ def visible_sources(files: dict[str, bytes], *, diagnostics=None) -> dict[str, b
     for path, data in files.items():
         try:
             if path.endswith(".py") and eligible_source_path(path) and not active_packages.intersection(PurePosixPath(path).parents):
-                modules[path] = _inspect(path, data)
+                modules[path] = _inspect(path, data, allow_repair=repairable is not None)
         except _SourceProfileViolation as error:
             if diagnostics is not None and error.args[0] in SOURCE_PROFILE_DIAGNOSTICS:
                 diagnostics[path] = error.args[0]
@@ -481,10 +501,15 @@ def visible_sources(files: dict[str, bytes], *, diagnostics=None) -> dict[str, b
     # dependencies stay outside the eligible edit and test set.
     approved = set()
     while True:
-        ready = {path for path, module in modules.items() if path not in approved and all(
+        ready = {path for path, module in modules.items() if path not in approved and not module.repair_only and all(
             target in approved and name in modules[target].functions for target, name in module.imports.values()
         )}
         if not ready:
+            if repairable is not None:
+                # A repair target must not make any other module eligible via imports.
+                repairable.update(path for path, module in modules.items() if module.repair_only and all(
+                    target in approved and name in modules[target].functions for target, name in module.imports.values()
+                ))
             return {path: files[path] for path in sorted(approved | node_source_paths(files))}
         approved.update(ready)
 
@@ -518,7 +543,8 @@ def prepare_repository_edits(snapshot: dict[str, bytes], edits: list[dict],
         raise ExecutionError("invalid_source", "A bounded nonempty list of repository edits is required")
     if not isinstance(editable_paths, (set, frozenset)):
         raise ExecutionError("scope_denied", "An explicit set of permitted paths is required")
-    original = editable_sources(snapshot)
+    repairable = set()
+    original = set(visible_sources(snapshot, repairable=repairable))
     if framework and framework.path in snapshot:
         original.add(framework.path)
     candidate = dict(snapshot)
@@ -528,7 +554,8 @@ def prepare_repository_edits(snapshot: dict[str, bytes], edits: list[dict],
         if not isinstance(edit, dict) or set(edit) != {"path", "search", "replacement"}:
             raise ExecutionError("invalid_source", "Expected an exact path, search and replacement")
         path, search, replacement = edit["path"], edit["search"], edit["replacement"]
-        if (not isinstance(path, str) or path not in editable_paths or path in snapshot and path not in original
+        if (not isinstance(path, str) or path not in editable_paths
+                or path in snapshot and path not in original and path not in repairable
                 or not (eligible_source_path(path) or new_test_allowed(path, snapshot)
                         or framework and path in framework.new_tests and path not in snapshot)):
             raise ExecutionError("policy_denied", "Path is outside the approved repository edit scope", category="edit_scope")

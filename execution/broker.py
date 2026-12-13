@@ -23,9 +23,9 @@ from pydantic import Field, ValidationError
 from .browser import observes_page_reload
 from .dependencies import ApprovedDependencies
 from .development_cache import DevelopmentCache
-from .delivery import DeferredService, DeliveryCapacityError, PREVIEW_SECONDS
+from .delivery import DeferredService, DeliveryCapacityError, PREVIEW_SECONDS, _zip
 from .engineering_revisions import EngineeringRevision, EngineeringRevisions
-from .engineering_checks import CliCheck
+from .engineering_checks import CliCheck, verification_digest
 from .engineering_explore import ProbeAction, explore, require_visible, visible_sources
 from .source_index import dependencies as inspect_dependencies, search
 from .protocol import (
@@ -392,10 +392,13 @@ class Broker:
                 browser, cli, build_outputs = (snapshot.checks[key] for key in ("browser", "cli", "build_outputs"))
                 cli = CliCheck.model_validate(cli) if cli else None
                 expected_delivery = fingerprint(snapshot.delivered)
-            return self._verify(project, candidate, browser, build_outputs, wheels, cancel,
-                                cli=cli, test_only=value.test_only, expected_delivery=expected_delivery,
-                                conversation=value.conversation, revision=value.revision,
-                                browser_replays=browser_replays)
+            result = self._verify(project, candidate, browser, build_outputs, wheels, cancel,
+                                  cli=cli, test_only=value.test_only, expected_delivery=expected_delivery,
+                                  conversation=value.conversation, revision=value.revision,
+                                  browser_replays=browser_replays)
+            if result["ok"]:
+                result["verification_sha256"] = verification_digest(project, args, browser_replays)
+            return result
         raise ExecutionError("capability_denied", "The execution capability is unavailable")
 
     def _inspect_snapshot(self, project, args, cancel):
@@ -587,6 +590,11 @@ class Broker:
                     and callable(getattr(self.sandbox, "start_private_service", None))):
                 checks["service"] = {"image": self.sandbox.image,
                                      "wheels_sha256": fingerprint(wheels if browser.server == "python" else {})}
+            response["archive_sha256"] = digest(_zip(files))
+            if conversation:
+                response["revision"] = self._engineering_revisions.identity_for(
+                    project, conversation, revision, source_sha256, entry, checks,
+                )
             response["ticket"] = self._remember_verified(project, files, entry, screenshot, source=sources, checks=checks,
                                                          conversation=conversation, revision=revision)
         return response

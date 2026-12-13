@@ -160,7 +160,7 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy(message.mode)
     fast = delivery_intent(message.prompt, mode=message.mode)
     previous = (context["artifact"] or {}).get("mode")
-    if explicitly_read_only_check(message.prompt):
+    if fast.mode != "repository" and explicitly_read_only_check(message.prompt):
         if message.mode in EXECUTION_MODES:
             return Strategy(message.mode, "test")
         if previous in EXECUTION_MODES:

@@ -52,7 +52,7 @@ def _workspace_empty(workspace_root, project):
     if workspace_root is None:
         return False
     try:
-        root = os.open(workspace_root, DIR_FLAGS)
+        root = os.dup(workspace_root) if type(workspace_root) is int else os.open(workspace_root, DIR_FLAGS)
         try:
             name = Workspace._project_directory(root, project)
             try:

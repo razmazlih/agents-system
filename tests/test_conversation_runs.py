@@ -21,6 +21,25 @@ from scripts.archive import DATABASE, MANIFEST, backup, restore, verify
 
 
 class ConversationStorageTests(unittest.TestCase):
+    def test_immediate_and_pending_archives_must_match_the_verified_revision_and_parent(self):
+        from execution.protocol import ExecutionError
+
+        prior = "a" * 32
+        route = {"intent": "edit", "base": {"revision": prior}}
+        evidence = {"source_sha256": "b" * 64, "archive_sha256": "c" * 64, "revision": "d" * 32}
+        result = {"engineering": evidence, "verification": {"status": "passed"}}
+        published = {"source_sha256": evidence["source_sha256"], "sha256": evidence["archive_sha256"],
+                     "revision": evidence["revision"], "parent_revision": prior, "download_url": "/d/fixture"}
+        pending = dict(published, status="waiting_for_delivery", download_url=None)
+        for proof, status in ((published, "verified"), (pending, "waiting_for_delivery")):
+            actual = ConversationRuns._engineering_completion(dict(result, delivery=proof), route)
+            self.assertEqual(actual["completion"]["status"], status)
+            for field, replacement in (("source_sha256", "e" * 64), ("sha256", "f" * 64),
+                                       ("parent_revision", None), ("revision", prior)):
+                with self.subTest(status=status, field=field), self.assertRaises(ExecutionError) as rejected:
+                    ConversationRuns._engineering_completion(dict(result, delivery={**proof, field: replacement}), route)
+                self.assertEqual(rejected.exception.code, "digest_mismatch")
+
     def test_pending_delivery_accepts_only_matching_issued_links(self):
         from execution.protocol import ExecutionError
 
@@ -28,7 +47,8 @@ class ConversationStorageTests(unittest.TestCase):
         pending = {"status": "waiting_for_delivery", "source_sha256": source, "sha256": archive,
                    "revision": revision, "download_url": None, "preview_url": None}
         result = {"answer": "Project verified.",
-                  "engineering": {"source_sha256": source, "coverage": {"live_preview": False}},
+                  "engineering": {"source_sha256": source, "archive_sha256": archive, "revision": revision,
+                                  "coverage": {"live_preview": False}},
                   "verification": {"status": "passed", "criteria": [{"id": "delivery", "status": "pending"}]},
                   "delivery": pending}
         route = {"intent": "build"}
@@ -301,7 +321,8 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
         identity = {"source_sha256": source, "sha256": "b" * 64, "revision": "c" * 32}
         pending = {**identity, "status": "waiting_for_delivery", "download_url": None, "preview_url": None}
         result = {"answer": "Project verified.", "delivery": pending,
-                  "engineering": {"source_sha256": source, "coverage": {"live_preview": False}},
+                  "engineering": {"source_sha256": source, "archive_sha256": identity["sha256"],
+                                  "revision": identity["revision"], "coverage": {"live_preview": False}},
                   "verification": {"status": "passed", "criteria": []}}
         run = self.repo.create_run(*self.key, "Build project", "workflow", 100, actor="operator",
                                    engineering=True)["id"]

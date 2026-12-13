@@ -14,7 +14,7 @@ from execution.repository_edits import (
 )
 from models import BudgetExceeded, ModelError, ProviderUnavailable, ToolSpec
 from orchestration.auto_routing import warrants_deliberation
-from orchestration.delivery_intent import restricted_edit_path
+from orchestration.delivery_intent import repository_constraints
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
 from orchestration.action_engine import stage_action
 from orchestration.model_requirements import action_route, depth_receipt, project_evidence, route_event
@@ -303,6 +303,27 @@ def source_observation(observed, action, revision, *, pinned=False):
     return record
 
 
+def _cached_page(state, action):
+    """Supply a previously compacted suffix only on the same candidate."""
+    start = action["offset"]
+    revision = state["candidate_revision"]
+    identity = key([revision, action["path"]])
+    shown = state.get("shown_coverage", {}).get(identity)
+    if not shown or any(lo <= start < hi for lo, hi in shown):
+        return None
+    for page in reversed(state["read_context"]):
+        if page["candidate_revision"] != revision or page["path"] != action["path"]:
+            continue
+        offset = start - page["offset"]
+        if not 0 <= offset < len(page["content"]):
+            continue
+        content = page["content"][offset:offset + action["limit"]]
+        end = start + len(content)
+        more = end if end < page["end_offset"] else page.get("next_offset")
+        return dict(page, content=content, offset=start, end_offset=end, next_offset=more)
+    return None
+
+
 class _CallBudget:
     """Each gateway fallback attempt reserves from the same durable call ceiling."""
 
@@ -521,12 +542,18 @@ class _Iteration:
             raise ExecutionError("conflict", "The prior repository candidate is not the active revision. Adopt it, or start from the current checkout.")
         if args and set(paths) != set(args["editable_paths"]):
             raise ExecutionError("denied", "Broker returned an unexpected editable scope")
-        target = restricted_edit_path(self.goal)
-        if target and not self.scope.get("test_only"):
-            if target not in paths or not any(row["path"] == target for row in receipt["files"]):
+        constraints = repository_constraints(self.goal)
+        existing = {f["path"] for f in receipt["files"]}
+        if not self.scope.get("test_only"):
+            if constraints.blocked:
+                raise ExecutionError("scope_denied", "The request does not identify a safe repository edit")
+            if not set(constraints.only) <= existing.intersection(paths):
                 raise ExecutionError("scope_denied", "The named edit is outside the existing editable files")
-            paths = [target]
-            self.scope = dict(self.scope, editable_paths=paths)
+            if constraints.only or any(path.casefold() in constraints.preserve for path in paths):
+                paths = [path for path in constraints.only or paths if path.casefold() not in constraints.preserve]
+                if not 1 <= len(paths) <= 24:
+                    raise ExecutionError("scope_denied", "Choose between one and 24 permitted edit paths")
+                self.scope = dict(self.scope, editable_paths=paths)
         original = receipt.get("source_sha256")
         if not isinstance(original, str) or not BASE.fullmatch(original):
             raise InvalidReport("Missing original source fingerprint")
@@ -542,6 +569,7 @@ class _Iteration:
             raise ExecutionError("conflict", "The pinned repository checkout is unavailable")
         development = development_summary(receipt.get("development"))
         self.s["development"] = development
+        self.s["repair_only"] = sorted(set(paths).intersection(receipt.get("repair_only", ())))
         if self.s["base"] is not None:
             if original != self.s["base_source"] or sorted(paths) != sorted(self.s["editable_paths"]):
                 raise ExecutionError("conflict", "Repository changes require a fresh run")
@@ -550,7 +578,6 @@ class _Iteration:
             elif base != self.s["base"]:
                 raise ExecutionError("conflict", "Repository changes require a fresh run")
         else:
-            existing = {f["path"] for f in receipt["files"]}
             limits = scope_limits(len(paths), self.budget)
             if self.s.get("adaptive_limits"):
                 for name in ("tokens", "seconds"):
@@ -578,6 +605,14 @@ class _Iteration:
             if not paths:
                 raise ExecutionError("scope_denied", "No eligible repository files available to edit")
             raise ExecutionError("checks_unavailable", "Existing supported project tests are required")
+        # Use the standard journal and broker receipt. A failing baseline
+        # supplies evidence for repair and never authorizes adoption.
+        if (constraints.baseline and not self.scope.get("test_only") and self.s["stage"] in {"plan", "act"}
+                and not self.s["edits"] and not self.s["verification"]):
+            if development and development["authorization_request"]:
+                self.request_dependencies("verification")
+            if stage_action(self.s, self.s["candidate"], {"action": "verify"}):
+                self.s["stage"] = "execute"
         self.save()
 
     def resume_dependencies(self, base, development):
@@ -712,7 +747,10 @@ class _Iteration:
                         data.pop("earlier_user_context_truncated")
 
         current_read = observation.get("data") if observation.get("action") in {"read", "read_pinned"} else None
-        recent = [r for r in s["read_context"] if r != current_read]
+        recent = [r for r in s["read_context"] if not (
+            current_read and r["path"] == current_read["path"] and
+            r.get("candidate_revision") == current_read.get("candidate_revision") and
+            r["offset"] <= current_read["offset"] < r["end_offset"])]
         # Edits invalidate previous excerpts for their paths. The broker diff
         # gives a repair decision exact text from the candidate that failed.
         rejected_by_review = s.get("rejected_candidate") == s["candidate"]
@@ -781,8 +819,12 @@ class _Iteration:
         include("inventory", s["inventory"], 2400)
         include("untrusted_repository_guidance", s["guidance"], 2000)
         # Do not displace source excerpts or verification evidence with a summary.
+        displayed_read = data.get("observation") if current_read else None
         completed_reads = [{field: read.get(field) for field in ("path", "offset", "next_offset")}
-                           for read in s["read_context"]]
+                           for read in recent]
+        if isinstance(displayed_read, dict) and observation.get("action") == "read":
+            completed_reads.append({field: displayed_read["data"].get(field)
+                                    for field in ("path", "offset", "next_offset")})
         if completed_reads:
             data["completed_source_reads"] = completed_reads
             if not fits():
@@ -823,6 +865,10 @@ class _Iteration:
                        "are in the current file. Removed lines are gone. Anchor the correction to the current file.")
         if s["stage"] == "act" and any(path.endswith(".py") for path in s["read_paths"]):
             system += "\n" + PYTHON_EDIT_GUIDANCE
+        if s.get("repair_only") and not s["edits"]:
+            system += ("\nThe following source needs repair before it can run. Rewrite variable range loops "
+                       "using direct iteration, zip or enumerate while fixing the requested behavior: "
+                       + packed(s["repair_only"][:5]))
         native_enabled = getattr(self.runner.gateway, "supports_native_tools", False) is True
         has_source = bool(s["read_paths"] or s.get("source_coverage"))
         cutoff = (s.get("action_format") or {}).get("code") in {"output_limit", "thinking_exhausted"}
@@ -905,6 +951,14 @@ class _Iteration:
         s["inflight_at"] = None
         if reply.provider not in {"local", "mock"} or reply.cost_usd != 0:
             raise ExecutionError("denied", "Unexpected repository model route")
+        # Only the final submitted prompt counts. Earlier previews may have
+        # selected a different window to reserve enough output for the edit.
+        sent = json.loads(prompt)
+        current = sent.get("observation")
+        if isinstance(current, dict) and current.get("action") == "read":
+            self.record_source_progress(current["data"], s["candidate_revision"], shown=True)
+        for read in sent.get("recent_reads", ()):
+            self.record_source_progress(read, read["candidate_revision"], shown=True)
         injected = getattr(self.runner.gateway, "_transport", None) is not None
         origin = {"role": role, "provider": reply.provider, "model": reply.model,
                   "simulated": bool(reply.simulated or reply.provider == "mock" or injected),
@@ -940,7 +994,7 @@ class _Iteration:
                            repairs=min(MAX_REPAIRS, limits["repairs"] + int(candidate)),
                            context_bytes=min(14000, limits["context_bytes"] + 1000))
 
-    def record_source_progress(self, data, revision):
+    def record_source_progress(self, data, revision, *, shown=False):
         """Reset repeat detection only for newly covered source on this revision."""
         start = data["offset"]
         end = start + len(data["content"])
@@ -948,7 +1002,7 @@ class _Iteration:
             return False
         # Paths and ranges only, not file contents. Total ranges are bounded by
         # the existing broker action budget and persist across resumptions.
-        coverage = self.s.setdefault("source_coverage", {})
+        coverage = self.s.setdefault("shown_coverage" if shown else "source_coverage", {})
         identity = key([revision, data["path"]])
         ranges = coverage.get(identity, [])
         if any(lo <= start and end <= hi for lo, hi in ranges):
@@ -960,8 +1014,9 @@ class _Iteration:
             else:
                 merged.append([lo, hi])
         coverage[identity] = merged
-        self.s["stalls"] = 0
-        self.progress()
+        if not shown:
+            self.s["stalls"] = 0
+            self.progress()
         return True
 
     def setback(self, reason, **diagnostic):
@@ -1134,8 +1189,9 @@ class _Iteration:
             args["kind"] = "diff"
         else:
             args.update({k: v for k, v in action.items() if k != "action"}, kind=kind)
+        cached = _cached_page(s, action) if kind == "read" else None
         try:
-            observed = await self.broker("explore", args)
+            observed = cached or await self.broker("explore", args)
         except ExecutionError as error:
             if kind == "read" and error.code == "scope_denied" and error.category == "read_scope":
                 s["inflight_at"] = None
@@ -1196,7 +1252,10 @@ class _Iteration:
                 if action["path"] not in s["read_paths"]:
                     s["read_paths"].append(action["path"])
                 data = source_observation(observed, action, s["candidate_revision"])
-                if self.record_source_progress(data, s["candidate_revision"]):
+                if cached:
+                    # A cache hit grants no additional model or action budget.
+                    s["stalls"] = 0
+                elif self.record_source_progress(data, s["candidate_revision"]):
                     s["read_context"] = [*s["read_context"][-2:], data]
                 else:
                     observation["warning"] = "This read returned no new source. Use existing excerpts or choose another file."
@@ -1221,7 +1280,7 @@ class _Iteration:
             # same inspected base, clearing observations tied to the candidate.
             s.update(edits=[], candidate=s["base_source"], candidate_revision=s["base"],
                      diff={"changes": [], "truncated": False}, verification=None,
-                     read_paths=[], read_context=[], source_coverage={}, seen=[], stalls=0)
+                     read_paths=[], read_context=[], source_coverage={}, shown_coverage={}, seen=[], stalls=0)
             self.setback(patch_policy_guidance(error))
             return
         s.update(verification=verified, adoption=adoption, observation={"action": "verify"}, pending=None)

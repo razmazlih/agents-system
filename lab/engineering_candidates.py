@@ -231,7 +231,7 @@ async def generate_candidate(workspace, sandbox, gateway, *, category="hebrew_ni
         broker.dispatch(PROJECT, "files.import", {"files": {k: v.decode() for k, v in files.items()}})
         engineer = RepositoryAgent(_ReviewBroker(broker, files), gateway, AgentRegistry.load())
         result = await engineer.run(project=PROJECT,
-            goal=(f"{GOALS[category]} Edit only the body of normalize_search_text(text) in normalization.py. "
+            goal=(f"{GOALS[category]} Edit only {MODULE}. Limit the change to the body of normalize_search_text(text). "
                   "Preserve case folding and unpointed text. Use local assignments and a returned input-derived string. "
                   "Permitted transforms are casefold, lower, whitespace stripping, nonexpanding literal replace, "
                   "and empty-string join of characters filtered by comparison to literal Unicode characters or ranges. "

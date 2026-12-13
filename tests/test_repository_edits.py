@@ -1,6 +1,7 @@
 import unittest
 
 from execution.protocol import ExecutionError
+from execution.repository_checks import inspect, scope_for, test_snapshot as checked_snapshot
 from execution.repository_edits import (
     editable_sources, eligible_source_path, is_public_test_path, prepare_repository_edits,
     visible_sources,
@@ -8,6 +9,47 @@ from execution.repository_edits import (
 
 
 class RepositoryEditTests(unittest.TestCase):
+    def test_index_traversal_is_repair_input_only_with_an_ordinary_approved_result(self):
+        source = "def count(xs):\n    return sum(xs[i] for i in range(1, len(xs)))\n"
+        files = {"scores.py": source.encode(), "test_scores.py": b"import scores\n",
+                 "consumer.py": b"from scores import count\ndef total(xs): return count(xs)\n",
+                 "other.py": b"def identity(n): return n\n"}
+        receipt = inspect(files, "a" * 64, {"editable_paths": ["scores.py"]})
+        self.assertEqual(receipt["repair_only"], ["scores.py"])
+        self.assertEqual(receipt["editable_paths"], ["scores.py"])
+        self.assertEqual(editable_sources(files), {"other.py"})
+        self.assertEqual(set(checked_snapshot(files)[0]), {"test_scores.py", "other.py"})
+        self.assertNotIn("consumer.py", scope_for(files, None))
+        self.assertNotIn("repair_only", inspect(files, "a" * 64, {"editable_paths": ["other.py"]}))
+        patch = [self.edit("scores.py", "sum(xs[i] for i in range(1, len(xs)))", "sum(xs)")]
+        with self.assertRaisesRegex(ExecutionError, "scope"):
+            prepare_repository_edits(files, patch, {"other.py"})
+        candidate = prepare_repository_edits(files, patch, {"scores.py"})
+        self.assertEqual(checked_snapshot(candidate)[0]["scores.py"], b"def count(xs):\n    return sum(xs)\n")
+        self.assertEqual(candidate["test_scores.py"], files["test_scores.py"])
+        for replacement in ("range(len(xs))", "range(4097)", "range(len(xs) * 3)", "range(xs[0])"):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(ExecutionError, "python_range"):
+                prepare_repository_edits(files, [self.edit("scores.py", "range(1, len(xs))", replacement)],
+                                         {"scores.py"})
+
+    def test_repair_scope_cannot_open_protected_paths_imports_or_unbounded_expressions(self):
+        loop = b"def count(xs): return sum(i for i in range(len(xs)))\n"
+        files = {name: loop for name in ("private/data.py", "tests/test_data.py", "auth.py", "eval/key.py")}
+        files.update({"io.py": b"import os\n" + loop, "leak.py": loop + b"def f(): return open('x')\n",
+                      "cycle.py": b"from cycle import other\n" + loop,
+                      "outside.py": b"from private.data import value\n" + loop,
+                      "nested.py": loop.replace(b"len(xs)", b"len(range(len(xs)))"),
+                      "limit.py": loop.replace(b"len(xs)", b"4097, len(xs)"),
+                      "computed.py": loop.replace(b"len(xs)", b"len(xs * 100)"),
+                      "unknown.py": loop.replace(b"len(xs)", b"xs"),
+                      "shadow.py": loop.replace(b"count(xs)", b"count(xs, len)"),
+                      "active/__init__.py": b"import os\n", "active/data.py": loop})
+        self.assertFalse(scope_for(files, None))
+        for path in files:
+            with self.subTest(path=path), self.assertRaises(ExecutionError):
+                scope_for(files, [path])
+        self.assertEqual(editable_sources({"limit.py": loop.replace(b"len(xs)", b"4096")}), {"limit.py"})
+
     def test_value_error_and_bounded_integer_formats_within_pure_repository_scope(self):
         sources = {
             "labels.py": b"def label(value):\n    if not value:\n        raise ValueError('empty')\n    return f'{value:02d}'\n",

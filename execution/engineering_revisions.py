@@ -41,6 +41,14 @@ class EngineeringRevisions:
     def _identity(project, conversation, parent, delivered_hash, entry, checks):
         return digest(json.dumps([project, conversation, parent, delivered_hash, entry, checks]).encode())[:32]
 
+    @staticmethod
+    def _encode_checks(checks):
+        return json.dumps(checks, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+
+    @classmethod
+    def identity_for(cls, project, conversation, parent, delivered_hash, entry, checks):
+        return cls._identity(project, conversation, parent, delivered_hash, entry, cls._encode_checks(checks))
+
     @contextmanager
     def _db(self):
         try:
@@ -79,7 +87,7 @@ class EngineeringRevisions:
         if screenshot is not None and (len(screenshot) > MAX_SCREENSHOT_BYTES or not screenshot.startswith(b"\x89PNG\r\n\x1a\n")):
             raise ExecutionError("invalid_artifacts", "The screenshot exceeds the revision’s supported format or size.")
         payload = _zip(delivered)
-        checks = json.dumps(record.checks, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+        checks = self._encode_checks(record.checks)
         if len(checks) > FRAME_LIMIT:
             raise ExecutionError("limit", "Verification metadata exceeds the revision limit.")
         source_hash, delivered_hash = fingerprint(sources), fingerprint(delivered)

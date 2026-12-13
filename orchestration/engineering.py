@@ -15,7 +15,7 @@ from typing import Annotated
 from pydantic import Field, ValidationError
 
 from execution.browser import BrowserCheck, MAX_BROWSER_ACTIONS
-from execution.engineering_checks import CliCheck
+from execution.engineering_checks import CliCheck, verification_digest
 from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, digest, source_path
 from models.budget import BudgetExceeded
 from models.gateway import Gateway
@@ -298,9 +298,27 @@ def _scenario_opening(goal, initial, retained):
     for selector, text in initial.items():
         if selector not in names or not isinstance(text, str) or text not in goal:
             raise InvalidReport("Use only initial selectors and text from the request")
+        if any(item["selector"] == selector and item["text"] != text for item in checks):
+            raise InvalidReport("Keep the request's initial assertions unchanged")
         assertion = {"type": "expect_text_exact", "selector": selector, "text": text}
         if assertion not in checks:
             checks.append(assertion)
+    return checks
+
+
+def _opening_assertions(goal, actions):
+    """Only retain operator-grounded assertions made before the first state change."""
+    names = set(re.findall(_SELECTOR, goal))
+    checks = []
+    for index, action in enumerate(actions):
+        if index == 0 and action == {"type": "navigate", "path": "/"}:
+            continue
+        if not isinstance(action, dict) or action.get("type") not in ("expect_text", "expect_text_exact"):
+            break
+        if (action["type"] == "expect_text_exact" and isinstance(action.get("selector"), str)
+                and action["selector"] in names and isinstance(action.get("text"), str)
+                and action["text"] and action["text"] in goal and action not in checks):
+            checks.append(action)
     return checks
 
 
@@ -635,6 +653,11 @@ _TEXT_ENTRY_REQUEST = re.compile(
     re.I,
 )
 _TEXT = r'"([^"\r\n]{1,120})"'
+_INITIAL_FLOW = re.compile(
+    rf"(?:^|[.!?;]\s+)(?:initially|on load|בתחילה|בטעינה)[, ]+"
+    rf"(?:show |display |הצג (?:ב[־-]?)?)?{_SELECTOR}\s+(?:(?:shows?|displays?|מציג|מציגה) )?{_TEXT}"
+    rf"(?=[.!?;]|$)", re.I,
+)
 _FORM_FLOW = re.compile(rf"\bfill {_SELECTOR} with {_TEXT},\s*click {_SELECTOR},\s*(?:and )?expect {_TEXT} in {_SELECTOR}", re.I)
 _CLICK_FLOW = re.compile(rf"\bclick {_SELECTOR},\s*(?:and )?expect {_TEXT} in {_SELECTOR}", re.I)
 _NAMED_CLICK = re.compile(rf"\b(?:click(?:s|ed|ing)?|press(?:es|ed|ing)?|tap(?:s|ped|ping)?)"
@@ -845,8 +868,9 @@ def _has_operator_sequence(actions, expected):
             steps.append(action)
     proposed_inputs = [step for step in steps if not is_text_check(step)]
     required_inputs = [step for step in expected if not is_text_check(step)]
-    if proposed_inputs == required_inputs:
-        actions = steps
+    if proposed_inputs != required_inputs:
+        return False
+    actions = steps
     for start in range(len(actions)):
         if not matches(actions[start], expected[0]):
             continue
@@ -877,7 +901,7 @@ def _single_numeric_output(goal):
     return next(iter(outputs)) if len(outputs) == 1 else None
 
 
-def _check_numeric_clicks(actions, controls, result):
+def _check_result_clicks(actions, controls, numeric_result):
     """Add a live pre-click sample without replacing an exact postcondition."""
     converted = {action["selector"] for action in actions if action["type"] == "click_expect_change"}
     checked = []
@@ -885,9 +909,12 @@ def _check_numeric_clicks(actions, controls, result):
     while index < len(actions):
         click = actions[index]
         exact = actions[index + 1] if index + 1 < len(actions) else {}
+        result = exact.get("selector")
+        observed_text = (exact.get("type") == "expect_text_exact"
+                         or not numeric_result and exact.get("type") == "expect_text")
         if (click["type"] == "click" and click["selector"] in controls - converted
-                and click["selector"] != result and exact.get("type") == "expect_text_exact"
-                and exact["selector"] == result and re.fullmatch(r"[+-]?\d+(?:\.\d+)?", exact["text"])
+                and click["selector"] != result and observed_text
+                and (not numeric_result or result == numeric_result and re.fullmatch(r"[+-]?\d+(?:\.\d+)?", exact["text"]))
                 and (not checked or checked[-1] != exact)):
             checked.append({"type": "click_expect_change", "selector": click["selector"],
                             "result_selector": result, "text": exact["text"]})
@@ -910,6 +937,27 @@ def _check_repeated_text_submission(actions):
             prefix = value + ", "
             if repeat["text"].startswith(prefix) and repeat["text"][len(prefix):] != value:
                 raise _BrowserBehavior("Fill the field with the next item before submitting it and checking the updated list")
+
+
+def _check_input_cases(actions):
+    """A checked submission cannot stand in for a different input to the same control."""
+    fields, cases = {}, {}
+    for index, action in enumerate(actions):
+        kind = action["type"]
+        if kind in {"click", "click_expect_change"}:
+            after = actions[index + 1]["type"] if index + 1 < len(actions) else None
+            checked = kind == "click_expect_change" or after in {"expect_text", "expect_text_exact", "expect_hidden"}
+            for field, value in fields.items():
+                cases.setdefault((action["selector"], field), []).append((value, checked))
+            fields.clear()
+        elif kind in {"fill", "type_text"}:
+            fields[action["selector"]] = action["text"]
+        elif kind == "navigate":
+            fields.clear()
+    for (control, field), submissions in cases.items():
+        if len({v for v, _ in submissions}) > 1 and not all(checked for _, checked in submissions):
+            raise _BrowserBehavior(f"Check a result for each distinct value of {field} submitted with {control}.",
+                                   category="browser_contract")
 
 
 def _check_appended_items(browser, goal):
@@ -1299,14 +1347,26 @@ def _check_browser_behavior(goal, browser, operator_actions):
     named = _requested_control_selectors(goal)
     labels = _requested_control_labels(goal)
     conditional_results = tuple(_conditional_browser_results(goal))
+    opening = _INITIAL_FLOW.findall(goal)
     if browser is None:
-        if operator_actions or named or labels or conditional_results:
+        if operator_actions or named or labels or conditional_results or opening:
             raise _BrowserBehavior("Use a browser design for the explicit operator browser workflow")
         if _wants_browser(goal):
             raise _BrowserBehavior("Use browser verification so Relay can open the running app")
         return
 
     actions = browser["actions"]
+    if opening:
+        before = _opening_assertions(goal, actions)
+        if any({"type": "expect_text_exact", "selector": target, "text": text} not in before
+               for target, text in opening):
+            raise _BrowserBehavior("Check the requested initial text before changing the page.",
+                                   category="browser_contract")
+    if not operator_actions:
+        _check_input_cases(actions)
+        requested = set(re.findall(_SELECTOR, goal))
+        named.update(action["selector"] for action in actions if action["type"] in {"click", "click_expect_change"}
+                     and action["selector"] in requested)
     if not operator_actions and needs_both_input_values(goal) and not checks_both_input_values(goal, actions):
         raise _BrowserBehavior(
             "Fill two different input selectors named for the requested fields with distinct sample values before clicking. "
@@ -1342,7 +1402,8 @@ def _check_browser_behavior(goal, browser, operator_actions):
             "ordered results for each sort direction.",
             category="browser_sort_toggle_missing",
         )
-    if not named and not labels and not _INTERACTIVE_REQUEST.search(goal):
+    if not named and not labels and not _INTERACTIVE_REQUEST.search(goal) and not any(
+            action["type"] in {"click", "click_expect_change", "type_text", "fill"} for action in actions):
         return
 
     # Operator-authored literal tests are authoritative for those controls.
@@ -1385,22 +1446,10 @@ def _check_browser_behavior(goal, browser, operator_actions):
     missing_selectors = named - covered_selectors
     if not observed or missing_selectors or not labels.issubset(covered_labels):
         controls = ", ".join(sorted(missing_selectors))[:220]
-        # A missing transition does not invalidate an independent assertion on
-        # the opening page. Never promote an observation after a state change.
-        initial = []
-        named_elements = set(re.findall(_SELECTOR, goal))
-        for action in actions:
-            if not initial and action == {"type": "navigate", "path": "/"}:
-                continue
-            if action["type"] not in {"expect_text", "expect_text_exact"}:
-                break
-            if (action["type"] == "expect_text_exact" and action["selector"] in named_elements
-                    and action["text"] and action["text"] in goal):
-                initial.append(action)
         raise _BrowserBehavior("Add an observable result change for each requested control, using click_expect_change "
                                "or different exact before/after text, and an exact caption or aria-label "
                                "for each named control" + (f". Missing change evidence for {controls}" if controls else ""),
-                               initial=initial)
+                               initial=_opening_assertions(goal, actions))
 
 
 class Design(Strict):
@@ -1827,6 +1876,27 @@ def _preceding_browser_fills(actions, checks, action_number, kind):
         if len(fills) == 4:
             break
     return [{"selector": selector, "text": text} for selector, text in reversed(tuple(fills.items()))]
+
+
+def _describe_setback(anchor, rejected, failure):
+    """Preserve the best contract's evidence, plus one bounded rejected alternative."""
+    evidence = json.loads(anchor["failure"])
+    original = {row["path"]: row["content"] for row in anchor["edits"]}
+    changes = []
+    for row in rejected:
+        source = original.get(row["path"], "")
+        edited = row["content"]
+        if source != edited:
+            at = next((i for i, (a, b) in enumerate(zip(source, edited)) if a != b), min(len(source), len(edited)))
+            changes.append({"path": row["path"], "offset": at, "rejected_excerpt": edited[max(0, at - 32):at + 96]})
+            if len(changes) == 2:
+                break
+    failed = json.loads(failure)
+    evidence["rolled_back"] = {
+        "changes": changes, "error": failed.get("error"),
+        "failed_steps": [item["action_number"] for item in failed.get("failed_actions", [])[:3]],
+    }
+    return json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
 
 
 def _repair_evidence(result, actions):
@@ -2398,7 +2468,7 @@ class EngineeringRun:
         correction = ""
         using_scenarios = False
         initial_checks = ()
-        declared_sources = data.get("allowed_source_files") or data.get("required_files")
+        named_elements = bool(scenario_retry and re.search(_SELECTOR, data.get("requirements", "")))
         named_choices = named_form_choices(data.get("requirements", "")) if scenario_retry else ()
         persistent_scenarios = scenario_retry and asks_for_page_replay(data.get("requirements", ""))
         both_input_values = scenario_retry and needs_both_input_values(data.get("requirements", ""))
@@ -2444,7 +2514,7 @@ class EngineeringRun:
                                "newlines in fixture strings. Calculate exact outputs after applying the chosen settings. "
                                "Use at most three scenarios with one result and at most one extra result per scenario.")
                 response_schema = _scenario_plan_schema(checkbox_settings=checkbox_settings)
-                if declared_sources and not initial_checks:
+                if named_elements and not initial_checks:
                     # A single-click scenario cannot by itself represent the
                     # opening state. Use only the request as the source of truth.
                     system += ("\nIn initial, map each explicitly requested starting #id to its exact visible "
@@ -2515,7 +2585,7 @@ class EngineeringRun:
                             return {"first_action": raw}
                         if using_scenarios:
                             goal = data.get("requirements", "")
-                            opening = raw.pop("initial", {}) if declared_sources else {}
+                            opening = raw.pop("initial", {}) if named_elements else {}
                             checks = _scenario_opening(goal, opening, initial_checks)
                             raw = _scenario_browser_proposal(
                                 ground_named_choice_scenarios(ground_append_scenarios(raw, goal), goal), assertion_context,
@@ -2523,6 +2593,13 @@ class EngineeringRun:
                                 operator_goal=goal,
                             )
                             raw["browser"]["actions"][:0] = checks
+                        elif initial_checks and isinstance(raw.get("browser"), dict):
+                            browser = raw["browser"]
+                            if isinstance(browser.get("actions"), list):
+                                actions = _design_actions(browser["actions"], numeric_output=_single_numeric_output(
+                                    data["requirements"]))
+                                opening = _opening_assertions(data["requirements"], actions)
+                                browser["actions"] = [a for a in initial_checks if a not in opening] + actions
                     else:
                         raw = _one_source_proposal(reply.text, single_path)
                     return validate(schema.model_validate(raw).model_dump())
@@ -2557,7 +2634,7 @@ class EngineeringRun:
                             reason = ("In the first saved entry scenario, copy the exact text from the filled "
                                       "field into after. Relay will add the page reload check.")
                         if scenario_retry and not using_scenarios:
-                            if isinstance(error, _BrowserBehavior) and error.initial:
+                            if isinstance(error, _BrowserBehavior) and error.initial and not initial_checks:
                                 initial_checks = error.initial
                             prefer_scenarios = (
                                 isinstance(error, ValidationError) and not raw
@@ -2587,10 +2664,15 @@ class EngineeringRun:
         operator_actions = _operator_browser_actions(goal)
         if raw is not None and "actions" in raw:
             raw["actions"] = _design_actions(raw["actions"], manifest, _single_numeric_output(goal) if manifest else None)
+            for target, text in reversed(_INITIAL_FLOW.findall(goal) if isinstance(raw["actions"], list) else []):
+                assertion = {"type": "expect_text_exact", "selector": target, "text": text}
+                if assertion not in _opening_assertions(goal, raw["actions"]):
+                    raw["actions"].insert(0, assertion)
         if operator_actions and raw is not None:
             proposed = raw.get("actions")
             if not isinstance(proposed, list) or not _has_operator_sequence(proposed, operator_actions):
-                raw["actions"] = operator_actions
+                opening = _opening_assertions(goal, proposed) if isinstance(proposed, list) else []
+                raw["actions"] = opening + operator_actions
         if (raw is None) == (cli is None):
             raise InvalidReport("Choose exactly one of browser or cli verification")
         if manifest and (raw is None or raw.get("server", "static") != "static" or design["build_outputs"]):
@@ -2631,11 +2713,20 @@ class EngineeringRun:
         try:
             _check_browser_behavior(goal, browser.model_dump() if browser else None, operator_actions)
         except _BrowserBehavior as error:
+            if browser and not error.initial:
+                error.initial = _opening_assertions(goal, browser.model_dump()["actions"])
             result = _single_numeric_output(goal) if manifest and not operator_actions else None
-            if not browser or not result or error.category != "browser_effect_missing":
+            if not browser or error.category != "browser_effect_missing":
                 raise
             data = browser.model_dump()
-            data["actions"] = _check_numeric_clicks(data["actions"], _requested_control_selectors(goal), result)
+            controls = _requested_control_selectors(goal)
+            if not result:
+                if controls or operator_actions or _requested_control_labels(goal) or _INTERACTIVE_REQUEST.search(goal):
+                    raise
+                # A generated click and exact assertion can measure the transition
+                # even when the request uses unfamiliar terms for the interaction.
+                controls = {action["selector"] for action in data["actions"] if action["type"] == "click"}
+            data["actions"] = _check_result_clicks(data["actions"], controls, result)
             _check_browser_behavior(goal, data, operator_actions)
             browser = BrowserCheck.model_validate(data)
             _check_static_assertion_consistency(browser.actions, goal)
@@ -3540,8 +3631,8 @@ class EngineeringRun:
             ) > 0
         return Gateway.local_request_fits(budget, system + notes, payload, minimum)
 
-    async def _verify(self, project, step, base, edits, design, emit, *, scope=None, test_only=False,
-                      retained_replays=0):
+    @staticmethod
+    def _verification_request(base, edits, design, scope, test_only):
         args = Candidate(base=base, edits=[SourceEdit.model_validate(row) for row in edits]).model_dump()
         args.update(browser=design.get("browser"), build_outputs=design.get("build_outputs", []), **(scope or {}))
         if design.get("cli"):
@@ -3550,6 +3641,33 @@ class EngineeringRun:
             args["replay_previous_browser"] = True
         if test_only:
             args["test_only"] = True
+        return args
+
+    @staticmethod
+    def _check_evidence(project, args, expected_replays, result):
+        """Recheck the complete contract when consuming a saved verification checkpoint."""
+        browser_plan = args.get("browser") or {}
+        browser_proof = result.get("browser") or {}
+        replays = result.get("browser_replays", [])
+        test_only = args.get("test_only")
+        if (result.get("ok") is not True
+                or result.get("verification_sha256") != verification_digest(project, args, expected_replays)
+                or not re.fullmatch(r"[0-9a-f]{64}", str(result.get("source_sha256")))
+                or not test_only and (not result.get("ticket")
+                    or not re.fullmatch(r"[0-9a-f]{64}", str(result.get("archive_sha256")))
+                    or args.get("conversation") and not re.fullmatch(r"[0-9a-f]{32}", str(result.get("revision"))))
+                or not isinstance(replays, list) or len(replays) != len(expected_replays)
+                or not all(isinstance(r, dict) and r.get("passed") is True for r in replays)
+                or any(command.get("exit_code") != 0 for command in result.get("commands", []))
+                or browser_plan and browser_proof.get("passed") is not True
+                or browser_plan.get("require_service_state") and browser_proof.get("service_state") != "restored"
+                or args.get("cli") and (result.get("cli") or {}).get("passed") is not True
+                or test_only and not (result.get("commands") or browser_plan or args.get("cli"))):
+            raise ExecutionError("invalid_evidence", "The broker did not return the required verification evidence")
+
+    async def _verify(self, project, step, base, edits, design, emit, *, scope=None, test_only=False,
+                      expected_replays=()):
+        args = self._verification_request(base, edits, design, scope, test_only)
         try:
             result = await self.broker.call(project, "engineering.verify", args)
         except ExecutionError as error:
@@ -3570,21 +3688,9 @@ class EngineeringRun:
                           evidence_digest=action_key("engineering.checked", detail), summarized=True)
             if detail["browser"]:
                 detail["browser"] = {key: detail["browser"].get(key) for key in ("passed", "error")}
-        emit("engineering.checked", detail)
         if result["ok"]:
-            browser_plan = design.get("browser") or {}
-            browser_proof = result.get("browser") or {}
-            replays = result.get("browser_replays", [])
-            expected = retained_replays + int(bool(args.get("replay_previous_browser")))
-            if (not result.get("source_sha256") or not test_only and not result.get("ticket")
-                    or not isinstance(replays, list) or len(replays) != expected
-                    or not all(isinstance(r, dict) and r.get("passed") is True for r in replays)
-                    or any(command["exit_code"] != 0 for command in receipts)
-                    or browser_plan and not browser_proof.get("passed")
-                    or browser_plan.get("require_service_state") and browser_proof.get("service_state") != "restored"
-                    or design.get("cli") and not (result.get("cli") or {}).get("passed")
-                    or test_only and not (receipts or design.get("browser") or design.get("cli"))):
-                raise ExecutionError("invalid_evidence", "The broker did not return the required verification evidence")
+            self._check_evidence(project, args, expected_replays, result)
+        emit("engineering.checked", detail)
         return result
 
     async def _sources(self, project, scope, workspace, design):
@@ -3779,7 +3885,8 @@ class EngineeringRun:
                 current_browser = {**current_browser, "actions": current_browser["actions"][:len(previous_browser["actions"])]}
             coverage["previous"] = "same" if (current_browser == previous_browser
                 and all(design.get(key) == earlier_checks.get(key) for key in ("cli", "build_outputs"))) else "not_run"
-            if evidence.get("browser_replays") and all(row["passed"] for row in evidence["browser_replays"]):
+            if (design.get("replay_previous_browser") and previous_browser and evidence.get("browser_replays")
+                    and all(row["passed"] for row in evidence["browser_replays"])):
                 coverage["previous"] = "same"
             if replaced_background and coverage["previous"] == "not_run":
                 coverage["previous"] = "background_updated"
@@ -3798,6 +3905,9 @@ class EngineeringRun:
                   ]}, "simulated": simulated, "sources": []}
         if delivery:
             result["delivery"] = delivery
+            result["engineering"]["archive_sha256"] = evidence["archive_sha256"]
+            if "revision" in evidence:
+                result["engineering"]["revision"] = evidence["revision"]
         return result
 
     async def _advice(self, step, goal, budget, emit):
@@ -3883,6 +3993,9 @@ class EngineeringRun:
             system += ('\nThe draft failed verification. Do not submit it unchanged. Repair the source against '
                        'failure_evidence, including prior behavior. Your next edit triggers verification. '
                        'For coordinated changes include "continue":true in each non-final edit.')
+            if "rolled_back" in json.loads(failure):
+                system += ('\nThe rolled_back change did not improve verification. The best source was restored. '
+                           'Use the failed steps to try a different correction or inspect the cause first.')
         last_model = None
 
         def read_fits(observation, current):
@@ -3962,7 +4075,7 @@ class EngineeringRun:
                     if (observation or {}).get("path") == name and observation.get("content") == text:
                         continue
                     if sum(len(value.encode()) for value in excerpts.values()) + len(text.encode()) > 2200:
-                        break
+                        continue
                     excerpts[name] = text
                 if excerpts:
                     data["current_source"] = excerpts
@@ -4509,11 +4622,16 @@ class EngineeringRun:
                 _check_browser_behavior(goal, design.get("browser"), _operator_browser_actions(goal))
             except InvalidReport as error:
                 raise ExecutionError("checks_failed", str(error)) from None
-        retained_replays = len((workspace.get("verification") or {}).get("browser_replays", []))
+        earlier = workspace.get("verification") or {}
+        expected_replays = list(earlier.get("browser_replays", ()))
+        if design.get("replay_previous_browser") and not test_only:
+            if not earlier.get("browser"):
+                raise ExecutionError("invalid_evidence", "The previous browser contract is missing")
+            expected_replays.append(earlier["browser"])
         if step.id == "verification":
             async def verify(edits):
                 return await self._verify(project, step, workspace["base"], edits, design, emit,
-                                          scope=scope, test_only=test_only, retained_replays=retained_replays)
+                                          scope=scope, test_only=test_only, expected_replays=expected_replays)
 
             if test_only:
                 result = await verify([])
@@ -4544,6 +4662,7 @@ class EngineeringRun:
                 implementation["edits"], base=(action_key(workspace["base"], [scope, design])
                                                 if adaptive else workspace["base"]), verify=verify, repair=repair,
                 blocker=self._failed_verification, failure_text=lambda result: _repair_evidence(result, actions),
+                describe_setback=_describe_setback if adaptive else None,
                 emit=emit, node_id=step.id, state=repair_state, persist=persist_repair,
             )
             if (implementation.get("source_method") in _COMPILED_SOURCE_METHODS
@@ -4554,6 +4673,8 @@ class EngineeringRun:
             return verified
         verified = prior["verification"]
         evidence = verified["evidence"]
+        args = self._verification_request(workspace["base"], verified["edits"], design, scope, test_only)
+        self._check_evidence(project, args, expected_replays, evidence)
         if test_only:
             result = self._result(plan, goal, design, evidence)
             if revision:
@@ -4566,12 +4687,15 @@ class EngineeringRun:
             if error.code != "review_expired":
                 raise
             evidence = await self._verify(project, step, workspace["base"], verified["edits"], design, emit,
-                                          scope=scope, retained_replays=retained_replays)
+                                          scope=scope, expected_replays=expected_replays)
             if not evidence["ok"]:
                 raise ExecutionError("checks_failed", "The recovered candidate failed verification") from None
             delivery = await self.broker.call(project, "engineering.deliver", {"ticket": evidence["ticket"], **binding})
-        if delivery["source_sha256"] != evidence["source_sha256"]:
-            raise ExecutionError("digest_mismatch", "Delivered source differs from the verified candidate")
+        if (delivery.get("source_sha256") != evidence["source_sha256"]
+                or delivery.get("sha256") != evidence["archive_sha256"]
+                or delivery.get("revision") != evidence.get("revision")
+                or delivery.get("parent_revision") != revision):
+            raise ExecutionError("digest_mismatch", "The delivered archive or revision differs from the verified candidate")
         event = "engineering.delivery_waiting" if delivery.get("status") == "waiting_for_delivery" else "engineering.delivered"
         emit(event, {"node_id": step.id, "source_sha256": delivery["source_sha256"]})
         result = self._result(plan, goal, design, evidence, delivery=delivery,

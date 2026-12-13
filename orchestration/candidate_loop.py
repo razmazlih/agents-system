@@ -46,7 +46,7 @@ def check_progress(result):
 
 
 async def verify_candidates(edits, *, base, verify, repair, blocker, failure_text, emit, node_id,
-                            state=None, persist=None):
+                            state=None, persist=None, describe_setback=None):
     """Keep the staged source and failure evidence across a transient interruption."""
     if state is None:
         state = {"version": 1, "base": base, "edits": edits, "checked": [], "best": [-1, -1, 0],
@@ -93,6 +93,10 @@ async def verify_candidates(edits, *, base, verify, repair, blocker, failure_tex
             state.update(best=progress, non_improving=0, failure=failure)
         else:
             state["non_improving"] += 1
+            if anchor and describe_setback:
+                # Roll back the source, but do not ask for the same repair
+                # again without telling the worker which alternative failed.
+                anchor = dict(anchor, failure=describe_setback(anchor, state["edits"], failure))
             state.update(anchor or {"failure": failure})
         state["checked"].append(fingerprint)
         save()
