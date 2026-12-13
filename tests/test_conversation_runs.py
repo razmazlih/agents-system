@@ -442,6 +442,52 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([entry["kind"] for entry in events].count("run.planned"), 1)
         self.assertEqual(self.repo.events(*self.key, run_id, after=events[-2]["id"]), [events[-1]])
 
+    async def test_rejected_draft_actions_save_only_safe_stage_and_reason(self):
+        from orchestration.engineering import EngineeringRun
+        from orchestration.engineering_actions import Correction, develop
+
+        runner = EngineeringRun(None, None, AgentRegistry.load())
+        worker = ConversationRuns(self.store, _Fixture(_no_wait), EngineLimits(), engineering=runner)
+        await worker.start()
+        self.addAsyncCleanup(worker.close)
+
+        async def propose(state):
+            if stage == "verification":
+                raise Correction("output_truncated_use_shorter_edit")
+            return {"action": "read", "path": "private-draft.py"}
+
+        async def execute(step, *, emit, **options):
+            if step.id != stage:
+                return {"fixture": True}
+            if forged:
+                raise Correction("private_marker")
+            await develop(
+                workspace={"base": "a" * 64, "files": []}, scope={}, project=self.project,
+                goal="Build a sample", broker=None, propose=propose, emit=emit, node_id=step.id, state=None,
+                persist=options["persist_construction" if stage == "implementation" else "persist_draft_repair"],
+            )
+
+        runner.execute_step = execute
+        for stage, forged, expected in (
+            ("implementation", False, "read_listed_paths"),
+            ("verification", False, "output_truncated_use_shorter_edit"),
+            ("implementation", True, "invalid_action"),
+        ):
+            with self.subTest(stage=stage, reason=expected):
+                run = await worker.submit(*self.key, "Build a sample", mode="engineering", actor="operator")
+                failed = await self.wait(worker, run["id"])
+                self.assertEqual(failed["status"], "failed")
+                error = failed["error"]
+                self.assertEqual((error["code"], error.get("stage"), error.get("reason")),
+                                 ("verification_failed", stage, expected))
+                if not forged:
+                    self.assertEqual(error["attempt"], 2)
+                events = self.repo.events(*self.key, run["id"])
+                self.assertEqual([e["detail"]["error"] for e in events if e["kind"] == "node.failed"], [error])
+                self.assertNotIn("private", str(events))
+                self.assertFalse(failed["result"])
+                self.assertTrue(failed["resumable"])
+
     async def test_engineering_lifetime_deadline_cannot_be_resumed(self):
         from unittest.mock import patch
 

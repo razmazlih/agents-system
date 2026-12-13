@@ -1,5 +1,9 @@
 # Status
 
+## Staged browser sources · 2026-12-13
+
+Auto/Medium delivered the original interactive request with a temporary 32 GiB local routing budget. Independent Chrome checks passed on the preview and archive. The successful run avoided truncation. Controlled tests exercised recovery. [Evidence and limits](docs/validation/staged-source-2026-12-13.md)
+
 ## Engineering proposal recovery · 2026-12-13
 
 After two rejected plans on one local Gemma model, Auto/Medium replanned, corrected a rejected static page and delivered a ZIP. The downloaded files and the preview under its delivery policy both passed independent browser checks. The original incident ended during design, before candidate verification. [Trace, negative controls and limits](docs/validation/proposal-recovery-2026-12-13.md)

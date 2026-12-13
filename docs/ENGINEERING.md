@@ -2,6 +2,10 @@
 
 ## Adaptive drafts
 
+For eligible new browser builds Relay writes markup, script and styles separately. A cut-off reply cannot be staged. On open-ended projects a truncated action can trigger an exact patch or a compact new file. The corrective request for a missing file can request up to 5,400 output tokens. The gateway enforces the remaining context and cumulative limits. Repeated inspection during repair can supply the complete changed files for a focused patch when they fit. The original tool, read and verification boundaries still apply.
+
+When a request declares persistence through refresh, the verifier can target a dynamic text field instead of its container. The adapter extracts class identifiers from the generated source, and Chromium independently checks a visible changed value and its exact same-page replay. Test the downloaded files in addition to the live preview because browsers can apply different policies to local files.
+
 For a failed proposal, inspect the saved failure stage and reason alongside the last progress event. `correct` records a recovery step. A missing `design` field can exhaust planning before `engineering.verify` is called. A repeated rejection can change the route or proposal format within the existing budget. On a fresh static page Relay can link a single generated script for checked controls and repair a premature numeric result after an observed unchanged click. The browser reruns the frozen checks. Responsive checks require a positive document width within each requested viewport.
 
 Repository edits use the registered optional `max_edit_tokens` allowance. The built-in software engineer can request up to 2,048 output tokens for literal edits and cutoff recovery. Ordinary answers and worker reports keep their 512-token ceiling. Custom profiles without the setting retain their normal output ceiling. The gateway continues to enforce context fit, machine limits and the original user budget.

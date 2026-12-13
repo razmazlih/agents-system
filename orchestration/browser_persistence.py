@@ -11,6 +11,18 @@ _REQUEST = re.compile(
     r"(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)",
     re.I,
 )
+# Bind a stated storage outcome directly to the reload. A separate instruction
+# to display something after a refresh is not a promise to retain a mutation.
+_DECLARATION = re.compile(
+    r"\b(?:(?:persists?|(?:be|is|are|remain|remains|stay|stays)\s+(?:saved|retained|preserved|stored))"
+    r"\s+(?:even\s+)?(?:after|across|through)|survives?)"
+    r"\s+(?:(?:a|the)\s+)?(?:page\s+)?(?:refresh(?:es|ing)?|reload(?:s|ing)?)\b"
+    r"|\b[וש]?(?:יי?שמרו?|תי?שמר(?:נה)?|נשמר(?:ים|ות|ת)?)\s+(?:גם\s+)?(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)\b",
+    re.I,
+)
+_NEGATED = re.compile(
+    r"\b(?:no|not|never|without|cannot|[וש]?(?:לא|אין|אינ[הוםן]|בלי|ללא|אסור))\b|n['’]t\b", re.I,
+)
 _DISPLAY_EACH_IN_LIST = re.compile(r"\b(?:show|display|render)\s+each\b[^.!?;]{1,85}\bin\s+(?:a|the)\s+list\b", re.I)
 _CUSTOM_LIST_ORDER = re.compile(
     r"\b(?:sort\w*|alphabetic\w*|order(?:ed)? by|reverse|newest|oldest|filter\w*|replac\w*)\b", re.I,
@@ -18,7 +30,13 @@ _CUSTOM_LIST_ORDER = re.compile(
 
 
 def asks_for_page_replay(goal):
-    return bool(_REQUEST.search(goal))
+    if _REQUEST.search(goal):
+        return True
+    for clause in re.split(r"[.!?;,]", goal):
+        match = _DECLARATION.search(clause)
+        if match and not _NEGATED.search(clause, 0, match.start()):
+            return True
+    return False
 
 
 def lost_state_after_reload(actions, checks, number):
@@ -72,6 +90,16 @@ def add_page_replay(browser, *, limit):
     actions = browser["actions"]
     if checks_changed_state_after_reload(browser) or len(actions) > limit:
         return browser
+    # If a plan already checks a derived value on both sides of reload,
+    # require the click itself to change it. Keep the exact replay intact.
+    for index in range(len(actions) - 3):
+        click, after, navigation, replay = actions[index:index + 4]
+        if (click["type"] == "click" and after["type"] == "expect_text_exact"
+                and after["text"].strip() and replay == after and navigation["type"] == "navigate"
+                and navigation["path"] == browser["path"]):
+            transition = {"type": "click_expect_change", "selector": click["selector"],
+                          "result_selector": after["selector"], "text": after["text"]}
+            return dict(browser, actions=[*actions[:index], transition, *actions[index + 2:]])
     sample = ""
     for index, action in enumerate(actions):
         kind = action["type"]

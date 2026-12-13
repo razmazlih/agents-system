@@ -543,6 +543,11 @@ async (page) => {
   ensure(["Last recorded execution stage: correct", "Failure stage: design", "Proposal rejection: proposal_schema",
     "Proposal field: design", "Proposal issue: missing", "Proposal attempt: 3"].every(line => proposal.includes(line))
     && !proposal.includes("private diagnostic sentinel"), "Missing or unsafe engineering failure diagnostics");
+  const actionFailure = await proposalReport("cutoff", {
+    stage: "implementation", reason: "output_truncated_use_shorter_edit", attempt: 14,
+  });
+  ensure(["Failure stage: implementation", "Proposal rejection: output_truncated_use_shorter_edit",
+    "Proposal attempt: 14"].every(line => actionFailure.includes(line)), "Truncated action was not classified");
   const unknown = await proposalReport("unknown", {
     stage: "private-stage", reason: "browser_private", field: "private-field", issue: "private-issue", attempt: 99999,
   });

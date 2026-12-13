@@ -27,7 +27,7 @@ SELECTORS = {
         "test_automation_triggers",
         "test_engine.ProfileTest",
         "test_execution_delivery.BrowserProtocolTests", "test_execution_observations",
-        "test_browser_control_binding",
+        "test_browser_control_binding", "test_browser_persistence", "test_staged_page",
         "test_lab_evaluation.DatasetTests",
         "test_lab_proposals.FailureAnalysisTests",
         "test_memory_retrieval.EmbeddingSettingsTests",

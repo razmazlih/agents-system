@@ -4,6 +4,8 @@
 
 ## Software execution
 
+- [x] Preserve complete source units across output cutoffs, use bounded corrective edits, and exercise both the normal and interrupted draft paths. [Adaptive drafts](docs/ENGINEERING.md#adaptive-drafts)
+
 - [x] Keep proposal recovery available after a local context reduction, classify terminal rejection safely and verify both failure and first-pass delivery. [Incident and checks](docs/validation/proposal-recovery-2026-12-13.md)
 
 - [x] Switch repair method on repeated rejected source, retain evidence through resume and surface terminal recovery counts. [Candidate recovery checks](docs/validation/candidate-recovery-2026-12-13.md)

@@ -19,13 +19,14 @@ from execution.broker import Broker
 from execution.engineering_checks import verification_digest
 from execution.protocol import ExecutionError, digest, fingerprint
 from execution.source_index import source_excerpt
-from models import Gateway, RunBudget
+from models import BudgetExceeded, Gateway, RunBudget
 from orchestration.engineering import Design, EngineeringRun, EngineeringPlan
 from orchestration.engineering_actions import InspectedEdit, develop
 from orchestration.model_requirements import engineering_memory
-from orchestration.reports import InvalidReport
+from orchestration.reports import EngineeringProposalRejected, InvalidReport
 from scripts.accept_development import services
 from scripts.accept_repository_model import observe_run
+from tests.test_adaptive_gateway import LIGHT, make_gateway, native
 
 
 BASE = "c" * 64
@@ -367,6 +368,106 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(correction.count(original), 1)
         self.assertNotIn(other, correction)
         self.assertEqual([call["action"]["name"] for call in self.calls], ["inspect"])
+
+    async def test_truncated_action_retries_a_patch_against_verified_source_or_stops_safely(self):
+        path, source = "reading.py", "print(40 + 1)"
+        sha = digest(source.encode())
+        workspace = {"base": BASE, "files": [{"path": path, "sha256": sha, "excerpt": source,
+                                               "bytes": len(source.encode())}]}
+        checks = {"entry": path, "runtime": "python", "stdout_contains": "42"}
+        for pin, limit, repeat in ((None, 3, False), (LIGHT, 3, False), (LIGHT, 3, True), (LIGHT, 1, False)):
+            with self.subTest(pin=pin, limit=limit, repeat=repeat):
+                self.calls.clear()
+                calls, events = [], []
+
+                def respond(body):
+                    calls.append(body)
+                    if len(calls) == 1 or repeat:
+                        # Even a parseable truncated response cannot authorize a write.
+                        answer = {"action": "write", "path": path, "content": "private-truncated-value"}
+                        return httpx.Response(200, json={**native(body["model"], json.dumps(answer)), "done_reason": "length"})
+                    answer = ({"action": "patch", "path": path, "old": "+ 1", "new": "+ 2"}
+                              if len(calls) == 2 else {"action": "submit"})
+                    return httpx.Response(200, json=native(body["model"], json.dumps(answer)))
+
+                runner = EngineeringRun(self.broker, make_gateway(respond, pinned_model=pin), AgentRegistry.load())
+                budget = RunBudget(24000)
+                budget.limit_calls(limit)
+                work = runner._work(EngineeringPlan().nodes[1], "Correct the reading", workspace,
+                                    SCOPE, "home", "run", budget, lambda *args: events.append(args),
+                                    context=[], replies=None, memory=None, state=None, persist=None,
+                                    contract={"cli": checks})
+                if repeat or limit == 1:
+                    with self.assertRaises(EngineeringProposalRejected if repeat else BudgetExceeded) as caught:
+                        await work
+                    self.assertFalse(self.calls)
+                    self.assertEqual(len(calls), 2 if repeat else 1)
+                    if repeat:
+                        self.assertEqual(caught.exception.diagnostic,
+                                         {"stage": "implementation", "reason": "output_limit", "attempt": 2})
+                else:
+                    result = await work
+                    self.assertEqual(len(calls), 3)
+                    self.assertEqual(result["edits"], [{"path": path, "expected_sha256": sha, "content": "print(40 + 2)"}])
+                    self.assertEqual([row["action"]["name"] for row in self.calls], ["inspect"])
+                    self.assertEqual(calls[0]["model"] == calls[1]["model"], pin is not None)
+                self.assertEqual(budget.calls, len(calls))
+                self.assertNotIn("private-truncated-value", json.dumps([calls, events]))
+                if len(calls) > 1:
+                    messages = calls[1]["messages"]
+                    self.assertIn("one small patch", messages[0]["content"])
+                    retry = json.loads(messages[-1]["content"])
+                    self.assertEqual(retry["inspected_source"], {path: source})
+                    self.assertEqual(retry["frozen_checks"], checks)
+
+    async def test_repeated_inspection_refocuses_on_the_checked_source(self):
+        calls, events = [], []
+        def respond(body):
+            calls.append(json.loads(body["messages"][-1]["content"]))
+            action = ({"action": "inspect"} if len(calls) <= 2 else
+                      {"action": "patch", "path": "units.py", "old": "2", "new": "3"})
+            return httpx.Response(200, json=native(body["model"], json.dumps(action)))
+
+        runner = EngineeringRun(self.broker, make_gateway(respond), AgentRegistry.load())
+        checks = {"entry": "units.py", "runtime": "python", "stdout_contains": "3"}
+        result = await runner._work(
+            EngineeringPlan().nodes[2], "Correct the unit count", {"base": BASE, "files": []},
+            SCOPE, "home", "run", RunBudget(24000), lambda *args: events.append(args),
+            context=[], replies=None, memory=None, state=None, persist=None,
+            previous=[{"path": "units.py", "content": "print(2)"}],
+            failure=json.dumps({"error": "cli_assertion_failed"}), contract={"cli": checks})
+        self.assertEqual(calls[-1]["current_source"], {"units.py": "print(2)"})
+        self.assertEqual(calls[-1]["frozen_checks"], checks)
+        self.assertTrue(any(d.get("strategy") == "focused_patch" for _, d in events))
+        self.assertEqual(result["edits"][0]["content"], "print(3)")
+        self.assertEqual(len(self.calls), 2)
+
+    async def test_truncated_new_file_only_expands_the_corrective_action_within_budget(self):
+        calls = []
+        put = {"action": "write", "path": "count.py", "content": "print(6 * 7)"}
+
+        def send(request):
+            calls.append(json.loads(request.content))
+            answer = put if len(calls) < 3 else {"action": "submit"}
+            return httpx.Response(200, json={"model": "fixture:local", "choices": [
+                {"message": {"content": json.dumps(answer)}, "finish_reason": "length" if len(calls) == 1 else "stop"}],
+                "usage": {"prompt_tokens": 150, "completion_tokens": 30}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(send))
+        runner = EngineeringRun(self.broker, gateway, AgentRegistry.load())
+        budget = RunBudget(24000)
+        budget.limit_calls(3)
+        result = await runner._work(
+            EngineeringPlan().nodes[1], "Build a Python CLI to calculate six times seven.",
+            {"base": BASE, "files": []}, SCOPE, "home", "run", budget, lambda *args: self.events.append(args),
+            context=[], replies=None, memory=None, state=None, persist=None,
+            contract={"cli": {"entry": put["path"], "runtime": "python", "stdout_contains": "42"}})
+        self.assertEqual([call["max_tokens"] for call in calls], [3600, 5400, 3600])
+        self.assertEqual(budget.calls, 3)
+        self.assertEqual([row["action"]["name"] for row in self.calls], ["inspect"])
+        self.assertEqual(result["edits"][0]["content"], put["content"])
+        self.assertEqual([d["strategy"] for k, d in self.events if k == "engineering.adapting"], ["compact_write"])
 
     async def test_rejected_inspection_edit_leaves_no_coverage_for_a_different_decision(self):
         original = "export const size = 12;"

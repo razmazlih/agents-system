@@ -2,6 +2,8 @@
 
 ## Adaptive execution
 
+Measure fresh browser builds and incremental edits separately. Track incomplete writes, repeated reads, verification failures and independent browser results on new workloads before generalizing the development results.
+
 Extend [proposal recovery coverage](docs/validation/proposal-recovery-2026-12-13.md) to fresh unscripted tasks with and without draft exploration and with multiple eligible local models. Track rejected plans separately from rejected implementations.
 
 The [first compiled frontend profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) supports a reviewed React/Vite dependency set and passed hosted OCI with scripted decisions. Qualify real-model performance before expanding the package catalog or adding another web framework.

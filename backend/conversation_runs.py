@@ -25,6 +25,7 @@ from orchestration.capacity import EngineUnavailable, JobCapacity
 from orchestration.adaptive import DYNAMIC_MODEL_CALLS
 from orchestration.candidate_loop import CandidateRecoveryExhausted
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
+from orchestration.engineering_actions import Correction, MAX_DECISIONS
 from orchestration.exact_checks import arithmetic_result
 from orchestration.finite_selection import selection_problem
 from orchestration.goals import GoalPlan, build_plan
@@ -37,6 +38,13 @@ from strategy_contract import DynamicStrategy
 
 
 logger = logging.getLogger(__name__)
+_ACTION_REJECTIONS = frozenset({
+    "choose_one_action", "complete_required_files", "invalid_probe_fields", "read_listed_paths",
+    "invalid_read_range", "choose_registered_action", "invalid_edit_fields", "read_entire_file_before_edit",
+    "use_unique_existing_anchor", "invalid_source_size", "unchanged_source", "repair_before_resubmitting",
+    "investigate_source_before_verification", "invalid_action_format", "output_truncated_use_shorter_edit",
+    "edit_only_profile_source_files",
+})
 _LOCAL_UNAVAILABLE = {
     "ollama_offline": "Ollama is unavailable. Start the local Ollama service and retry.",
     "model_not_installed": "No compatible local chat model is installed in the configured inference engine.",
@@ -808,6 +816,17 @@ class ConversationRuns:
                     self.store.checkpoint(run_id, step.id, step.agent, result)
                     checkpoints[step.id] = result
                     return
+                except Correction as error:
+                    if runner is not self.engineering or step.id not in {"implementation", "verification"}:
+                        raise
+                    # The action engine has already consumed its evidence-based corrections.
+                    # Report its decision count without exposing the stored draft or feedback.
+                    slot = "engineering_build" if step.id == "implementation" else "engineering_repair"
+                    cursor = self.store.engineering_progress(run_id, slot) or {}
+                    decisions = cursor.get("action_engine", {}).get("decisions")
+                    reason = error.reason if type(error.reason) is str and error.reason in _ACTION_REJECTIONS else "invalid_action"
+                    number = decisions if type(decisions) is int and 1 <= decisions <= MAX_DECISIONS else attempt
+                    raise EngineeringProposalRejected(step.id, reason, number) from None
                 except ProviderUnavailable as error:
                     if error.reason in _LOCAL_UNAVAILABLE:
                         # Operator-action reasons must not consume bounded retries.
