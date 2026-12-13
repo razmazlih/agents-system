@@ -4,6 +4,9 @@
 
 ## Software execution
 
+- [x] Connect the React/Vite TypeScript profile to Auto, draft probes, browser checks, preview and retained edits.
+- [ ] Run the [enforcing OCI and installed-model checks](docs/validation/react-vite-2026-12-13.md) on the exact feature revision.
+
 Under the [internal merge policy](docs/CODEX_COMPARISON.md#internal-development-merges), private rounds and custody work below remain future qualification tasks. They do not block internal development.
 
 - [x] Compare main, the prior adaptive branch and a disposable action-first variant through Auto. Separate inventory, work attempts and verified artifacts. [Results](docs/validation/execution-reliability-2026-12-12.md)

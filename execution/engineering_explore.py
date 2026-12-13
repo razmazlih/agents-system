@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError, field_validator
 
 from . import development
+from .web_builds import BUILDS, claims_web_build
 from .browser import BrowserCheck, _Report, _Viewport, _valid_selector
 from .protocol import ExecutionError, MAX_FILE_BYTES, Strict, apply_edits, digest, source_path, source_revision
 from .source_index import search, source_excerpt
@@ -25,7 +26,7 @@ class _Search(Strict):
 
 
 class _Named(Strict):
-    name: Literal["inspect", "build", "test", "lint", "serve"]
+    name: Literal["inspect", "build", "test", "lint", "serve", "typecheck"]
 
 
 class _Browser(Strict):
@@ -170,6 +171,15 @@ def _observe(broker, files, plan, cache, wheels, action, cancel):
         if plan["status"] != "supported":
             raise ExecutionError("unsupported_environment", "Review the locked environment diagnostics")
         raise ExecutionError("approval_required", "The candidate lock needs operator approval")
+    if action.name in {"cli", "browser"} and claims_web_build(files):
+        web = BUILDS.get(plan["profile"])
+        if not web or action.name != "browser" or action.check.server != "static" or action.check.entry not in (".", web.entry):
+            raise ExecutionError("unsupported_environment", "Use a supported web build and static browser check")
+        result = development.compile_web(broker.sandbox, files, web.profile, timeout=22, cancel=cancel)
+        if result.exit_code:
+            return {"ok": False, "exit_code": result.exit_code, **_output(result)}
+        check = action.check.model_copy(update={"entry": web.entry})
+        return _browser(broker, result.artifacts, action.model_copy(update={"check": check}), {}, cancel)
     if action.name == "cli":
         return _command(broker, files, action, wheels, cancel)
     if action.name == "browser":

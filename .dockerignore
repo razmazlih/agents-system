@@ -57,3 +57,5 @@ scripts/validation_evidence.py
 !frontend/*.css
 !frontend/vendor/message-grammar.js
 !frontend/vendor/message-grammar.LICENSE.txt
+!execution/react_vite/*.json
+!execution/react_vite/*.mjs

@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 import json
 
+from execution.web_builds import requested as web_build_requested
 from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget
 from orchestration.model_requirements import action_route, depth_receipt, emit_model_call, route_event
 from orchestration.delivery_intent import (
@@ -34,7 +35,7 @@ Test means run checks without edits. Troubleshooting advice remains explain.
 Requests to add or extend existing behavior are edit or continue. Apply conventions
 from earlier user turns only when relevant to the current request.
 Capabilities asks what Relay can do, without asking it to perform a task.
-For build choose source when the user requests standalone source files, specific filenames,
+For build choose source when the user requests React, Vite, standalone source files, specific filenames,
 a static or offline web app, games, scripts, or custom calculations and interactions.
 This takes precedence over CRUD: a static tracker delivered as HTML, CSS and JavaScript
 is {"intent":"build","target":"source"}. Choose managed for standard forms, CRUD, search
@@ -207,5 +208,10 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy("auto", intent, "intent_unclear" if intent == "unclear" and likely_work else None, usage)
     if target == "current" and previous:
         return Strategy(previous, intent, model_usage=usage)
+    if web_build_requested(message.prompt):
+        if intent == "build":
+            return Strategy("engineering", intent, model_usage=usage)
+        if target == "current" and intent in {"edit", "repair", "continue"}:
+            return Strategy("engineering", intent, "workspace_required", usage)
     mode = _MODES.get(target, "repository")
     return Strategy(mode, intent, "workspace_required" if mode == "repository" else None, usage)

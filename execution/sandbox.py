@@ -402,6 +402,10 @@ class ContainerSandbox:
             if discovery or argv == ("dev-lint-py",):
                 return self._development_driver("unittest", *argv[4:]) if discovery else self._development_driver("lint")
         if self.profile in {"web", "node"}:
+            if argv in (("dev-react-vite", "build"), ("dev-react-vite", "typecheck")):
+                from .web_builds import driver
+                program, lock = driver()
+                return ("node", "--input-type=module", "-e", program, lock, argv[1])
             if argv[0] in {"framework-node-policy", "framework-node-new-test"}:
                 add_test = argv[0] == "framework-node-new-test"
                 if (len(argv) != (4 if add_test else 3)

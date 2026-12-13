@@ -80,7 +80,10 @@ COMMANDS = {
 }
 TIMEOUTS = {"challenge-safety": 180, "challenge-restart": 180, "challenge-limits": 180, "challenge-migration": 180,
             "improvement-lab": 300, "unit": 300, "integration": 900, "repository-fixture": 300, "managed-application": 300, "project-skills": 300, "browser": 1200,
-            "container": 1500, "oci": 300, "real-model": 600}
+            "container": 1500,
+            # Whole serial suite, including React creation, repair, edit and rebuild.
+            # Each broker command and browser job retains its own deadline.
+            "oci": 450, "real-model": 600}
 UNITTEST_TIERS = {"challenge-safety", "challenge-restart", "challenge-limits", "challenge-migration",
                   "improvement-lab", "unit", "integration", "oci", "repository-fixture", "managed-application", "project-skills"}
 EVIDENCE_CLASS = {
@@ -89,7 +92,7 @@ EVIDENCE_CLASS = {
     "challenge-limits": "bounded SQLite queues, Unix socket admission, subprocess output and deadlines, model accounting and simulated engine resource inspection",
     "challenge-migration": "synthetic SQLite schemas v1 through v6 upgraded locally, legacy v7 scheduler authorization, preserved data and rollback checks",
     "improvement-lab": "actual deterministic planning, specialist routing, SQLite, scoped scheduling and private release staging; scripted model and sandbox transports for software patches and metadata fixtures",
-    "oci": "isolated OCI parser and candidate retrieval with an immutable image",
+    "oci": "isolated OCI parsing, retrieval, application, service, preview and React/Vite checks with an immutable image",
     "unit": "offline unit checks",
     "integration": "offline integration and fixture transport",
     "repository-fixture": "repository message API, durable controller and broker with scripted model and command results",

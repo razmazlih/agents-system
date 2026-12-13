@@ -207,6 +207,23 @@ class ValidationEvidenceTests(unittest.TestCase):
                 self.assertEqual(evidence.measure("oci", image="sha256:" + "0"*64)["status"], "BLOCKED")
             run.assert_not_called()
 
+    def test_oci_requires_full_suite_even_after_a_long_build(self):
+        from scripts.test_offline import SELECTORS
+
+        self.assertEqual(evidence.COMMANDS["oci"], ["-m", "scripts.test_offline", "container"])
+        self.assertIn("test_web_builds.WebOCITests", SELECTORS["container"])
+        with patch.object(evidence.subprocess, "Popen") as start:
+            start.return_value.wait.return_value = 0
+            evidence.run_gate("oci", {})
+            budget = start.return_value.wait.call_args.kwargs["timeout"]
+            self.assertGreater(budget, 300)
+            self.assertLessEqual(budget, 450)
+        with patch.object(evidence, "oci_environment", return_value={}):
+            for outcome in ((0, b"Ran 2 tests in 320.0s\n\nOK (skipped=1)"), (None, b"")):
+                with self.subTest(outcome=outcome), patch.object(evidence, "run_gate", return_value=outcome):
+                    receipt = evidence.measure("oci", image="sha256:" + "a" * 64)
+                    self.assertEqual(receipt["status"], "FAILED")
+
     def test_oci_wires_private_service_to_the_verified_image_and_socket(self):
         image = "sha256:" + "a" * 64
         with patch.object(Path, "is_socket", side_effect=lambda path: path == Path("/var/run/docker.sock"),
