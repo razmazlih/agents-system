@@ -2,6 +2,17 @@
 
 ## Adaptive drafts
 
+Auto can continue an imported static page without a prior conversation delivery.
+For an unscoped edit of the current project, Relay checks that the complete
+inventory matches the approved static profile and that no checkout, protected
+tests or repository edit scope is present. The scoped engineering capability
+check still runs before admission. Explicit repository work keeps its route.
+
+After submission the verifier receives structured interface selectors. For an
+unambiguous Python or Node command it can also receive the entry and runtime
+from the draft inventory. It must derive the assertions from the request.
+The broker validates fixture paths and runs the submitted code in isolation.
+
 In incremental builds the available source actions depend on the broker inventory and the current draft. An empty tree starts with a write. A rejected read on that tree triggers a write-only correction on Ollama, scoped to the manifest when one exists. Once files exist, normal reads and probes return. Existing files still require verified source before editing. Repeated invalid proposals without new evidence stop under the action journal's cycle guard.
 
 For eligible new browser builds Relay writes markup, script and styles separately. A cut-off reply cannot be staged. On open-ended projects a truncated action can trigger an exact patch or a compact new file. The corrective request for a missing file can request up to 5,400 output tokens. The gateway enforces the remaining context and cumulative limits. Repeated inspection during repair can supply the complete changed files for a focused patch when they fit. The original tool, read and verification boundaries still apply.

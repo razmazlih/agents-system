@@ -33,6 +33,10 @@ _EXPLICIT_MANAGED_EDIT = re.compile(
 _SOURCE = re.compile(_BUILD + _ARTICLE +
                      r"(?:(?:web|python|node|static|full[- ]stack|flask|javascript)\s+){1,2}"
                      r"app(?:lication)?\b", re.I)
+_RUNTIME = r"(?:python|פייתון|node(?:\.js)?|javascript)"
+_PROGRAM = re.compile(_BUILD + _ARTICLE +
+                      rf"(?:{_RUNTIME}\s+(?:program|script)\s+that|"
+                      rf"(?:תוכנית|תכנית|סקריפט)\s+ב?[־-]?{_RUNTIME}\s+ש\w+)\b", re.I)
 _WEBSITE = re.compile(_BUILD + _ARTICLE + _WEB_MODIFIERS +
                       r"(?:web\s?site|landing page|web\s?page|אתר|דף נחיתה|עמוד אינטרנט)\b", re.I)
 # A local demo can name its deliverable in the next sentence. A filename alone
@@ -372,6 +376,9 @@ def delivery_intent(prompt, *, mode="auto"):
         return DeliveryIntent(mode="engineering")
     if repository_edit:
         return DeliveryIntent(mode="repository")
+    if _PROGRAM.match(instruction) and not (repository or _REPO.search(instruction)
+                                            or _CODE_BLOCK_REPLY.search(instruction)):
+        return DeliveryIntent(mode="engineering")
     if footer_addition(text):
         return DeliveryIntent(follows_project_work=True, artifact_scope_needed=True)
     if _INLINE_CODE_REQUEST.match(line) and not repository:

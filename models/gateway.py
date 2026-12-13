@@ -600,7 +600,11 @@ class Gateway:
                            and requirements.domain == "software" and "coding" in profile.capabilities)
             requested, applied, _, _ = self._attempt_effort(profile, requirements, eligible[profile])
             thinking_fit = requested == "none" or applied not in {None, "none"}
-            common = (profile.name == strengthen_after, not relevant, not specialized)
+            # A corrected software plan can change representation on the same
+            # model. Prefer another coding model when one fits, without forcing
+            # a downgrade to a general chat model just to change the name.
+            replan = strengthen_after is not None and requirements.action == "plan"
+            common = (replan and not specialized, profile.name == strengthen_after, not relevant, not specialized)
             evidence = -quality[profile] if compare_quality else 0
             cost = costs[profile] if compare_cost else 0
             if prefer_quality:
@@ -736,7 +740,7 @@ class Gateway:
         stage("queued")
         async with AsyncExitStack() as stack:
             try:
-                await stack.enter_async_context(self.resources.reserve(
+                lease = await stack.enter_async_context(self.resources.reserve(
                     route.model, profile.memory_mib, context, profile.kv_mib_per_ktoken,
                     deadline=budget.deadline, execution=profile.execution))
             except ResourceUnavailable:
@@ -752,6 +756,14 @@ class Gateway:
                 kwargs["ollama_context"] = self._context_window(profile)
                 kwargs["ollama_keep_alive"] = "30s" if policy.mode == "eco" else "90s"
                 if not self.resources.loaded(route.model):
+                    # Transient classifiers and recovery calls can otherwise
+                    # strand the main model outside the desktop envelope.
+                    # Never request eviction of an already warm or pinned model.
+                    if (self.settings.inference_scope == "desktop_host" and not self._pin()
+                            and (not lease.retain or route.reason == "verification_retry" or len(reasons) > 1
+                                 or requirements and requirements.action == "intent"
+                                 and len(self.ollama_status()["available"]) > 1)):
+                        kwargs["ollama_keep_alive"] = 0
                     if on_status is not None:
                         on_status("model_loading")
                     stage("loading")

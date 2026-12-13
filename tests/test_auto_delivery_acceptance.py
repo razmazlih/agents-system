@@ -338,6 +338,96 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await api.get(chat)).raise_for_status().json()["runs"], [])
             self.assertEqual(set(operations), {("default", op) for op in ("probe", "checkout.status", "files.list")})
 
+    async def test_current_static_import_uses_scoped_engineering_without_an_edit_grant(self):
+        from execution.protocol import ExecutionError
+        from scripts.accept_repository_model import action
+
+        files = {"index.html": '<h1 id="name">Map</h1><script src="ui.js"></script>',
+                 "ui.js": 'const heading = document.querySelector("#name");', "theme.css": "h1 {color:navy}"}
+        inspections = []
+
+        class ObservedBroker(Broker):
+            scoped = True
+
+            def dispatch(self, project, operation, args, **kwargs):
+                if operation == "engineering.inspect":
+                    inspections.append((project, args))
+                    raise ExecutionError("sandbox_unavailable", "Fixture stops at the sandbox boundary")
+                result = super().dispatch(project, operation, args, **kwargs)
+                if operation == "probe" and not self.scoped:
+                    result.pop("scoped_engineering", None)
+                return result
+
+        def classify(request):
+            self.assertTrue(json.loads(request.content)["messages"][0]["content"].startswith("Software delivery intent"))
+            return httpx.Response(200, json={"model": "fixture:local", "choices": [
+                {"message": {"content": json.dumps({"intent": intent, "target": target})}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 90, "completion_tokens": 12}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(classify))
+        with TemporaryDirectory(dir="/tmp") as root, patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with services(Path(root), None) as (admin, _):
+                await action(admin, "files.import", {"files": files}, approved=True, scope="/api/projects/default")
+            async with services(Path(root), None, broker_factory=ObservedBroker, client_role="OPERATOR") as (api, publication):
+                endpoint = "/api/projects/default/engineering/"
+                denied = await api.post(endpoint + "approval", json={"operation": "files.import", "arguments": {"files": files}})
+                self.assertEqual(denied.status_code, 403)
+                for intent, target, expected in (("continue", "current", "engineering"), ("edit", "current", "engineering"),
+                                                 ("edit", "repository", "repository"), ("test", "current", "repository")):
+                    chat, response = await self.submit(api, "Continue the existing project with a compact map legend.")
+                    self.assertEqual(response.status_code, 202, response.text)
+                    row, _ = await observe_run(api, f"{chat}/runs/{response.json()['id']}", timeout=10)
+                    self.assertEqual(row["strategy"], expected)
+                    self.assertEqual(row["delivery_route"]["intent"], intent)
+                    if expected == "engineering":
+                        self.assertEqual(inspections[-1], ("default", {"conversation": chat.split("/")[-1], "preflight": True}))
+                        self.assertEqual(row["error"]["code"], "sandbox_unavailable")
+                intent, target = "edit", "current"
+                for request in (
+                    {"mode": "repository", "prompt": "Update the map legend."},
+                    {"mode": "auto", "prompt": "Update the map legend.", "editable_paths": ["ui.js"]},
+                    {"mode": "auto", "prompt": "Run the tests first, then update the map legend."},
+                ):
+                    path = "/api/projects/default/conversations"
+                    created = (await api.post(path, json={"title": "Repository constraint"})).raise_for_status().json()
+                    chat = f"{path}/{created['id']}"
+                    accepted = (await api.post(chat + "/messages", json=request)).raise_for_status().json()
+                    row, _ = await observe_run(api, f"{chat}/runs/{accepted['id']}", timeout=10)
+                    self.assertEqual(row["strategy"], "repository")
+                self.assertEqual(len(inspections), 2)
+                ObservedBroker.scoped = False
+                chat, refused = await self.submit(api, "Continue the existing project with a compact map legend.")
+                self.assertEqual(refused.status_code, 503, refused.text)
+                self.assertEqual(refused.json()["code"], "broker_upgrade_required")
+                self.assertEqual((await api.get(chat)).raise_for_status().json()["runs"], [])
+                self.assertEqual(publication.publish_count, 0)
+
+    async def test_static_workspace_requires_matching_visible_inventory_and_no_repository_scope(self):
+        from unittest.mock import AsyncMock
+        from backend.extensions import workspace_strategy
+
+        listing = [{"path": "index.html", "sha256": "a" * 64}, {"path": "theme.css", "sha256": "b" * 64}]
+        plan = {"profile": "static", "status": "supported", "approved": True, "authorization_request": None}
+        receipt = {"development": plan, "editable_paths": [], "checks": {"files": 0}, "files": listing}
+        unpinned = {"available": False, "checkout": None}
+        for name, checkout, files, change in (
+            ("pin", {"available": True, "checkout": {"commit": "c" * 40}}, listing, {}),
+            ("mixed", unpinned, [*listing, {"path": "server.py", "sha256": "c" * 64}], {}),
+            ("hidden", unpinned, [*listing, {"path": "grader.js", "sha256": "c" * 64}], {}),
+            ("changed", unpinned, listing, {"files": [listing[0], dict(listing[1], sha256="d" * 64)]}),
+            ("tests", unpinned, listing, {"checks": {"files": 1}}),
+            ("scope", unpinned, listing, {"editable_paths": ["src.js"]}),
+            ("approval", unpinned, listing, {"development": dict(plan, approved=False)}),
+            ("other_runtime", unpinned, listing, {"development": dict(plan, profile="node")}),
+        ):
+            with self.subTest(name=name):
+                call = AsyncMock(side_effect=[checkout, {"files": files}, {**receipt, **change}])
+                route = await workspace_strategy(SimpleNamespace(call=call), "demo", current_edit=True)
+                self.assertEqual(route, "repository")
+                if name == "pin":
+                    call.assert_awaited_once_with("demo", "checkout.status")
+
     async def test_local_page_auto_routes_scoped_import_and_asks_on_ambiguity(self):
         from scripts.accept_repository_model import action
 

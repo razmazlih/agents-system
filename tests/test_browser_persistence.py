@@ -53,6 +53,16 @@ class PersistenceRequestTests(TestCase):
             {"type": "navigate", "path": "/"},
             {"type": "expect_text_exact", "selector": "#saved", "text": "Apricot"},
         ])
+        # Submitting a form does not depend on the order of its fields.
+        fields = [["fill", "#label", "Apricot"], ["fill", "#units", "12"]]
+        submit = [["click", "#save"], ["expect_text_exact", "#saved", "Apricot"]]
+        for order in (fields, fields[::-1]):
+            saved = check(order + submit)
+            self.assertTrue(observes_page_reload(saved))
+            self.assertEqual(saved["actions"][-3:], browser["actions"][-3:])
+        for intervening in (["fill", "#label", "Pear"], ["click", "#reset"], ["navigate", "/"]):
+            with self.assertRaisesRegex(InvalidReport, "reload"):
+                check(fields + [intervening] + submit)
 
     def test_computed_value_replayed_after_click_requires_observed_change(self):
         from orchestration.browser_persistence import add_page_replay

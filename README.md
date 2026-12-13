@@ -6,6 +6,8 @@ Relay היא סביבת עבודה עם AI בעברית ובאנגלית. לכל
 
 [הפעלה מקומית](#run-locally) · [עבודה בשיחה](#examples) · [איך זה עובד](#architecture) · [למידה](#continuous-learning) · [פיתוח ובדיקות](#repository-map)
 
+ב־Docker Desktop על Mac, ברירת המחדל לניתוב למודל מקומי היא 8GiB וההקשר מוגבל ל־4,096 טוקנים. לפני שינוי התקציב בדקו כמה זיכרון פנוי בפועל ואילו מודלים נשארים טעונים בין קריאות. [הגדרות השרת המקומי](docs/LOCAL_COMPOSE.md) · [דוח יציבות הביצוע](docs/validation/execution-stability-2026-12-13.md)
+
 ![מסך השיחה של Relay בעברית, עם בורר פרויקט ותיבת הודעה](docs/screenshots/relay-workbench-he.png)
 
 <a id="run-locally"></a><a id="server"></a><a id="install-on-a-private-server"></a>

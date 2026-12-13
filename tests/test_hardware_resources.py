@@ -1,6 +1,7 @@
 """Fixture and transport validation for hardware-adaptive model admission."""
 
 import asyncio
+from dataclasses import replace
 import time
 import unittest
 
@@ -8,7 +9,7 @@ import httpx
 
 from models.hardware import (GPU, Hardware, Inventory, MIB, OllamaInventory, ResidentModel,
                              _linux_meminfo, _mac_available, _mac_gpu_backend)
-from models.resources import ResourceManager, ResourceUnavailable, choose_profile
+from models.resources import ResourceManager, ResourceUnavailable, choose_profile, inference_probe
 
 
 def mac(total=65536, available=44000, **overrides):
@@ -154,6 +155,74 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
             async with manager.reserve("small", 4000, 4096, deadline=time.monotonic() - 0.01):
                 self.fail("Expired request entered")
 
+    async def test_desktop_refresh_does_not_wake_waiters_for_unchanged_inventory(self):
+        async def inventory():
+            return Inventory(("first",), ())
+        manager = ResourceManager(probe=inference_probe("desktop_host", 8192, "gpu"), inventory=inventory)
+        await manager.refresh()
+        async with manager.reserve("first", 3200, 512, deadline=time.monotonic()+5):
+            waiting = manager._changed
+            await manager.refresh()
+            self.assertFalse(waiting.is_set())
+        self.assertTrue(waiting.is_set())
+
+    async def test_desktop_envelope_includes_idle_models_between_serial_requests(self):
+        # Unlike native macOS, the container cannot measure real host headroom.
+        loaded = ()
+        async def inventory():
+            return Inventory(("first", "second", "small"), loaded)
+
+        manager = ResourceManager(probe=inference_probe("desktop_host", 30720, "gpu"),
+                                  inventory=inventory, context_limit=16384, engine_parallel=1)
+        await manager.refresh()
+        self.assertTrue(manager.fits("second", 17333, 2048))
+        deadline = time.monotonic() + 10
+        async with manager.reserve("first", 21500, 2048, 192, deadline=deadline) as lease:
+            self.assertFalse(lease.retain)
+            loaded = (ResidentModel("first", 18746, 18746, 16384),)
+        await manager.refresh()
+        self.assertFalse(manager.fits("second", 17333, 2048))
+        self.assertTrue(manager.fits("first", 21500, 2048, 192))
+        self.assertTrue(manager.fits("small", 3100, 2048))
+        with self.assertRaises(ResourceUnavailable):
+            async with manager.reserve("second", 17333, 2048, deadline=deadline):
+                self.fail("The other idle runner still consumes the desktop budget")
+        loaded = ()
+        await manager.refresh()
+        self.assertTrue(manager.fits("second", 17333, 2048))
+        async with manager.reserve("second", 17333, 2048, deadline=deadline) as lease:
+            self.assertTrue(lease.retain)
+            loaded = (ResidentModel("first", 24682, 24682, 16384),)
+        await manager.refresh()
+        self.assertFalse(manager.fits("first", 21500, 2048, 192))
+
+    async def test_desktop_counts_idle_and_inflight_runners_once_across_leases(self):
+        hardware = replace(inference_probe("desktop_host", 30720, "gpu")(), logical_cores=12)
+        loaded = (ResidentModel("idle", 8000, 8000, 2048),)
+
+        async def inventory():
+            return Inventory(("first", "second", "idle"), loaded)
+
+        manager = ResourceManager(mode="performance", probe=lambda: hardware, inventory=inventory,
+                                  context_limit=2048, engine_parallel=2, loaded_limit=2)
+        deadline = time.monotonic() + 5
+        async with manager.reserve("first", 10500, 512, deadline=deadline):
+            # The first call is still loading. Either fits beside the idle
+            # runner, but the combined 30,536 MiB exceeds the 26,880 MiB cap.
+            second = manager._reservation("second", 10500, 512, 128, "auto")
+            self.assertIsNotNone(second)
+            self.assertFalse(manager._has_capacity(second, "auto"))
+            loaded = (ResidentModel("first", 10500, 10500, 2048),)
+            async with manager.reserve("second", 10500, 512, deadline=deadline):
+                self.assertEqual(manager.describe()["active"], 2)
+
+    async def test_desktop_cannot_admit_a_cold_model_with_unknown_residency(self):
+        async def inventory():
+            return Inventory(("model",), None)
+        manager = ResourceManager(probe=inference_probe("desktop_host", 8192, "gpu"), inventory=inventory)
+        await manager.refresh()
+        self.assertFalse(manager.fits("model", 3196, 4096))
+
     async def test_residency_is_not_shared_across_different_models(self):
         async def inventory():
             return Inventory(("loaded", "small"), (ResidentModel("loaded", 14_000, 14_000, 4096),),
@@ -210,6 +279,35 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EngineInventoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ambiguous_runners_do_not_look_like_safe_desktop_capacity(self):
+        runner = {"name": "light:1b", "size": 1000 * MIB}
+        rows = []
+
+        def dispatch(request):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [runner]})
+            self.assertEqual(request.url.path, "/api/ps")
+            return httpx.Response(200, json={"models": rows})
+
+        inventory = OllamaInventory("http://127.0.0.1:11434/v1", transport=httpx.MockTransport(dispatch))
+        manager = ResourceManager(probe=inference_probe("desktop_host", 8192, "gpu"), inventory=inventory)
+        for invalid in (
+            None, {"size": MIB}, {"name": "bad name", "size": MIB},
+            {"name": "unknown"}, {"name": "unknown", "size": "?"}, {"name": "unknown", "size": 0},
+            {"model": "light:1b", "size": 6500 * MIB},
+        ):
+            with self.subTest(invalid=invalid):
+                rows = [runner, invalid]
+                await manager.refresh()
+                self.assertTrue(manager.installed("light:1b"))
+                self.assertIsNone(manager.inventory.loaded)
+                self.assertFalse(manager.fits("light:1b", 1000, 512))
+        for rows in ([], [runner], [runner, {"name": "extra:1b", "size": MIB}]):
+            with self.subTest(valid=rows):
+                await manager.refresh()
+                self.assertEqual(len(manager.inventory.loaded), len(rows))
+                self.assertTrue(manager.fits("light:1b", 1000, 512))
+
     async def test_inventory_reads_local_observations_only(self):
         routes = []
 

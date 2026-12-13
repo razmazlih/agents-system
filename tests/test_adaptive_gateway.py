@@ -15,7 +15,7 @@ from backend.conversation_runs import _failure
 from memory.store import Store
 from models import BudgetExceeded, Gateway, Generation, ModelError, ProviderUnavailable, RunBudget, ToolSpec
 from models.hardware import GPU, Hardware, OllamaInventory
-from models.resources import ResourceManager
+from models.resources import ResourceManager, inference_probe
 from models.route_evidence import RouteEvidence
 from models.routing import RouteRequest
 from orchestration.adaptive import AdaptiveRun
@@ -212,6 +212,37 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rejected.exception.reason, reason)
                 self.assertEqual(requests, [STRONG])
 
+    async def test_desktop_intent_does_not_retain_a_cold_classifier_across_routes(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"]))
+
+        desktop = {"RELAY_COMPOSE": "1", "MODEL_LOCAL_SERVICE": "docker-desktop",
+                   "MODEL_LOCAL_URL": "http://host.docker.internal:11434/v1",
+                   "COMPOSE_OLLAMA_HOST_MEMORY_MIB": "30720"}
+        intent = RouteRequest("structured", strength="medium", action="intent", complexity="routine",
+                              prefer_quality=False, reasoning=False)
+        for env, pin, warm, expected in (
+                (desktop, None, [], 0), ({}, None, [], "90s"), (desktop, LIGHT, [], "90s"),
+                (desktop, None, [{"name": LIGHT, "size": 4_700_000_000}], "90s")):
+            with self.subTest(desktop=bool(env), pin=pin, warm=bool(warm)):
+                gateway = make_gateway(handler, env=env, pinned_model=pin, loaded=warm)
+                await self.generate(gateway, requirements=intent)
+                self.assertEqual(requests[-1]["keep_alive"], expected)
+        retry = RouteRequest("structured", strength="medium", action="plan", domain="software")
+        gateway = make_gateway(handler, env=desktop)
+        result = await self.generate(gateway, requirements=retry, strengthen_after=STRONG)
+        self.assertEqual((result.model, requests[-1]["keep_alive"]), (LIGHT, 0))
+        for memory, expected in ((30720, 0), (40960, "90s")):
+            gateway = make_gateway(handler, env={**desktop, "MODEL_CONTEXT_TOKENS": "16384",
+                                                  "COMPOSE_OLLAMA_HOST_MEMORY_MIB": str(memory)})
+            gateway.resources._probe = inference_probe("desktop_host", memory, "gpu")
+            gateway.resources.context_limit = 16384
+            result = await self.generate(gateway, requirements=retry)
+            self.assertEqual((result.model, requests[-1]["keep_alive"]), (STRONG, expected))
+
     async def test_warm_route_satisfies_routine_action_without_unnecessary_thinking(self):
         requests = []
         loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,
@@ -247,6 +278,9 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                 gateway = make_gateway(handler, available=available, env=env, loaded=warm)
                 result = await self.generate(gateway, requirements=requirement, json_object=True)
                 self.assertEqual(result.model, expected)
+                retry = await self.generate(gateway, requirements=requirement, json_object=True,
+                                            strengthen_after=STRONG)
+                self.assertEqual(retry.model, expected)
 
     async def test_software_specialist_answer_fits_2048_context_without_edit_allowance(self):
         goal = "Explain a Python function."
@@ -349,6 +383,13 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0]["format"], "json")
         with self.assertRaises(InvalidReport):
             parse_delivery_decision('{"intent":"edit","target":"current","approved":true}')
+        for raw, expected in (
+            ('{"intent":"plan","target":"none"}', ("plan", "none")),
+            ('{"intent":"build","target":"source"}', ("build", "source")),
+        ):
+            self.assertEqual(parse_delivery_decision(raw), expected)
+        with self.assertRaises(InvalidReport):
+            parse_delivery_decision('{"intent":"plan","target":"source"}')
 
     async def test_schema_preview_and_dispatch_agree_on_pinned_utf8_context(self):
         requests = []

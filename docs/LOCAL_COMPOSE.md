@@ -62,7 +62,13 @@ real local inference explicitly, run
 Docker Desktop cannot observe the native Mac's memory pressure from the app container, so the workbench
 uses a conservative declared budget. Set `COMPOSE_OLLAMA_HOST_MEMORY_MIB` only
 to an amount reserved for Ollama on the host. Requests still pass context and
-model residency admission. See [resource policy](ADAPTIVE_HARDWARE.md).
+model residency admission. The Docker Desktop fallback of 8,192 MiB limits
+the effective context to 4,096 tokens even if the requested window is larger.
+Check the current Mac's sustained headroom, swap activity and thermal state
+before reserving more. A single active call may leave multiple runners
+resident. Relay checks Ollama's running inventory again at admission, accounts
+for other resident models and blocks dispatch when that inventory is unknown.
+See [resource policy](ADAPTIVE_HARDWARE.md).
 
 ### Website building on Mac
 

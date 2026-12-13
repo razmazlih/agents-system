@@ -71,6 +71,9 @@ def choose_profile(hardware, engine):
     return next(name for name, profile in reversed(PROFILES.items()) if total >= profile.reference_mib)
 
 
+_DESKTOP_ENVELOPE = "configured_inference_envelope"
+
+
 def inference_probe(scope, memory_mib, execution):
     if scope == "process_host":
         return NativeHardwareProbe()
@@ -79,7 +82,7 @@ def inference_probe(scope, memory_mib, execution):
         # headroom endpoint, so use a declared, deliberately narrow envelope.
         return lambda: Hardware("Darwin", "unknown", ram_total_mib=memory_mib, ram_available_mib=memory_mib,
                                 memory_limit_mib=memory_mib, unified_memory=True,
-                                pressure_source="configured_inference_envelope")
+                                pressure_source=_DESKTOP_ENVELOPE)
     native = NativeHardwareProbe(ignore_process_limits=True)
 
     def probe():
@@ -107,6 +110,7 @@ class _Reservation:
     weight: int
     extra_weight: int
     workspace: int
+    retain: bool
 
 
 class ResourceManager:
@@ -166,8 +170,12 @@ class ResourceManager:
 
     async def refresh(self):
         async with self._refresh_lock:
-            if time.monotonic() - self._refreshed_at < self._refresh_seconds:
+            # The desktop envelope is static. Recheck Ollama residency even
+            # between short calls and when a queued request acquires a slot.
+            if (time.monotonic() - self._refreshed_at < self._refresh_seconds
+                    and self._hardware.pressure_source != _DESKTOP_ENVELOPE):
                 return
+            previous = self._hardware, self._models, self._health
             self._hardware = await asyncio.to_thread(self._probe)
             if self._inventory:
                 # Inventory may be absent or slow. Its absence cannot erase a
@@ -180,7 +188,8 @@ class ResourceManager:
             now = time.monotonic()
             self._refreshed_at = now
             self._update_health(now)
-            self._notify()
+            if previous != (self._hardware, self._models, self._health):
+                self._notify()
 
     def _update_health(self, now):
         hw = self._hardware
@@ -279,6 +288,13 @@ class ResourceManager:
         pool, cap, headroom = self._limits(execution)
         if pool is None:
             return None
+        if self._hardware.pressure_source == _DESKTOP_ENVELOPE:
+            # A released lease does not unload its runner. The configured
+            # envelope cannot see these bytes in host free-memory telemetry.
+            # The requested runner is charged below, including its workspace.
+            if self._models.loaded is None:
+                return None
+            cap -= sum(item.size_mib for item in self._models.loaded if item.name != model)
         resident = self._resident(model)
         observed_weights = dict(self._models.weights).get(model, 0)
         # Disk inventory is an observed lower bound, useful if a configured tag
@@ -308,7 +324,11 @@ class ResourceManager:
                 credit = observed_weights
             elif pool == "host" and resident.vram_mib == 0:
                 credit = observed_weights
-        lease = _Reservation(model, pool, weight, max(0, weight - credit), workspace)
+        # A desktop runner can retain its entire workspace. At the next
+        # admission its reported size becomes the weight floor, and the next
+        # call still needs its own workspace. Avoid stranding a cold runner.
+        retain = self._hardware.pressure_source != _DESKTOP_ENVELOPE or weight + 2 * workspace <= cap
+        lease = _Reservation(model, pool, weight, max(0, weight - credit), workspace, retain)
         if weight + workspace > cap or lease.extra_weight + workspace > headroom:
             return None
         return lease
@@ -330,6 +350,11 @@ class ResourceManager:
         _, cap, headroom = self._limits(execution)
         pool_leases = [lease for lease in self._leases.values() if lease.pool == requested.pool]
         weights, pending = {}, {}
+        if self._hardware.pressure_source == _DESKTOP_ENVELOPE:
+            # Include idle runners and merge active ones by name with their leases.
+            if self._models.loaded is None:
+                return False
+            weights.update((item.name, item.size_mib) for item in self._models.loaded)
         workspace = 0
         for lease in [*pool_leases, requested]:
             weights[lease.model] = max(weights.get(lease.model, 0), lease.weight)
@@ -360,7 +385,7 @@ class ResourceManager:
         finally:
             self._queued -= 1
         try:
-            yield
+            yield lease
         finally:
             del self._leases[ticket]
             self._notify()

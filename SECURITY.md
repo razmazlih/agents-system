@@ -2,6 +2,12 @@
 
 ## Engineering drafts
 
+For a current-project edit with no prior delivery, selecting scoped engineering
+requires a matching static import inventory, an approved profile and an available
+scoped broker. A pinned checkout, protected checks, explicit path restrictions
+or a pending approval prevent this change of route. The new draft grants no
+permission to adopt it or alter the source project.
+
 The [React/Vite profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) moves npm acquisition to operator provisioning of the execution image. The broker checks the complete approved lock and fixed compiler configuration. The driver checks the image lock hash, uses immutable tools, disables Vite configuration and environment file discovery and ignores package scripts. Every build still needs the existing sandbox checks. Treat compiled code as untrusted. Preview serves only registered output files under the existing content policy. A successful browser probe grants no ticket or adoption authority.
 
 User file restrictions can narrow repository work. Relay asks the broker for the original scope first. Named targets must already be visible and editable. A missing file, protected test or target outside the operator's list cannot be enrolled through prose. On resume, the same source, scope and request checks apply. Conflict with a wider prohibition keeps the operation out of execution.

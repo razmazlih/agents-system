@@ -2,6 +2,12 @@
 
 ## Adaptive execution in conversation runs
 
+The user request and broker receipts determine the workspace. An unscoped Auto
+continuation can use scoped engineering for an approved standalone static import.
+The router requires matching inventories with no checkout or repository scope.
+The verifier can receive CSS locators or a bounded CLI entry from the submitted draft.
+The expected results still come from the request and are checked by the broker.
+
 In the scoped adaptive path, `EngineeringRun._work` can select a closed three-file inventory for a new unconfigured browser project. The journal persists this choice before the first model request. `_page_source` sends one complete source at a time through the existing write validator and scoped inspection. Markup informs script generation and the script informs styling. After construction the verifier receives interface identifiers and bounded dynamic class names. Actual expected values are derived independently. A returned plan still passes the standard behavior and persistence validators.
 
 Before a candidate exists, `EngineeringRun._model` separates up to two local context reductions from the design proposal allowance when no call was charged. Repeated draft digests or repeated rejection on one model can request a stronger eligible route and a revised plan. The gateway enforces the original pin, local-only policy and cumulative budgets. A scoped broker without draft exploration stays on the structured proposal path. The original validators gate every plan. A terminal `EngineeringProposalRejected` retains the node and a bounded classification through the conversation API and error report.

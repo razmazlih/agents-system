@@ -1,5 +1,12 @@
 # Status
 
+## Execution stability · 2026-12-13
+
+The [Auto/Medium evaluation](docs/validation/execution-stability-2026-12-13.md)
+missed the four-of-five threshold. The Python delivery passed its independent
+checks. The workshop, React and reading candidates stalled after browser failures.
+The imported project has an incomplete evaluation receipt. Keep the merge gate closed.
+
 ## Empty draft recovery · 2026-12-13
 
 A synthetic Auto/Medium chat reproduced a second rejected read before candidate verification. The corrected flow recovered and delivered under an injected transport. A real local model proceeded from a rejected read to writing and submitting a draft, then failed verification planning. [Evidence and limits](docs/validation/empty-draft-2026-12-13.md)

@@ -4,6 +4,10 @@
 
 ## Software execution
 
+- [ ] Close the [Auto/Medium execution gate](docs/validation/execution-stability-2026-12-13.md).
+  Preserve the failed browser contracts and the incomplete observer receipt
+  when evaluating a new revision.
+
 - [x] Preserve complete source units across output cutoffs, use bounded corrective edits, and exercise both the normal and interrupted draft paths. [Adaptive drafts](docs/ENGINEERING.md#adaptive-drafts)
 
 - [x] Keep proposal recovery available after a local context reduction, classify terminal rejection safely and verify both failure and first-pass delivery. [Incident and checks](docs/validation/proposal-recovery-2026-12-13.md)

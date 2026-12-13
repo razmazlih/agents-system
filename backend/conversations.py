@@ -10,11 +10,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import Field
 
-from backend.extensions import repository_workspace
+from backend.extensions import workspace_strategy
 from backend.schemas import Confirm, ConversationCreate, ConversationMessage, Project, ProjectCreate
 from backend.strategy_routing import EXECUTION_MODES, select_strategy
 from execution.protocol import ExecutionError
 from memory.conversations import ConversationConflict
+from orchestration.delivery_intent import repository_constraints
 from orchestration.local_page_intent import local_page_intent
 from security.ingress import writer
 
@@ -156,16 +157,15 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
             return routing_error(503, "broker_unavailable", "The execution broker is unavailable")
         if mode not in strategies:
             return routing_error(403, "capability_denied", "The configured broker does not support this conversation mode")
-        if mode == "engineering":
-            try:
-                await broker.require_scoped_engineering(project)
-            except ExecutionError as error:
-                if error.code == "broker_upgrade_required":
-                    return routing_error(503, error.code, str(error))
-                return routing_error(503, "broker_unavailable", "Could not verify the execution broker.")
         if blocker == "workspace_required":
+            constraints = repository_constraints(message.prompt)
+            current_edit = (
+                mode == "repository" and "engineering" in strategies and message.mode == "auto"
+                and message.editable_paths is None and not context["artifact"] and selected.intent in {"edit", "continue"}
+                and selected.target == "current" and not (constraints.baseline or constraints.scoped or constraints.blocked)
+            )
             try:
-                workspace = await repository_workspace(broker, project)
+                workspace = await workspace_strategy(broker, project, current_edit=current_edit)
             except (TimeoutError, ExecutionError):
                 return routing_error(503, "broker_unavailable", "Could not verify the project workspace.")
             if not workspace:
@@ -173,6 +173,15 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
                     422, blocker,
                     "Which repository should Relay use? Attach it or import source files into this project.",
                 )
+            if current_edit:
+                mode = workspace
+        if mode == "engineering":
+            try:
+                await broker.require_scoped_engineering(project)
+            except ExecutionError as error:
+                if error.code == "broker_upgrade_required":
+                    return routing_error(503, error.code, str(error))
+                return routing_error(503, "broker_unavailable", "Could not verify the execution broker.")
         artifact = context["artifact"]
         base = artifact if artifact and artifact["mode"] == mode else None
         if base is not None and mode == "engineering" and not base["revision"]:

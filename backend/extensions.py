@@ -6,7 +6,7 @@ import re
 from agents import PROFILE_VERSION
 from automation.actions import ACTIONS
 from backend.compose_readiness import model_status
-from execution.protocol import ExecutionError
+from execution.protocol import MAX_FILES, SHA, ExecutionError, validate_tree_paths
 from integrations.recipes import RECIPE_PAYLOAD_VERSION
 from integrations.sdk import SDK_VERSION
 from models.routing import MODEL_CATALOG_VERSION
@@ -38,13 +38,46 @@ _CAPABILITY_STATUS = {
 }
 
 
-async def repository_workspace(broker, project):
-    """Recognize either a pinned checkout or imported files within this project."""
+def _static_inventory(files):
+    """Use the complete listing, never infer a static project from a visible subset."""
+    if not isinstance(files, list) or not 1 <= len(files) <= MAX_FILES:
+        return None
+    inventory = {}
+    for row in files:
+        if not isinstance(row, dict):
+            return None
+        path, digest = row.get("path"), row.get("sha256")
+        if (not isinstance(path, str) or path in inventory or not isinstance(digest, str)
+                or not SHA.fullmatch(digest) or path != "index.html" and not path.endswith((".js", ".mjs", ".css"))):
+            return None
+        inventory[path] = digest
+    validate_tree_paths(inventory)
+    return inventory if "index.html" in inventory else None
+
+
+async def workspace_strategy(broker, project, *, current_edit=False):
+    """Keep checkout and repository scopes intact. Only adapt unscoped edits of standalone pages."""
     async with asyncio.timeout(2):
         checkout = await broker.call(project, "checkout.status")
         if checkout.get("available") is True and checkout.get("checkout"):
-            return True
-        return bool((await broker.call(project, "files.list")).get("files"))
+            return "repository"
+        files = (await broker.call(project, "files.list")).get("files")
+        if not files:
+            return None
+        if current_edit and checkout == {"available": False, "checkout": None} and (inventory := _static_inventory(files)):
+            inspection = await broker.call(project, "repository.inspect")
+            plan = inspection.get("development")
+            if (isinstance(plan, dict) and plan.get("profile") == "static" and plan.get("status") == "supported"
+                    and plan.get("approved") is True and not plan.get("authorization_request")
+                    and inspection.get("editable_paths") == [] and inspection.get("checks") == {"files": 0}
+                    and not inspection.get("checkout") and _static_inventory(inspection.get("files")) == inventory):
+                return "engineering"
+        return "repository"
+
+
+async def repository_workspace(broker, project):
+    """Recognize either a pinned checkout or imported files within this project."""
+    return bool(await workspace_strategy(broker, project))
 
 
 async def execution_capabilities(tools, broker, gateway, project, goal):

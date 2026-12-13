@@ -100,28 +100,31 @@ def add_page_replay(browser, *, limit):
             transition = {"type": "click_expect_change", "selector": click["selector"],
                           "result_selector": after["selector"], "text": after["text"]}
             return dict(browser, actions=[*actions[:index], transition, *actions[index + 2:]])
-    sample = ""
+    # A form can display any submitted field. Track only the latest fill per
+    # selector and never reuse a value across a separate mutation/navigation.
+    fields = {}
     for index, action in enumerate(actions):
         kind = action["type"]
         if kind == "fill":
-            sample = action["text"].strip()
-        elif kind == "click" and sample and index + 1 < len(actions):
+            fields[action["selector"]] = action["text"].strip()
+        elif kind == "click" and fields and index + 1 < len(actions):
             observed = actions[index + 1]
-            if (observed["type"] == "expect_text_exact" and observed["text"] == sample
+            if (observed["type"] == "expect_text_exact" and observed["text"]
+                    and observed["text"] in fields.values()
                     and len(actions) + 1 <= limit):
                 actions = [*actions[:index], {
                     "type": "click_expect_change", "selector": action["selector"],
-                    "result_selector": observed["selector"], "text": sample,
+                    "result_selector": observed["selector"], "text": observed["text"],
                 }, *actions[index + 2:]]
                 break
-            sample = ""
+            fields.clear()
         elif kind == "click_expect_change":
-            if sample and action["text"] == sample and len(actions) + 2 <= limit:
-                observed = {"type": "expect_text_exact", "selector": action["result_selector"], "text": sample}
+            if action["text"] and action["text"] in fields.values() and len(actions) + 2 <= limit:
+                observed = {"type": "expect_text_exact", "selector": action["result_selector"], "text": action["text"]}
                 break
-            sample = ""
+            fields.clear()
         elif kind != "expect_text_exact":
-            sample = ""
+            fields.clear()
     else:
         return browser
     replay = [{"type": "navigate", "path": browser["path"]}, observed]

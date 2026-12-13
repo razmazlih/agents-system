@@ -320,6 +320,115 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidReport):
             await revise(entry=".")
 
+    async def test_post_draft_replay_respects_short_context_and_observed_class_bounds(self):
+        goal = "Build an interactive browser guest book. Keep saved names after refreshing the page."
+        field = "label.className = 'saved'; label.textContent = visitor.name;"
+        long_history = [{"role": "user", "content": str(i) + "א" * 449} for i in range(4)]
+        unicode_classes = "".join(f"row.className='c{'א' * 49}{i}';" for i in range(20))
+        decoration = "".join(f"row.className='box{i}';" for i in range(32))
+        for case, history, script in (
+                ("compact", long_history, field),
+                ("late", [], decoration + field),
+                ("multi", [], field.replace("'saved'", "'saved shared-style'")),
+                ("oversized", [], "label.className='saved';" + unicode_classes),
+                ("invented", [], "label.className='saved';" + unicode_classes)):
+            with self.subTest(case=case):
+                calls, events = [], []
+                markup = '<input id="city"><button id="save">Save</button>'
+                edits = [{"path": "index.html", "content": markup}, {"path": "app.js", "content": script},
+                         {"path": "app.css", "content": "body{}"}]
+
+                def respond(body):
+                    calls.append(body)
+                    data = json.loads(body["messages"][-1]["content"])
+                    self.assertEqual(data["requirements"], goal)
+                    self.assertIn(".saved", data["dynamic_classes"])
+                    self.assertNotIn(".shared-style", data["dynamic_classes"])
+                    self.assertLessEqual(len(data["dynamic_classes"]), 32)
+                    self.assertNotIn("visitor.name", str(data))
+                    if case == "compact":
+                        self.assertEqual(data["earlier_user_turns"], [history[-1]["content"]])
+                    if case in {"oversized", "invented"}:
+                        self.assertEqual(body["format"], "json")
+                    else:
+                        self.assertEqual(data["rendered_field_selectors"], [".saved"])
+                    answer = {"design": "A saved city", "scenarios": [{
+                        "button": "#save", "fields": {"#city": "Lima"}, "after": "Lima",
+                        "result": ".absent" if case == "invented" else ".saved"}]}
+                    return httpx.Response(200, json=native(body["model"], json.dumps(answer)))
+
+                runner = EngineeringRun(self.broker, make_gateway(respond, pinned_model=LIGHT), AgentRegistry.load())
+                budget = RunBudget(24000)
+                budget.limit_calls(2)
+                step = replace(EngineeringPlan().nodes[1], strength="medium", route_goal=goal)
+                with patch("orchestration.engineering.develop", AsyncMock(return_value=edits)):
+                    request = runner._work(step, goal, {"base": BASE, "files": []}, SCOPE, "home", "run",
+                                           budget, lambda *args: events.append(args), context=history,
+                                           replies=None, memory=None, state=None, persist=None)
+                    if case == "invented":
+                        with self.assertRaises(EngineeringProposalRejected):
+                            await request
+                    else:
+                        actions = (await request)["contract"]["browser"]["actions"]
+                        self.assertEqual([a["type"] for a in actions],
+                                         ["fill", "click_expect_change", "navigate", "expect_text_exact"])
+                        self.assertEqual(actions[1]["result_selector"], ".saved")
+                        self.assertEqual((actions[-1]["selector"], actions[-1]["text"]), (".saved", "Lima"))
+                self.assertEqual(budget.calls, len(calls))
+                self.assertEqual(len(calls), 2 if case == "invented" else 1)
+                if case == "compact":
+                    self.assertTrue(any(k == "model.route" and d.get("failure_reason") == "local_context"
+                                        and not d["dispatched"] for k, d in events))
+
+    async def test_nonpersistent_draft_offers_dynamic_locators_without_source_or_expected_text(self):
+        edits = [{"path": "index.html", "content": '<input id="city"><button id="add">Add</button>'},
+                 {"path": "app.css", "content": ".shared {display:block}"},
+                 {"path": "app.js", "content": """
+                  name.className = "city-label shared"; name.textContent = record.privateField;
+                  badge.className = "badge shared"; badge.textContent = "private caption";
+                  other.className = "shared rounded"; other.textContent = record.other;
+                  """}]
+        runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        runner._generate = AsyncMock(return_value=SimpleNamespace(model="local", output_tokens=42,
+            text=json.dumps({"design": "Show a city", "browser": {"actions": [
+                ["fill", "#city", "Lima"], ["click_expect_change", "#add", ".city-label", "Lima"]]}})))
+        with patch("orchestration.engineering.develop", AsyncMock(return_value=edits)):
+            result = await runner._work(
+                EngineeringPlan().nodes[1], "Build a web page to add a city to a list",
+                {"base": BASE, "files": []}, SCOPE, "home", "run", RunBudget(24000), lambda *args: None,
+                context=[], replies=None, memory=None, state=None, persist=None)
+        data = json.loads(runner._generate.await_args.args[2])
+        self.assertIn(".city-label", data["dynamic_classes"])
+        self.assertEqual(data["rendered_field_selectors"], [".city-label"])
+        self.assertNotIn("private", str(data))
+        actions = result["contract"]["browser"]["actions"]
+        self.assertEqual([a["type"] for a in actions], ["fill", "click_expect_change"])
+        self.assertEqual(actions[-1]["result_selector"], ".city-label")
+
+    async def test_post_draft_verifier_requires_css_for_observed_ids(self):
+        source = {"path": "index.html", "content": (
+            '<input id="range-start"><button id="convert">Go</button><output id="distance"></output>')}
+        for first in ("range-start", "#range-start"):
+            with self.subTest(first=first):
+                runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(proposal), model="local", output_tokens=42)
+                    for proposal in (
+                        {"design": "Convert", "browser": {"actions": [
+                            ["fill", first, "7"], ["click_expect_change", "#convert", "#distance", "7000"]]}},
+                        {"design": "Convert", "scenarios": [{"fields": {"#range-start": "7"},
+                            "button": "#convert", "result": "#distance", "after": "7000"}]})])
+                with patch("orchestration.engineering.develop", AsyncMock(return_value=[source])):
+                    result = await runner._work(
+                        EngineeringPlan().nodes[1], "Build a web page to convert km to meters",
+                        {"base": BASE, "files": [{"path": "existing.css", "sha256": digest(b"body{}")}]},
+                        SCOPE, "home", "run", RunBudget(24000), lambda *args: None,
+                        context=[], replies=None, memory=None, state=None, persist=None)
+                self.assertEqual(runner._generate.await_count, 1 if first.startswith("#") else 2)
+                interface = json.loads(runner._generate.await_args_list[0].args[2])["interface"]
+                self.assertEqual(interface["index.html"][0]["selector"], "#range-start")
+                self.assertEqual(result["contract"]["browser"]["actions"][0]["selector"], "#range-start")
+
     async def test_small_retained_source_finishes_its_read_before_the_next_decision(self):
         content = "// " + "x" * 1060 + "\nlet value = 1;"
         workspace = {"base": BASE, "files": [{"path": "a.js", "sha256": digest(content.encode()),
@@ -348,6 +457,163 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["observation"]["content"], content)
         self.assertNotIn("current_source", data)
         self.assertEqual([row["action"].get("offset") for row in self.calls], [0, 1000, None])
+
+    async def test_post_draft_cli_verifier_uses_a_bound_object_and_checks_its_own_fixtures(self):
+        for path, runtime, goal, malformed in (
+                ("rates.py", "python", "Build a Python program that reads rates.txt and prints the sum.", True),
+                ("sort.mjs", "node", "Write a Node CLI that sorts names from names.txt into sorted.txt.", False)):
+            with self.subTest(runtime=runtime):
+                calls = []
+                target = {"runtime": runtime, "entry": path}
+                assertion = ({"fixtures": {"rates.txt": "3\n7\n"}, "stdout_contains": "10"} if malformed else
+                             {"fixtures": {"names.txt": "Zed\nAda"}, "outputs": {"sorted.txt": "Ada\nZed"}})
+
+                def respond(body):
+                    calls.append(body)
+                    system, message = body["messages"]
+                    self.assertNotIn("click_expect_change", system["content"])
+                    self.assertNotIn("private-source", str(body))
+                    self.assertEqual(json.loads(message["content"])["cli_target"], target)
+                    plan = body["format"]
+                    self.assertIn("cli", plan["required"])
+                    cli = plan["properties"]["cli"]
+                    self.assertEqual(cli["type"], "object")
+                    for field, value in target.items():
+                        self.assertEqual(cli["properties"][field]["enum"], [value])
+                    for field in ("fixtures", "outputs"):
+                        self.assertEqual(cli["properties"][field]["additionalProperties"]["type"], "string")
+                    answer = {"design": "Check file behavior", "cli": {**target, **assertion}}
+                    if malformed and len(calls) == 1:
+                        answer["cli"] = "python rates.py"
+                    return httpx.Response(200, json=native(body["model"], json.dumps(answer)))
+
+                runner = EngineeringRun(self.broker, make_gateway(respond, pinned_model=LIGHT), AgentRegistry.load())
+                budget = RunBudget(24000)
+                budget.limit_calls(3)
+                result = await runner._work(
+                    replace(EngineeringPlan().nodes[1], strength="medium", route_goal=goal),
+                    goal, {"base": BASE, "files": []}, SCOPE, "home", "run", budget,
+                    lambda *args: self.events.append(args), context=[], replies=None, memory=None, state=None, persist=None,
+                    initial={"action": "write", "path": path, "content": "private-source"})
+                self.assertEqual(len(calls), 2 if malformed else 1)
+                self.assertEqual(budget.calls, len(calls))
+                self.assertEqual(result["contract"]["source_files"], [path])
+                self.assertIsNone(result["contract"]["browser"])
+                for key, value in {**target, **assertion}.items():
+                    self.assertEqual(result["contract"]["cli"][key], value)
+
+    async def test_post_draft_cli_checks_line_fixtures_and_distinguishes_output_files(self):
+        goal = "Build a Python CLI that reads data/scores.txt with one value per line and prints the sum."
+        source = {"path": "scores.py", "content": "private-source"}
+        valid = {"fixtures": {"data/scores.txt": ["11", "23"]}, "stdout_contains": "34"}
+        for case, request, proposal, expected in (
+                ("correction", goal, {"fixtures": {"data/scores.txt": "1123"},
+                 "outputs": {"stdout_contains": "34"}, "stdout_contains": "34"}, 2),
+                ("protocol key", goal, dict(valid, outputs={"stdout_contains": "34"}), 2),
+                ("protocol word", goal + " Include a check of the outputs.", dict(valid, outputs={"outputs": "34"}), 2),
+                ("single line", goal, dict(valid, fixtures={"data/scores.txt": "1123\n \n"}), 2),
+                ("wrong file", goal, dict(valid, fixtures={"other.txt": ["11", "23"]}), 2),
+                ("missing input", goal, {"stdout_contains": "34"}, 2),
+                ("embedded break", goal, dict(valid, fixtures={"data/scores.txt": ["1\n1", "23"]}), 2),
+                ("wrong type", goal, dict(valid, fixtures={"data/scores.txt": [11, 23]}), 2),
+                ("too many lines", goal, dict(valid, fixtures={"data/scores.txt": ["1"] * 33}), 2),
+                ("too long", goal, dict(valid, fixtures={"data/scores.txt": ["1" * 256, "2" * 256]}), 2),
+                ("typed lines", goal, valid, 1),
+                ("hebrew", "כתוב תוכנית פייתון שקוראת מקובץ data/scores.txt מספר אחד בכל שורה, ומדפיסה סכום.",
+                 valid, 1),
+                ("explicit output", goal + " Also write the sum to a file named 'stdout_contains'.",
+                 dict(valid, outputs={"stdout_contains": "34"}), 1),
+                ("plain text", goal, dict(valid, fixtures={"data/scores.txt": "11\n23"}), 1)):
+            with self.subTest(case=case):
+                calls = []
+
+                def respond(body):
+                    calls.append(body)
+                    cli = body["format"]["properties"]["cli"]
+                    self.assertIn("fixtures", cli["required"])
+                    self.assertIn("array", str(cli["properties"]["fixtures"]))
+                    self.assertNotIn("private-source", str(body))
+                    reported = proposal if len(calls) == 1 else valid
+                    answer = {"design": "Check sum", "cli": {"runtime": "python", "entry": source["path"], **reported}}
+                    return httpx.Response(200, json=native(body["model"], json.dumps(answer)))
+
+                runner = EngineeringRun(self.broker, make_gateway(respond, pinned_model=LIGHT), AgentRegistry.load())
+                budget = RunBudget(24000)
+                budget.limit_calls(2)
+                with patch("orchestration.engineering.develop", AsyncMock(return_value=[source])):
+                    result = await runner._work(
+                        EngineeringPlan().nodes[1], request, {"base": BASE, "files": []}, SCOPE, "home", "run",
+                        budget, lambda *args: None, context=[], replies=None, memory=None, state=None, persist=None)
+                self.assertEqual((len(calls), budget.calls), (expected, expected))
+                cli = result["contract"]["cli"]
+                self.assertEqual(cli["fixtures"], {"data/scores.txt": "11\n23"})
+                self.assertEqual(cli["outputs"], {"stdout_contains": "34"} if case == "explicit output" else {})
+                self.assertEqual(cli["stdout_contains"], "34")
+                self.broker.call.assert_not_awaited()
+
+    def test_cli_line_fixture_only_for_explicit_input_file_and_print_requests(self):
+        from orchestration.engineering import _cli_line_input
+        self.assertEqual(_cli_line_input("Read a file with one value per line and print the count."), "")
+        self.assertEqual(_cli_line_input("Read ערכים.txt, one per line, and print the sum."), "ערכים.txt")
+        for goal in ("Read grades.txt and print one value per line.",
+                     "Write report.txt one record per line and print the row count.",
+                     "Read grades.txt, one entry per line, and write the sum to totals.txt.",
+                     "Read a value from grades.txt and print its square.",
+                     "Read stdin one word per line and print the average."):
+            with self.subTest(goal=goal):
+                self.assertIsNone(_cli_line_input(goal))
+
+    async def test_cli_verifier_rejects_changed_entry_or_missing_output_after_context_fallback(self):
+        goal = "Build a Python CLI in main.py that prints the average."
+        edits = [{"path": path, "content": "private-source"} for path in ("main.py", "helper.py")]
+        for proposed in ({"entry": "helper.py", "stdout_contains": "5"}, {"entry": "main.py"},
+                         {"entry": "main.py", "outputs": {"other.txt": "5"}},
+                         {"entry": "main.py", "fixtures": {"helper.py": "5"}, "stdout_contains": "5"}):
+            with self.subTest(proposed=proposed):
+                calls = []
+
+                def respond(body):
+                    calls.append(body)
+                    self.assertEqual(json.loads(body["messages"][-1]["content"])["cli_target"]["entry"], "main.py")
+                    answer = {"design": "Check average", "cli": {"runtime": "python", **proposed}}
+                    return httpx.Response(200, json=native(body["model"], json.dumps(answer)))
+
+                runner = EngineeringRun(self.broker, make_gateway(respond, pinned_model=LIGHT), AgentRegistry.load())
+                events = []
+                with patch("orchestration.engineering.develop", AsyncMock(return_value=edits)):
+                    with self.assertRaises(EngineeringProposalRejected):
+                        await runner._work(
+                            EngineeringPlan().nodes[1], goal, {"base": BASE, "files": []}, SCOPE, "home", "run",
+                            RunBudget(24000), lambda *args: events.append(args),
+                            context=[{"role": "user", "content": "א" * 350}] * 3, replies=None,
+                            memory=None, state=None, persist=None)
+                self.assertEqual(len(calls), 2)
+                self.assertTrue(any(k == "model.route" and d.get("failure_reason") == "local_context"
+                                    and not d["dispatched"] for k, d in events))
+                self.assertNotIn("private-source", str(events))
+                self.broker.call.assert_not_awaited()
+
+    def test_only_unambiguous_draft_scripts_get_cli_guidance(self):
+        from orchestration.engineering import _draft_cli_target
+        known = {"runtime": "python", "entry": "src/main.py"}
+        sources = ["src/main.py", "src/helper.py"]
+        self.assertEqual(_draft_cli_target("Update the CLI", sources, {"cli": known}), known)
+        self.assertEqual(_draft_cli_target("כתוב תוכנית פייתון שמדפיסה את הממוצע", [sources[0]], {}), known)
+        self.assertEqual(_draft_cli_target("Build a Node.js CLI in ./src/app.js", ["src/app.js", "lib.js"], {}),
+                         {"runtime": "node", "entry": "src/app.js"})
+        for goal, inventory, saved in (
+                ("Build a Python server that prints its address.", ["start.py"], {}),
+                ("Build a Python library that prints diagnostics.", ["report.py"], {}),
+                ("Build a web app with a CLI.", ["server.py"], {}),
+                ("Build a Python script.", ["transform.py"], {}),
+                ("Build a Python CLI.", ["run.js"], {}),
+                ("Build a CLI in run.py.", ["helper.py"], {}),
+                ("Create a script that prints the title.", ["pkg/__init__.py"], {}),
+                ("Write a Node script that prints the title.", ["app.js", "home.html"], {}),
+                ("Build a Python program that prints dates.", sources, {}),
+                ("Update the CLI", sources, {"browser": {"server": "python", "entry": "src/main.py"}})):
+            with self.subTest(goal=goal):
+                self.assertIsNone(_draft_cli_target(goal, inventory, saved))
 
     async def test_anchor_recovery_sends_one_verified_source_and_omits_unrelated_bodies(self):
         original, other = "let score = 12;", "let unrelated = 42;"
@@ -426,6 +692,8 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             calls.append(json.loads(body["messages"][-1]["content"]))
             action = ({"action": "inspect"} if len(calls) <= 2 else
                       {"action": "patch", "path": "units.py", "old": "2", "new": "3"})
+            if len(calls) == 4:
+                action = {"action": "submit"}
             return httpx.Response(200, json=native(body["model"], json.dumps(action)))
 
         runner = EngineeringRun(self.broker, make_gateway(respond), AgentRegistry.load())
@@ -441,6 +709,22 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(d.get("strategy") == "focused_patch" for _, d in events))
         self.assertEqual(result["edits"][0]["content"], "print(3)")
         self.assertEqual(len(self.calls), 2)
+
+        # Repeated inspection before verification can also use the complete
+        # draft, without automatically submitting it or fabricating a failure.
+        calls.clear()
+        events.clear()
+        self.calls.clear()
+        result = await runner._work(
+            EngineeringPlan().nodes[1], "Print the unit count", {"base": BASE, "files": []},
+            SCOPE, "home", "run", RunBudget(24000), lambda *args: events.append(args),
+            context=[], replies=None, memory=None, state=None, persist=None,
+            previous=[{"path": "units.py", "content": "print(2)"}], contract={"cli": checks},
+            initial=None)
+        self.assertEqual(calls[2]["current_source"], {"units.py": "print(2)"})
+        self.assertNotIn("failure_evidence", calls[2])
+        self.assertTrue(any(d.get("strategy") == "focused_patch" for _, d in events))
+        self.assertEqual(result["edits"][0]["content"], "print(3)")
 
     async def test_empty_draft_read_recovery_constrains_only_the_first_write(self):
         gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"})

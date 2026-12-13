@@ -60,6 +60,7 @@ class Strategy:
     blocker: str | None = None
     model_usage: dict | None = None
     detail: str | None = None
+    target: str | None = None
 
 
 def parse_delivery_decision(text):
@@ -214,4 +215,4 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         if target == "current" and intent in {"edit", "repair", "continue"}:
             return Strategy("engineering", intent, "workspace_required", usage)
     mode = _MODES.get(target, "repository")
-    return Strategy(mode, intent, "workspace_required" if mode == "repository" else None, usage)
+    return Strategy(mode, intent, "workspace_required" if mode == "repository" else None, usage, target=target)

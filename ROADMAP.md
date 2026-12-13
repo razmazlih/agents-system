@@ -2,6 +2,10 @@
 
 ## Adaptive execution
 
+The [five-task evaluation](docs/validation/execution-stability-2026-12-13.md) blocks
+the merge. Prioritize separating invalid browser plans from broken
+implementations before spending the correction budget on source edits.
+
 Measure fresh browser builds and incremental edits separately. Track incomplete writes, repeated reads, verification failures and independent browser results on new workloads before generalizing the development results.
 
 Extend [proposal recovery coverage](docs/validation/proposal-recovery-2026-12-13.md) to fresh unscripted tasks with and without draft exploration and with multiple eligible local models. Track rejected plans separately from rejected implementations.

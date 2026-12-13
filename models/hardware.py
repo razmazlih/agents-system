@@ -386,13 +386,27 @@ class NativeHardwareProbe:
         return Hardware(**common)
 
 
-def _local_inventory_rows(rows):
+def _local_inventory_rows(rows, *, running):
+    local = []
+    seen = set()
     for row in rows:
-        if not isinstance(row, dict) or row.get("remote_host") or row.get("remote_model"):
-            continue
+        if not isinstance(row, dict):
+            row = {}
         name = row.get("model") or row.get("name")
-        if isinstance(name, str) and MODEL_ID.fullmatch(name) and not CLOUD_TAG.search(name):
-            yield name, row
+        if (row.get("remote_host") or row.get("remote_model")
+                or isinstance(name, str) and CLOUD_TAG.search(name)):
+            continue
+        # A bad tag rules out only that candidate. Dropping an unaccounted
+        # runner or crediting two runners under one name understates residency.
+        if not isinstance(name, str) or not MODEL_ID.fullmatch(name) or _mib(row.get("size")) is None:
+            if running:
+                return None
+            continue
+        if running and name in seen:
+            return None
+        seen.add(name)
+        local.append((name, row))
+    return local
 
 
 def _mib(value, *, accept_zero=False):
@@ -431,7 +445,9 @@ class OllamaInventory:
     async def _rows(self, client, path):
         response = await self._json(client, "GET", path)
         rows = response.get("models") if response is not None else None
-        return list(_local_inventory_rows(rows)) if isinstance(rows, list) and len(rows) <= 1024 else None
+        if not isinstance(rows, list) or len(rows) > 1024:
+            return None
+        return _local_inventory_rows(rows, running=path == "ps")
 
     async def model_details(self, name):
         """Read capabilities and model-specific context from the show endpoint."""
@@ -463,17 +479,15 @@ class OllamaInventory:
                                      transport=self.transport) as client:
             installed = await self._rows(client, "tags")
             loaded = await self._rows(client, "ps")
-        if installed is not None:
-            installed = [(name, row) for name, row in installed if _mib(row.get("size")) is not None]
         return Inventory(
             None if installed is None else tuple(dict(installed)),
             None if loaded is None else tuple(
-                ResidentModel(name, size, _mib(row.get("size_vram"), accept_zero=True),
+                ResidentModel(name, _mib(row["size"]), _mib(row.get("size_vram"), accept_zero=True),
                               _positive(row.get("context_length")),
                               "mlx" if row.get("runner") == "mlx" else None)
-                for name, row in loaded if (size := _mib(row.get("size"))) is not None
+                for name, row in loaded
             ),
-            tuple((name, size) for name, row in installed or () if (size := _mib(row.get("size"))) is not None),
+            tuple((name, _mib(row["size"])) for name, row in installed or ()),
             tuple((name, quant) for name, row in installed or ()
                   if isinstance(row.get("details"), dict)
                   and isinstance(quant := row["details"].get("quantization_level"), str)
