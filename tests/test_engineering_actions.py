@@ -442,6 +442,29 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["edits"][0]["content"], "print(3)")
         self.assertEqual(len(self.calls), 2)
 
+    async def test_empty_draft_read_recovery_constrains_only_the_first_write(self):
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"})
+        gateway.uses_ollama = True
+        runner = EngineeringRun(self.broker, gateway, AgentRegistry.load())
+        runner._advice = AsyncMock(return_value=[])
+        write = {"action": "write", "path": "units.py", "content": "print(12)"}
+        runner._generate = AsyncMock(side_effect=[
+            SimpleNamespace(text=json.dumps(action), model="fixture:local")
+            for action in ({"action": "read", "path": "missing.py"}, write, {"action": "submit"})])
+        await runner._work(
+            EngineeringPlan().nodes[1], "Build a Python CLI that prints twelve.",
+            {"base": BASE, "files": []}, SCOPE, "home", "run", RunBudget(24000), lambda *_: None,
+            context=[], replies=None, memory=None, state=None, persist=None,
+            contract={"cli": {"entry": "units.py", "runtime": "python", "stdout_contains": "12"}})
+        first, retry, submit = runner._generate.await_args_list
+        self.assertNotIn('"action":"read"', first.args[1])
+        self.assertIsNone(first.kwargs["response_schema"])
+        self.assertEqual(retry.kwargs["response_schema"]["properties"]["action"], {"const": "write"})
+        self.assertEqual(retry.kwargs["strengthen_after"], "fixture:local")
+        self.assertIn('"action":"read"', submit.args[1])
+        self.assertIsNone(submit.kwargs["response_schema"])
+        self.assertEqual([row["action"]["name"] for row in self.calls], ["inspect"])
+
     async def test_truncated_new_file_only_expands_the_corrective_action_within_budget(self):
         calls = []
         put = {"action": "write", "path": "count.py", "content": "print(6 * 7)"}
@@ -818,6 +841,12 @@ class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await api.post(run_path + "/resume")).status_code, 409)
 
     async def test_incomplete_design_can_probe_revise_and_verify_without_leaking_observations(self):
+        await self._exercise_incremental_chat(False)
+
+    async def test_auto_medium_recovers_from_read_of_not_yet_created_file(self):
+        await self._exercise_incremental_chat(True)
+
+    async def _exercise_incremental_chat(self, rejected_read):
         goal = "Build a Python CLI script named answer.py that prints the number 81."
         source = "print(9**2)"
         observed = []
@@ -857,11 +886,14 @@ class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     answer = {"design": "An incomplete proposal"}
             else:
-                observed.append(payload["observation"])
+                if rejected_read and not observed and "nothing to read" not in messages[0]["content"]:
+                    answer = {"action": "read", "path": "answer.py"}
+                else:
+                    answer = next(proposals)
+                    observed.append(payload["observation"])
                 if "failure_evidence" in payload:
                     self.assertIn("cli_assertion_failed", payload["failure_evidence"])
                     self.assertEqual(payload["frozen_checks"]["stdout_contains"], "81")
-                answer = next(proposals)
             return httpx.Response(200, json={"model": "fixture:local", "choices": [
                 {"message": {"content": json.dumps(answer)}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": 150, "completion_tokens": 30}})
@@ -873,10 +905,13 @@ class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
                 route = "/api/projects/default/conversations"
                 created = (await api.post(route, json={"title": "Adaptive"})).raise_for_status().json()
                 chat = f"{route}/{created['id']}"
-                response = await api.post(chat + "/messages", json={"prompt": goal, "mode": "auto"})
+                response = await api.post(chat + "/messages", json={"prompt": goal, "mode": "auto", "strength": "medium"})
                 row, events = await observe_run(api, f"{chat}/runs/{response.raise_for_status().json()['id']}",
                                                 timeout=12)
                 self.assertEqual(row["status"], "completed", (row.get("error"), observed))
+                rejected = [e["detail"].get("reason") for e in events if e["kind"] == "execution.action"
+                            and e["detail"].get("status") == "invalid_action"]
+                self.assertEqual(rejected, ["read_listed_paths"] if rejected_read else [])
                 self.assertEqual(observed[2]["stderr"], "NameError: missing")
                 self.assertEqual(row["result"]["delivery"]["source_sha256"], fingerprint({"answer.py": source.encode()}))
                 self.assertEqual(row["result"]["delivery"]["download_url"], publication.last_url)

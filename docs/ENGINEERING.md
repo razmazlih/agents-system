@@ -2,6 +2,8 @@
 
 ## Adaptive drafts
 
+In incremental builds the available source actions depend on the broker inventory and the current draft. An empty tree starts with a write. A rejected read on that tree triggers a write-only correction on Ollama, scoped to the manifest when one exists. Once files exist, normal reads and probes return. Existing files still require verified source before editing. Repeated invalid proposals without new evidence stop under the action journal's cycle guard.
+
 For eligible new browser builds Relay writes markup, script and styles separately. A cut-off reply cannot be staged. On open-ended projects a truncated action can trigger an exact patch or a compact new file. The corrective request for a missing file can request up to 5,400 output tokens. The gateway enforces the remaining context and cumulative limits. Repeated inspection during repair can supply the complete changed files for a focused patch when they fit. The original tool, read and verification boundaries still apply.
 
 When a request declares persistence through refresh, the verifier can target a dynamic text field instead of its container. The adapter extracts class identifiers from the generated source, and Chromium independently checks a visible changed value and its exact same-page replay. Test the downloaded files in addition to the live preview because browsers can apply different policies to local files.

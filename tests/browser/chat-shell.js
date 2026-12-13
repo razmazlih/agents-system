@@ -524,14 +524,14 @@ async (page) => {
     hebrewTimedOut.includes("זמן הביצוע תם") && hebrewTimedOut.includes("המשך הרצה"),
     "Chat did not describe how to resume a recovery that timed out before the lifetime deadline");
   checkpoint = "proposal_report";
-  const proposalReport = async (id, details) => {
-    await page.evaluate(async ({id, details}) => {
+  const proposalReport = async (id, details, stage = "correct") => {
+    await page.evaluate(async ({id, details, stage}) => {
       const {reportFailedRun} = await import("/error-report.js");
       reportFailedRun("Engineering fixture " + id, {
         id, status: "failed", strategy: "engineering",
         error: {code: "verification_failed", message: "private diagnostic sentinel", ...details},
-      }, "projects/default/conversations/synthetic/runs/" + id, null, ["Last recorded execution stage: correct"]);
-    }, {id, details});
+      }, "projects/default/conversations/synthetic/runs/" + id, null, ["Last recorded execution stage: " + stage]);
+    }, {id, details, stage});
     await dialog.waitFor();
     const summary = await report.inputValue();
     await dismiss();
@@ -543,6 +543,12 @@ async (page) => {
   ensure(["Last recorded execution stage: correct", "Failure stage: design", "Proposal rejection: proposal_schema",
     "Proposal field: design", "Proposal issue: missing", "Proposal attempt: 3"].every(line => proposal.includes(line))
     && !proposal.includes("private diagnostic sentinel"), "Missing or unsafe engineering failure diagnostics");
+  const invalidRead = await proposalReport("unlisted", {
+    stage: "implementation", reason: "read_listed_paths", attempt: 2,
+  }, "act");
+  ensure(["Last recorded execution stage: act", "Failure stage: implementation",
+    "Proposal rejection: read_listed_paths", "Proposal attempt: 2"].every(line => invalidRead.includes(line))
+    && !invalidRead.includes("private diagnostic sentinel"), "Incorrect draft read failure report");
   const actionFailure = await proposalReport("cutoff", {
     stage: "implementation", reason: "output_truncated_use_shorter_edit", attempt: 14,
   });

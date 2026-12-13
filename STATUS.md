@@ -1,5 +1,9 @@
 # Status
 
+## Empty draft recovery · 2026-12-13
+
+A synthetic Auto/Medium chat reproduced a second rejected read before candidate verification. The corrected flow recovered and delivered under an injected transport. A real local model proceeded from a rejected read to writing and submitting a draft, then failed verification planning. [Evidence and limits](docs/validation/empty-draft-2026-12-13.md)
+
 ## Staged browser sources · 2026-12-13
 
 Auto/Medium delivered the original interactive request with a temporary 32 GiB local routing budget. Independent Chrome checks passed on the preview and archive. The successful run avoided truncation. Controlled tests exercised recovery. [Evidence and limits](docs/validation/staged-source-2026-12-13.md)
