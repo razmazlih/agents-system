@@ -367,9 +367,10 @@ def main():
         def verify_development():
             if str(ROOT) not in sys.path:
                 sys.path.insert(0, str(ROOT))
-            from tests.browser.development_fixture import FIXTURE_SHA, project_files
+            from tests.browser.development_fixture import FIXTURE_SHA, project_files, react_files
             verify_flow("development.js", "RELAY_DEVELOPMENT_BROWSER_PASS", FIXTURE_ADMIN_KEY=key,
                         FIXTURE_OPERATOR_KEY=operator, FIXTURE_VIEWER_KEY=viewer,
+                        FIXTURE_REACT_FILES={path: data.decode() for path, data in react_files().items()},
                         FIXTURE_DIGEST=FIXTURE_SHA, FIXTURE_PROJECT_FILES=project_files())
             print("Browser E2E passed: environment detection, exact one-use dependency review, role boundaries "
                   "and build receipts (synthetic catalog, fixture registry transport and sandbox).")
@@ -464,7 +465,11 @@ def main():
                   "project boundaries, disable and rollback (real SQLite, deterministic actions).")
 
         def verify_plan():
+            if str(ROOT) not in sys.path:
+                sys.path.insert(0, str(ROOT))
+            from execution.delivery import _zip
             verify_flow("chat-plan.js", "RELAY_PLAN_BROWSER_PASS", FIXTURE_ROLE_KEY=key,
+                        FIXTURE_REACT_ZIP=list(_zip({"src/App.tsx": b"export default () => <main>Votes</main>"})),
                         FIXTURE_PLAN_SCREENSHOT=str(args.plan_screenshot.resolve()) if args.plan_screenshot else None,
                         FIXTURE_MOBILE_PLAN_SCREENSHOT=str(args.plan_mobile_screenshot.resolve()) if args.plan_mobile_screenshot else None,
                         FIXTURE_ADAPTIVE_PLAN_SCREENSHOT=str(args.adaptive_plan_screenshot.resolve()) if args.adaptive_plan_screenshot else None)

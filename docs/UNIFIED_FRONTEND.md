@@ -24,6 +24,8 @@ Chat opens first for sessions with conversation access. The rail combines everyd
 
 ### Run evidence and delivery
 
+For a supported [React/Vite workspace](DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript), open **Project tools → Development environment → Inspect environment**. **Type check** runs the registered compiler without building an archive. **Build** produces a ZIP. Conversation delivery exposes the compiled preview and project ZIP. When a retained delivery gets links after waiting for capacity, the chat reloads the run receipt to refresh the verification label and checks.
+
 Live status comes from run events and receipts. Open **Model activity** for reported routes and **Thinking process** for the plan, execution details, usage and checks. A run ending, passing checks, having a review candidate and delivering a verified project are distinct outcomes. The delivery label uses explicit completion evidence. A retained link alone leaves verification unspecified. A simulated check remains labeled as such. ZIP, preview and file retrieval continue through the existing local broker and authorization paths.
 
 ## Scope and lifecycle

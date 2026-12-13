@@ -417,16 +417,75 @@ async (page) => {
     await dynamicPlan.locator(".plan-mode").click();
     await dynamicPlan.screenshot({path: FIXTURE_ADAPTIVE_PLAN_SCREENSHOT, animations: "disabled"});
   }
+  // Completed runs stop streaming while a retained build can still be awaiting links.
+  const react = {id: "f".repeat(32), strategy: "engineering", status: "completed",
+    steps: {delivery: {checkpoint: {}}}, plan: {acceptance_criteria: [], nodes: [
+      {id: "delivery", agent: "developer", objective: "Build the voting app.", dependencies: [], capabilities: []},
+    ]},
+    result: {completion: {status: "waiting_for_delivery"}, simulated: false,
+      engineering: {commands: [{argv: ["dev-react-vite", "build"], exit_code: 0, duration_ms: 42}],
+        browser: {viewports: [{width: 390, height: 844, checks: [{passed: true}]}]}},
+      verification: {status: "passed", criteria: [{id: "delivery", method: "broker",
+        description: "Issue download links", status: "pending"}]},
+      delivery: {revision: "a".repeat(32), status: "waiting_for_delivery"}}};
+  const reactPath = path + "/runs/" + react.id;
+  const retained = linksPath.replace(completed.id, react.id);
+  await page.route(reactPath, route => route.fulfill({json: react}));
+  const attempts = [false, true].map((ok, index) => ({id: index + 1, kind: "engineering.checked",
+    detail: {node_id: "delivery", ok, commands: [{argv: ["dev-react-vite", "build"],
+      exit_code: ok ? 0 : 2, error_excerpt: ok ? "" : "src/App.tsx error TS2345"}]}}));
+  await page.route(reactPath + "/stream?*", route => route.fulfill({contentType: "text/event-stream",
+    body: attempts.map(item => "data: " + JSON.stringify(item) + "\n\n").join("")}));
+  const freshZip = completed.result.delivery.download_url.replace("z".repeat(43), "x".repeat(43));
+  await page.route(freshZip, route => route.fulfill({contentType: "application/zip",
+    headers: {"Content-Disposition": "attachment; filename=project.zip"}, body: Buffer.from(FIXTURE_REACT_ZIP)}));
+  await page.route(retained, route => {
+    const first = react.result.completion.status === "waiting_for_delivery";
+    react.result.completion.status = "verified";
+    react.result.verification.criteria[0].status = "passed";
+    react.result.delivery = {revision: react.result.delivery.revision, preview_url: renewedPreview,
+      download_url: first ? completed.result.delivery.download_url : freshZip};
+    return route.fulfill({json: react.result.delivery});
+  });
+  runs.push(react);
+  messages.push({id: 8, role: "user", run_id: react.id, content: "Build a voting app with React/Vite."});
+  await shell.conversation(title);
+  const build = panelFor(react);
+  await build.getByText("הפרויקט אומת · ממתינים לקישורים", {exact:true}).waitFor();
+  ensure(!await build.getByRole("link").count(), "Pending delivery offered premature links");
+  await build.getByRole("button", {name:"חידוש קישורים"}).click();
+  await build.getByText("פרויקט מאומת", {exact:true}).waitFor();
+  await build.getByText("פתיחת קובצי הפרויקט המאומתים", {exact:true}).waitFor();
+  ensure(await build.getByRole("link", {name:"פתיחת תצוגה מקומית"}).getAttribute("href") === renewedPreview &&
+    await build.getByRole("link", {name:"הורדת הפרויקט כ־ZIP"}).getAttribute("href") === completed.result.delivery.download_url,
+    "Retained React build did not expose its preview and ZIP");
+  const downloadStarted = page.waitForEvent("download");
+  await build.getByRole("link", {name:"הורדת הפרויקט כ־ZIP"}).click();
+  const projectZip = await downloadStarted;
+  ensure(projectZip.url() === freshZip && projectZip.suggestedFilename() === "project.zip" &&
+    !await projectZip.failure(), "Download did not use the renewed archive link");
+  await shell.plan();
+  const evidence = build.locator('[data-plan-section="sandbox-evidence"]');
+  await evidence.locator("summary").click();
+  await evidence.getByText("dev-react-vite build", {exact:true}).waitFor();
+  await evidence.getByText(/390 × 844.*בדיקות דפדפן שעברו 1/).waitFor();
+  const priorFailure = build.locator('[data-plan-section="sandbox-failure"]');
+  await priorFailure.locator("summary").click();
+  await priorFailure.getByText("src/App.tsx error TS2345", {exact:true}).waitFor();
+  await build.getByText("פרויקט מאומת", {exact:true}).waitFor();
+  await fits(build);
   runs.push(running);
-  messages.push({id: 8, role: "user", run_id: running.id, content: "Compare the latest observation."});
+  messages.push({id: 9, role: "user", run_id: running.id, content: "Compare the latest observation."});
   const runningPath = path + "/runs/" + running.id;
   await page.route(runningPath, route => route.fulfill({json: running}));
   await page.route(runningPath + "/stream?*", route => route.fulfill({contentType: "text/event-stream",
-    body: 'data: {"id":1,"kind":"node.started","detail":{"node_id":"source"}}\n\n'}));
+    body: 'data: {"id":1,"kind":"node.started","detail":{"node_id":"source"}}\n\n' +
+      'data: {"id":2,"kind":"run.stage","detail":{"stage":"verify"}}\n\n'}));
   await shell.conversation(title);
   const runningPlan = panelFor(running).locator(".chat-run-details");
   await runningPlan.waitFor();
   await page.locator('.chat-live-row .badge.running').waitFor();
+  await page.locator('.chat-live-row').getByText("אימות", {exact:true}).waitFor();
   ensure(!await isOpen(runningPlan), "An active plan should stay collapsed while progress is visible");
   await shell.account("יציאה");
   ensure(!errors.length, "Execution plan raised JavaScript errors: " + errors.join(" | "));

@@ -1386,7 +1386,7 @@ export function conversationsPage(
           else updateActions();
           const result = runRecord.result;
           const completion = runRecord.completion?.status ?? result?.completion?.status;
-          const nextDeliveryRecord = [runRecord.status, runRecord.strategy, result?.delivery?.artifact_id, result?.delivery?.revision, result?.verification?.status,
+          const nextDeliveryRecord = [runRecord.status, runRecord.strategy, result?.delivery?.artifact_id, result?.delivery?.revision, result?.delivery?.status,
             result?.repository?.adoption?.candidate_id, result?.application?.candidate_revision, completion, result?.simulated, review?.status].join(":");
           if (deliveryRecord !== nextDeliveryRecord) {
             deliveryRecord = nextDeliveryRecord;
@@ -1396,7 +1396,16 @@ export function conversationsPage(
             const [tone, artifact] = deliveryState(runRecord, t);
             const delivery = runRecord.status === "completed" ? engineeringDeliveryLinks(result, {
               verified: tone === "verified",
-              workspacePath, signal: AbortSignal.any([request.signal, page.signal]),
+              workspacePath, signal,
+              async refreshReceipt(reopened) {
+                const updated = await api(path, "GET", undefined, signal, {localErrors: true});
+                if (!attached() || !delivery.isConnected || updated.id !== runId ||
+                    updated.result?.delivery?.revision !== reopened.revision) return;
+                // The background publisher may have saved an earlier set of links.
+                runRecord = updated;
+                runRecord.result.delivery = reopened;
+                renderRun();
+              },
             }) : null;
             const routeLabel = projectRunLabel(runRecord.strategy, projectName);
             if (routeLabel || delivery) {

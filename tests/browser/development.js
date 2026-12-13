@@ -44,6 +44,7 @@ async (page) => {
     await button("Inspect environment").click();
   }
   await setup(project, FIXTURE_PROJECT_FILES);
+  await setup("dev-react", FIXTURE_REACT_FILES);
   await setup("dev-unsupported", { "main.go": "package main\n", "go.mod": "module fixture\n" });
   await page.evaluate(() => localStorage.setItem("relay-language", "en"));
   await page.reload();
@@ -110,6 +111,16 @@ async (page) => {
   ensure(await text("python -m unittest discover").isVisible(), "Failed registered test step missing");
   const failureCount = page.locator("dt").filter({ hasText: /^כישלונות$/ }).locator("xpath=following-sibling::dd[1]");
   ensure(await failureCount.innerText() === "1", "Failed fixture test count missing from the receipt");
+  ensure(!await button("בדיקת טיפוסים").count(), "Python profile offered a TypeScript action");
+  await shell.account("English");
+  await inspect("dev-react");
+  await text("react-vite-ts").waitFor();
+  await button("Type check").click();
+  await text("dev-react-vite typecheck").waitFor();
+  await text("Passed").waitFor();
+  ensure(runs.at(-1).arguments.action === "typecheck" && !await button("Lint").count() &&
+    await page.locator("dd").getByText("Type check", {exact:true}).isVisible(),
+    "React profile did not bind the registered action to its receipt");
   ensure(errors.length === 0, "JavaScript errors in development controls: " + errors.join(" | "));
   return "RELAY_DEVELOPMENT_BROWSER_PASS";
 };

@@ -93,6 +93,7 @@ cd agents-system
 | --- | --- |
 | הפעלה ותצורה | [הפעלה ב־macOS](scripts/start) · [מחזור חיי השרת](scripts/local_runtime.py) · [Compose על המק](scripts/compose_setup.py) |
 | ממשק, שיחה ומקורות | [ממשק השיחה](frontend/conversations.js) · [תצוגת המקורות](frontend/chat-sources.js) · [API לשיחות](backend/conversations.py) · [אחסון שיחות](memory/conversations.py) |
+| סביבת פיתוח ותוצרים | [ניווט וכלי הפרויקט](docs/UNIFIED_FRONTEND.md) · [פעולות בסביבת הפיתוח](frontend/development.js) · [פרופיל React/Vite](execution/web_builds.py) · [מצב אימות](frontend/delivery-state.js) · [תצוגה והורדה](frontend/engineering.js) |
 | בחירת מסלול, מודלים ואימות | [ניתוב תוכנה](backend/strategy_routing.py) · [תכנון אדפטיבי](orchestration/adaptive.py) · [שער המודלים](models/gateway.py) |
 | ביצוע תוכנה ומסירה | [מתזמן השיחות](backend/conversation_runs.py) · [מנוע הפעולות](orchestration/action_engine.py) · [פעולות בניית מקור](orchestration/source_actions.py) · [גרסאות מאומתות](execution/engineering_revisions.py) |
 | חקירה ותיקון של טיוטה | [בחירת פעולה ושמירת התקדמות](orchestration/engineering_actions.py) · [תצפיות בסביבה מבודדת](execution/engineering_explore.py) · [אימות חוזר](orchestration/candidate_loop.py) |

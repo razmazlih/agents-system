@@ -89,7 +89,7 @@ function workspaceFiles(path, signal, verified) {
   return details;
 }
 
-export function engineeringDeliveryLinks(result, {workspacePath, signal, verified = false} = {}) {
+export function engineeringDeliveryLinks(result, {workspacePath, signal, verified = false, refreshReceipt} = {}) {
   const delivery = result?.delivery;
   if (!delivery || !result?.engineering) return null;
   const retained = delivery.revision && workspacePath;
@@ -175,6 +175,16 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal, verifie
           : reopened.service?.transport === "private_loopback"
             ? t("The private API is ready.", "ה־API הפרטי זמין.")
             : t("Links are ready.", "הקישורים זמינים.");
+      // Link availability alone cannot promote a simulated or unverified run.
+      if (delivery.status === "waiting_for_delivery" && refreshReceipt && section.isConnected) {
+        try {
+          await refreshReceipt(reopened);
+        } catch {
+          if (!signal?.aborted) notice.textContent = t(
+            "Links are ready. Renew to retry loading verification.",
+            "הקישורים זמינים. לחצו על חידוש קישורים כדי לטעון שוב את תוצאות האימות.");
+        }
+      }
     } catch (error) {
       if (!signal?.aborted) {
         const waiting = pending && (error.status === 503 || error.status === 429 || error instanceof TypeError);

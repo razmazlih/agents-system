@@ -2,7 +2,7 @@
 
 ## React/Vite TypeScript · 2026-12-13
 
-Auto creation, compiler feedback, repair and retained edits have [controlled Cloud evidence](docs/validation/react-vite-2026-12-13.md). The enforcing OCI and real-model gates remain open. Existing model scores below predate this profile.
+The [hosted OCI gate](https://github.com/razmazlih/agents-system/actions/runs/49101597648/job/151043732693) passed on `ac303dfd` with scripted Auto decisions and real isolated compilation, browser checks, repair, retained edits and delivery. The [validation record](docs/validation/react-vite-2026-12-13.md) distinguishes this from the earlier Cloud adapter. Autonomous React development with an installed model remains unverified. Existing model scores below predate this profile.
 
 ## Adaptive execution qualification · 2026-12-13
 

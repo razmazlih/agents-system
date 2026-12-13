@@ -6,6 +6,7 @@ import { engineeringRequest } from "./engineering.js";
 function actionLabels() {
   return {
     build: t("Build", "בנייה"), test: t("Test", "בדיקה"),
+    typecheck: t("Type check", "בדיקת טיפוסים"),
     lint: t("Lint", "בדיקת קוד"), serve: t("Check service", "בדיקת השירות"),
   };
 }
@@ -23,7 +24,10 @@ function diagnostic(code) {
   const messages = {
     authorization_required: t("An administrator must approve the package lock.", "נדרש אישור מנהל לקובץ הנעילה."),
     digest_mismatch: t("The locked digest differs from the reviewed release.", "טביעת הקובץ בנעילה אינה תואמת לגרסה שנבדקה."),
-    invalid_lock: t("Check the exact versions and SHA-256 pins in requirements.lock.", "יש לבדוק את הגרסאות וטביעות SHA-256 בקובץ הנעילה."),
+    invalid_lock: t("Check the project identity, versions and integrity hashes in the lockfile.",
+      "יש לבדוק את שם הפרויקט, הגרסאות וטביעות הקבצים בקובץ הנעילה."),
+    unsupported_web_config: t("Use the approved React/Vite entry, compiler settings and source layout.",
+      "יש להשתמש בקובץ הכניסה, בהגדרות המהדר ובמבנה הקוד המאושרים ל־React/Vite."),
     unapproved_dependency: t("A dependency is outside the reviewed package catalog.", "אחת התלויות אינה כלולה בקטלוג שנבדק."),
     unsupported_manifest: t("This package manifest has no supported adapter.", "לקובץ הגדרת החבילות הזה אין מתאם נתמך."),
     unsupported_project_layout: t("No registered adapter matches this project layout.", "מבנה הפרויקט אינו תואם למתאם רשום."),
