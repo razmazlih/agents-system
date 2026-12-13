@@ -22,8 +22,12 @@ export const facts = (entries) =>
   el(
     "dl",
     { class: "facts" },
-    entries.map(([k, v]) => [el("dt", {}, k), el("dd", {}, String(v ?? "—"))]),
+    entries.map(([k, v]) => [el("dt", {}, k), el("dd", {}, el("bdi", {dir:"auto"}, String(v ?? "—")))]),
   );
+
+export function statusMessage(state, message) {
+  return el("p", {class:"status-message", "data-state":state, role:state === "error" ? "alert" : "status"}, message);
+}
 
 export function brokerLink(raw, type, label) {
   if (typeof raw !== "string") return null;

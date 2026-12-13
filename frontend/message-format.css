@@ -1,5 +1,5 @@
 .reply-markdown {
-  --code-bg: #f7f8fa;
+  --code-bg: var(--surface);
   --code-ink: #27334a;
   --code-keyword: #7b36aa;
   --code-string: #126347;
@@ -13,7 +13,7 @@
   overflow-wrap: anywhere;
 }
 [data-theme="dark"] .reply-markdown {
-  --code-bg: #1a1d23;
+  --code-bg: var(--surface);
   --code-ink: #e5eaf2;
   --code-keyword: #d5a9ff;
   --code-string: #94d7ae;
@@ -78,15 +78,19 @@
   margin-block: 0.8rem;
 }
 .reply-markdown table {
+  width:100%;
   border-collapse: collapse;
   font-size: 0.93em;
 }
 .reply-markdown td,
 .reply-markdown th {
   text-align: start;
-  border: 1px solid var(--line);
-  padding: 0.4em 0.65em;
+  border-block-end: 1px solid var(--line);
+  padding: .6em .75em;
+  font-variant-numeric: tabular-nums;
 }
+.reply-markdown th { background:var(--soft); }
+.reply-markdown tbody tr:hover { background:var(--surface); }
 .code-block {
   margin-block: 0.85rem 1rem;
   width: 100%;

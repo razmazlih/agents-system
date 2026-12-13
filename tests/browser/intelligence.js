@@ -80,6 +80,12 @@ async page => {
   await button("Simulators").click();
   const learning = main.locator("[data-decision-simulator=learning]");
   await learning.waitFor();
+  for (const name of ["Hardware", "Fallback", "Learning"]) {
+    await button(name).click();
+    const visible = main.locator("[data-decision-simulator]:visible");
+    check(await visible.count() === 1 && await visible.getAttribute("data-decision-simulator") === name.toLowerCase(),
+      "Changing the simulation did not isolate " + name);
+  }
   const results = learning.locator("[data-decision-results=learning]");
   const before = await results.innerText();
   await learning.locator('input[type="number"][data-decision-assumption="experimentCost"]').fill("0");

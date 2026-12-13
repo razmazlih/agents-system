@@ -259,7 +259,7 @@ function renderTokens(tokens, t, depth = 0) {
           );
         node = el(
           "div",
-          { class: "reply-table" },
+          { class: "reply-table", tabindex:0, role:"region", "aria-label":t("Table", "טבלה") },
           el(
             "table",
             {},

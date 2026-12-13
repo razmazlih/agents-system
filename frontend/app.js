@@ -34,6 +34,7 @@ let token = "",
   disposePage;
 const conversationState = new Map();
 const goalDrafts = new Map();
+const toolState = new Map();
 const intelligenceState = new Map();
 let routeSubview, intelligenceView;
 let sectionTarget;
@@ -51,13 +52,15 @@ const pages = () => ({
     conversations: t("Conversations", "שיחות"),
   }),
   agents: t("Agents", "סוכנים"),
-  ...(session.features?.skills && { skills:t("Skills","מיומנויות") }),
-  knowledge: t("Knowledge", "מאגר הידע"),
-  recipes: t("Work templates", "תבניות עבודה"),
-  ...(session.features?.automations && {
+  ...(session.role !== "viewer" && session.features?.skills && { skills:t("Skills","מיומנויות") }),
+  ...(session.role !== "viewer" && {
+    knowledge: t("Knowledge", "מאגר הידע"),
+    recipes: t("Work templates", "תבניות עבודה"),
+  }),
+  ...(session.role !== "viewer" && session.features?.automations && {
     automations: t("Scheduled workflows", "תהליכים מתוזמנים"),
   }),
-  ...(session.features?.integrations && {
+  ...(session.role !== "viewer" && session.features?.integrations && {
     integrations: t("Integrations", "אינטגרציות"),
     research: t("Research", "מחקר"),
   }),
@@ -163,12 +166,15 @@ function langButton() {
 }
 function logout({preserveRoute = false} = {}) {
   clearReports();
+  clearTimeout(noticeTimer);
+  document.querySelector("#notice").textContent = "";
   token = "";
   session = null;
   selected = null;
   agents = [];
   conversationState.clear();
   goalDrafts.clear();
+  toolState.clear();
   intelligenceState.clear();
   routeSubview = null;
   if (!preserveRoute) writeRoute({}, true);
@@ -309,8 +315,9 @@ function login() {
     }
   });
   return el("main", {class:"login"},
-    el("div", {class:"login-header"}, brand(), languageSwitch),
+    el("div", {class:"login-header"}, languageSwitch),
     el("section", {class:"entry"},
+      brand(),
       el("h1", {}, t("Connect to Relay", "כניסה ל־Relay")),
       el("p", {class:"muted"}, t("Use your access key to open the workbench.",
         "כדי לפתוח את סביבת העבודה, הזינו את מפתח הגישה.")),
@@ -382,6 +389,7 @@ function choose(next, target, goalSeed) {
   focusDestination();
 }
 function focusDestination() {
+  if (!sectionTarget) window.scrollTo({top:0, behavior:"instant"});
   const destination = main.querySelector(".content > h1") || main.querySelector(".content");
   destination?.focus({preventScroll: true});
 }
@@ -411,6 +419,7 @@ function render() {
   generation++;
   document.documentElement.lang = language;
   document.documentElement.dir = language === "he" ? "rtl" : "ltr";
+  document.title = session ? pages()[page] + " · Relay" : "Relay · Personal AI";
   if (!session) {
     activeChrome = null;
     main.replaceChildren(login());
@@ -420,6 +429,7 @@ function render() {
     view = el("main", { class: "content", id: "workspace-content", tabindex:"-1", "aria-label":titles[page] });
   const {shell, rail, titleSlot, historyRail, closeDrawer, openSidebar, dispose} = createShell({
     t, titles, page, project, role:session.role, choose, chooseProject, languageButton:langButton, logout, view,
+    simulated: session.models?.provider === "mock",
     localModelStatus: session.role === "viewer" ? null : session.models?.ollama,
     requestLocalModels: signal => api("local-models", "GET", undefined, signal, {localErrors:true}),
     localAccess: signInConfig.localAccess && !token,
@@ -443,14 +453,16 @@ function render() {
   else main.replaceChildren(el("a", { class: "skip-link", href: "#workspace-content" }, skip), shell);
   activeChrome = {session,shell};
   if (page !== "conversations") view.append(el("h1", {class:"title", tabindex:"-1"}, titles[page]));
-  const state = { session, agents, project, redraw: render, sectionTarget };
+  if (!toolState.has(project)) toolState.set(project, {});
+  const preferences = toolState.get(project);
+  const state = { session, agents, project, redraw: render, sectionTarget, choose, titles, preferences };
   const openConversations = titles.conversations ? () => choose("conversations") : null;
   if (page === "workspace") {
     if (!goalDrafts.has(project)) goalDrafts.set(project, {});
-    disposePage = workspacePage(view, { ...state, choose, chooseProject, draft: goalDrafts.get(project) });
+    disposePage = workspacePage(view, { ...state, chooseProject, draft: goalDrafts.get(project) });
   }
   if (page === "tools") disposePage = projectTools(view, state);
-  if (page === "tasks") disposePage = taskPage(view);
+  if (page === "tasks") disposePage = taskPage(view, preferences);
   if (page === "conversations") {
     lastChatProject = project;
     if (!conversationState.has(project)) conversationState.set(project, {});
@@ -461,7 +473,7 @@ function render() {
       saved: conversationState.get(project),
     });
   }
-  if (page === "agents") agentsPage(view);
+  if (page === "agents") agentsPage(view, preferences);
   if (page === "intelligence") {
     if (!intelligenceState.has(project)) {
       if (intelligenceState.size >= 8) intelligenceState.delete(intelligenceState.keys().next().value);
@@ -484,13 +496,17 @@ function render() {
   if (page === "research") disposePage = researchPage(view, { ...state, openConversations });
   if (page === "operations") safe(() => operationsPage(view, state))();
 }
-function agentsPage(view) {
+function agentsPage(view, preferences) {
   const list = el("div", {class:"agent-catalog"});
   const search = el("input", {type:"search", placeholder:t("Search agents","חיפוש סוכנים"),
     "aria-label":t("Search agents","חיפוש סוכנים"), oninput:draw});
+  search.value = preferences.agentFilter ?? "";
+  const count = el("small", {class:"muted",role:"status"});
   function draw() {
+    preferences.agentFilter = search.value;
     const query = search.value.trim().toLocaleLowerCase();
     const matches = agents.filter(agent => [agent.label, agent.id, agent.role].join(" ").toLocaleLowerCase().includes(query));
+    count.textContent = t(`${matches.length} of ${agents.length} agents`, `${matches.length} מתוך ${agents.length} סוכנים`);
     list.replaceChildren(...matches.map(agent => el("details", {class:"agent-entry"},
       el("summary", {}, el("strong", {dir:"auto"}, agent.label), el("span", {dir:"auto"}, agent.role)),
       facts([
@@ -502,7 +518,7 @@ function agentsPage(view) {
     if (!matches.length) list.append(el("p", {class:"muted"}, t("No matching agents.","לא נמצאו סוכנים מתאימים.")));
   }
   draw();
-  view.append(el("section", {class:"panel agent-directory"}, search, list));
+  view.append(el("section", {class:"panel agent-directory"}, actions(search,count), list));
 }
 export const stateName = (s) =>
   language === "en"
@@ -526,7 +542,7 @@ function taskStrength() {
   select.addEventListener("change", () => localStorage.setItem("relay-task-strength", select.value));
   return select;
 }
-function taskPage(view) {
+function taskPage(view, preferences) {
   const historyBase = "projects/" + encodeURIComponent(project) + "/history";
   const cursors = [null];
   const detail = el("div", {}),
@@ -536,15 +552,33 @@ function taskPage(view) {
     t("Refresh", "רענון"),
     safe(() => refresh()),
   );
+  const searchLabel = t("Filter this page of tasks", "סינון המשימות בעמוד זה");
+  const filter = el("input", {
+    type:"search", dir:"auto", "aria-label":searchLabel, placeholder:searchLabel, hidden:true,
+    oninput:filterTasks,
+  });
+  const noMatch = el("p", {class:"muted", role:"status", hidden:true},
+    t("No matching tasks on this page.", "אין משימות תואמות בעמוד הזה."));
+  function filterTasks() {
+    const text = filter.value.trim().toLocaleLowerCase();
+    const tasks = history.querySelectorAll(".item");
+    let visible = 0;
+    for (const item of tasks) {
+      item.hidden = !item.textContent.toLocaleLowerCase().includes(text);
+      if (!item.hidden) visible++;
+    }
+    noMatch.hidden = !tasks.length || visible > 0;
+  }
   const left = el("div", { class: "stack" }),
     right = el(
       "div",
       { class: "stack" },
-      panel(t("Recent tasks", "משימות אחרונות"), history, refreshBtn),
+      panel(t("Recent tasks", "משימות אחרונות"), filter, noMatch, history, refreshBtn),
     );
   if (session.role !== "viewer") {
     const prompt = el("textarea", {
       id: "task-prompt",
+      oninput:event => { preferences.taskDraft = event.target.value; },
       "aria-label": t("Task message", "תוכן המשימה"),
       required: true,
       maxlength: 4000,
@@ -556,6 +590,7 @@ function taskPage(view) {
       { class: "primary", type: "submit" },
       t("Run task", "הפעלת משימה"),
     );
+    prompt.value = preferences.taskDraft ?? "";
     const strength = taskStrength();
     left.append(
       el(
@@ -568,17 +603,21 @@ function taskPage(view) {
             class: "form",
             onsubmit: safe(async () => {
               submit.disabled = true;
+              const submitted = prompt.value;
               try {
                 const job = await api("tasks", "POST", {
                   project,
                   prompt: prompt.value,
                   ...(strength ? {strength:strength.value} : {}),
                 });
+                if (preferences.taskDraft === submitted) delete preferences.taskDraft;
                 if (currentGeneration !== generation) return;
                 cursors.splice(1);
                 selected = job.id;
+                filter.value = "";
                 layout.classList.add("show-task");
-                prompt.value = "";
+                if (!preferences.taskDraft) prompt.value = "";
+                writeRoute(currentRoute());
                 await refresh();
               } finally {
                 submit.disabled = false;
@@ -596,7 +635,8 @@ function taskPage(view) {
   const layout = el("div", {class:"cols task-layout"}, right, left);
   const back = button(t("Back to tasks","חזרה למשימות"), () => {
     layout.classList.remove("show-task");
-    history.querySelector('[aria-pressed="true"]')?.focus();
+    const activeTask = history.querySelector('[aria-pressed="true"]:not([hidden])');
+    (activeTask ?? filter).focus();
   }, "back-to-tasks");
   detail.className = "task-detail";
   left.append(back, detail);
@@ -627,36 +667,17 @@ function taskPage(view) {
   );
   view.append(layout);
   let requestController,
+    historyKey,
     displayedTaskId = null,
     displayedTerminalId = null;
-  async function refresh() {
-    if (currentGeneration !== generation) return;
-    clearTimeout(timer);
-    requestController?.abort();
-    requestController = new AbortController();
-    const {signal} = requestController;
-    const valid = () => currentGeneration === generation && !signal.aborted;
-    const cursor = cursors.at(-1);
-    let page;
-    try {
-      page = await api(historyBase + "?limit=25" + (cursor ? "&before=" + encodeURIComponent(cursor) : ""),
-        "GET", undefined, signal);
-    } catch (error) {
-      if (!valid()) return;
-      history.replaceChildren(el("p", {role:"alert"}, t("Task history is unavailable. Use Refresh to try again.",
-        "היסטוריית המשימות אינה זמינה. אפשר לנסות שוב בלחיצה על רענון.")));
-      throw error;
-    }
-    if (!valid()) return;
-    const {items:jobs, next_cursor:nextCursor} = page;
-    if (!jobs.some((job) => job.id === selected))
-      selected = jobs[0]?.id ?? null;
+  function renderHistory(jobs, nextCursor) {
+    const focusedId = history.contains(document.activeElement) ? document.activeElement.dataset.task : null;
     history.replaceChildren(
       ...jobs.map((j) =>
         el(
           "button",
           {
-            class: "item",
+            class: "item", "data-task": j.id,
             "aria-pressed": j.id === selected,
             onclick: safe(async () => {
               selected = j.id;
@@ -715,6 +736,43 @@ function taskPage(view) {
             : t("Describe your first task in the new task form.", "אפשר להתחיל בתיאור העבודה בשדה המשימה החדשה."),
         ),
       );
+    filter.hidden = jobs.length < 5 && !filter.value;
+    filterTasks();
+    if (focusedId) {
+      const target = [...history.querySelectorAll(".item")].find(node => node.dataset.task === focusedId);
+      target?.focus({preventScroll:true});
+    }
+  }
+  async function refresh() {
+    if (currentGeneration !== generation) return;
+    clearTimeout(timer);
+    requestController?.abort();
+    requestController = new AbortController();
+    const {signal} = requestController;
+    const valid = () => currentGeneration === generation && !signal.aborted;
+    const cursor = cursors.at(-1);
+    let page;
+    try {
+      page = await api(historyBase + "?limit=25" + (cursor ? "&before=" + encodeURIComponent(cursor) : ""),
+        "GET", undefined, signal);
+    } catch (error) {
+      if (!valid()) return;
+      historyKey = null;
+      filter.hidden = noMatch.hidden = true;
+      history.replaceChildren(el("p", {role:"alert"}, t("Task history is unavailable. Use Refresh to try again.",
+        "היסטוריית המשימות אינה זמינה. אפשר לנסות שוב בלחיצה על רענון.")));
+      throw error;
+    }
+    if (!valid()) return;
+    const {items:jobs, next_cursor:nextCursor} = page;
+    if (!jobs.some((job) => job.id === selected))
+      selected = jobs[0]?.id ?? null;
+    // Background polling should leave keyboard focus and the scroll position intact.
+    const key = JSON.stringify([selected, cursor, nextCursor, jobs.map(j => [j.id, j.status, j.prompt, j.created_at])]);
+    if (key !== historyKey) {
+      historyKey = key;
+      renderHistory(jobs, nextCursor);
+    }
     if (selected && selected !== displayedTerminalId) {
       if (displayedTaskId !== selected) {
         detail.replaceChildren(el("p", {role:"status"}, t("Loading execution trace…", "מעקב הביצוע בטעינה…")));
@@ -763,11 +821,11 @@ function taskPage(view) {
             )
           : null,
         j.usage?.calls
-          ? facts([
+          ? toolOptions(t("Usage and cost", "שימוש ועלות"), facts([
               [t("Model calls", "קריאות למודל"), j.usage.calls],
               [t("Tokens", "טוקנים"), j.usage.total_tokens],
               [t("Cost (USD)", "עלות בדולר"), j.usage.cost_usd],
-            ])
+            ]))
           : null,
       );
       if (["queued", "running"].includes(j.status) && session.role !== "viewer")
@@ -803,7 +861,7 @@ function taskPage(view) {
       inner.append(
         el(
           "details",
-          { open: ["queued", "running"].includes(j.status) },
+          { "data-plan-section":"log" },
           el(
             "summary",
             {},

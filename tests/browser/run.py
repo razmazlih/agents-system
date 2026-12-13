@@ -88,6 +88,7 @@ def main():
     parser.add_argument("--code-screenshot", type=Path, help="Optional Hebrew chat with a synthetic Markdown answer")
     parser.add_argument("--chat-visual-screenshot", type=Path, help="Optional Hebrew phone-width chat with synthetic visual data")
     parser.add_argument("--quote-screenshot", type=Path, help="Optional Hebrew chat with a quote attached to a draft")
+    parser.add_argument("--login-screenshot", type=Path, help="Optional empty Hebrew login screen in dark mode")
     parser.add_argument("--home-screenshot", type=Path, help="Optional Hebrew chat welcome screenshot")
     parser.add_argument("--home-mobile-screenshot", type=Path, help="Optional Hebrew chat welcome screenshot at phone width")
     parser.add_argument("--work-tools-screenshot", type=Path, help="Optional Hebrew work tools screenshot at phone width")
@@ -97,6 +98,7 @@ def main():
     parser.add_argument("--plan-mobile-screenshot", type=Path, help="Optional Hebrew execution plan screenshot at 390px")
     parser.add_argument("--adaptive-plan-screenshot", type=Path, help="Optional Hebrew adaptive workflow screenshot")
     parser.add_argument("--screenshot", type=Path, help="Optional completed Hebrew conversation screenshot")
+    parser.add_argument("--approval-screenshot", type=Path, help="Optional Hebrew one-off web approval before confirmation")
     parser.add_argument("--chat-sources-screenshot", type=Path, help="Optional Hebrew chat with expanded cited sources")
     parser.add_argument("--source-preview-screenshot", type=Path, help="Optional Hebrew chat with a source preview open")
     parser.add_argument("--chat-sources-mobile-screenshot", type=Path, help="Optional Hebrew chat with cited sources at phone width")
@@ -129,7 +131,7 @@ def main():
     browser = next((path for name in candidates if (path := shutil.which(name))), None)
     if not browser:
         parser.exit(2, "BLOCKED: install Chrome or Chromium, or specify --browser-executable.\n")
-    for target in (args.intelligence_screenshot, args.intelligence_mobile_screenshot, args.dynamic_screenshot, args.mobile_screenshot, args.code_screenshot, args.quote_screenshot, args.home_screenshot, args.screenshot, args.research_screenshot, args.memory_screenshot, args.automation_screenshot,
+    for target in (args.approval_screenshot, args.login_screenshot, args.intelligence_screenshot, args.intelligence_mobile_screenshot, args.dynamic_screenshot, args.mobile_screenshot, args.code_screenshot, args.quote_screenshot, args.home_screenshot, args.screenshot, args.research_screenshot, args.memory_screenshot, args.automation_screenshot,
                    args.workspace_screenshot, args.learning_screenshot, args.application_screenshot, args.plan_screenshot, args.plan_mobile_screenshot, args.chat_sources_screenshot,
                    args.chat_sources_mobile_screenshot, args.source_preview_screenshot, args.work_tools_screenshot, args.home_mobile_screenshot,
                    args.task_trace_screenshot, args.task_trace_mobile_screenshot, args.chat_visual_screenshot):
@@ -439,6 +441,7 @@ def main():
 
         def verify_chat_research():
             verify_flow("chat-research.js", "RELAY_CHAT_RESEARCH_PASS", FIXTURE_ROLE_KEY=key,
+                        FIXTURE_APPROVAL_SCREENSHOT=str(args.approval_screenshot.resolve()) if args.approval_screenshot else None,
                         FIXTURE_SOURCES_SCREENSHOT=str(args.chat_sources_screenshot.resolve()) if args.chat_sources_screenshot else None,
                         FIXTURE_SOURCE_PREVIEW_SCREENSHOT=str(args.source_preview_screenshot.resolve()) if args.source_preview_screenshot else None,
                         FIXTURE_SOURCES_MOBILE_SCREENSHOT=str(args.chat_sources_mobile_screenshot.resolve()) if args.chat_sources_mobile_screenshot else None)
@@ -482,6 +485,7 @@ def main():
 
         def verify_chat():
             verify_flow("chat-shell.js", "RELAY_CHAT_SHELL_PASS", FIXTURE_ROLE_KEY=key,
+                        FIXTURE_LOGIN_SCREENSHOT_PATH=str(args.login_screenshot.resolve()) if args.login_screenshot else None,
                         FIXTURE_HOME_SCREENSHOT_PATH=str(args.home_screenshot.resolve()) if args.home_screenshot else None,
                         FIXTURE_HOME_MOBILE_SCREENSHOT_PATH=str(args.home_mobile_screenshot.resolve()) if args.home_mobile_screenshot else None,
                         FIXTURE_WORK_TOOLS_SCREENSHOT_PATH=str(args.work_tools_screenshot.resolve()) if args.work_tools_screenshot else None)

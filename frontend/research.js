@@ -4,7 +4,7 @@ import { approvalCard, researchResult } from "./integration-approvals.js";
 import { guarded, missingProject, muted, projectIntegrations, submit } from "./integration-view.js";
 import { toolAction, toolOptions } from "./tool-panels.js";
 
-export function researchPage(view, { project, session, openConversations }) {
+export function researchPage(view, { project, session, openConversations, choose }) {
   if (session.role === "viewer") {
     view.append(muted("Research requires an operator or administrator key.", "למחקר נדרש מפתח מפעיל או מנהל."));
     return;
@@ -74,6 +74,7 @@ export function researchPage(view, { project, session, openConversations }) {
       "Enable a web integration for this project to begin research.",
       "להתחלת מחקר יש להפעיל אינטגרציית אינטרנט בפרויקט.",
     ));
+    if (!entries.length) compose.append(button(t("Connect a web provider", "חיבור ספק אינטרנט"), () => choose("integrations")));
     const reports = data.approvals.filter((item) => item.capability === "research.run");
     const opened = new Set([...history.querySelectorAll("details[open]")].map((entry) => entry.dataset.approval));
     if (current) opened.add(current);

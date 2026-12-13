@@ -41,7 +41,7 @@ export function projectPicker(project, chooseProject, choose, signal) {
 
 export function goalComposer(project, features, draft, choose, signal) {
   const base = "projects/" + encodeURIComponent(project) + "/conversations";
-  const prompt = el("textarea", { required: true, maxlength: 4000, rows: 3, dir: "auto" });
+  const prompt = el("textarea", { required: true, maxlength: 4000, rows: 2, dir: "auto", placeholder:t("Describe the outcome you want", "מה תרצו להשיג בפרויקט?") });
   prompt.value = draft.prompt || "";
   prompt.oninput = () => { draft.prompt = prompt.value; };
   const mode = el("select", { "aria-label": t("Goal execution mode", "מצב ביצוע המשימה") }, availableModes(features).map(([value, label]) => el("option", { value }, label)));

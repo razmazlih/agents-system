@@ -1,8 +1,11 @@
+import { icon, lineIcon } from "./icons.js";
+import { chatOutline } from "./chat-outline.js";
+import { deliveryState } from "./delivery-state.js";
 import { strategySelection } from "./chat-strategy.js";
 import { rememberRequest, reportError, reportFailedRun, requestContext, responseDiagnostics } from "./error-report.js";
 import { messageMemory } from "./message-memory.js";
 import { depthLabel, depthSlider } from "./strength.js";
-import { actions, button, el, field } from "./dom.js";
+import { actions, button, el, field, statusMessage } from "./dom.js";
 import { api, apiResponse, badge, notify, safe, t } from "./app.js";
 import { chatModeChoices, currentStage, executionPlan, modeLabels, verificationSummary } from "./plan.js";
 import { memorySources } from "./knowledge-memory.js";
@@ -47,20 +50,6 @@ const active = (run) => ["queued", "running"].includes(run?.status);
 const route = (part) => encodeURIComponent(part);
 const writeRequestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
   byte => byte.toString(16).padStart(2, "0")).join("");
-const folderIcon = "M3 8V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v10a1 1 0 0 1-1 1H5a2 2 0 0 1-2-2V8z";
-
-function lineIcon(pathData) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-  svg.classList.add("chat-icon");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", pathData);
-  svg.append(path);
-  return svg;
-}
-
 function assistantSpeaker() {
   return el("strong", {lang:"en"}, el("i", {class:"mark", "aria-hidden":"true"}), "Relay");
 }
@@ -164,7 +153,7 @@ const empty = (en, he) => el("p", { class: "muted" }, t(en, he));
 
 export function conversationsPage(
   view,
-  { project, chooseProject, agents, saved, session, rail, historyRail = rail, titleSlot, closeDrawer, openSidebar, isSessionCurrent, routeConversation = () => {} },
+  { project, chooseProject, choose, titles, agents, saved, session, rail, historyRail = rail, titleSlot, closeDrawer, openSidebar, isSessionCurrent, routeConversation = () => {} },
 ) {
   if (session.role === "viewer") {
     view.append(
@@ -246,11 +235,20 @@ export function conversationsPage(
     }
   });
   const thread = el("section", { class: "chat-thread" });
+  function loading() {
+    thread.replaceChildren(statusMessage("loading", t("Loading conversation…", "השיחה נטענת…")));
+  }
+  function unavailable(retry) {
+    thread.replaceChildren(el("div", {class:"project-setup"},
+      statusMessage("error", t("Could not load this conversation. Check your connection and try again.",
+        "לא ניתן לטעון את השיחה. כדאי לבדוק את החיבור ולנסות שוב.")),
+      button(t("Try again", "ניסיון חוזר"), safe(retry))));
+  }
   const newChat = button(t("New chat", "שיחה חדשה"), safe(() => {
     closeDrawer();
     return showConversation(null, true);
   }), "chat-new");
-  newChat.prepend(lineIcon("M12 5v14M5 12h14"));
+  newChat.prepend(icon("plus", "chat-icon"));
   newChat.disabled = true;
   view.classList.add("chat-view");
   view.append(thread, projectMenu);
@@ -275,7 +273,8 @@ export function conversationsPage(
   );
   moreConversations.hidden = true;
   const history = el("section", { class: "chat-history", hidden: true },
-    el("h2", {}, t("Chat history", "היסטוריית שיחות")), historySearch, list, noMatches, moreConversations);
+    el("h2", {}, t("Chat history", "היסטוריית שיחות"), el("kbd", {dir:"ltr", "aria-hidden":true},
+      /Mac/.test(navigator.platform) ? "⌘ K" : "Ctrl K")), historySearch, list, noMatches, moreConversations);
   document.addEventListener("keydown", event => {
     if (history.hidden || event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
       !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k" || document.querySelector("dialog[open]")) return;
@@ -287,7 +286,9 @@ export function conversationsPage(
     filter.select();
   }, {signal:page.signal});
   rail.append(newChat);
-  historyRail.append(history);
+  const noHistory = el("p", {class:"empty-history", hidden:true},
+    t("Chats in this project will appear here.", "שיחות בפרויקט יופיעו כאן."));
+  historyRail.append(history, noHistory);
 
   async function loadProjects() {
     let pageItems = await read("projects");
@@ -355,7 +356,7 @@ export function conversationsPage(
             if (current) projectMenu.hidePopover();
             else chooseProject(item.id);
           }},
-          lineIcon(folderIcon),
+          icon("workspace", "chat-icon"),
           el("bdi", {dir:"auto"}, item.title),
           current ? lineIcon("m5 12 4 4L19 6") : null);
       }));
@@ -401,11 +402,9 @@ export function conversationsPage(
         submit,
       ),
     );
-    projects.replaceChildren(
-      searchField, picker, noMatches,
-      moreProjects,
-      create,
-    );
+    projects.replaceChildren(searchField, picker, noMatches, moreProjects, create);
+    if (selectedProject && titles.tools && session.features?.engineering)
+      projects.append(button(t("Open code and files", "פתיחת קוד וקבצים"), () => choose("tools","source"), "project-link"));
     projectTools.hidden = !selectedProject || !(application || environment);
     if (selectedProject) await loadConversations();
     else
@@ -447,6 +446,7 @@ export function conversationsPage(
     );
     moreConversations.hidden = !hasMoreConversations;
     history.hidden = choices.size === 0 && !hasMoreConversations;
+    noHistory.hidden = !history.hidden;
     filterChats();
   }
 
@@ -482,7 +482,7 @@ export function conversationsPage(
     if (focus) routeConversation();
     renderConversationList(id);
     if (id || sending.has(id))
-      thread.replaceChildren(empty("Loading conversation…", "השיחה נטענת…"));
+      loading();
     // A new view may mount while the previous view is still posting this draft.
     // Wait before reading its transcript or offering another submit button.
     if (sending.has(id)) {
@@ -496,7 +496,10 @@ export function conversationsPage(
       conversation = id ? await read(url, request.signal) : { messages: [], runs: [], next_cursor: null };
     } catch (error) {
       if (!visible()) return;
-      if (![403,404].includes(error.status)) throw error;
+      if (![403,404].includes(error.status)) {
+        unavailable(() => showConversation(id, true));
+        return;
+      }
       saved.conversation = null;
       delete saved.conversationRecord;
       routeConversation(true);
@@ -546,9 +549,11 @@ export function conversationsPage(
     const currentProject = el("button", {class:"chat-compose-project", type:"button",
       popovertarget:"chat-project-picker", "aria-label":chooseProjectLabel, "aria-description":projectName,
       title:`${chooseProjectLabel} · ${projectName}`},
-      lineIcon(folderIcon), el("bdi", {dir:"auto"}, projectName));
+      icon("workspace", "chat-icon"), el("bdi", {dir:"auto"}, projectName));
     const welcome = el("header", { class: "chat-welcome" },
-      el("h1", {}, t("How can I help?", "במה אפשר לעזור?")));
+      el("span", {class:"relay-symbol", "aria-hidden":true}),
+      el("h1", {}, t("What are we working on?", "על מה נעבוד היום?")));
+    const index = chatOutline(messages, t);
     const title = el("h1", { class: "chat-title", dir: "auto" }, conversation.title ?? "");
     if (saved.goalSeed && saved.goalSeed.id === id) {
       if (!conversation.messages.length && !drafts.has(id)) {
@@ -636,6 +641,7 @@ export function conversationsPage(
     const optionsToggle = el("button", {type:"button", class:"chat-options-toggle",
       "aria-label":optionsLabel, "aria-expanded":"false", "aria-controls":"chat-options"},
       lineIcon("M4 7h5m4 0h7M4 17h10m4 0h2M9 4v6m5 4v6"));
+    const selection = el("span", {class:"composer-choice", "aria-hidden":true});
     const modeLabel = t("Execution mode", "מצב ביצוע");
     const modeCurrent = el("span", {class:"chat-mode-current"});
     const modeHelp = el("p", {class:"chat-mode-help"});
@@ -682,10 +688,10 @@ export function conversationsPage(
       const [modeName] = modes.get(executionMode);
       modeCurrent.textContent = modeName;
       showModeHelp(executionMode);
-      const settings = [executionMode !== "auto" && modeName,
-        strength && depthLabel(t, strength.value())].filter(Boolean);
-      optionsToggle.title = [optionsLabel, ...settings].join(" · ");
-      optionsToggle.setAttribute("aria-description", settings.join(" · "));
+      selection.textContent = [modeName, strength && depthLabel(t, strength.value())].filter(Boolean).join(" · ");
+      selection.title = selection.textContent;
+      optionsToggle.title = [optionsLabel, selection.textContent].filter(Boolean).join(" · ");
+      optionsToggle.setAttribute("aria-description", selection.textContent);
     }
     showMode();
     strength?.control.addEventListener("input", () => {
@@ -714,7 +720,7 @@ export function conversationsPage(
       }}, lineIcon("M12 4v15m-6-6 6 6 6-6"));
     const nearLatest = () => scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
     scroller.addEventListener("scroll", () => {
-      if (!jump.hidden && nearLatest()) jump.hidden = true;
+      jump.hidden = nearLatest();
     }, {passive:true});
     const errorText = el("span", {role:"alert"});
     const errorRoute = el("div", {hidden:true});
@@ -860,7 +866,8 @@ export function conversationsPage(
       scroller.hidden = isFresh;
       title.textContent = conversation.title ?? "";
       title.hidden = !id;
-      if (titleSlot && id && title.parentNode !== titleSlot) titleSlot.replaceChildren(title);
+      if (titleSlot && id && title.parentNode !== titleSlot) titleSlot.replaceChildren(title, index.trigger, index.popover);
+      index.trigger.hidden = allMessages.size === 0;
       if (follow && nearEnd) scroller.scrollTop = scroller.scrollHeight;
       if (follow && arrived && !nearEnd) jump.hidden = false;
     }
@@ -879,6 +886,8 @@ export function conversationsPage(
       optionsToggle.disabled = pending || busy;
       if (strength) strength.control.disabled = pending || busy;
       if (pending || busy) setOptions(false);
+      countDraft();
+      selection.hidden = pending || busy || !counter.hidden;
       starters.classList.toggle("has-input", Boolean(draft.value));
       starters.inert = Boolean(draft.value) || pending;
       stop.hidden = !busy;
@@ -1136,6 +1145,11 @@ export function conversationsPage(
       }
     }
 
+    const counter = el("small", {class:"draft-count", dir:"ltr", hidden:true});
+    function countDraft() {
+      counter.hidden = draft.value.length < 3500;
+      if (!counter.hidden) counter.textContent = draft.value.length + " / " + draft.maxLength;
+    }
     const composer = el(
       "form",
       {class: "form conversation-composer", onsubmit: safe(() => submitMessage())},
@@ -1143,7 +1157,7 @@ export function conversationsPage(
       el("div", { class: "chat-compose-controls" },
         el("div", {class:"chat-compose-settings", role:"group",
           "aria-label":t("Composer settings", "הגדרות כתיבה")},
-          currentProject, optionsGroup), sendingStatus, send, stop),
+          currentProject, optionsGroup), selection, sendingStatus, counter, send, stop),
       options,
       session.features?.repository ? repositoryOptions : null,
     );
@@ -1205,10 +1219,10 @@ export function conversationsPage(
         if (message && runRecord.status === "failed") await submitMessage({message, run:runRecord});
       }));
       const runRow = el("div", {class:"chat-run-row"}, progress, resume, reviewNotice);
-      const webReview = el("section", { hidden: true, "aria-label": t("Web research", "בדיקה באינטרנט") });
+      const webReview = el("section", { class:"chat-approval", hidden: true, "aria-label": t("Web research", "בדיקה באינטרנט") });
       const deliveryPanel = el("div", {hidden:true});
       const initialRoute = projectRunLabel(run.strategy, projectName);
-      const routeStatus = el("p", {hidden:!initialRoute}, initialRoute);
+      const routeStatus = el("div", {class:"delivery-status", hidden:!initialRoute}, initialRoute);
       const runPanel = el("li", { class: "chat-run", "data-run-id": run.id }, webReview, routeStatus, runRow, deliveryPanel, runDetails, runError, sharedStatus, resend, streamIssue);
       let deliveryRecord;
       let runRecord = run;
@@ -1339,11 +1353,22 @@ export function conversationsPage(
           const summary = JSON.stringify([runRecord.status, waiting, stage, activity?.stage, activity?.host,
             routes.map(({model, phase}) => [model, phase])]);
           if (progress.dataset.summary !== summary) {
+            const returnFocus = progress.contains(document.activeElement);
             progress.dataset.summary = summary;
             progress.replaceChildren(waiting ? t("Waiting for approval", "ממתין לאישור")
               : activity ? webActivity(activity) : badge(runRecord.status));
             if (stage && !activity && !waiting) progress.append(el("span", {}, stage));
-            if (routes.length) progress.append(...liveModelRoutes(routes, t).filter(Boolean));
+            if (routes.length) {
+              const wasOpen = progress.dataset.modelsOpen === "true";
+              progress.append(el("details", {class:"live-models", open:wasOpen,
+                ontoggle:event => { progress.dataset.modelsOpen = String(event.target.open); }},
+                el("summary", {}, t("Model activity", "פעילות מודלים")), liveModelRoutes(routes, t)));
+            }
+            progress.classList.toggle("awaiting", waiting);
+            if (returnFocus) {
+              const target = progress.querySelector("summary") ?? (waiting ? webReview.querySelector("summary") : null);
+              (target ?? planSummary).focus({preventScroll:true});
+            }
           }
           if (latest() && runRecord.error?.code !== "research_search_unavailable")
             reportFailedRun("Conversation run failed", runRecord, path, origin, progressFacts(),
@@ -1361,42 +1386,25 @@ export function conversationsPage(
           else updateActions();
           const result = runRecord.result;
           const completion = runRecord.completion?.status ?? result?.completion?.status;
-          const nextDeliveryRecord = [runRecord.status, runRecord.strategy, result?.delivery?.artifact_id,
-            result?.repository?.adoption?.candidate_id, result?.application?.candidate_revision, completion].join(":");
+          const nextDeliveryRecord = [runRecord.status, runRecord.strategy, result?.delivery?.artifact_id, result?.delivery?.revision, result?.verification?.status,
+            result?.repository?.adoption?.candidate_id, result?.application?.candidate_revision, completion, result?.simulated, review?.status].join(":");
           if (deliveryRecord !== nextDeliveryRecord) {
             deliveryRecord = nextDeliveryRecord;
             const hadFocus = deliveryPanel.contains(document.activeElement);
             const focusedURL = hadFocus ? document.activeElement.href : null;
             const workspacePath = `projects/${route(project)}/engineering/conversations/${route(id)}/runs/${route(runId)}`;
+            const [tone, artifact] = deliveryState(runRecord, t);
             const delivery = runRecord.status === "completed" ? engineeringDeliveryLinks(result, {
+              verified: tone === "verified",
               workspacePath, signal: AbortSignal.any([request.signal, page.signal]),
             }) : null;
             const routeLabel = projectRunLabel(runRecord.strategy, projectName);
-            if (routeLabel) {
-              let artifact;
-              if (completion === "waiting_for_delivery")
-                artifact = t("Project verified", "הפרויקט אומת");
-              else if (runRecord.status === "completed" && delivery)
-                artifact = t("Verified ZIP", "קובץ ZIP מאומת");
-              else if (completion === "verified_checks")
-                artifact = t("Tests passed", "הבדיקות עברו");
-              else if (completion === "blocked")
-                artifact = t("Execution blocked", "הביצוע חסום");
-              else if (completion === "partial")
-                artifact = t("Partially completed", "הביצוע הושלם חלקית");
-              else if (completion === "unverified")
-                artifact = t("Work unverified", "הביצוע טרם אומת");
-              else if (runRecord.status === "completed" &&
-                  (runRecord.result?.repository?.adoption?.candidate_id || runRecord.result?.application?.candidate_revision))
-                artifact = t("Candidate available for review", "תוצר זמין לסקירה");
-              else if (active(runRecord))
-                artifact = t("Preparing deliverable", "מכין תוצר");
-              else
-                artifact = t("No deliverable available", "אין תוצר זמין");
+            if (routeLabel || delivery) {
               const commit = runRecord.result?.verification?.checkout?.commit;
               const revision = /^[a-f0-9]{40,64}$/.test(commit ?? "")
                 ? el("code", {dir:"ltr", title:commit}, commit.slice(0, 12)) : null;
-              routeStatus.replaceChildren(routeLabel, " · ", artifact, ...(revision ? [" · ", revision] : []));
+              routeStatus.replaceChildren(...(routeLabel ? [routeLabel] : []), el("span", {class:"badge " + tone}, artifact),
+                ...(revision ? [revision] : []));
               routeStatus.hidden = false;
             }
             deliveryPanel.replaceChildren(...(delivery ? [delivery] : []));
@@ -1567,7 +1575,16 @@ export function conversationsPage(
   }
 
   projects.append(empty("Loading projects…", "הפרויקטים נטענים…"));
-  safe(loadProjects)();
+  async function start() {
+    loading();
+    try { await loadProjects(); }
+    catch (error) {
+      if (page.signal.aborted) return;
+      unavailable(start);
+      throw error;
+    }
+  }
+  safe(start)();
   return () => {
     page.abort();
     turn?.abort();

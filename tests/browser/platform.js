@@ -89,9 +89,11 @@ async (page) => {
   await button("List source files").click();
   await button("Read selected file").click();
   await page.getByText("First project source", { exact: true }).waitFor();
+  await button("Terminal").click();
   await field("Terminal check").selectOption({label: "node --version"});
   await button("Run selected check").click();
   await page.getByText("Scripted Node version for platform QA", { exact: true }).waitFor();
+  await button("Artifacts").click();
   await button("Prepare source ZIP").click();
   const download = page.getByRole("link", { name: "Download source ZIP" });
   await download.waitFor();
@@ -99,6 +101,8 @@ async (page) => {
   ensure(new URL(href).hostname === "127.0.0.1" && new URL(href).origin !== new URL(page.url()).origin, "Export escaped the private broker origin");
   const packet = await page.request.get(href);
   ensure(packet.ok() && (await packet.body()).readUInt32LE(0) === 0x04034b50, "Broker did not serve a ZIP");
+  await button("Files & Git").click();
+  await page.getByText("First project source", {exact:true}).waitFor();
   await field("Project").fill(sibling);
   await field("Project").press("Enter");
   await button("List source files").click();

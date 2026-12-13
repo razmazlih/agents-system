@@ -1,3 +1,4 @@
+import { sectionSwitch } from "./tool-panels.js";
 import { safe, t } from "./app.js";
 import { actions, brokerLink, button, el, facts, field, panel } from "./dom.js";
 import { engineeringRequest } from "./engineering.js";
@@ -12,17 +13,22 @@ function sourceBrowser(call) {
     const path = files.value;
     if (!path) return;
     read.disabled = true;
+    output.textContent = t("Reading file…", "הקובץ בטעינה…");
     try {
       const file = await call("files.read", { path, start: 1, limit: 100 });
       if (path === files.value) output.replaceChildren(
         facts([[t("File", "קובץ"), file.path], ["SHA-256", file.sha256]]),
-        el("pre", { dir: "auto" }, file.content));
+        el("pre", { dir: "ltr", tabindex:0 }, file.content));
+    } catch (error) {
+      if (path === files.value) output.textContent = t("Could not read this file.", "לא ניתן לקרוא את הקובץ הזה.");
+      throw error;
     } finally { read.disabled = !files.value; }
   }));
   read.disabled = true;
   files.onchange = () => { output.replaceChildren(); };
   const list = button(t("List source files", "הצגת קובצי המקור"), safe(async () => {
     list.disabled = read.disabled = true;
+    output.textContent = "";
     try {
       const result = await call("files.list", {});
       files.replaceChildren(...result.files.map(file => el("option", { value: file.path }, file.path)));
@@ -63,12 +69,13 @@ function exportsPanel(call) {
       result.replaceChildren(facts([[t("Files", "קבצים"), artifact.files], ["SHA-256", artifact.sha256]]));
       const link = brokerLink(artifact.download_url, "d", t("Download source ZIP", "הורדת ארכיון קוד המקור"));
       if (link) result.append(link);
+      else result.append(el("p", {role:"alert"}, t("Download unavailable.", "ההורדה אינה זמינה.")));
     } finally { create.disabled = false; }
   }));
   return panel(t("Source artifacts", "תוצרי קוד מקור"), create, result);
 }
 
-export function projectTools(view, { project, session, sectionTarget }) {
+export function projectTools(view, { project, session, sectionTarget, preferences }) {
   const lifecycle = new AbortController();
   const call = (op, args) => engineeringRequest(project, "actions", op, args, lifecycle.signal);
   const admin = session.role === "admin";
@@ -81,7 +88,17 @@ export function projectTools(view, { project, session, sectionTarget }) {
     if (session.features.development) rows.environment = developmentEnvironment(project, admin, lifecycle.signal);
     if (session.features.application) rows.preview = managedApplication(project, admin, lifecycle.signal);
   }
-  view.append(el("div", { class: "stack" }, Object.values(rows)));
+  const groups = [
+    ["source", t("Files & Git", "קבצים ו־Git"), rows.source, rows.checkout],
+    ["terminal", t("Terminal", "מסוף"), rows.terminal],
+    ["artifacts", t("Artifacts", "תוצרים"), rows.artifacts],
+    ["environment", t("Environment", "סביבת פיתוח"), rows.environment],
+    ["preview", t("Application", "יישום"), rows.preview],
+  ].filter(([, , node]) => node).map(([key, title, ...nodes]) =>
+    [key, title, el("div", {class:"stack project-tool"}, nodes)]);
+  if (!groups.length) return () => lifecycle.abort();
+  view.append(...sectionSwitch(t("Project sections", "אזורי הפרויקט"), groups,
+    sectionTarget ?? preferences.tool, key => { preferences.tool = key; }));
   const target = rows[sectionTarget];
   if (target) {
     if (target.tagName === "DETAILS") target.open = true;

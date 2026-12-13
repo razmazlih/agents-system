@@ -39,6 +39,16 @@ async (page) => {
     await draft.fill(pastedPrompt);
     await draft.press("Enter");
   }
+  async function jumpToApproval() {
+    await manualApproval.waitFor();
+    await page.getByRole("button", {name:"בשיחה הזו", exact:true}).click();
+    await page.locator(".chat-outline").getByRole("button", {name:"ממתין לאישור", exact:true}).click();
+    ensure(await page.locator(".chat-approval:visible").evaluate(node => node === document.activeElement),
+      "Jumping to a pending approval did not focus it");
+    ensure(await page.locator(".chat-approval:visible").evaluate(node =>
+      [...node.childNodes].every(child => child.nodeType !== Node.TEXT_NODE || !child.textContent.trim())),
+      "An absent optional approval hint rendered as text");
+  }
   function policyWrite() {
     return page.waitForResponse(reply => reply.url().endsWith("/integrations/chat-search/policy") && reply.request().method() === "POST");
   }
@@ -47,7 +57,7 @@ async (page) => {
   await signIn();
   await shell.savedProject(project);
   await sendPastedSource();
-  await manualApproval.waitFor();
+  await jumpToApproval();
   ensure(!await pastedCitation.count(), "A pasted source was read before the one-off approval");
   await manualApproval.click();
   await pastedCitation.first().waitFor({state:"attached"});
@@ -303,7 +313,9 @@ async (page) => {
     "Revoking pasted-link permission changed automatic search");
   await backToChat.click();
   await sendPastedSource();
-  await manualApproval.waitFor();
+  await jumpToApproval();
+  if (FIXTURE_APPROVAL_SCREENSHOT)
+    await page.screenshot({path:FIXTURE_APPROVAL_SCREENSHOT, animations:"disabled"});
   ensure(!await pastedCitation.count(), "A pasted source was read after permission revocation");
   await shell.conversation(prompt);
   await page.locator(".assistant-message").first().locator(".chat-sources summary").waitFor();

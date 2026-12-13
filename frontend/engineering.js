@@ -38,8 +38,9 @@ function serviceDescription(service) {
     : t("The running app is available for a limited session.", "האפליקציה זמינה לזמן מוגבל."));
 }
 
-function workspaceFiles(path, signal) {
-  const label = t("Open verified project files", "פתיחת קובצי הפרויקט המאומתים");
+function workspaceFiles(path, signal, verified) {
+  const label = verified ? t("Open verified project files", "פתיחת קובצי הפרויקט המאומתים")
+    : t("Open project files", "פתיחת קובצי הפרויקט");
   const name = t("Source file", "קובץ מקור");
   const files = el("select", { dir: "ltr" });
   const content = el("pre", { dir: "ltr", tabindex: 0, "aria-label": name, hidden: true });
@@ -74,7 +75,7 @@ function workspaceFiles(path, signal) {
   details.addEventListener("toggle", async () => {
     if (!details.open || loaded) return;
     loaded = true;
-    status(t("Loading verified files…", "הקבצים המאומתים בטעינה…"));
+    status(t("Loading files…", "הקבצים בטעינה…"));
     try {
       const manifest = await get();
       files.replaceChildren(...manifest.files.map(row => el("option", { value: row.path }, row.path)));
@@ -88,7 +89,7 @@ function workspaceFiles(path, signal) {
   return details;
 }
 
-export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
+export function engineeringDeliveryLinks(result, {workspacePath, signal, verified = false} = {}) {
   const delivery = result?.delivery;
   if (!delivery || !result?.engineering) return null;
   const retained = delivery.revision && workspacePath;
@@ -128,8 +129,8 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
   const renew = retained ? button(delivery.service
     ? t("Reopen service", "פתיחה מחדש של השירות") : t("Renew links", "חידוש קישורים"),
     () => renewLinks()) : null;
-  const waitingMessage = t("The verified project is saved. Waiting for an available preview link…",
-    "הפרויקט המאומת נשמר. ממתינים למקום פנוי להנפקת קישור…");
+  const waitingMessage = t("The project is saved. Waiting for an available preview link…",
+    "הפרויקט נשמר. ממתינים למקום פנוי להנפקת קישור…");
   if (pending) {
     notice.textContent = waitingMessage;
     notice.hidden = false;
@@ -190,7 +191,7 @@ export function engineeringDeliveryLinks(result, {workspacePath, signal} = {}) {
     el("strong", {}, t("Project delivery", "תוצר הפרויקט"), retained ? [" · ",
       el("code", {dir: "ltr", title: delivery.revision}, delivery.revision.slice(0, 12))] : null),
     el("div", {class:"row"}, downloads, renew),
-    retained ? workspaceFiles(workspacePath, signal) : null,
+    retained ? workspaceFiles(workspacePath, signal, verified) : null,
     notice,
     serviceNote,
     el("small", {class:"muted"}, t("Open on the computer running the execution service.",

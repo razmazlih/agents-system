@@ -1,3 +1,4 @@
+import { icon } from "./icons.js";
 // The shell owns navigation and presentation preferences. Session and project data
 // remain in the application controller and are discarded on sign-out.
 import { button, el, field } from "./dom.js";
@@ -9,49 +10,6 @@ const narrow = matchMedia("(max-width: 960px)");
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 let collapsed = localStorage.getItem("relay-sidebar") === "collapsed";
 
-const paths = {
-  workspace: "M3 9l9-6 9 6v11h-6v-7H9v7H3z",
-  intelligence: "M3 3v18h18 M7 17v-4 M12 17V9 M17 17V5",
-  tasks: "M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5",
-  agents:
-    "M3 19v-2c0-4 12-4 12 0v2 M6 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M16 5c4 0 4 5 1 6 M18 14q3 0 3 5",
-  skills: "m12 3 2.4 6.6 6.6 2.4-6.6 2.4L12 21l-2.4-6.6L3 12l6.6-2.4z",
-  knowledge: "M3 5q5-2 9 1q4-3 9-1v14q-5-2-9 1q-4-3-9-1z M12 6v14",
-  recipes: "M5 3h10l4 4v14H5z M14 3v5h5 M8 12h8 M8 16h6",
-  automations: "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18 M12 6v6l4 2",
-  integrations: "m8 7 9 9 M9 9l-4 4a4 4 0 0 0 6 6l4-4 M14 8l3-3 M18 12l3-3",
-  research: "M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14 M15 15l6 6",
-  laboratory: "M9 3h6 M10 3v6L4 19q-1 2 1 2h14q2 0 1-2L14 9V3 M7 15h10",
-  operations: "M2 12h5l3-7 4 14 3-7h5",
-  compose:
-    "M12 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6 M16 4l4 4 M9 15l4-1 8-8-3-3-8 8z",
-  sidebar: "M3 5h18v14H3z M9 5v14",
-  tools: "M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v5H3z M14 15h7v5h-7z",
-  settings: "M4 7h6m5 0h5M4 17h11m4 0h1 M10 4v6 M15 14v6",
-  chat: "M20 14a2 2 0 0 1-2 2H9l-5 4V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z",
-  back: "M20 12H4m7-7-7 7 7 7",
-  chevron: "m7 10 5 5 5-5",
-  close: "m6 6 12 12 M18 6 6 18",
-};
-function icon(name) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  for (const [key, value] of Object.entries({
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    "stroke-width": "1.65",
-    "stroke-linecap": "round",
-    "stroke-linejoin": "round",
-    "aria-hidden": "true",
-    class: "shell-icon",
-  }))
-    svg.setAttribute(key, value);
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", paths[name]);
-  svg.append(path);
-  return svg;
-}
 export function brand() {
   return el(
     "span",
@@ -59,6 +17,15 @@ export function brand() {
     el("i", { class: "mark", "aria-hidden": "true" }),
     el("span", { dir: "ltr" }, "Relay"),
   );
+}
+
+function areaLabels(t) {
+  return {
+    work: t("Project", "פרויקט"),
+    workflows: t("Workflows", "תהליכי עבודה"),
+    decisions: t("Learning & decisions", "למידה והחלטות"),
+    management: t("Management", "ניהול"),
+  };
 }
 
 function workTools(t, titles, page, choose) {
@@ -91,29 +58,24 @@ function workTools(t, titles, page, choose) {
       }
     },
   });
-  const groups = [
-    [t("Project work", "עבודה בפרויקט"), {
-      intelligence: t("Review execution evidence and compare decisions.", "סקירת ראיות ביצוע והשוואת חלופות."),
-      workspace: t("Plan work and follow the project’s progress.", "תכנון העבודה ומעקב אחר התקדמות הפרויקט."),
-      tools: t("Manage the project’s development environment and application.", "ניהול סביבת הפיתוח והיישום של הפרויקט."),
-      tasks: t("Review tasks, results, and approvals.", "סקירת משימות, תוצאות ואישורים."),
-      research: t("Review web research and its sources.", "סקירת מחקרי רשת והמקורות שלהם."),
-      knowledge: t("Manage project documents and saved memories.", "ניהול מסמכים וזיכרונות ששמורים בפרויקט."),
-    }],
-    [t("Reusable tools", "כלים לשימוש חוזר"), {
-      recipes: t("Save and reuse task templates.", "שמירה ושימוש חוזר בתבניות משימה."),
-      automations: t("Schedule recurring workflows and review their runs.", "תזמון תהליכים חוזרים ומעקב אחר ההרצות שלהם."),
-      skills: t("Browse the skills available to agents.", "עיון במיומנויות הזמינות לסוכנים."),
-    }],
-    [t("Management", "ניהול"), {
-      agents: t("See agent roles, models, and tools.", "צפייה בתפקידים, במודלים ובכלים של הסוכנים."),
-      integrations: t("Manage external services and connected providers.", "ניהול שירותים חיצוניים וספקים מחוברים."),
-      laboratory: t("Run evaluations and inspect their results.", "הרצת הערכות ובדיקת התוצאות שלהן."),
-      operations: t("Check service health and operational activity.", "בדיקת מצב השירות והפעילות התפעולית."),
-    }],
-  ];
-  for (const [groupLabel, descriptions] of groups) {
-    const cards = Object.entries(descriptions).filter(([id]) => titles[id]).map(([id, description]) => {
+  const descriptions = {
+    workspace: t("Goals, recent work and approvals", "מטרות, פעילות אחרונה ואישורים"),
+    tasks: t("Run tasks and review results", "הפעלת משימות ובדיקת תוצאות"),
+    tools: t("Code, files, terminal and previews", "קוד, קבצים, מסוף ותצוגות מקדימות"),
+    research: t("Web reports and sources", "דוחות ומקורות מהאינטרנט"),
+    knowledge: t("Project documents and memory", "מסמכים וזיכרון הפרויקט"),
+    recipes: t("Save and reuse prompts", "שמירה ושימוש חוזר בהנחיות"),
+    automations: t("Schedules, runs and notifications", "תזמונים, הרצות והתראות"),
+    skills: t("Reviewed skills for agents", "מיומנויות מאושרות לסוכנים"),
+    intelligence: t("Metrics, comparisons and simulations", "מדדים, השוואות וסימולציות"),
+    laboratory: t("Experiments and learning policies", "ניסויים ומדיניות למידה"),
+    agents: t("Roles, models and tools", "תפקידים, מודלים וכלים"),
+    integrations: t("Connections and permission requests", "חיבורים ובקשות הרשאה"),
+    operations: t("Hardware, model limits and file approvals", "חומרה, מגבלות מודלים ואישורי קבצים"),
+  };
+  for (const [area, groupLabel] of Object.entries(areaLabels(t))) {
+    const cards = areas[area].filter(id => titles[id]).map(id => {
+      const description = descriptions[id];
       const titleId = `work-tool-${id}-title`;
       const descriptionId = `work-tool-${id}-description`;
       return el("button", {
@@ -145,13 +107,13 @@ function workTools(t, titles, page, choose) {
   }
   dialog.append(el("header", { class: "work-tools-head" },
     el("div", { class: "work-tools-title-row" },
-      el("h2", { id: "work-tools-title" }, icon("tools"), label), close),
+      el("h2", { id: "work-tools-title" }, icon("directory"), label), close),
     el("div", { class: "work-tools-search" }, icon("research"), search)),
     nav, noMatches);
 
   function launcher(className, name) {
     return el("button", {
-      type: "button", class: className, "aria-label": name,
+      type: "button", class: className, "aria-label": name, title:name, "aria-keyshortcuts":"Alt+/",
       "aria-haspopup": "dialog", "aria-controls": dialog.id,
       onclick: event => {
         search.value = "";
@@ -160,7 +122,8 @@ function workTools(t, titles, page, choose) {
         dialog.showModal();
         dialog.scrollTop = 0;
       },
-    }, icon("tools"), el("span", {}, name));
+    }, icon(className === "tool-launch" ? "research" : "directory"),
+      el("span", {}, name), className === "tool-launch" ? el("kbd", {dir:"ltr", "aria-hidden":true}, "Alt /") : null);
   }
   return {
     dialog,
@@ -169,30 +132,34 @@ function workTools(t, titles, page, choose) {
   };
 }
 
-function areaNavigation({t,titles,page,choose}) {
+// Keep daily destinations one click away. Expand the rest of the current
+// area in place, with the complete role-filtered directory one shortcut away.
+function navigation({ t, titles, page, choose, closeDrawer }) {
   const current = areaOf(page);
-  const labels = {
-    chat: t("Chat","שיחות"), work: t("Work","עבודה"),
-    decisions: t("Learning & decisions","למידה והחלטות"), management: t("Management","ניהול"),
+  const link = id => {
+    if (!Object.hasOwn(titles, id)) return null;
+    return el("button", {
+      type:"button", class:"rail-action", "aria-current":page === id ? "page" : null,
+      onclick:() => {
+        if (page !== id) choose(id);
+        else closeDrawer();
+      },
+    }, icon(id === "conversations" ? "chat" : id), titles[id]);
   };
-  const available = key => areas[key].filter(id => Object.hasOwn(titles,id));
-  const visibleAreas = Object.keys(areas).filter(key => available(key).length);
-  const scopeLabel = t("Local workspace","סביבת עבודה מקומית");
-  const context = el("span",{class:"workspace-scope",title:scopeLabel,"aria-label":scopeLabel},
-    el("span",{class:"scope-dot","aria-hidden":"true"}),
-    el("span",{class:"scope-caption"},t("Local","מקומי")));
-  return el("div",{class:"workspace-navigation"},
-    el("div",{class:"workspace-navigation-main"},
-      el("nav",{class:"workspace-areas","aria-label":t("Main areas","אזורים ראשיים")},
-        visibleAreas.map(key=>el("button",{type:"button","aria-current":key===current?"location":null,
-          onclick:()=>{
-            const destination = available(key)[0];
-            if (key !== current || (key === "chat" && destination !== page)) choose(destination);
-          }},labels[key]))),context),
-    current && current !== "chat" && available(current).length > 1
-      ? el("nav",{class:"workspace-destinations","aria-label":t("Within this area","בתוך האזור")},
-        available(current).map(id=>el("button",{type:"button","aria-current":id===page?"page":null,
-          onclick:()=>{ if(id!==page) choose(id); }},titles[id]))) : null);
+  const main = el("nav", {class:"rail-nav", "aria-label":t("Main areas", "אזורים ראשיים")});
+  const daily = ["workspace", "tasks", "tools", "research", "knowledge", "intelligence"];
+  if (page === "conversations") {
+    main.append(...daily.map(link).filter(Boolean));
+  } else {
+    for (const [area, label] of Object.entries(areaLabels(t))) {
+      const ids = areas[area].filter(id => Object.hasOwn(titles,id));
+      if (!ids.length) continue;
+      const group = el("details", {class:"rail-group", open:area === current},
+        el("summary", {}, label, icon("chevron")), ids.map(link));
+      main.append(group);
+    }
+  }
+  return main;
 }
 
 export function createShell({
@@ -201,6 +168,7 @@ export function createShell({
   page,
   project,
   role,
+  simulated,
   choose,
   chooseProject,
   returnToChat,
@@ -242,10 +210,12 @@ export function createShell({
   const settings = el(
     "section",
     { id: "settings-menu", class: "shell-settings", hidden: true },
+    el("strong", {class:"account-role"}, icon("key"), t("Access", "הרשאה"), " · ", el("bdi", {}, role)),
     models?.element,
     field(t("Appearance", "מראה"), themeSelect),
     languageButton(),
-    el("span", { class: "role" }, t("Access", "הרשאה"), " · ", role),
+    titles.operations ? button(t("Model & resource settings", "הגדרות מודלים ומשאבים"),
+      () => choose("operations", "models")) : null,
     button(localAccess ? t("Sign in with a key", "כניסה עם מפתח") : t("Sign out", "יציאה"),
       logout, "shell-sign-out"),
   );
@@ -332,9 +302,7 @@ export function createShell({
   sidebar.append(
     el("div", { class: "rail-head" }, brand(), close),
     el("div", { class: "rail-body" }, rail, chatLink, tools.sidebar,
-      page === "conversations" ? el("details",{class:"chat-mobile-areas"},
-        el("summary",{},t("Main areas","אזורים ראשיים")),
-        areaNavigation({t,titles,page,choose})) : null),
+      navigation({t,titles,page,choose,closeDrawer})),
     historyRail,
     el("div", { class: "rail-bottom" }, settingsButton, settings),
   );
@@ -410,9 +378,11 @@ export function createShell({
       el("form", { class: "project", onsubmit: event => {
         event.preventDefault();
         if (input.value !== project) chooseProject(input.value);
-      }}, el("label", {}, t("Project", "פרויקט"), input), choices, apply),
+      }}, el("label", {}, icon("workspace"), t("Project", "פרויקט"), input), choices, apply),
     );
   }
+  if (simulated) top.append(el("span", {class:"simulated", title:t("Simulated inference", "הסקת מודל מדומה")},
+    icon("laboratory"), el("bdi", {}, "Mock")));
   top.append(tools.header);
   if (titles.conversations && page === "conversations") {
     const label = t("Start new chat", "פתיחת שיחה חדשה");
@@ -432,7 +402,7 @@ export function createShell({
   }
   const stage = reuse?.querySelector(":scope > .stage") ?? el("div", {class:"stage"});
   stage.style.removeProperty("--chat-visible-height");
-  stage.replaceChildren(top, areaNavigation({t,titles,page,choose}), view);
+  stage.replaceChildren(top, view);
   const overlay = el("div", {
     class: "sidebar-shade",
     hidden: true,
@@ -533,13 +503,18 @@ export function createShell({
     update();
   }
   function keys(event) {
-    if (event.defaultPrevented || tools.dialog.open) return;
+    if (event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
+    if (event.altKey && !event.ctrlKey && !event.metaKey && event.code === "Slash") {
+      event.preventDefault();
+      (drawer ? tools.sidebar : tools.header).click();
+      tools.dialog.querySelector("input").focus();
+      return;
+    }
     if (event.key === "Escape") {
-      if (drawer) closeDrawer();
-      else if (!settings.hidden) {
+      if (!settings.hidden) {
         settingsButton.click();
         settingsButton.focus();
-      }
+      } else if (drawer) closeDrawer();
     }
     if (event.key !== "Tab" || !drawer) return;
     const elements = Array.from(
@@ -553,6 +528,9 @@ export function createShell({
       (event.shiftKey ? elements.at(-1) : elements[0]).focus();
     }
   }
+  document.addEventListener("pointerdown", event => {
+    if (!settings.hidden && !settings.parentElement.contains(event.target)) settingsButton.click();
+  }, {signal:lifetime.signal});
   function motionPreferenceChanged() { cancelMotion(); update(); }
   narrow.addEventListener("change", resize);
   reducedMotion.addEventListener("change", motionPreferenceChanged);

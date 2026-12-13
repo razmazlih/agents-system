@@ -178,6 +178,19 @@ async (page) => {
   const delivery = panelFor(completed).getByRole("region", {name:"תוצר הפרויקט"});
   const download = delivery.getByRole("link", {name:"הורדת הפרויקט כ־ZIP"});
   await download.waitFor();
+  await panelFor(completed).getByText("לא דווח על אימות", {exact:true}).waitFor();
+  await delivery.getByText("פתיחת קובצי הפרויקט", {exact:true}).waitFor();
+  const outline = page.locator(".chat-outline");
+  await button("בשיחה הזו").click();
+  await outline.getByRole("button", {name:"תוצר הפרויקט"}).click();
+  ensure(await delivery.evaluate(node => node === document.activeElement) && renewals === 0,
+    "The chat index must focus the delivery without requesting a new link");
+  await button("בשיחה הזו").click();
+  const find = outline.getByRole("searchbox");
+  await find.fill("באשדוד");
+  await find.press("Enter");
+  ensure(await page.locator(".user-message").first().evaluate(node => node === document.activeElement),
+    "Searching the chat did not focus the matching prompt");
   ensure(await download.getAttribute("href") === completed.result.delivery.download_url,
     "Completed delivery must be available outside the collapsed plan");
   await download.focus();
@@ -268,6 +281,7 @@ async (page) => {
   await page.locator(".user-message").scrollIntoViewIfNeeded();
   const screenshot = FIXTURE_PLAN_SCREENSHOT;
   if (screenshot) {
+    await page.locator("#notice:empty").waitFor({state:"attached"});
     await plan.locator(".plan-mode").click();
     await page.screenshot({path: screenshot, animations: "disabled"});
   }

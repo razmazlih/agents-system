@@ -1,15 +1,30 @@
-# Unified workbench — navigation and evidence checkpoint
+# Relay workbench
 
 ## Navigation map
 
+Chat opens first for sessions with conversation access. The rail combines everyday project destinations, recent conversations and settings. Other screens expand the current group and keep a direct way back to the last chat. The compact drawer supports the same destinations. The directory and rail use the same route groups, labels and session capability checks.
+
 | Area | Destinations and actions |
 | --- | --- |
-| Chat | Conversations, history and drafts, sources and research, execution plan, verification and visual replies. Completed code runs expose valid ZIP and preview links without expanding the plan; they are local broker links, not a new hosting mechanism. The separate research view remains reachable. |
-| Work | Workspace and project, task desk (including task detail/approvals), project tools (code, files, applications and previews), knowledge, scheduled workflows, templates and skills. |
-| Learning & decisions | The existing Intelligence overview, imported comparisons and three simulators, plus the laboratory when the user has access. |
-| Management | Agents, integrations and operations on the execution host. |
+| Chat | Drafts, project selection, depth and execution mode, history, in-chat search, sources, progress, review, run details and available files |
+| Project | Workspace, task desk, project tools, research and knowledge |
+| Workflows | Work templates, scheduled workflows and skills |
+| Learning & decisions | Intelligence overview, decision center, simulators and the laboratory |
+| Management | Agents, integrations and host operations |
+| Settings | Access level, appearance, language, local model status when available, resource settings and session controls |
 
-The searchable Work tools directory remains a keyboard-accessible shortcut and uses the same destinations. On compact chat screens the area controls are in the drawer to keep the composer available.
+### Everyday workflows
+
+- Use **Alt + /** to open tool search. Arrow down moves to the first match. Enter opens a unique match. Escape returns to the launcher. In chat, **Ctrl + K** or **⌘ + K** focuses the loaded history when available.
+- **In this chat** jumps to a prompt, source list, review request or delivery. Its search covers loaded messages. It does not expand history, open external links or renew a delivery. Load earlier messages to include them.
+- Open the project picker in the composer to switch scope or go to code. Workspace puts the goal, recent activity and approval inbox first. Its shortcuts open the appropriate project tool. Switching between Files & Git, Terminal, Artifacts, Environment and Application keeps local output mounted until you leave that page.
+- The task desk filters the current history page when it has at least five tasks. Polling keeps unchanged rows mounted. Agent search, the task draft, the chosen knowledge view, the workflow run filter and the selected project tool live in memory per project. Signing out clears them.
+- Pending integration requests expose exact arguments before a decision. A completed research report keeps that information under **Original request and permissions**. Opening a report never grants permission.
+- Overview separates recorded outcomes, coverage and estimates. Charts expose the underlying data. Tables announce sort order. Simulators show one editable scenario at a time, with assumptions and formulas available beside the result.
+
+### Run evidence and delivery
+
+Live status comes from run events and receipts. Open **Model activity** for reported routes and **Thinking process** for the plan, execution details, usage and checks. A run ending, passing checks, having a review candidate and delivering a verified project are distinct outcomes. The delivery label uses explicit completion evidence. A retained link alone leaves verification unspecified. A simulated check remains labeled as such. ZIP, preview and file retrieval continue through the existing local broker and authorization paths.
 
 ## Scope and lifecycle
 
@@ -19,4 +34,12 @@ The searchable Work tools directory remains a keyboard-accessible shortcut and u
 - Imported comparisons, assumptions, source and period filters live in a bounded in-memory map scoped to the signed-in project; reload drops the in-memory payloads. Signing out clears the map. The comparison can also be explicitly cleared. Neither import nor simulator changes call the server.
 - The #18 schema checks, visual Markdown fallback, comparison eligibility, simulator formulas, and execution traces remain in their existing modules. Tests continue to distinguish reported execution from verified quality.
 
-Run the chat, appearance, Intelligence and plan browser flows with the repository’s locked Chromium harness. [Browser commands](../TESTING.md#chat-interface)
+## UI implementation and verification
+
+The [RABEN palette and controls](RABEN_BRAND.md) live in the frontend. Use `routes.js` for destinations, `icons.js` for line icons, `dom.js` for common elements and status feedback, and `tool-panels.js` for grouped navigation and disclosures. Keep project and session guards at entry points. A new execution engine can supply existing delivery fields without adding a browser-side verification rule.
+
+Run `node --test tests/*.test.mjs` and the [locked browser harness](../TESTING.md#chat-interface) with `--flow all`. For targeted checks, use `--flow appearance`, `--flow chat`, `--flow chat-streaming`, `--flow platform` or `--flow intelligence`. The optional `--login-screenshot` captures the empty login form before fixture credentials are entered. Use `--approval-screenshot` with `--flow chat-research` to capture the pending decision after revoking permission.
+
+The following screens use disposable projects and synthetic data in Chromium. They demonstrate interface behavior. Live inference, real-provider quality and autonomous application development require separate validation.
+
+[Sign-in](screenshots/relay-login-he.png) · [New chat](screenshots/relay-workbench-he.png) · [Mobile composer](screenshots/relay-workbench-mobile-he.png) · [Tool directory](screenshots/work-tools-mobile-he.png) · [Workspace](workspace-he.png) · [Code](chat-code-he.png) · [Web approval](screenshots/relay-approval-he.png) · [Research](research-he.png) · [Intelligence](screenshots/intelligence-en.png) · [Simulator](screenshots/decision-simulator-mobile-he.png)
