@@ -11,7 +11,9 @@ from . import development_profiles as profiles
 from .browser import BrowserCheck
 from .delivery import _zip
 from .development_lock import resolve
-from .protocol import ExecutionError, Strict, digest, fingerprint
+from .protocol import (ExecutionError, Strict, digest, fingerprint, MAX_FILE_BYTES, MAX_FILES,
+                       MAX_PROJECT_BYTES, validate_tree_paths)
+from .web_builds import BUILDS
 from .repository_checks import _COUNTS, _SUMMARY
 
 
@@ -25,7 +27,7 @@ class EnvironmentPins(Strict):
 
 
 class EnvironmentRun(EnvironmentPins):
-    action: Literal["build", "test", "lint", "serve"]
+    action: Literal["build", "test", "lint", "serve", "typecheck"]
     expect_text: Annotated[str, Field(min_length=1, max_length=120)] | None = None
 
 
@@ -141,7 +143,26 @@ def _diagnostic(result, packages):
     return "command_failed"
 
 
-def _run(broker, files, cache, plan, request, cancel, *, observe_output=None):
+def compile_web(sandbox, files, profile, *, timeout, cancel, typecheck=False):
+    """Run the same sealed build for exploration, owner actions and final verification."""
+    spec = BUILDS[profile]
+    if profiles.detect(files)["profile"] != profile:
+        raise ExecutionError("unsupported_environment", "Review the web source and approved dependency lock")
+    argv = spec.typecheck if typecheck else spec.build
+    outputs = () if typecheck else spec.outputs
+    result = sandbox.run_development(files, argv, artifacts=outputs, timeout=timeout, cancel=cancel)
+    if not result.exit_code:
+        if set(result.artifacts) != set(outputs) or set(outputs).intersection(files):
+            raise ExecutionError("invalid_artifacts", "The build must produce the registered output set")
+        combined = {**files, **result.artifacts}
+        validate_tree_paths(combined)
+        if (len(combined) > MAX_FILES or any(len(v) > MAX_FILE_BYTES for v in result.artifacts.values())
+                or sum(map(len, combined.values())) > MAX_PROJECT_BYTES):
+            raise ExecutionError("limit", "Web build exceeds the project snapshot limits")
+    return result
+
+
+def _run(broker, files, cache, plan, request, cancel, *, observe_output=None, outputs=None):
     action = request.action
     if action not in plan["actions"] or request.expect_text is not None and action != "serve":
         raise ExecutionError("capability_denied", "Select an action supported by this environment")
@@ -150,16 +171,38 @@ def _run(broker, files, cache, plan, request, cancel, *, observe_output=None):
     wheels = cache.bundle(plan["lock_id"], plan["packages"]) or None
     receipt = {k: plan[k] for k in ("profile", "revision", "lock_id", "image_id", "policy")}
     receipt.update(action=action, steps=[], ok=False)
-    if action == "serve":
+    deadline = time.monotonic() + 55
+    served = files
+    web = BUILDS.get(plan["profile"])
+    if web:
+        check_only = action == "typecheck"
+        result = compile_web(broker.sandbox, files, web.profile, timeout=22, cancel=cancel, typecheck=check_only)
+        step = {"argv": list(web.typecheck if check_only else web.build), "exit_code": result.exit_code,
+                "duration_ms": result.duration_ms}
+        if observe_output:
+            step.update(observe_output(result))
+        receipt["steps"].append(step)
+        if result.exit_code:
+            step["diagnostic"] = "command_failed"
+            return receipt
+        served = result.artifacts
+        if outputs is not None:
+            outputs.update(served)
+        if action in {"typecheck", "build"}:
+            return dict(receipt, ok=True)
+    if action == "serve" or (web and action == "test"):
         kind, entry = profiles.server(files, plan["profile"])
         assertions = [] if request.expect_text is None else [
             {"type": "expect_text", "selector": "body", "text": request.expect_text}]
+        if web:
+            # HTTP success alone can be a blank application shell.
+            assertions.insert(0, {"type": "expect_hidden", "selector": f"html:not(:has({web.mount} > *))"})
         check = BrowserCheck(server=kind, entry=entry, actions=assertions)
-        browser, _ = broker.browser(broker.sandbox, files, check, wheels=wheels, cancel=cancel)
+        browser, _ = broker.browser(broker.sandbox, served, check, wheels=wheels, cancel=cancel,
+                                    timeout=broker._check_timeout(deadline, 35))
         browser.pop("backend_log_excerpt", None)
         receipt.update(browser=browser, ok=browser["passed"])
         return receipt
-    deadline = time.monotonic() + 55
     for argv in profiles.commands(files, plan["profile"], action):
         timeout = min(22, int(deadline - time.monotonic()))
         if timeout < 1:
@@ -195,17 +238,19 @@ def dispatch(broker, project, workspace, cache, op, args, cancel):
         raise ExecutionError("conflict", "The source, lock or configured environment has changed")
     if plan["status"] != "supported":
         raise ExecutionError("unsupported_environment", "Inspect the development diagnostics before continuing")
+    outputs = {}
     if op == "environment.acquire":
         if not plan["packages"]:
             raise ExecutionError("invalid_dependency", "This profile requires no registry packages")
         result = dict(cache.acquire(request.lock_id, plan["packages"]), approved=True, revision=request.revision)
     else:
-        result = _run(broker, files, cache, plan, request, cancel)
+        result = _run(broker, files, cache, plan, request, cancel, outputs=outputs)
     if cancel is not None and cancel.is_set():
         raise ExecutionError("cancelled", "The development request was cancelled")
     if fingerprint(files) != fingerprint(workspace.snapshot()):
         raise ExecutionError("conflict", "The project changed during the development operation")
     if result.get("ok") and result.get("action") == "build":
+        files = {**files, **outputs}
         if broker.delivery:
             delivery = broker.delivery.publish(project, files, entry=None)
             result["delivery"] = delivery

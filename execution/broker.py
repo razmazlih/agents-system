@@ -21,6 +21,7 @@ from typing import Annotated
 from pydantic import Field, ValidationError
 
 from .browser import observes_page_reload
+from .web_builds import BUILDS, claims_web_build
 from .dependencies import ApprovedDependencies
 from .development_cache import DevelopmentCache
 from .delivery import DeferredService, DeliveryCapacityError, PREVIEW_SECONDS, _zip
@@ -297,13 +298,16 @@ class Broker:
                 if not action:
                     raise ExecutionError("invalid_arguments", "A retained page requires a page interaction")
                 snapshot = self._engineering_revisions.read(project, value.conversation, value.revision)
-                if snapshot.entry != "index.html" or snapshot.checks.get("service") is not None:
-                    raise ExecutionError("page_target_required", "Select a static index.html preview")
                 files = snapshot.delivered
+                if snapshot.checks.get("web_build"):
+                    check = check.model_copy(update={"entry": snapshot.checks["browser"]["entry"]})
+                    files = {path: files[path] for path in snapshot.checks["build_outputs"]}
+                elif snapshot.entry != "index.html" or snapshot.checks.get("service") is not None:
+                    raise ExecutionError("page_target_required", "Select a static index.html preview")
             else:
                 files = workspace.snapshot(worktree=value.worktree)
-            if action and "index.html" not in files:
-                raise ExecutionError("page_target_required", "Import an approved index.html into this project")
+                if action and "index.html" not in files:
+                    raise ExecutionError("page_target_required", "Import an approved index.html into this project")
             wheels = development.selected_wheels(files, cache, self.sandbox, deps) if check.server == "python" else {}
             receipt, screenshot = self.browser(self.sandbox, files, check,
                                                wheels=wheels or None, cancel=cancel)
@@ -324,6 +328,8 @@ class Broker:
                 source_path(path)
             files = workspace.snapshot(worktree=value.worktree)
             wheels = development.selected_wheels(files, cache, self.sandbox, deps) if value.argv[0] == "python" else {}
+            if value.argv[0] == "npm" and claims_web_build(files):
+                raise ExecutionError("capability_denied", "Use the registered web build instead of package scripts")
             result = self.sandbox.run(files, tuple(value.argv), artifacts=tuple(value.artifacts),
                                       timeout=22, cancel=cancel, wheels=wheels or None)
             receipt = self._command_receipt(value.argv, result)
@@ -344,6 +350,9 @@ class Broker:
             result = dict(self._inspect(files, wheels), development=development.agent_summary(plan))
             if value.worktree is None:
                 result["engineering_explore"] = ENGINEERING_EXPLORE
+                result["web_builds"] = sorted(BUILDS)
+            if claims_web_build(files) and plan["status"] != "supported":
+                result["unsupported_web_build"] = True
             if snapshot:
                 result.update(revision=value.revision, verification=snapshot.checks)
             return result
@@ -381,6 +390,9 @@ class Broker:
             browser, cli, build_outputs = value.browser, value.cli, value.build_outputs
             expected_delivery = None
             browser_replays = list(snapshot.checks.get("browser_replays", ())) if snapshot else []
+            if original_web := claims_web_build(files):
+                if claims_web_build(candidate) != original_web or (snapshot and not value.test_only and not value.replay_previous_browser):
+                    raise ExecutionError("capability_denied", "Retain the web build and its browser checks")
             if value.replay_previous_browser:
                 if not snapshot or value.test_only or not browser or browser.get("server", "static") != "static":
                     raise ExecutionError("invalid_arguments", "Replay requires an edited retained static preview.")
@@ -467,32 +479,8 @@ class Broker:
                 "outputs": {path: digest(data) for path, data in result.artifacts.items()},
                 **({"failure_stage": result.failure_stage} if getattr(result, "failure_stage", None) else {})}
 
-    def _verify(self, project, sources, raw_browser, build_outputs, wheels, cancel, *, cli=None,
-                test_only=False, expected_delivery=None, conversation=None, revision=None, browser_replays=()):
-        from .browser import BrowserCheck, MAX_BROWSER_ACTIONS
-        from .development import _test_counts
-
-        browser = BrowserCheck.model_validate(raw_browser) if raw_browser is not None else None
-        if (browser and cli or not test_only and not (browser or cli)
-                or browser and not browser.api_checks
-                and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"} for action in browser.actions)):
-            raise ExecutionError("checks_unavailable", "A behavioral browser or CLI verification plan is required")
-        replays = [BrowserCheck.model_validate(raw) for raw in browser_replays]
-        # Budget the actual viewport checks. Multiple short replays can share the
-        # existing capacity of two full plans, within the same overall deadline.
-        replay_checks = sum(len(check.viewports) * (1 + len(check.actions) + int(check.require_responsive))
-                            for check in replays)
-        if replay_checks > 2 * 3 * (MAX_BROWSER_ACTIONS + 2):  # Two full plans at three widths each.
-            raise ExecutionError("limit", "Retained browser checks exceed the verification budget.")
-        if replays and (browser is None or browser.server != "static" or any(
-            prior.server != "static" or prior.entry != browser.entry for prior in replays
-        )):
-            raise ExecutionError("invalid_arguments", "Retained checks must serve the same static entry.")
-        files = dict(sources)
-        outputs = tuple(source_path(path) for path in build_outputs)
-        if (len(set(outputs)) != len(outputs) or any(not path.startswith("dist/") for path in outputs)
-                or set(outputs).intersection(files)):
-            raise ExecutionError("invalid_artifacts", "Build outputs must be new and confined to dist")
+    @staticmethod
+    def _source_commands(files, outputs, *, require_tests):
         commands, test_commands = [], []
         if any(path.endswith(".py") for path in files):
             commands.append(("python", "-m", "compileall", "-q", "."))
@@ -515,26 +503,70 @@ class Broker:
         package_scripts = package.get("scripts", {}) if isinstance(package, dict) else {}
         if isinstance(package_scripts, dict) and package_scripts.get("test"):
             test_commands.append(("npm", "test"))
-        if test_only and not (test_commands or browser or cli):
+        if require_tests and not test_commands:
             raise ExecutionError("checks_unavailable", "No runnable Python or npm tests were found in the current workspace")
         commands.extend(test_commands)
         if outputs or isinstance(package_scripts, dict) and package_scripts.get("build"):
             commands.append(("npm", "run", "build"))
+        return commands, test_commands, syntax_log_limit
+
+    def _verify(self, project, sources, raw_browser, build_outputs, wheels, cancel, *, cli=None,
+                test_only=False, expected_delivery=None, conversation=None, revision=None, browser_replays=()):
+        from .browser import BrowserCheck, MAX_BROWSER_ACTIONS
+        from .development import _test_counts, compile_web
+        from .development_profiles import detect
+
+        browser = BrowserCheck.model_validate(raw_browser) if raw_browser is not None else None
+        if (browser and cli or not test_only and not (browser or cli)
+                or browser and not browser.api_checks
+                and not any(action.type in {"expect_text", "expect_text_exact", "click_expect_change"} for action in browser.actions)):
+            raise ExecutionError("checks_unavailable", "A behavioral browser or CLI verification plan is required")
+        replays = [BrowserCheck.model_validate(raw) for raw in browser_replays]
+        # Budget the actual viewport checks. Multiple short replays can share the
+        # existing capacity of two full plans, within the same overall deadline.
+        replay_checks = sum(len(check.viewports) * (1 + len(check.actions) + int(check.require_responsive))
+                            for check in replays)
+        if replay_checks > 2 * 3 * (MAX_BROWSER_ACTIONS + 2):  # Two full plans at three widths each.
+            raise ExecutionError("limit", "Retained browser checks exceed the verification budget.")
+        if replays and (browser is None or browser.server != "static" or any(
+            prior.server != "static" or prior.entry != browser.entry for prior in replays
+        )):
+            raise ExecutionError("invalid_arguments", "Retained checks must serve the same static entry.")
+        files = dict(sources)
+        outputs = tuple(source_path(path) for path in build_outputs)
+        if (len(set(outputs)) != len(outputs) or any(not path.startswith("dist/") for path in outputs)
+                or set(outputs).intersection(files)):
+            raise ExecutionError("invalid_artifacts", "Build outputs must be new and confined to dist")
+        web = None
+        if claims_web_build(files):
+            web = BUILDS.get(detect(files)["profile"])
+            if not web:
+                raise ExecutionError("unsupported_environment", "Use the reviewed web toolchain and exact lock")
+            if (not browser or browser.server != "static" or browser.entry != web.entry or outputs != web.outputs):
+                raise ExecutionError("invalid_artifacts", "Use the registered Web build outputs and static entry")
+        if web:
+            commands, test_commands = [web.build], []
+        else:
+            commands, test_commands, syntax_log_limit = self._source_commands(
+                files, outputs, require_tests=test_only and not (browser or cli))
         receipts = []
         deadline = time.monotonic() + 65
         for argv in commands:
-            expected = outputs if argv == ("npm", "run", "build") else ()
+            expected = outputs if web or argv == ("npm", "run", "build") else ()
             try:
-                result = self.sandbox.run(files, argv, artifacts=expected,
-                                          timeout=self._check_timeout(deadline, 16), cancel=cancel,
-                                          wheels=(wheels or None) if argv[0] == "python" else None)
+                timeout = self._check_timeout(deadline, 16)
+                if web:
+                    result = compile_web(self.sandbox, files, web.profile, timeout=timeout, cancel=cancel)
+                else:
+                    result = self.sandbox.run(files, argv, artifacts=expected, timeout=timeout, cancel=cancel,
+                                              wheels=(wheels or None) if argv[0] == "python" else None)
             except RuntimeError as error:
                 if expected and getattr(error, "code", None) == "invalid_snapshot":
                     return {"ok": False, "commands": receipts, "browser": None,
                             "error": "Requested build outputs are missing or unsafe"}
                 raise
             receipts.append(self._command_receipt(argv, result))
-            if argv[:2] == ("node", "--check") and not result.exit_code:
+            if not web and argv[:2] == ("node", "--check") and not result.exit_code:
                 for stream in ("stdout", "stderr"):
                     receipts[-1][stream] = receipts[-1][stream][-syntax_log_limit:]
             if result.exit_code:
@@ -559,8 +591,9 @@ class Broker:
             return dict(response, ok=False, error="rebuilt_digest_mismatch")
         prior_results = []
         if browser:
+            served = {path: files[path] for path in outputs} if web else files
             for prior in replays:
-                result, _ = self.browser(self.sandbox, files, prior, wheels=None, cancel=cancel,
+                result, _ = self.browser(self.sandbox, served, prior, wheels=None, cancel=cancel,
                                          timeout=self._check_timeout(deadline, 35))
                 prior_results.append(result)
                 if not result["passed"]:
@@ -570,7 +603,7 @@ class Broker:
             if prior_results:
                 response["browser_replays"] = prior_results
             browser_result, screenshot = self.browser(
-                self.sandbox, files, browser, wheels=(wheels or None) if browser.server == "python" else None,
+                self.sandbox, served, browser, wheels=(wheels or None) if browser.server == "python" else None,
                 cancel=cancel, timeout=self._check_timeout(deadline, 35),
             )
             response.update(ok=browser_result["passed"], browser=browser_result)
@@ -584,6 +617,9 @@ class Broker:
         if not test_only:
             checks = {"browser": browser.model_dump() if browser else None,
                       "cli": cli.model_dump() if cli else None, "build_outputs": build_outputs}
+            if web:
+                checks["web_build"] = {"profile": web.profile, "image": self.sandbox.image,
+                                       "lock_sha256": digest(sources[web.lockfile])}
             if replays:
                 checks["browser_replays"] = [prior.model_dump() for prior in replays]
             if (browser and browser.server != "static" and browser_result.get("isolated_backend") is True

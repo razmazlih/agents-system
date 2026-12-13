@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import re
 
 from execution.protocol import ExecutionError, source_path
+from execution.web_builds import requested as web_build_requested
 from orchestration.browser_revision_edits import footer_addition
 from orchestration.reports import InvalidReport
 from orchestration.source_actions import QUOTED_EXAMPLE, standalone_manifest
@@ -352,6 +353,8 @@ def delivery_intent(prompt, *, mode="auto"):
         return DeliveryIntent(mode="repository")
     if constraints.blocked:
         return DeliveryIntent(discussion=True)
+    if _BUILD_DIRECTIVE.match(directive) and web_build_requested(instruction) and not repository_edit:
+        return DeliveryIntent(mode="engineering")
     if _MANAGED_EDIT.match(directive):
         return DeliveryIntent(mode="application", follows_project_work=True,
                               explicit_managed_edit=bool(_EXPLICIT_MANAGED_EDIT.search(directive)))

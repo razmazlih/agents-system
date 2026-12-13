@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Use names relative to the tests package, matching unittest's case IDs.
 SELECTORS = {
     "unit": {
-        "test_engineering_actions.WorkTests", "test_engineering_explore",
+        "test_web_builds.WebPolicyTests", "test_engineering_actions.WorkTests", "test_engineering_explore",
         "test_push_commits", "test_strategy_evolution.StrategyContractTests",
         "test_learning_protocol", "test_learning_receipts", "test_learning_cohorts",
         "test_case_proposals", "test_runtime_policy.RuntimeEligibilityTests",
@@ -39,7 +39,7 @@ SELECTORS = {
         "test_local_execution", "test_local_page_intent", "test_candidate_loop", "test_action_engine",
     },
     "integration": {
-        "test_engineering_actions.AdaptiveChatTests", "test_engineering_learning",
+        "test_web_builds.AutoTests", "test_engineering_actions.AdaptiveChatTests", "test_engineering_learning",
         "test_research_workflow",
         "test_single_host", "test_shared_postgres", "test_runtime_policy", "test_local_learning",
         "test_learning_artifacts.RepairTests",
@@ -74,6 +74,7 @@ SELECTORS = {
         "test_relay_next_cancellation", "test_relay_next_recovery", "test_relay_next_state", "test_private_service.PrivateServicePolicyTests",
     },
     "container": {
+        "test_web_builds.WebOCITests",
         "test_lab_workspace.WorkspaceTests.test_actual_isolated_retrieval",
         "test_memory_ingestion.OCIParserAcceptance",
         "test_learning_artifacts.IsolatedRepairTests",
