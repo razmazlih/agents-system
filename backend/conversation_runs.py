@@ -31,7 +31,7 @@ from orchestration.goals import GoalPlan, build_plan
 from orchestration.model_requirements import SHARED_MODEL_FAILURES, engineering_memory
 from orchestration.strength import STRENGTH_CAPS
 from orchestration.planning import InvalidTask
-from orchestration.reports import AnswerLanguageError, InvalidReport
+from orchestration.reports import AnswerLanguageError, EngineeringProposalRejected, InvalidReport
 from orchestration.verification import verification
 from strategy_contract import DynamicStrategy
 
@@ -140,6 +140,9 @@ def _failure(error):
                     "message": _TRANSIENT_UNAVAILABLE[error.reason]
                     or "Requested model route is unavailable",
                     "retryable": True}
+    if isinstance(error, EngineeringProposalRejected):
+        return {"code": "verification_failed", **error.diagnostic, "retryable": True,
+                "message": "The engineering proposal could not be verified"}
     if isinstance(error, AnswerLanguageError):
         return {"code": "verification_failed", "reason": "response_language", "retryable": True,
                 "message": "The model could not answer in the requested language"}

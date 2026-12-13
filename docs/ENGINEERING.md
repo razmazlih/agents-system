@@ -2,6 +2,8 @@
 
 ## Adaptive drafts
 
+For a failed proposal, inspect the saved failure stage and reason alongside the last progress event. `correct` records a recovery step. A missing `design` field can exhaust planning before `engineering.verify` is called. A repeated rejection can change the route or proposal format within the existing budget. On a fresh static page Relay can link a single generated script for checked controls and repair a premature numeric result after an observed unchanged click. The browser reruns the frozen checks. Responsive checks require a positive document width within each requested viewport.
+
 Repository edits use the registered optional `max_edit_tokens` allowance. The built-in software engineer can request up to 2,048 output tokens for literal edits and cutoff recovery. Ordinary answers and worker reports keep their 512-token ceiling. Custom profiles without the setting retain their normal output ceiling. The gateway continues to enforce context fit, machine limits and the original user budget.
 
 When a conversation resumes, the broker can supply complete small files in its inspection. Relay compares both the byte length and SHA-256, checks that the target was included in the actual model request, then validates the proposed edit. A rejected edit grants no read coverage. Larger files need contiguous pages and a matching digest. A new page can justify another format correction. Repeating the same source or tool request cannot refill the action ledger.

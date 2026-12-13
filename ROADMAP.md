@@ -2,6 +2,8 @@
 
 ## Adaptive execution
 
+Extend [proposal recovery coverage](docs/validation/proposal-recovery-2026-12-13.md) to fresh unscripted tasks with and without draft exploration and with multiple eligible local models. Track rejected plans separately from rejected implementations.
+
 The [first compiled frontend profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) supports a reviewed React/Vite dependency set and passed hosted OCI with scripted decisions. Qualify real-model performance before expanding the package catalog or adding another web framework.
 
 The [qualification checkpoint](docs/validation/execution-qualification-2026-12-13.md) tracks matched development evidence and the original private ledger requirement. Independent qualification is deferred under the [internal merge policy](docs/CODEX_COMPARISON.md#internal-development-merges). The next milestone is whole-repository delivery with independently checked repairs, followed by the separate 24-task pilot under the [comparison protocol](docs/CODEX_COMPARISON.md).

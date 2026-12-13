@@ -31,6 +31,17 @@ const publicCodes = new Set(("model_unavailable budget_exhausted deadline attemp
   "research_no_sources research_provider_unavailable research_provider_http_error research_timeout research_denied research_expired " +
   "expired scope_changed global_disabled paused overlap duplicate delivery_limit delivery_capacity lab_unavailable index_timeout parser_timeout " +
   "app_running app_stopped app_busy app_storage app_unavailable").split(" "));
+// Treat stored validator diagnostics as untrusted, even when the server filtered them.
+const proposalReasons = new Set(("proposal_schema invalid_design invalid_proposal invalid_json invalid_output output_limit " +
+  "browser_schema browser_effect_missing browser_contract browser_action_format browser_result_target browser_selector_format " +
+  "browser_choice_missing browser_multiline_fixture browser_conflicting_submissions browser_checkbox_modes_missing " +
+  "browser_state_conflict browser_unspecified_input browser_duplicate_click browser_markup_expectation browser_reload_missing " +
+  "browser_live_text_missing browser_sort_toggle_missing missing_markup_ids").split(" "));
+const proposalFields = new Set(("design summary steps browser cli source_files build_outputs single_file checks edits replacements " +
+  "server entry path viewports actions api_checks require_responsive require_service_state").split(" "));
+const proposalIssues = new Set(("missing extra_forbidden string_type int_type string_too_short string_too_long list_type " +
+  "too_short too_long dict_type bool_type bool_parsing literal_error union_tag_invalid union_tag_not_found " +
+  "greater_than_equal less_than_equal service_state_probe").split(" "));
 const reported = new WeakSet();
 const failedRuns = new Set();
 let interaction;
@@ -426,9 +437,15 @@ export function reportFailedRun(kind, run, path, origin, progress = [], savedPro
   const failedAt = timestamp(run.finished_at) ? Date.parse(run.finished_at) : NaN;
   const delay = Math.floor((Date.now() - failedAt) / 1000);
   const recovery = run.strategy === "engineering" ? error?.recovery : null;
+  const proposal = run.strategy === "engineering" && error?.code === "verification_failed" ? error : null;
   const facts = ["status: failed",
     modes.has(run.strategy) && "strategy: " + run.strategy,
     typeof run.resumable === "boolean" && "resumable: " + run.resumable,
+    ["design", "implementation", "verification"].includes(proposal?.stage) && "Failure stage: " + proposal.stage,
+    proposalReasons.has(proposal?.reason) && "Proposal rejection: " + proposal.reason,
+    proposalFields.has(proposal?.field) && "Proposal field: " + proposal.field,
+    proposalIssues.has(proposal?.issue) && "Proposal issue: " + proposal.issue,
+    Number.isSafeInteger(proposal?.attempt) && proposal.attempt > 0 && proposal.attempt <= 10 && "Proposal attempt: " + proposal.attempt,
     recovery && ["check_limit", "no_progress", "repair_limit"].includes(error.reason) && "recovery stop: " + error.reason,
     ...["checked_candidates", "repair_attempts", "strategy_switches"].filter(field => count(recovery?.[field]))
       .map(field => field + ": " + recovery[field]),

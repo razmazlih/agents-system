@@ -1,5 +1,9 @@
 # Status
 
+## Engineering proposal recovery · 2026-12-13
+
+After two rejected plans on one local Gemma model, Auto/Medium replanned, corrected a rejected static page and delivered a ZIP. The downloaded files and the preview under its delivery policy both passed independent browser checks. The original incident ended during design, before candidate verification. [Trace, negative controls and limits](docs/validation/proposal-recovery-2026-12-13.md)
+
 ## Engineering candidate recovery · 2026-12-13
 
 Auto engineering can switch methods when a repair reproduces rejected source. The lookup avoids a duplicate check and the saved cursor retains the best observed source and evidence. An authenticated synthetic replay passed, and a hybrid Ollama repair passed enforcing OCI and an independent check of the downloaded ZIP. The unscripted smoke stopped before candidate verification. [Case, evidence and remaining gates](docs/validation/candidate-recovery-2026-12-13.md)

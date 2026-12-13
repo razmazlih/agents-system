@@ -613,7 +613,7 @@ def run_viewport(executable, width, spec, deadline, *, screenshot):
             checks.extend(run_actions(chrome, spec["actions"], ready=checks[0]["passed"]))
             width_css = chrome.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)")
             if spec["require_responsive"]:
-                checks.append({"type": "responsive", "passed": isinstance(width_css, int) and width_css <= width + 1})
+                checks.append({"type": "responsive", "passed": type(width_css) is int and 0 < width_css <= width})
             if screenshot:
                 chrome.screenshot()
             row = {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}

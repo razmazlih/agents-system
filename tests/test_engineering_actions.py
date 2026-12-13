@@ -523,6 +523,84 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_auto_medium_rejects_empty_design_before_verification(self):
+        await self._exercise_design(reject=True)
+
+    async def test_auto_medium_valid_design_goes_straight_to_verified_delivery(self):
+        await self._exercise_design(reject=False)
+
+    async def _exercise_design(self, *, reject):
+        operations, designs = [], []
+        source = "print(24 * 60)"
+
+        class ScopedBroker(Broker):
+            def dispatch(self, project, operation, args, **options):
+                operations.append(operation)
+                result = super().dispatch(project, operation, args, **options)
+                if operation in {"probe", "engineering.inspect"}:
+                    result.pop("engineering_explore", None)
+                return result
+
+        class Commands:
+            def run(self, files, argv, **options):
+                if files != {"day.py": source.encode()} or argv not in (
+                        ("python", "-m", "compileall", "-q", "."), ("python", "day.py")):
+                    raise AssertionError("Unexpected command or source")
+                return SimpleNamespace(exit_code=0, stderr="", stdout="1440", duration_ms=1, artifacts={})
+
+        def send(request):
+            messages = json.loads(request.content)["messages"]
+            if messages[0]["content"].startswith("Software delivery intent"):
+                answer = {"intent": "build", "target": "source"}
+            elif "browser_test_date" in json.loads(messages[-1]["content"]):
+                designs.append(messages[0]["content"])
+                answer = {} if reject else {"design": "Convert hours to minutes", "cli": {
+                    "runtime": "python", "entry": "day.py", "stdout_contains": "1440"}}
+            else:
+                answer = {"edits": [{"path": "day.py", "content": source}]}
+            return httpx.Response(200, json={"model": "fixture:local", "choices": [
+                {"message": {"content": json.dumps(answer)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 150, "completion_tokens": 30}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(send))
+        with TemporaryDirectory(dir="/tmp") as root, patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with services(Path(root), Commands(), broker_factory=ScopedBroker,
+                                client_role="OPERATOR") as (api, publication):
+                route = "/api/projects/default/conversations"
+                created = (await api.post(route, json={"title": "Minutes"})).raise_for_status().json()
+                chat = f"{route}/{created['id']}"
+                response = await api.post(chat + "/messages", json={
+                    "mode": "auto", "strength": "medium",
+                    "prompt": "Build a Python CLI named day.py that prints the number of minutes in a day.",
+                })
+                row, events = await observe_run(api, f"{chat}/runs/{response.raise_for_status().json()['id']}",
+                                                timeout=12)
+                self.assertEqual(row["strategy"], "engineering")
+                self.assertIn("engineering.inspect", operations)
+                self.assertNotIn("engineering.explore", operations)
+                if reject:
+                    self.assertEqual(row["status"], "failed")
+                    self.assertFalse(row["result"])
+                    self.assertEqual(publication.publish_count, 0)
+                    self.assertNotIn("engineering.verify", operations)
+                    self.assertNotIn("engineering.deliver", operations)
+                    self.assertEqual(len(designs), 3)
+                    self.assertNotEqual(designs[1], designs[2])
+                    failure = row["error"]
+                    self.assertEqual(failure["code"], "verification_failed")
+                    self.assertEqual((failure["stage"], failure["reason"], failure["attempt"]),
+                                     ("design", "proposal_schema", 3))
+                    self.assertEqual((failure["field"], failure["issue"]), ("design", "missing"))
+                    self.assertEqual([e["detail"]["error"] for e in events if e["kind"] == "node.failed"], [failure])
+                else:
+                    self.assertEqual(row["status"], "completed", row.get("error"))
+                    self.assertEqual(len(designs), 1)
+                    self.assertEqual(operations.count("engineering.verify"), 1)
+                    self.assertEqual(publication.publish_count, 1)
+                    self.assertEqual(row["result"]["delivery"]["source_sha256"], fingerprint({"day.py": source.encode()}))
+                    self.assertFalse(any(e["kind"] == "engineering.proposal_rejected" for e in events))
+
     async def test_auto_medium_changes_strategy_when_a_failed_candidate_returns(self):
         await self._exercise_candidate_recovery(can_fix=True)
 

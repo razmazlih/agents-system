@@ -2,6 +2,8 @@
 
 ## Relay Next execution recovery
 
+The [proposal recovery check](validation/proposal-recovery-2026-12-13.md) covers a single pinned local model on the scoped compatibility path. An actual switch across local models and generalization to unseen work remain open.
+
 Qualify the feature revision with the pinned Gemma profile and unchanged external evaluator. Keep separate evidence for the final fixed cohort, the independent holdout, the browser workflow and the OCI policy checks. [Current evidence and inputs](validation/relay-execution-recovery-2026-12-10.md)
 
 The [focused local page regression](validation/local-page-auto-2026-12-11.md) provides two target bindings and a false-success control. Independent acceptance still uses its own inputs and evaluator.

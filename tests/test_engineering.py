@@ -16,6 +16,7 @@ import httpx
 
 from agents import AgentRegistry
 from backend.app import create_app
+from backend.conversation_runs import _failure
 from execution.broker import Broker
 from execution.browser import MAX_BROWSER_ACTIONS
 from execution.client import BrokerClient
@@ -24,7 +25,7 @@ from execution.delivery import _zip
 from execution.engineering_checks import verification_digest
 from execution.protocol import ExecutionError, VERSION, digest, encode, fingerprint
 from memory.store import CONVERSATION_SCHEMA, SCHEMA, SCHEMA_VERSION, Store
-from models import Gateway, ProviderUnavailable, RunBudget
+from models import BudgetExceeded, Gateway, ProviderUnavailable, RunBudget
 from models.hardware import OllamaInventory
 from models.resources import ResourceManager
 from tests.test_adaptive_gateway import LIGHT, make_gateway, native
@@ -38,6 +39,7 @@ from orchestration.browser_flashcards import parse_flashcards
 from orchestration.browser_heading import server_heading_plan
 from orchestration.browser_markable_list import parse_markable_list
 from orchestration.browser_server_form import parse_server_append_form
+from orchestration.browser_submit_repair import defer_generated_result
 from orchestration.browser_temperature import parse_declared_temperature, parse_temperature_app
 from orchestration.browser_text_transform import explicit_text_transform_plan
 from orchestration.browser_seeded_search import parse_seeded_search
@@ -555,6 +557,104 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                                            budget=budget, project="one", run_id="fixture", emit=lambda *_: None)
         self.assertEqual(result["design"]["summary"], "Fixture")
         self.assertEqual(requests, [None, None, "first"])
+
+    async def test_unissued_design_request_preserves_bounded_replanning_and_pins(self):
+        goal = "Build a Python CLI that prints the number of minutes in a day."
+        valid = {"design": "Convert hours", "cli": {
+            "runtime": "python", "entry": "day.py", "stdout_contains": "1440"}}
+        for pin, limit in ((None, 3), (LIGHT, 3), (LIGHT, 2)):
+            with self.subTest(pin=pin, limit=limit):
+                calls, events = [], []
+
+                def respond(body):
+                    calls.append(body)
+                    self.assertEqual(json.loads(body["messages"][-1]["content"])["requirements"], goal)
+                    reply = {} if len(calls) <= 2 else valid
+                    return httpx.Response(200, json=native(body["model"], json.dumps(reply)))
+
+                runner = EngineeringRun(SimpleNamespace(call=AsyncMock(return_value={
+                    "base": "a" * 64, "files": [], "wheels": [],
+                })), make_gateway(respond, pinned_model=pin), AgentRegistry.load())
+                budget = RunBudget(36000)
+                budget.limit_calls(limit)
+                emit = lambda kind, detail: events.append((kind, detail))
+                plan = await runner.prepare(goal, [], "workflow", budget, emit, strength="medium")
+                request = runner.execute_step(
+                    plan.nodes[0], plan=plan, goal=goal, prior={}, project="fixture", run_id="fixture",
+                    conversation="f" * 32, intent="build", emit=emit, budget=budget,
+                    context=[{"role": "compacted", "content": "old" * 950}],
+                )
+                if limit == 2:
+                    with self.assertRaises(BudgetExceeded):
+                        await request
+                else:
+                    result = await request
+                    self.assertEqual(result["design"]["cli"]["stdout_contains"], "1440")
+                    self.assertIn("design", calls[-1]["format"]["required"])
+                    self.assertEqual(calls[0]["model"], calls[1]["model"])
+                    if pin:
+                        self.assertEqual({call["model"] for call in calls}, {pin})
+                    else:
+                        self.assertNotEqual(calls[-1]["model"], calls[0]["model"])
+                self.assertEqual(len(calls), limit)
+                self.assertEqual(budget.calls, limit)
+                self.assertTrue(any(d.get("failure_reason") == "local_context" and not d["dispatched"]
+                                    for k, d in events if k == "model.route"))
+                rejected = [d for k, d in events if k == "engineering.draft_diagnostic"]
+                self.assertEqual([r["attempt"] for r in rejected], [1, 2])
+                self.assertTrue(rejected[1]["repeated"])
+                self.assertEqual([c.args[1] for c in runner.broker.call.await_args_list], ["engineering.inspect"])
+
+    async def test_static_replan_keeps_required_checks_even_after_two_empty_objects(self):
+        goal = ("Build a website. Use exactly index.html, client.js and site.css. "
+                "Click #open to display the selected station in #station.")
+        calls = []
+
+        def respond(body):
+            calls.append(body)
+            if len(calls) < 3:
+                proposal = {}
+            else:
+                schema = body["format"]["properties"]["browser"]
+                self.assertIn("actions", schema["required"])
+                self.assertGreaterEqual(schema["properties"]["actions"]["minItems"], 1)
+                proposal = {"design": "Decorative title", "browser": {
+                    "actions": [["expect_text_exact", "h1", "Stations"]]}}
+            return httpx.Response(200, json=native(body["model"], json.dumps(proposal)))
+
+        runner = EngineeringRun(SimpleNamespace(call=AsyncMock(return_value={
+            "base": "a" * 64, "files": [], "wheels": [],
+        })), make_gateway(respond, pinned_model=LIGHT), AgentRegistry.load())
+        budget = RunBudget()
+        plan = await runner.prepare(goal, [], "workflow", budget, lambda *_: None)
+        with self.assertRaises(InvalidReport) as caught:
+            await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, project="fixture",
+                                      run_id="fixture", budget=budget, emit=lambda *_: None)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(_failure(caught.exception)["reason"], "browser_effect_missing")
+
+    async def test_terminal_design_diagnostics_do_not_expose_model_or_provider_text(self):
+        private = "private-marker"
+        invalid = {"design": private, "browser": {"actions": [{"type": "expect_text", "selector": private,
+                                                               private: "not an allowed property"}]}}
+        for answer, category in ((json.dumps(invalid), "browser_schema"), (private, "invalid_json"),
+                                 (ProviderUnavailable(private, reason="output_limit"), "output_limit")):
+            with self.subTest(category=category):
+                events = []
+                reply = SimpleNamespace(text=answer, model="local", provider="local", simulated=False,
+                                        input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+                generate = AsyncMock(side_effect=answer if isinstance(answer, Exception) else None, return_value=reply)
+                runner = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+                emit = lambda kind, detail: events.append((kind, detail))
+                budget = RunBudget()
+                plan = await runner.prepare("Build a website", [], "workflow", budget, emit)
+                with self.assertRaises(InvalidReport) as caught:
+                    await runner._model(plan.nodes[0], "Design", {}, Design, 1800, budget, emit,
+                                        validate=lambda value: runner._check_design(value, "Build a website"))
+                failure = _failure(caught.exception)
+                self.assertEqual((failure["stage"], failure["reason"], failure["attempt"]), ("design", category, 3))
+                self.assertNotIn(private, json.dumps([events, failure]))
+                self.assertEqual(generate.await_count, 3)
 
     async def test_new_browser_build_with_named_click_uses_compact_design(self):
         goal = ("Build a responsive browser app where I enter a line of text, click Join, "
@@ -4089,9 +4189,10 @@ function render() { output.textContent = price.value * quantity.value; }
         fixed = markup["content"] + '<output id="total">0</output>'
 
         responses = iter((markup["content"] + "<p>Updated</p>", fixed))
-        events = []
+        events, instructions = [], []
 
         async def generate(**kwargs):
+            instructions.append(kwargs["system"])
             data = json.loads(kwargs["prompt"])
             self.assertEqual(data["target_file"], "public/index.html")
             self.assertEqual(data["missing_ids_in_served_markup"], ["total"])
@@ -4113,8 +4214,12 @@ function render() { output.textContent = price.value * quantity.value; }
         )
         self.assertEqual(edits, [script, dict(markup, content=fixed + "\n")])
         self.assertEqual(design["browser"]["actions"], [action])
-        self.assertTrue(any("Include these missing HTML IDs: total" in detail.get("reason", "")
-                            for kind, detail in events if kind == "run.stage"))
+        self.assertEqual(len(instructions), 2)
+        self.assertNotIn("Include these missing HTML IDs: total", instructions[0])
+        self.assertIn("Include these missing HTML IDs: total", instructions[1])
+        stages = [detail for kind, detail in events if kind == "run.stage"]
+        self.assertIn("missing_markup_ids", [detail.get("reason") for detail in stages])
+        self.assertNotIn("total", json.dumps(stages))
 
     async def test_generated_handler_is_rewritten_from_observed_input_and_frozen_ids(self):
         source = "const label = document.getElementById('label');"
@@ -4170,6 +4275,11 @@ function render() { output.textContent = price.value * quantity.value; }
             "</body>", '<script src="app.js"></script>\n</body>'
         )), script])
         self.assertEqual(_wire_generated_script(updated, browser), updated)
+        alternate = dict(script, path="events.js")
+        self.assertIn('<script src="events.js">', _wire_generated_script([page, alternate], browser)[0]["content"])
+        for ambiguous in ([page, script, alternate], [page, dict(script, path="sub/events.js")],
+                          [page, dict(script, path='bad"src.js')]):
+            self.assertEqual(_wire_generated_script(ambiguous, browser), ambiguous)
         unrelated = dict(script, content=script["content"].replace("'add'", "'close'"))
         self.assertEqual(_wire_generated_script([page, unrelated], browser), [page, unrelated])
         append_io = dict(script, content="const field = document.getElementById('value');\n"
@@ -4232,6 +4342,35 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertIsNone(_align_generated_output_precision(json.dumps(failure), "index.html", new_files, [action], goal))
         self.assertEqual(action["text"], "98.6")
 
+    def test_only_an_unrequested_preset_with_a_result_writer_can_be_deferred(self):
+        page = '<input id="x"><button id="go">Go</button><output id="result">10</output>'
+        script = ("const answer = document.getElementById('result');\n"
+                  "document.getElementById('go').onclick = () => { answer.textContent = readAmount(); };")
+        fill = {"type": "fill", "selector": "#x", "text": "5"}
+        click = {"type": "click_expect_change", "selector": "#go", "result_selector": "#result", "text": "10"}
+        transition = {"action": click, "preceding_fills": [fill],
+                      "observed_text": "10", "failure_reason": "text_unchanged"}
+        goal = "Click #go to display the double."
+        actions = [fill, click]
+        updated = defer_generated_result(page, script, transition, actions, goal)
+        self.assertEqual(updated, page.replace(">10<", "><"))
+        named = script.replace("onclick = () =>", "addEventListener('click', compute);\nfunction compute()")
+        self.assertEqual(defer_generated_result(page, named, transition, actions, goal), updated)
+        for markup, code, observation, checks, request in (
+                (page, script, transition, actions, "Initially show 10. " + goal),
+                (page, script, transition, actions, "Update while typing."),
+                (page, script, transition, [{"type": "expect_text", "selector": "#result", "text": "10"},
+                                             *actions], goal),
+                (page, script.replace("textContent", "title"), transition, actions, goal),
+                (page, script.replace("'go'", "'other'"), transition, actions, goal),
+                (page, script.replace("{ answer", "{}; other.onclick = () => { answer"), transition, actions, goal),
+                (page, script.replace("{ answer", "{ // answer"), transition, actions, goal),
+                (page, named.replace("function compute", "function unrelated"), transition, actions, goal),
+                (page, named + "\nfunction compute() {}", transition, actions, goal),
+                (page, script, dict(transition, observed_text="9"), actions, goal),
+                (page + page, script, transition, actions, goal)):
+            self.assertIsNone(defer_generated_result(markup, code, observation, checks, request))
+
     async def test_a_preset_result_in_new_markup_is_repaired_in_html(self):
         script = {"path": "app.js", "content": "const convert = document.getElementById('convert');"}
         markup = {"path": "index.html", "content": (
@@ -4263,6 +4402,45 @@ function render() { output.textContent = price.value * quantity.value; }
             lambda *_: None, previous=sources, failure=failure,
         )
         self.assertEqual(edits, [sources[0], dict(sources[1], content=fixed + "\n")])
+
+    async def test_scoped_recovery_uses_observed_failure_when_full_draft_cannot_fit(self):
+        goal = "Build a weight converter. Use exactly index.html, events.js and site.css."
+        script = "document.getElementById('weigh').onclick = convert;"
+        markup = '<body><input id="lb"><button id="weigh">Go</button><output id="kg">1</output></body>'
+        actions = [{"type": "fill", "selector": "#lb", "text": "2.2"},
+                   {"type": "click_expect_change", "selector": "#weigh", "result_selector": "#kg", "text": "1"}]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": [],
+                  "source_files": ["index.html", "events.js", "site.css"]}
+        sources = [{"path": path, "content": content, "expected_sha256": None} for path, content in (
+            ("events.js", script), ("site.css", "/* unrelated */" * 500), ("index.html", markup))]
+        recovery = {"strategy": "inspect_and_repair", "repeated": [{"repair_attempt": 1}]}
+        failure = json.dumps({"browser": {"error": "browser_assertion_failed",
+                                           "viewports": [{"failed_checks": ["click_expect_change", "responsive"]}]},
+                              "candidate_recovery": recovery,
+                              "failed_actions": [{"action": actions[1], "preceding_fills": [actions[0]],
+                                                  "observed_text": "1", "failure_reason": "text_unchanged"}]})
+        fixed = markup.replace(">1<", "><")
+
+        def respond(body):
+            request = json.loads(body["messages"][-1]["content"])
+            self.assertEqual(request["requirements"], goal)
+            self.assertEqual(request["candidate_recovery"], recovery)
+            self.assertEqual(request["current_source"], markup)
+            self.assertEqual(request["failed_transition"]["action"], actions[1])
+            self.assertNotIn("unrelated", str(request))
+            return httpx.Response(200, json=native(body["model"], fixed))
+
+        runner = EngineeringRun(None, make_gateway(respond, pinned_model=LIGHT), AgentRegistry.load())
+        budget = RunBudget()
+        plan = await runner.prepare(goal, [], "workflow", budget, lambda *_: None)
+        edits = await runner._implementation(
+            plan.nodes[2], goal, design, {"files": [], "wheels": []}, budget, lambda *_: None,
+            previous=sources, failure=failure, recovery=recovery,
+        )
+        self.assertEqual(budget.calls, 1)
+        self.assertEqual(edits[:2], sources[:2])
+        self.assertIn('<output id="kg"></output><script src="events.js"></script>', edits[2]["content"])
+        self.assertEqual(design["browser"]["actions"], actions)
 
     async def test_static_state_lost_on_reload_repairs_script_before_markup(self):
         actions = [

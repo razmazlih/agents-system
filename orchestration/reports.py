@@ -13,6 +13,18 @@ class InvalidReport(ValueError):
     pass
 
 
+class EngineeringProposalRejected(InvalidReport):
+    """Only code-owned diagnostics cross the boundary to the saved run."""
+
+    def __init__(self, stage, reason, attempt, *, field=None, issue=None):
+        super().__init__("The engineering model did not return a valid proposal")
+        self.diagnostic = {"stage": stage, "reason": reason, "attempt": attempt}
+        if field:
+            self.diagnostic["field"] = field
+        if issue:
+            self.diagnostic["issue"] = issue
+
+
 class AnswerLanguageError(InvalidReport):
     pass
 

@@ -523,6 +523,31 @@ async (page) => {
   ensure(englishTimedOut.includes("execution deadline") && englishTimedOut.includes("Resume run") &&
     hebrewTimedOut.includes("זמן הביצוע תם") && hebrewTimedOut.includes("המשך הרצה"),
     "Chat did not describe how to resume a recovery that timed out before the lifetime deadline");
+  checkpoint = "proposal_report";
+  const proposalReport = async (id, details) => {
+    await page.evaluate(async ({id, details}) => {
+      const {reportFailedRun} = await import("/error-report.js");
+      reportFailedRun("Engineering fixture " + id, {
+        id, status: "failed", strategy: "engineering",
+        error: {code: "verification_failed", message: "private diagnostic sentinel", ...details},
+      }, "projects/default/conversations/synthetic/runs/" + id, null, ["Last recorded execution stage: correct"]);
+    }, {id, details});
+    await dialog.waitFor();
+    const summary = await report.inputValue();
+    await dismiss();
+    return summary;
+  };
+  const proposal = await proposalReport("rejected", {
+    stage: "design", reason: "proposal_schema", field: "design", issue: "missing", attempt: 3,
+  });
+  ensure(["Last recorded execution stage: correct", "Failure stage: design", "Proposal rejection: proposal_schema",
+    "Proposal field: design", "Proposal issue: missing", "Proposal attempt: 3"].every(line => proposal.includes(line))
+    && !proposal.includes("private diagnostic sentinel"), "Missing or unsafe engineering failure diagnostics");
+  const unknown = await proposalReport("unknown", {
+    stage: "private-stage", reason: "browser_private", field: "private-field", issue: "private-issue", attempt: 99999,
+  });
+  ensure(unknown.includes("verification_failed") && !/private[-_ ]|browser_private|Proposal attempt:/.test(unknown),
+    "The shareable report copied untrusted proposal details");
   await page.locator('.chat-run').nth(2).locator('.run-status[data-active="false"]').waitFor({state:"attached"});
   // The server accepts the message but its response and the first transcript check are lost.
   // Retrying must recover the accepted turn without a second POST.

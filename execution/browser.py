@@ -398,7 +398,7 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
             or any([item.type for item in row.checks] != types
                    or row.checks[0].passed != (200 <= row.status < 400)
                    or (check.require_responsive and row.checks[-1].passed != (
-                       row.document_width is not None and row.document_width <= row.width + 1))
+                       row.document_width is not None and 0 < row.document_width <= row.width))
                    for row in report.viewports)
             or not valid_api_results or not valid_observations
             or report.passed and (report.error is not None or bitmap is None or widths != check.viewports

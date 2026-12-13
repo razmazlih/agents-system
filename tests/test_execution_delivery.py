@@ -528,6 +528,21 @@ class BrowserProtocolTests(TestCase):
                 receipt, _ = check_browser(sandbox, {}, check)
                 self.assertEqual(receipt["error"], "invalid_browser_receipt")
 
+    def test_responsive_receipt_requires_a_positive_width_within_the_viewport(self):
+        sandbox = Mock()
+        view = {"width": 390, "height": 800, "status": 200,
+                "checks": [{"type": "http_status", "passed": True}, {"type": "responsive", "passed": True}]}
+        report = {"passed": True, "error": None, "screenshot": True, "isolated_backend": False, "viewports": [view]}
+        for width in (390, 391, 0):
+            with self.subTest(width=width):
+                view["document_width"] = width
+                sandbox.run.return_value = SimpleNamespace(exit_code=0, stdout=json.dumps(report), duration_ms=10,
+                                                           artifacts={"preview.png": b"\x89PNG\r\n\x1a\nfixture"})
+                receipt, _ = check_browser(sandbox, {}, BrowserCheck(viewports=[390]))
+                self.assertEqual(receipt["passed"], width == 390)
+                if width != 390:
+                    self.assertEqual(receipt["error"], "invalid_browser_receipt")
+
     def test_dynamic_browser_requires_attested_backend_split(self):
         check = BrowserCheck(server="python", entry="app.py", viewports=[390])
         bitmap = b"\x89PNG\r\n\x1a\nfixture"
@@ -559,6 +574,15 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_responsive_check_detects_a_single_pixel_of_overflow(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        for width in (390, 391):
+            page = f"<!doctype html><style>body {{ margin:0; width:{width}px }}</style><body>check</body>"
+            receipt, _ = check_browser(sandbox, {"index.html": page.encode()}, BrowserCheck(viewports=[390]))
+            self.assertEqual(receipt["viewports"][0]["document_width"], width)
+            self.assertEqual(receipt["passed"], width == 390)
+
     def test_draft_probe_reads_visible_effect_without_publication(self):
         from execution.broker import Broker
 
