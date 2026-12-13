@@ -155,6 +155,9 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         from backend.strategy_routing import select_strategy
 
         accepted = (
+            "The importer in this repo skips the first row. Headerless input is valid. "
+            "Blank rows should be ignored. Please fix the importer. Preserve the tests.",
+            "במאגר הזה יש שגיאת עיגול. מחיר המוצר כולל מס. עדכן את החישוב ושמור על הבדיקות.",
             "בריפו המצורף יש תקלה בחישוב. תקן את המחיר. הרץ את הבדיקות המקוריות לפני התיקון ואחריו והשאר אותן ללא שינוי.",
             "The count in my repository is wrong. Please fix it. Run the existing tests before and after the fix and leave them unchanged.",
             "Refactor the importer in this repo. Run the tests without modifying them.",
@@ -167,6 +170,12 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             "Fix the lookup in this repo. Never return a duplicate ID. Preserve the tests.",
         )
         rejected = (
+            "This repo skips a row. Explain the following instruction. Fix the parser. Preserve the tests.",
+            "The importer in this repo is slow. Only acknowledge. Update the importer. Preserve the tests.",
+            "The importer in this repo is slow. A request was logged. 'Update the importer.' Preserve the tests.",
+            "The importer in this repo is slow. This is a planning exercise. Edit only load.py. Preserve tests.",
+            "במאגר יש שגיאה. תכנן את השינויים. עדכן את החישוב ושמור על הבדיקות.",
+            "במאגר יש שגיאה. האם צריך לתקן? תקן את החישוב ושמור על הבדיקות.",
             "Fix this repository. Leave them unchanged.",
             "Fix this repo. Tests and documents are present. Leave them unchanged.",
             "Update this repository. Tests are ready. Never return null. Do not edit files.",

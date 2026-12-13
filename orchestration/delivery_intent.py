@@ -316,7 +316,7 @@ def delivery_intent(prompt, *, mode="auto"):
     instruction = _QUOTES.sub("…", directive)
     if first := _CHECK_THEN_EDIT.match(instruction):
         instruction = _REQUEST.sub("", instruction[first.end():])
-    sentences = re.split(r"\.(?=\s|$)", instruction, maxsplit=1)
+    sentences = re.split(r"\.(?=\s|$)", instruction)
     edit_directive = _REPOSITORY_EDIT.match(sentences[0])
     repository_edit = edit_directive and (repository or _REPO.search(sentences[0]))
     future_note = _ACKNOWLEDGE_FUTURE.search(unquoted)
@@ -328,10 +328,21 @@ def delivery_intent(prompt, *, mode="auto"):
             or _TEXT_ONLY.match(directive) or acknowledge_later or _ACKNOWLEDGE_ONLY.search(unquoted)
             or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))):
         return DeliveryIntent(discussion=True)
-    # A repository problem statement can precede a separate edit directive.
-    if (len(sentences) == 2 and _REPO.search(sentences[0])
-            and _REPOSITORY_EDIT.match(_REQUEST.sub("", sentences[1].lstrip()))):
-        repository_edit = True
+    # The task may start with a repository, symptoms and expected behavior.
+    # Only a separate imperative can authorize editing. Stop at a different
+    # request, a question or an example instead of mining it for commands.
+    if not repository_edit and (repository or _REPO.search(sentences[0])):
+        for index, sentence in enumerate(sentences):
+            clause = _REQUEST.sub("", sentence.strip())
+            if (not clause or _DISCUSSION.match(clause) or _TEXT_ONLY.match(clause)
+                    or _ACKNOWLEDGE_ONLY.search(clause) or _BUILD_DIRECTIVE.match(clause)
+                    or re.search(r"[?>\n]|^(?:plan|outline|תכנן|תכנני)\b", clause, re.I)):
+                break
+            if index and _REPOSITORY_EDIT.match(clause) and not re.match(_ONLY, clause, re.I):
+                repository_edit = True
+                break
+            if ":" in clause:
+                break
     constraints = repository_constraints(text)
     if constraints.scoped:
         if (constraints.blocked or mode not in {"auto", "repository"}
