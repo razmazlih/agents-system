@@ -2,7 +2,13 @@
 
 ## Engineering drafts
 
-An instruction to edit only one named file while retaining a separate list of files can restrict repository work. Relay asks the broker for the original scope first. The target must already be visible and editable. A missing file, protected test or target outside the operator's list cannot be enrolled through prose. On resume, the same source, scope and request checks apply. Conflict with a wider prohibition keeps the operation out of execution.
+User file restrictions can narrow repository work. Relay asks the broker for the original scope first. Named targets must already be visible and editable. A missing file, protected test or target outside the operator's list cannot be enrolled through prose. On resume, the same source, scope and request checks apply. Conflict with a wider prohibition keeps the operation out of execution.
+
+A Python module whose only unsupported construct is sequence traversal with a variable length bound can be marked `repair_only`. It can supply an exact edit anchor. It cannot enter the executable source graph, satisfy imports, authorize an unrelated file, or claim baseline verification. Every touched module must pass the original bounded profile before verification, and the operator still controls adoption. A requested baseline on such a target is blocked.
+
+### Independent qualification
+
+The [protected runner](docs/CODEX_COMPARISON.md#independent-operator-handoff) belongs to an independently reviewed evaluator installation. Neither arm is on its Python import path. Runtime code is loaded only by the runtime account. The evaluator passes current user inputs and authorized starters over authenticated local HTTP. Untrusted delivered programs execute only in the separate networkless grading sandbox. Independent evidence for access denials, host administration, egress and engine separation is a prerequisite. Separate processes alone establish no private qualification.
 
 An Auto path allowlist only narrows an existing project. A terminal constraint protecting original tests is compatible with a distinct repository edit request only in Auto or Repository mode. Broader bans and receipt-only requests retain the discussion veto. A partial read may fetch the rest of a small file through the same broker. Only contiguous bytes matching the original digest can stand in for a complete file. The model cannot change test ownership. Corrective schemas can restrict proposed paths but every proposal still passes action parsing, approved scope, source validation and broker enforcement. Forwarding a complete draft to verification grants no publication or adoption right.
 

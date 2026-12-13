@@ -40,6 +40,10 @@ cd agents-system
 
 ## מה אפשר לעשות בשיחה
 
+במשימת תיקון אפשר לציין אילו קבצים מותר לערוך, אילו קבצים יש לשמר ומתי להריץ את הבדיקות. לדוגמה, ״תקן במאגר את חישוב המחיר. שנה רק את pricing.py. הרץ את הבדיקות לפני התיקון ואחריו והשאר אותן ללא שינוי.״ ההרשאות הקיימות של הפרויקט קובעות אילו קבצים זמינים. תיקון מאומת שמחייב סקירה עדיין ממתין לאישור לפני החלה.
+
+תוצאות הבדיקות והפערים הפתוחים מתועדים ב[דוח הייצוב](docs/validation/execution-qualification-2026-12-13.md). [נוהל ההערכה העצמאית](docs/CODEX_COMPARISON.md#independent-operator-handoff) מיועד למעריך שמחזיק ביומן הסבבים המקורי.
+
 | משימה | איך משתמשים בתוצאה |
 | --- | --- |
 | **שאלה או ניתוח** | בחרו מצב אוטומטי ואת רמת ההעמקה. שאלה פשוטה יכולה להיענות ישירות. למשימה מורכבת Relay יכולה לתכנן שלבים, להיעזר בכמה תפקידים ולבדוק את התשובה. פתחו את **תהליך החשיבה** כדי לראות אילו פעולות ובדיקות נרשמו. [מצבי העבודה](docs/ADAPTIVE_WORKFLOW.md) |
@@ -92,7 +96,7 @@ cd agents-system
 | כלים, מחקר ופיתוח | [רישום כלים](tools/registry.py) · [כניסה למחקר מתוך שיחה](backend/chat_research.py) · [איסוף וייחוס מקורות](integrations/research.py) · [סביבת ביצוע](execution/) |
 | תורים, למידה ומשאבים | [קיבולת תורים](orchestration/capacity.py) · [בקרת משאבי מודלים](models/resources.py) · [מעבדה](lab/) · [אישור מדיניות](docs/RUNTIME_POLICY.md) |
 | בדיקות וראיות | [חבילות הבדיקה](tests/) · [מסלולי CI](.github/workflows/checks.yml) · [דוחות אימות](docs/validation/) |
-| השוואת ביצוע ב־Auto | [משימות פיתוח](scripts/fixtures/execution_pilot.py) · [מדידת פעולות](scripts/execution_observations.py) · [הרצה](scripts/execution_pilot.py) · [תוצאות ומגבלות](docs/validation/execution-reliability-2026-12-12.md) |
+| השוואת ביצוע ב־Auto | [משימות פיתוח](scripts/fixtures/execution_pilot.py) · [מדידת פעולות](scripts/execution_observations.py) · [הרצה](scripts/execution_pilot.py) · [בדיקות המשך](scripts/fixtures/execution_reliability.py) · [תוצאות ומגבלות](docs/validation/execution-qualification-2026-12-13.md) |
 
 לאחר ההתקנה אפשר להריץ את בדיקות היחידה על המק. Linux משמש ל־CI ולבדיקות בידוד OCI. למסלול האינטגרציה המלא ב־Linux, התקינו את התלויות עם `RELAY_LINUX_VALIDATION=1 ./scripts/setup --with-postgres` ואת כלי PostgreSQL לפי מדריך הבדיקות. לאחר ההתקנה, `.venv/bin/python -m scripts.test_offline integration --with-postgres` מפעיל מסד זמני ומסיר אותו בסיום. [דרישות ופקודות לכל מסלול](TESTING.md#offline-regression)
 

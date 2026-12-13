@@ -8,7 +8,10 @@
 - [x] Preserve recent requirements under context pressure and verify that restricted operations stay blocked through recovery.
 - [x] Preserve initial assertions when a rejected interaction plan switches to single-action scenarios. Record the independent ZIP failure separately from the public score.
 - [x] Bind every explicitly grouped button ID to observed changes and reject substitute selectors.
-- [ ] Distinguish ambiguous references to protected files from general edit bans without inferring extra permissions.
+- [x] Resolve unambiguous local references to protected tests, narrow explicit file scope and reject conflicting bans. Verify the final source profile after repairing unsupported traversal.
+- [x] Bind delivery to the checked archive, revision and parent. Test missing opening conditions, wrong output and incomplete replay.
+- [x] Separate protected evaluation from runtime startup and refuse registration without independently pinned custody and original history.
+- [ ] Prove distinct-account isolation with an independent operator. Extend independent observations before accepting packages requiring cold archives, artifact absence or late output.
 - [ ] Obtain an independently held fresh paired round for the current runtime with 20 scored tasks per arm, at least 18 verified and zero false successes.
 
 - [x] Allow scoped incremental drafts, retained reads, diagnostic probes and verification-driven repair through Auto.

@@ -1,6 +1,12 @@
 # Status
 
-## Execution reliability · 2026-12-13
+## Adaptive execution qualification · 2026-12-13
+
+Runtime `5c20d7d` verified 20/20 public Auto tasks including 5/5 continuations, with zero false successes or blocks. Gemma 4 12B used 49 calls, 39,600 measured tokens and 174.465 summed case seconds. A preceding 19/20 run exposed an intent regression and is retained.
+
+Seven development probes verified 4/7 on main and 7/7 after corrections, including two sites with unchanged verification paths. A separate new transfer case passed on both versions. An intermediate false success led to full-diff review after a baseline without passing checks. The private comparison is outstanding. A synthetic two-UID transport check shares an administrator and cannot qualify a release. PR #44 stays in draft. [Results and operator handoff](docs/validation/execution-qualification-2026-12-13.md)
+
+## Earlier execution reliability · 2026-12-13
 
 Runtime `dcafb4d` verified 20/20 public cases including all five continuations with zero false successes. Main also verified 20/20. Calls fell from 65 to 52, accounted tokens from 52,706 to 46,702 and summed case time from 232.147 to 193.388 seconds. One call had estimated usage.
 
