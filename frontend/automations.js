@@ -1,3 +1,4 @@
+import { sectionLinks } from "./tool-panels.js";
 import { reportFailedRun } from "./error-report.js";
 import { actions, button, el, facts, panel } from "./dom.js";
 import { api, notify, safe, t } from "./app.js";
@@ -90,7 +91,7 @@ function renderStep(checkpoint, openIntegrations) {
   );
 }
 
-export function automationsPage(view, { project, session, openIntegrations }) {
+export function automationsPage(view, { project, session, openIntegrations, preferences }) {
   if (session.role === "viewer") {
     view.append(panel(t("Workflow access", "גישה לתהליכי עבודה"),
       muted(t("An operator key is required.", "נדרש מפתח מפעיל."))));
@@ -118,18 +119,21 @@ export function automationsPage(view, { project, session, openIntegrations }) {
     el("option", { value: "" }, t("All runs", "כל ההרצות")),
     ["queued", "running", "completed", "failed", "cancelled", "uncertain", "expired"].map((status) =>
       el("option", { value: status }, label(status))));
-  filter.onchange = () => renderRuns();
+  filter.value = preferences.runFilter ?? "";
+  filter.onchange = () => { preferences.runFilter = filter.value; renderRuns(); };
 
-  view.append(
-    controls,
-    loadError,
-    el("div", { class: "schedule-dashboard" },
-      el("div", { class: "stack" },
-        panel(t("Project workflows", "תהליכים בפרויקט"), composer, schedules), signing),
-      el("div", { class: "stack" },
-        panel(t("Run history", "היסטוריית הרצות"), actions(filter, refreshButton), runs), runDetail,
-        panel(t("Notifications", "התראות"), notices))),
-  );
+  const definitions = panel(t("Project workflows", "תהליכים בפרויקט"), composer, schedules);
+  const recent = panel(t("Run history", "היסטוריית הרצות"), actions(filter, refreshButton), runs);
+  const notifications = panel(t("Notifications", "התראות"), notices);
+  const links = sectionLinks(t("Workflow sections", "אזורי התזמון"), [
+    [t("Workflows", "תהליכים"), definitions], [t("Runs", "הרצות"), recent],
+    [t("Notifications", "התראות"), notifications],
+  ]);
+  links.classList.add("compact-links");
+  view.append(controls, loadError, links,
+    el("div", {class:"schedule-dashboard"},
+      el("div", {class:"stack"}, definitions, signing),
+      el("div", {class:"stack"}, recent, runDetail, notifications)));
   loadError.textContent = t("Loading scheduled workflows…", "התהליכים המתוזמנים נטענים…");
 
   function renderSwitch(enabled, hostDisabled) {

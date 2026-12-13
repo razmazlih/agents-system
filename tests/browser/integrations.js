@@ -22,9 +22,8 @@ async (page) => {
   await page.getByLabel("Access key", { exact: true }).fill(FIXTURE_ROLE_KEY);
   await button("Open workbench").click();
   const mainAreas = page.getByRole("navigation", { name: "Main areas", exact: true });
-  const areaDestinations = page.getByRole("navigation", { name: "Within this area", exact: true });
-  await mainAreas.getByRole("button", { name: "Chat", exact: true }).waitFor();
-  ensure(!(await areaDestinations.count()), "Chat still shows a secondary navigation row");
+  await mainAreas.getByRole("button", { name: "Workspace", exact: true }).waitFor();
+  ensure(!(await mainAreas.locator("details").count()), "Chat should have direct links without secondary navigation");
   await page.setViewportSize({ width: 390, height: 844 });
   await shell.project("integration-lab");
   await shell.navigate("Integrations");
@@ -117,11 +116,18 @@ async (page) => {
   await webCard.waitFor();
   ensure((await button("Install disabled").count()) === 0 && (await button("Remove integration").count()) === 0,
     "Operator saw administrative controls");
-  ensure(await areaDestinations.isVisible(), "Management lost its secondary navigation row");
-  await shell.navigate("Research");
+  await shell.openRail();
+  const current = mainAreas.locator('details[open] button[aria-current="page"]');
+  ensure(await current.innerText() === "Integrations" &&
+    await mainAreas.getByRole("button", {name:"Operations", exact:true}).isVisible(),
+    "Management lost the current tool or its related destinations");
+  await mainAreas.locator("summary").filter({hasText:"Project"}).click();
+  await mainAreas.getByRole("button", {name:"Research", exact:true}).click();
   await page.getByText("Start research", { exact: true }).waitFor();
-  ensure(!(await areaDestinations.count()), "Research still shows the chat area's secondary navigation row");
-  await mainAreas.getByRole("button", { name: "Chat", exact: true }).click();
+  await shell.openRail();
+  ensure(await current.innerText() === "Research" && !(await mainAreas.getByRole("button",
+    {name:"Operations", exact:true}).isVisible()), "Research should expand project tools only");
+  await page.locator("#relay-sidebar").getByRole("button", {name:"Conversations", exact:true}).click();
   await page.waitForURL(url => url.searchParams.get("relay-view") === "conversations");
   await shell.navigate("Research");
   await shell.details(/^Start research$/);
@@ -143,8 +149,15 @@ async (page) => {
   await button("Open workbench").click();
   await shell.project("integration-lab");
   await shell.navigate("Research");
+  const researchRequest = page.locator(".integration-approval").filter({hasText:"research.run"});
+  await researchRequest.getByText("Exact request arguments").waitFor();
   await button("Approve and run").click();
   await summary(/research.run · Completed/).waitFor();
+  const receipt = researchRequest.locator(".request-details");
+  ensure(!(await receipt.evaluate(node => node.open)), "The completed report obscured the answer with request details");
+  await receipt.locator("summary").click();
+  await receipt.getByText("Exact request arguments").waitFor();
+  await receipt.locator("summary").click();
   await page.getByText("Saved to the project library", { exact: false }).waitFor();
   const citation = page.getByRole("link", { name: "Relay fixture source", exact: true });
   await citation.waitFor();

@@ -20,6 +20,8 @@ export function visualBars({label, items, max}) {
     const track = el("span", {class:"visual-bar-track", "aria-hidden":"true"});
     if (number(item.value) && item.value >= 0) {
       const fill = el("span", {class:"visual-bar-fill"});
+      if (["completed","failed","interrupted","cancelled","active"].includes(item.tone))
+        fill.dataset.tone = item.tone;
       fill.style.inlineSize = Math.min(100, item.value / limit * 100) + "%";
       track.append(fill);
     }
@@ -52,9 +54,10 @@ export function visualTable({label, columns, rows, sortState = {}}) {
     for (const [key, header] of sortButtons) {
       if (key === sortKey) header.setAttribute("aria-sort", descending ? "descending" : "ascending");
       else header.removeAttribute("aria-sort");
+      header.querySelector("span").textContent = key === sortKey ? (descending ? "↓" : "↑") : "↕";
     }
     body.replaceChildren(...sorted.map(row => el("tr", {}, columns.map(({key, numeric, display}) =>
-      el("td", {}, el("bdi", {}, display ? text(display(row[key], row)) : numeric ? format(row[key]) : text(row[key])))))));
+      el("td", {class:numeric ? "numeric" : null}, el("bdi", {dir:numeric ? "ltr" : "auto"}, display ? text(display(row[key], row)) : numeric ? format(row[key]) : text(row[key])))))));
   }
   const headers = columns.map(({key, label:title}) => {
     const header = el("th", {scope:"col"}, el("button", {type:"button", onclick:() => {
@@ -88,7 +91,7 @@ export function visualTrend({label, points, series}) {
     axis.textContent = format(value);
     chart.append(axis);
   }
-  series.forEach(({key}, index) => {
+  series.forEach(({key, label:seriesLabel}, index) => {
     const style = index % 2 ? "visual-trend-alt" : "visual-trend-main";
     let path = "", continuing = false;
     const marks = [];
@@ -101,7 +104,11 @@ export function visualTrend({label, points, series}) {
       const x = points.length > 1 ? 28 + position / (points.length - 1) * 456 : 256;
       const y = 124 - value / max * 112;
       path += (continuing ? " L" : " M") + x + " " + y;
-      marks.push(svg("circle", {cx:x, cy:y, r:points.length > 30 ? 2 : 3, class:style}));
+      const mark = svg("circle", {cx:x, cy:y, r:points.length > 30 ? 2 : 4, class:style});
+      const title = svg("title", {});
+      title.textContent = [text(point.date), text(seriesLabel), format(value)].join(" · ");
+      mark.append(title);
+      marks.push(mark);
       continuing = true;
     });
     chart.append(svg("path", {d:path, class:style}), ...marks);

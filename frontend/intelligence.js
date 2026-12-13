@@ -42,7 +42,7 @@ const failures = () => ({
   dependency_approval_required:t("Dependency approval required","נדרש אישור תלות"),
 });
 
-function sourceBody(data, source) {
+function sourceBody(data, source, choose) {
   const row = data[source], titles = stateLabels(), modeLabels = modes(), failureLabels = failures();
   if (row.sampled === 0) return panel(t("No runs in this sample","אין הרצות במדגם"),
     paragraph(t("Select a longer period, a different project or another source. A run appears after its record is created.",
@@ -62,7 +62,7 @@ function sourceBody(data, source) {
       points:dailyPoints(row.by_day), series:[{key:"completed",label:titles.completed},{key:"failed",label:titles.failed}]})) : null;
   const outcomes = panel(t("Run outcomes","תוצאות הרצה"),
     visualBars({label:t("Outcome counts","ספירת תוצאות"),
-      items:Object.entries(titles).map(([key,label])=>({label,value:row[key]}))}), details(t("How the rate is calculated","כיצד חושב השיעור"),evidence));
+      items:Object.entries(titles).map(([key,label])=>({label,value:row[key],tone:key}))}), details(t("How the rate is calculated","כיצד חושב השיעור"),evidence));
   const issuePanel = panel(t("Recorded failure causes","סיבות כשל מתועדות"),
     firstFailure ? el("p",{class:"intelligence-callout"}, firstFailure.count === secondFailure?.count
       ? t("Several recorded causes share the highest count.", "לכמה סיבות מתועדות יש אותה שכיחות מרבית.")
@@ -72,12 +72,16 @@ function sourceBody(data, source) {
       items:row.failure_codes.map(({code,count:value}) => ({label:failureLabels[code] || code,value}))}) : null,
     row.failed ? paragraph(t("Coded failures", "כשלים שתועדו עם קוד") + " · " +
       count(row.failure_codes.reduce((total,item)=>total+item.count,0)) + "/" + count(row.failed)) : null);
+  const context = el("div", {class:"evidence-summary"},
+    el("span", {}, t("Completion measures run status. Token and cost totals may include estimates.",
+      "שיעור ההשלמה מתייחס למצב ההרצה. נתוני הטוקנים והעלות עשויים לכלול הערכות.")),
+    row.failed && source === "tasks" ? button(t("Investigate tasks", "בדיקת המשימות"), () => choose("tasks")) : null);
   return [visualKpis([
     {label:t("Completion rate","שיעור השלמה"),value:percent(row.completion_rate),detail:count(row.completed)+"/"+count(row.decided)+" "+t("completed or failed","הושלמו או נכשלו")},
     {label:t("Median duration","משך חציוני"),value:duration(row.median_elapsed_ms),detail:coverage(row.elapsed_records)},
     {label:t("Recorded tokens","טוקנים מתועדים"),value:count(row.total_tokens),detail:coverage(row.usage_records)},
     {label:t("Recorded cost","עלות מתועדת"),value:money(row.cost_usd),detail:coverage(row.cost_records)},
-  ]), limitNote, el("div",{class:"intelligence-split"},outcomes,trend), issuePanel,
+  ]), context, limitNote, el("div",{class:"intelligence-split"},outcomes,trend), issuePanel,
   panel(t("Measurement coverage","כיסוי המדידות"),
     details(t("Usage, retries and data source","שימוש, ניסיונות חוזרים ומקור הנתונים"),
       visualKpis([
@@ -185,7 +189,7 @@ function diagnosticEvidence(project, signal) {
       "המעבדה דוגמת עד שמונה הרצות אחרונות שהסתיימו משולחן המשימות, משיחות ומתזמונים. זה מדגם נפרד מהסינון שלמעלה. כל תצפית יכולה לכלול כמה אותות.")),disclosure);
 }
 
-function overview(root, {project, session, saved, revoke}) {
+function overview(root, {project, session, saved, revoke, choose}) {
   const output = el("div",{class:"intelligence-stack"});
   const diagnostics = new AbortController();
   const source = el("select",{"aria-label":t("Run source","מקור הרצות"),onchange:() => { saved.source = source.value; draw(); }},
@@ -206,11 +210,12 @@ function overview(root, {project, session, saved, revoke}) {
       ? t("Refreshing · showing previous evidence","מתעדכן · מוצגות הראיות הקודמות")
       : freshness === "failed" ? t("Refresh failed · showing previous evidence","העדכון נכשל · מוצגות הראיות הקודמות")
       : t("Local project ledger","יומן פרויקט מקומי");
+    status.dataset.state = freshness;
     status.textContent = message+" · "+count(sampled)+" "+t("run records","רשומות הרצה");
     const key = JSON.stringify([days.value,source.value,recent[source.value],recent.more_threads]);
     if (key !== showing) {
       showing = key;
-      output.replaceChildren(...[sourceBody(recent, source.value)].flat().filter(Boolean));
+      output.replaceChildren(...[sourceBody(recent, source.value, choose)].flat().filter(Boolean));
     }
   }
   async function load() {
@@ -224,6 +229,7 @@ function overview(root, {project, session, saved, revoke}) {
     else {
       showing = null;
       output.replaceChildren();
+      status.dataset.state = "loading";
       status.textContent = t("Loading project evidence…","ראיות הפרויקט בטעינה…");
     }
     refresh.disabled = true;
@@ -245,6 +251,7 @@ function overview(root, {project, session, saved, revoke}) {
         showing = null;
         output.replaceChildren();
       }
+      status.dataset.state = "failed";
       if (recent) { freshness = "failed"; draw(); }
       else status.textContent = error.status === 403 ?
         t("You do not have access to this evidence.","אין לך הרשאה לראיות האלה.") :
@@ -277,10 +284,10 @@ function decision(root, navigate, saved) {
       "operations",t("View host resources","הצגת משאבי המחשב")],
   ];
   root.append(el("div",{class:"intelligence-stack"},
+    comparisonPanel(t,saved),
     panel(t("Decision checks","בדיקות לפני החלטה"),
       el("div",{class:"intelligence-topic-list"},topics.map(([name,why,page,cta])=>el("article",{},
-        el("h3",{},name),paragraph(why),navigate(page,cta))))),
-    comparisonPanel(t,saved)));
+        el("h3",{},name),paragraph(why),navigate(page,cta)))))));
 }
 
 export function intelligencePage(view, {session, project, titles, choose, saved, subview, setSubview}) {
@@ -288,15 +295,10 @@ export function intelligencePage(view, {session, project, titles, choose, saved,
   const tabs = el("div",{class:"intelligence-tabs",role:"group","aria-label":t("Intelligence views","תצוגות מרכז הבקרה")});
   const body = el("div",{class:"intelligence-stack",id:"intelligence-view"});
   const navigate = (key,label) => titles[key] ? button(label,()=>choose(key),"secondary") : null;
-  const sources = el("div",{class:"intelligence-links"},
-    navigate("laboratory",t("Laboratory","מעבדה")));
-  view.append(el("header",{class:"intelligence-header"},
-    el("div",{},el("p",{class:"intelligence-project"},t("Project","פרויקט")," · ",el("bdi",{},project)),
-      el("p",{},t("Review execution, investigate evidence and test the economics of your next decision.",
-        "סקירת ביצועים, חקירת ראיות ובדיקת הכדאיות של ההחלטה הבאה."))),sources),tabs,body);
+  view.append(tabs,body);
   let dispose;
   const sections = [
-    [t("Overview","סקירה"),()=>overview(body,{project,session,saved:(saved.overview ??= {}), revoke:() => {
+    [t("Overview","סקירה"),()=>overview(body,{project,session,choose,saved:(saved.overview ??= {}), revoke:() => {
       delete saved.comparison;
       delete saved.simulators;
     }})],

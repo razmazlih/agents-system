@@ -527,6 +527,7 @@ async (page) => {
     return await verify();
   } catch (error) {
     const failureKind = error?.name === "TimeoutError" ? "timeout" : "assert_or_runtime";
-    throw new Error("RELAY_CHAT_MARKDOWN_FAILURE " + phase + " " + failureKind);
+    const line = error?.stack?.match(/at verify .*?:(\d+):\d+\)?/u)?.[1] ?? "unknown";
+    throw new Error("RELAY_CHAT_MARKDOWN_FAILURE " + phase + " " + failureKind + " line " + line);
   }
 }

@@ -1,3 +1,4 @@
+import { sectionLinks } from "./tool-panels.js";
 import { actions, button, el, facts, field, panel } from "./dom.js";
 import { notify, safe, t } from "./app.js";
 import { approvalCard, browserResult, researchResult } from "./integration-approvals.js";
@@ -275,13 +276,16 @@ export function integrationsPage(view, { project, session, openConversations }) 
   const inbox = el("div", { "aria-live": "polite" });
   const refresh = button(t("Refresh approvals", "רענון אישורים"), null);
   refresh.onclick = guarded(refresh, async () => renderApprovals((await request()).approvals));
-  view.append(el("div", { class: "integration-layout" },
-    el("div", { class: "stack" },
-      panel(t("Approval inbox", "תיבת אישורים"), refresh, inbox),
-      panel(t("Available capabilities", "יכולות זמינות"), capabilities, drafts),
-    ),
-    panel(t("Project integrations", "אינטגרציות בפרויקט"), configuration),
-  ));
+  const approvals = panel(t("Approval inbox", "תיבת אישורים"), refresh, inbox);
+  const available = panel(t("Available capabilities", "יכולות זמינות"), capabilities, drafts);
+  const connections = panel(t("Project integrations", "אינטגרציות בפרויקט"), configuration);
+  const links = sectionLinks(t("Integration sections", "אזורי האינטגרציות"), [
+    [t("Approvals", "אישורים"), approvals], [t("Actions", "פעולות"), available],
+    [t("Connections", "חיבורים"), connections],
+  ]);
+  links.classList.add("compact-links");
+  view.append(links, el("div", { class:"integration-layout" },
+    el("div", {class:"stack"}, approvals, available), connections));
   capabilities.append(muted("Loading integrations…", "האינטגרציות נטענות…"));
 
   async function change(path, method, body) {

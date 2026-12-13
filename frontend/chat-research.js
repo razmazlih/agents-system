@@ -19,12 +19,13 @@ export function updateWebReview(panel, run, project, isAdmin, signal) {
     "projects/" + encodeURIComponent(project) + "/integrations/approvals/" + encodeURIComponent(id) + "/decision",
     "POST", {approve}, signal);
   panel.replaceChildren(el("h3", {}, t("Check online sources", "בדיקת מקורות באינטרנט")),
-    approvalCard(approval, isAdmin, decide, undefined, true),
-    approval.integration === "chat-web" && !approval.arguments?.sources?.length
-      ? el("p", {class: "muted"}, t(
-        "An administrator can enable automatic searches for the built-in provider in project Integrations.",
-        "כדי לאשר חיפושים עתידיים בספק המובנה, מנהל הפרויקט יכול להפעיל ״חיפוש אוטומטי כשצריך״ במסך האינטגרציות.",
-      )) : null);
+    approvalCard(approval, isAdmin, decide, undefined, true));
+  if (approval.integration === "chat-web" && !approval.arguments?.sources?.length) {
+    panel.append(el("p", {class: "muted"}, t(
+      "An administrator can enable automatic searches for the built-in provider in project Integrations.",
+      "כדי לאשר חיפושים עתידיים בספק המובנה, מנהל הפרויקט יכול להפעיל ״חיפוש אוטומטי כשצריך״ במסך האינטגרציות.",
+    )));
+  }
 }
 
 export function webActivity(detail) {

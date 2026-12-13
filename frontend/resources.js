@@ -1,11 +1,11 @@
 import { modelStatusLabel } from "./local-models.js";
-import { el, field, panel, actions, button, facts } from "./dom.js";
+import { el, field, panel, actions, button, facts, statusMessage } from "./dom.js";
 import { api, safe, t, notify } from "./app.js";
 import { mountProjectMemory } from "./knowledge-memory.js";
 import { toolAction, toolOptions } from "./tool-panels.js";
 
 export function knowledgePage(view, options) {
-  const { session } = options;
+  const { session, preferences } = options;
   if (session.role === "viewer") {
     view.append(
       panel(
@@ -26,6 +26,7 @@ export function knowledgePage(view, options) {
   const libraryButton = button(t("Project library", "ספריית הפרויקט"), () => show(library));
   const memoryButton = button(t("Project memory", "זיכרון הפרויקט"), () => show(memory));
   function show(section) {
+    preferences.memory = section === memory;
     library.hidden = section !== library;
     memory.hidden = section !== memory;
     libraryButton.setAttribute("aria-pressed", String(!library.hidden));
@@ -34,7 +35,7 @@ export function knowledgePage(view, options) {
   }
   view.append(el("nav", { class: "actions knowledge-switch", "aria-label": t("Knowledge views", "תצוגות מאגר הידע") },
     libraryButton, memoryButton), library, memory);
-  show(library);
+  show(preferences.memory ? memory : library);
   void safe(() => documentLibrary(library, options))();
   return () => unmount?.();
 }
@@ -254,7 +255,16 @@ export async function operationsPage(view, { project, session, redraw, sectionTa
   function focus(section) {
     if (section && view.isConnected) { section.tabIndex = -1; section.focus(); }
   }
-  const [metric, ready] = await Promise.all([api("metrics"), api("readiness?components=true").catch(() => null)]);
+  const loading = statusMessage("loading", t("Reading host status…", "נתוני המחשב נטענים…"));
+  view.append(loading);
+  const [metric, ready] = await Promise.all([api("metrics").catch(() => null), api("readiness?components=true").catch(() => null)]);
+  loading.remove();
+  if (!metric) {
+    view.append(statusMessage("error", t("Process measurements unavailable", "מדדי התהליך אינם זמינים")),
+      button(t("Resample", "דגימה מחדש"), redraw));
+    return;
+  }
+  if (!view.isConnected) return;
   const schedulerReady = ready?.scheduler?.ready;
   const hardware = ready?.hardware;
   const host = hardware?.hardware;
@@ -430,6 +440,7 @@ export async function operationsPage(view, { project, session, redraw, sectionTa
         : null,
     ),
   );
+  if (!view.isConnected) return;
   right.prepend(
     panel(
       t("File approvals", "אישורי קבצים"),
@@ -444,7 +455,7 @@ export async function operationsPage(view, { project, session, redraw, sectionTa
           ]),
     ),
   );
-  if (sectionTarget === "approvals") focus(right.lastElementChild.querySelector("h2"));
+  if (sectionTarget === "approvals") focus(right.firstElementChild.querySelector("h2"));
   if (session.role === "admin") {
     const audit = await api("audit");
     left.append(

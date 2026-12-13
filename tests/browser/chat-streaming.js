@@ -61,6 +61,10 @@ async (page) => {
   await dialog.getByRole("button", {name:"סגירה"}).click();
   await button("חיבור מחדש לעדכונים").click();
   await verifyPreview();
+  const activity = page.locator(".chat-live-row .live-models");
+  await activity.waitFor();
+  if (await activity.evaluate(node => node.open)) throw Error("Model details should be collapsed on entry");
+  await activity.locator("summary").press("Enter");
   await page.locator('.chat-live-row [data-model-phase="dispatch"]')
     .getByText("stream-fixture", {exact:true}).waitFor();
   await page.reload();

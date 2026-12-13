@@ -1,8 +1,6 @@
 .chat-sources {
   margin-block: .9rem .2rem;
-  border: 1px solid var(--line);
-  border-radius: .75rem;
-  background: var(--surface);
+  border-block-start: 1px solid var(--line);
   min-inline-size: 0;
 }
 .chat-sources > summary {

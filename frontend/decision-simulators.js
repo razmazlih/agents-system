@@ -1,3 +1,4 @@
+import { sectionSwitch } from "./tool-panels.js";
 import { el } from "./dom.js";
 import { visualKpis } from "./visualization.js";
 
@@ -238,11 +239,18 @@ export function renderDecisionSimulator(id, { language = document.documentElemen
           `בשדה ״${name}״ יש להזין מספר שלם בין ${low} ל־${high}.`)));
       return;
     }
+    const conclusion = id === "learning" ?
+      (result.netSaving >= 0
+        ? t("Expected savings cover the experiment.", "החיסכון הצפוי מכסה את עלות הניסוי.")
+        : t("Expected savings fall short of the experiment cost.", "החיסכון הצפוי אינו מכסה את עלות הניסוי.")) :
+      id === "hardware" && result.paybackMonths === null ?
+        t("These monthly costs leave no path to payback.", "לפי העלויות החודשיות האלה אין החזר על ההשקעה.") : null;
     results.replaceChildren(visualKpis(metrics.map(([key, kind, label]) => ({
       label: t(...label), value: format(kind, result[key]),
       detail: kind === "successCost" && result[key] === null
         ? t("Undefined at 0% success", "לא מוגדר ב־0% הצלחה") : undefined,
     }))));
+    if (conclusion) results.append(el("p", {class:"intelligence-callout"}, conclusion));
   };
   const controls = Object.entries(fields).map(([key, spec]) => [key, spec, assumptionControl(key, spec, t, update, saved)]);
   update();
@@ -260,9 +268,13 @@ export function renderDecisionSimulator(id, { language = document.documentElemen
 export function mountDecisionSimulators(root, options) {
   const language = options?.language ?? document.documentElement.lang;
   const saved = options?.saved ?? {};
-  const section = el("section", { class: "decision-simulators" },
-    el("h2", {}, language === "he" ? "סימולטורים לקבלת החלטות" : "Decision simulators"),
-    Object.keys(scenarios).map(id => renderDecisionSimulator(id, { language, saved:(saved[id] ??= {}) })));
+  const labels = language === "he" ? ["למידה", "חומרה", "גיבוי"] : ["Learning", "Hardware", "Fallback"];
+  const panels = Object.keys(scenarios).map((id, i) => [
+    id, labels[i], renderDecisionSimulator(id, {language, saved:(saved[id] ??= {})}),
+  ]);
+  const section = el("section", {class:"decision-simulators"},
+    sectionSwitch(language === "he" ? "סימולטורים לקבלת החלטות" : "Decision simulators",
+      panels, saved.scenario, key => { saved.scenario = key; }));
   root.append(section);
   return section;
 }

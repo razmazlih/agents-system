@@ -1,7 +1,8 @@
 // URL state deliberately contains only allowlisted routes and opaque identifiers.
 export const areas = {
-  chat: ["conversations", "research"],
-  work: ["workspace", "tasks", "tools", "knowledge", "automations", "recipes", "skills"],
+  chat: ["conversations"],
+  work: ["workspace", "tasks", "tools", "research", "knowledge"],
+  workflows: ["recipes", "automations", "skills"],
   decisions: ["intelligence", "laboratory"],
   management: ["agents", "integrations", "operations"],
 };

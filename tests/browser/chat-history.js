@@ -174,7 +174,7 @@ async (page) => {
     type: "touchStart", touchPoints: [{x: tap.x + tap.width / 2, y: tap.y + tap.height / 2}],
   });
   await device.send("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []});
-  await page.getByRole("heading", {name: "במה אפשר לעזור?", exact: true}).waitFor();
+  await page.getByRole("heading", {name: "על מה נעבוד היום?", exact: true}).waitFor();
   await device.send("Emulation.setTouchEmulationEnabled", {enabled: false});
   await device.detach();
   ensure(await page.getByRole("textbox", {name: "הודעה ל־Relay", exact: true}).inputValue() === "",
@@ -192,7 +192,7 @@ async (page) => {
   await page.getByRole("heading", {name:longTitle, exact:true}).waitFor();
   await deleteChat(longTitle).click();
   await confirmation.getByRole("button", {name:"מחיקת שיחה", exact:true}).click();
-  await page.getByRole("heading", {name:"במה אפשר לעזור?", exact:true}).waitFor();
+  await page.getByRole("heading", {name:"על מה נעבוד היום?", exact:true}).waitFor();
   ensure(!await rows.filter({hasText:longTitle}).count(), "Deleted chat remained in history");
   await page.reload();
   await page.getByLabel("מפתח גישה", {exact:true}).fill(FIXTURE_ROLE_KEY);

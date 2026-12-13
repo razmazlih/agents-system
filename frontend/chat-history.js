@@ -1,3 +1,4 @@
+import { icon } from "./icons.js";
 import { el } from "./dom.js";
 
 // The server sorts by creation time. Titles can repeat, including multiple
@@ -77,13 +78,7 @@ export function historyRow(item, {t, open, erase, selected}) {
         dialog.showModal();
       },
     });
-    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("aria-hidden", "true");
-    const path = document.createElementNS(svg.namespaceURI, "path");
-    path.setAttribute("d", "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7");
-    svg.append(path);
-    remove.append(svg);
+    remove.append(icon("delete"));
     row.append(remove);
   }
   return row;

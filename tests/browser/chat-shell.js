@@ -32,6 +32,13 @@ async (page) => {
   ensure(masked === "GET /api/projects/{id}/conversations/{id}/runs/{id}/stream",
     "Route keywords used as identifiers must still be masked");
   const accessKey = page.getByLabel("מפתח גישה", {exact:true});
+  if (FIXTURE_LOGIN_SCREENSHOT_PATH) {
+    await accessKey.waitFor();
+    await page.emulateMedia({colorScheme:"dark"});
+    await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+    await page.screenshot({path:FIXTURE_LOGIN_SCREENSHOT_PATH, animations:"disabled"});
+    await page.emulateMedia({colorScheme:null});
+  }
   await accessKey.fill("short");
   ensure(await accessKey.evaluate(node => node.validity.tooShort), "Sign-in accepted a short key");
   ensure(await accessKey.evaluate(node => node.maxLength) === FIXTURE_ROLE_KEY.length,
@@ -56,8 +63,8 @@ async (page) => {
   await page.getByLabel("מפתח גישה", {exact: true}).fill(FIXTURE_ROLE_KEY);
   await button("כניסה לסביבת העבודה").click();
   await message.waitFor();
-  ensure(await button("אפשרויות שיחה").getAttribute("aria-description") === "בינוני",
-    "The settings action should announce the current depth");
+  ensure(await button("אפשרויות שיחה").getAttribute("aria-description") === "אוטומטי · בינוני",
+    "The settings action should announce the current mode and depth");
   const chatOptions = page.locator("#chat-options");
   async function checkOptionsMotion(open) {
     const motion = await chatOptions.evaluate(async panel => {
@@ -178,6 +185,12 @@ async (page) => {
   await toolsDirectory.waitFor({state: "hidden"});
   ensure(await toolsLauncher.evaluate(node => node === document.activeElement) && await message.inputValue() === starterDraft,
     "Closing work tools lost focus or changed the draft");
+  await page.keyboard.press("Alt+/");
+  await toolsDirectory.waitFor();
+  ensure(await toolSearch.evaluate(node => node === document.activeElement),
+    "The work tools shortcut did not focus search");
+  await page.keyboard.press("Escape");
+  await toolsDirectory.waitFor({state:"hidden"});
   await toolsLauncher.click();
   await toolSearch.fill("");
   await toolSearch.press("Enter");
@@ -325,7 +338,7 @@ async (page) => {
   await strength.hover();
   await page.mouse.wheel(0, 100);
   await page.waitForFunction(() => document.querySelector(".depth-picker input").getAttribute("aria-valuetext") === "Deep");
-  ensure(await options.getAttribute("aria-description") === "Deep", "Wheel selection did not update the composer");
+  ensure(await options.getAttribute("aria-description") === "Automatic · Deep", "Wheel selection did not update the composer");
   await strength.press("End");
   await chatOptions.locator("summary").click();
   const modeChoices = chatOptions.getByRole("radiogroup", {name:"Execution mode", exact:true});

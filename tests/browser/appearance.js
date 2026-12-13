@@ -2,7 +2,7 @@ async (page) => {
   const shell = (BROWSER_SHELL)(page);
   const pages = [
     ["conversations", "Conversations", "שיחות", ".conversation-composer textarea"],
-    ["workspace", "Workspace", "סביבת עבודה", ".workspace-grid:not([aria-busy]) .facts"],
+    ["workspace", "Workspace", "סביבת עבודה", ".workspace-grid:not([aria-busy]) .facts:visible"],
     ["tasks", "Task desk", "שולחן המשימות", "#task-prompt"],
     ["agents", "Agents", "סוכנים", ".agent-entry > summary"],
     ["skills", "Skills", "מיומנויות", ".skill-controls:not([disabled]) input[type=search]"],
@@ -190,9 +190,24 @@ async (page) => {
       const current = await page.locator(".shell").getAttribute("data-page");
       if (current !== id) await shell.navigate(lang === "en" ? en : he);
       const main = page.locator(`.shell[data-page="${id}"] main`);
+      if (id === "knowledge" && lang === "en") {
+        await main.locator('.knowledge-switch [aria-pressed="true"]').filter({hasText: "Project memory"}).waitFor();
+        await button("Project library").click();
+      }
       await main.locator(selector).first().waitFor();
       if (id === "conversations") await verifySidebarNavigation(lang);
-      if (id === "agents") await main.locator(selector).first().click();
+      if (id === "agents") {
+        const search = main.getByRole("searchbox");
+        await search.fill("fixture-agent-no-match");
+        if (await main.locator(selector).count()) throw Error("Agent search retained unrelated entries");
+        await search.fill("");
+        await main.locator(selector).first().click();
+      }
+      if (id === "tasks") {
+        if (lang === "he") await main.locator(selector).fill("טיוטת משימה · v2");
+        else if (await main.locator(selector).inputValue() !== "טיוטת משימה · v2")
+          throw Error("Navigating between tools and languages lost the task draft");
+      }
       if (id === "integrations" || id === "recipes") await main.locator(selector).click();
       if (id === "automations") await shell.details(/^(New workflow|תהליך חדש)$/);
       if (id === "skills") await button(lang === "en" ? "New skill" : "מיומנות חדשה").click();

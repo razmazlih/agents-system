@@ -36,11 +36,10 @@ export function localModelsStatus(t, initial, request, signal) {
       ? t(available ? `Available models · ${models.length}` : `Installed models · ${models.length}`,
         available ? `מודלים זמינים · ${models.length}` : `מודלים מותקנים · ${models.length}`)
       : null;
-    element.replaceChildren(
-      el("strong", {}, modelStatusLabel(t, current)),
-      count && el("small", {class:"muted"}, count),
-      singleModel(current) && current.selected_model ? el("small", {class:"muted"}, el("bdi", {}, current.selected_model)) : null,
-    );
+    element.replaceChildren(el("strong", {}, modelStatusLabel(t, current)));
+    if (count) element.append(el("small", {class:"muted"}, count));
+    if (singleModel(current) && current.selected_model)
+      element.append(el("small", {class:"muted"}, el("bdi", {}, current.selected_model)));
   }
 
   render(initial);

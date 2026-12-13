@@ -13,6 +13,7 @@ from execution import development_lock
 from execution.broker import Broker
 from execution.development_cache import DevelopmentCache
 from execution.sandbox import SandboxResult
+from execution.web_builds import REACT, starter
 from scripts.accept_development import FILES, VERSION, WHEEL_FILENAME, WHEEL_SHA, WHEEL_URL
 from tests.browser.repository_fixture import with_browser_broker
 
@@ -27,10 +28,18 @@ def project_files():
     return {**FILES, "requirements.lock": FILES["requirements.lock"].replace(WHEEL_SHA, FIXTURE_SHA)}
 
 
+def react_files():
+    return {**starter(), "src/App.tsx": b"export default function App() { return <main>Votes</main>; }"}
+
+
 class BrowserSandbox:
     image = IMAGE
 
     def run_development(self, files, argv, *, wheels=None, **options):
+        if tuple(argv) == REACT.typecheck:
+            if files != react_files() or wheels or options["artifacts"]:
+                raise AssertionError("Type checking requires the React fixture without output artifacts")
+            return SandboxResult(0, "", "", {}, 5)
         expected = {path: source.encode() for path, source in project_files().items()}
         expected_wheels = {WHEEL_FILENAME: FIXTURE_BYTES} if argv[0] == "python" else {}
         if files != expected or (wheels or {}) != expected_wheels:

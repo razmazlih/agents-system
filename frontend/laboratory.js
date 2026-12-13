@@ -1,3 +1,4 @@
+import { sectionLinks } from "./tool-panels.js";
 import { localLearning } from "./local-learning.js";
 import { loadDynamicEvaluation } from "./dynamic-evaluation.js";
 import { api, t } from "./app.js";
@@ -39,7 +40,13 @@ export function laboratoryPage(view, project) {
   const refresh = button(t("Refresh experiments","רענון הניסויים"),load);
   const dynamic = el("div",{}), archive = el("div",{hidden:true});
   const learning = localLearning(project, life.signal);
-  view.append(actions(refresh),status,learning.element,archive,dynamic,content);
+  const links = sectionLinks(t("Lab sections","אזורי המעבדה"), [
+    [t("Learning","למידה"), learning.element],
+    [t("Evaluations","הערכות"), dynamic],
+    [t("Experiments","ניסויים"), content],
+  ]);
+  view.append(el("div",{class:"row"}, links, refresh),status,
+    el("div", {class:"stack lab-sections"}, learning.element, archive, dynamic, content));
   function render(data) {
     if (!data.available) {
       content.replaceChildren(data.configured

@@ -1,12 +1,13 @@
+import { icon } from "./icons.js";
 import { modelStatusLabel } from "./local-models.js";
 import { api, badge, safe, t } from "./app.js";
 import { goalComposer, projectPicker } from "./workspace-goal.js";
-import { actions, button, el, facts, panel } from "./dom.js";
+import { actions, button, el, facts, panel, statusMessage } from "./dom.js";
 
 const route = encodeURIComponent;
 const mute = (en, he) => el("p", { class: "muted" }, t(en, he));
-const waiting = () => mute("Loading…", "בטעינה…");
-const unavailable = () => mute("Could not load this section.", "טעינת האזור נכשלה.");
+const waiting = () => statusMessage("loading", t("Loading…", "בטעינה…"));
+const unavailable = () => statusMessage("error", t("Could not load this section.", "טעינת האזור נכשלה."));
 const locale = () => document.documentElement.lang;
 const number = (value) => new Intl.NumberFormat(locale()).format(value);
 const show = (node, fragments) => node.replaceChildren(...fragments.filter(Boolean));
@@ -87,10 +88,15 @@ function recentWork(tasks, conversations, canConverse, choose) {
 function inbox(fileApprovals, integration, hasIntegrations, choose) {
   const pending = (records) => records?.filter((item) => item.status === "pending" &&
     (!item.expires_at || Date.parse(item.expires_at) > Date.now())).length;
+  const files = pending(fileApprovals);
+  const services = hasIntegrations ? pending(integration?.approvals) : 0;
+  const total = files == null || services == null ? null : files + services;
   return [
+    total != null ? el("span", {class:"badge " + (total ? "pending" : "inactive")},
+      total ? t(`Awaiting review · ${total}`, `ממתינים לבדיקה · ${total}`) : t("No pending requests", "אין בקשות ממתינות")) : null,
     facts([
-      [t("File deletion requests", "בקשות למחיקת קבצים"), pending(fileApprovals) ?? "—"],
-      ...(hasIntegrations ? [[t("Integration requests", "בקשות אינטגרציה"), pending(integration?.approvals) ?? "—"]] : []),
+      [t("File deletion requests", "בקשות למחיקת קבצים"), files ?? "—"],
+      ...(hasIntegrations ? [[t("Integration requests", "בקשות אינטגרציה"), services ?? "—"]] : []),
     ]),
     actions(
       button(t("Review file approvals", "בדיקת אישורי קבצים"), () => choose("operations", "approvals")),
@@ -219,29 +225,34 @@ export function workspacePage(view, { session, project, choose, chooseProject, d
       grid.removeAttribute("aria-busy");
     }
   }));
-  const open = (name, en, he, target) => button(t(en, he), () => choose(name, target));
-  const grid = el("div", { class: "workspace-grid" },
-    canWrite ? panel(t("Approval inbox", "תיבת אישורים"), review) : null,
+  const open = (name, en, he, target, symbol = name) => {
+    const control = button(t(en, he), () => choose(name, target));
+    control.prepend(icon(symbol));
+    return control;
+  };
+  // Independent columns keep the inbox near the goal even with long histories.
+  const main = el("div", {class:"stack"},
+    canConverse ? el("section", {class:"panel goal-panel"}, goal) : null,
     panel(t("Recent project work", "פעילות אחרונה בפרויקט"), work),
-    canMeasure ? panel(t("Project analytics", "ניתוח פעילות הפרויקט"), insight) : null,
+    canMeasure ? panel(t("Project analytics", "ניתוח פעילות הפרויקט"), insight,
+      open("intelligence", "Explore measurements", "בחינת המדדים")) : null);
+  const side = el("div", {class:"stack"},
+    canWrite ? panel(t("Approval inbox", "תיבת אישורים"), review) : null,
     canSchedule ? panel(t("Scheduled work", "עבודה מתוזמנת"), automation) : null,
     canReview ? panel(t("Improvement reviews", "בדיקת הצעות שיפור"), lab) : null,
-    panel(t("Runtime health", "זמינות המערכת"), health));
-  const intro = el("section", { class: "panel workspace-intro" },
-    el("div", { class: "workspace-heading" }, label, refresh), picker?.node, goal);
-  const shortcuts = el("nav", { class: "actions workspace-shortcuts", "aria-label": t("Workspace shortcuts", "קיצורי דרך בסביבת העבודה") },
-      canConverse ? open("conversations", "Open conversations", "פתיחת שיחות") : null,
-      open("tasks", "Open task desk", "פתיחת שולחן המשימות"),
-      canWrite ? open("knowledge", "Open project knowledge", "פתיחת מאגר הידע בפרויקט") : null,
-      has("engineering") ? open("tools", "Browse source files", "עיון בקובצי המקור", "source") : null,
-      has("engineering") ? open("tools", "Open sandbox terminal", "פתיחת מסוף הסביבה המבודדת", "terminal") : null,
-      has("engineering") ? open("tools", "Export source artifacts", "ייצוא תוצרי קוד המקור", "artifacts") : null,
-      has("application") ? open("tools", "Manage application previews", "ניהול תצוגות היישום", "preview") : null,
-      has("skills") ? open("skills", "Find reviewed skills", "חיפוש מיומנויות מאושרות") : null,
-      open("operations", "Inspect model settings", "בדיקת הגדרות המודל", "models"),
-      canIntegrate ? open("research", "Start research", "התחלת מחקר") : null,
-      open("operations", "Open runtime controls", "פתיחת בקרות תפעול"));
-  view.append(el("div", { class: "workspace-home" }, intro, grid, shortcuts));
+    panel(t("Runtime health", "זמינות המערכת"), health,
+      open("operations", "Inspect model settings", "בדיקת הגדרות המודל", "models")));
+  const grid = el("div", {class:"workspace-grid"}, main, side);
+  const intro = el("section", {class:"workspace-intro"},
+    el("div", {class:"workspace-heading"}, icon("workspace"), label), picker?.node, refresh);
+  const shortcuts = el("nav", {class:"actions workspace-shortcuts", "aria-label":t("Workspace shortcuts","קיצורי דרך בסביבת העבודה")},
+    has("engineering") ? open("tools", "Browse source files", "עיון בקובצי המקור", "source", "file") : null,
+    has("engineering") ? open("tools", "Open sandbox terminal", "פתיחת מסוף הסביבה המבודדת", "terminal", "terminal") : null,
+    has("engineering") ? open("tools", "Export source artifacts", "ייצוא תוצרי קוד המקור", "artifacts", "archive") : null,
+    has("application") ? open("tools", "Manage application previews", "ניהול תצוגות היישום", "preview") : null,
+    has("skills") ? open("skills", "Find reviewed skills", "חיפוש מיומנויות מאושרות") : null,
+    canIntegrate ? open("research", "Start research", "התחלת מחקר") : null);
+  view.append(el("div", {class:"workspace-home"}, intro, shortcuts, grid));
   refresh.click();
   return () => lifecycle.abort();
 }

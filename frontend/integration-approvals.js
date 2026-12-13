@@ -44,20 +44,28 @@ export function approvalCard(record, isAdmin, decide, renderResult = jsonView, o
     review = el("div", { class: "integration-request" }, show, diff);
   }
   const error = record.error?.message || record.error?.code || record.error;
-  return el("details", { class: "note integration-approval", open: opened, "data-approval": id },
-    el("summary", { class: "break" },
-      el("bdi", {}, record.capability), " · ", decisionLabel(status)),
+  const savedReport = record.capability === "research.run" && status === "completed" && record.result;
+  const request = [
     record.summary ? el("p", { class: "integration-request break", dir: "auto" }, record.summary) : null,
-    facts([
-      [t("Effect", "השפעה"), effectLabel(record.effect)],
-      [t("Destinations", "יעדים"), destinations || "—"],
-      [t("Approval expires", "תוקף האישור"), expiry],
-      [t("Integration", "אינטגרציה"), record.integration],
-      [t("Integration revision", "גרסת האינטגרציה"), record.revision],
-    ]),
-    el("div", { class: "integration-request" },
-      el("strong", {}, t("Exact request arguments", "ארגומנטים מדויקים לבקשה")),
-      jsonView(record.arguments)),
+    el("div", {class:"approval-scope"},
+      facts([
+        [t("Effect", "השפעה"), effectLabel(record.effect)],
+        [t("Destinations", "יעדים"), destinations || "—"],
+        [t("Approval expires", "תוקף האישור"), expiry],
+        [t("Integration", "אינטגרציה"), record.integration],
+        [t("Integration revision", "גרסת האינטגרציה"), record.revision],
+      ]),
+      el("div", { class: "integration-request" },
+        el("strong", {}, t("Exact request arguments", "ארגומנטים מדויקים לבקשה")),
+        jsonView(record.arguments))),
+  ];
+  return el("details", { class: "note integration-approval", open: opened, "data-approval": id, "data-state":status },
+    el("summary", { class: "break" },
+      el("bdi", {}, record.capability), " · ", el("span", { class:"badge " + status }, decisionLabel(status)),
+      record.capability === "research.run" && record.arguments?.query
+        ? el("bdi", {class:"report-question", dir:"auto"}, record.arguments.query) : null),
+    savedReport ? el("details", {class:"request-details"},
+      el("summary", {}, t("Original request and permissions", "הבקשה המקורית וההרשאות")), request) : request,
     branchRace ? el("p", { class: "integration-request" }, t(
       "GitHub creates a draft from branch names. The tips may move during submission. A draft may already exist on different commits if confirmation fails. Check GitHub manually before any further action.",
       "GitHub יוצר טיוטה לפי שמות הענפים. ראשי הענפים עשויים להשתנות במהלך השליחה. אם האימות נכשל, ייתכן שכבר קיימת טיוטה לגרסאות אחרות. יש לבדוק זאת ב־GitHub לפני פעולה נוספת.")) : null,
@@ -80,7 +88,7 @@ export function researchResult(result) {
     el("h3", { dir: "auto" }, result.title || t("Cited report", "דוח עם מקורות")),
     result.note_id ? el("p", { class: "muted" },
       t("Saved to the project library", "נשמר בספריית הפרויקט"), " · ",
-      el("bdi", { class: "code break" }, result.note_id)) : null,
+      el("bdi", { class: "code break", dir:"ltr" }, result.note_id)) : null,
     facts([
       [t("Synthesis", "שיטת ניסוח"), result.method === "local_model"
         ? t("Local model with source quotes", "מודל מקומי עם ציטוטים מהמקורות")
@@ -88,7 +96,7 @@ export function researchResult(result) {
       [t("Source hosts", "אתרי מקור"), result.independent_hosts],
       [t("Unavailable sources", "מקורות שלא אוחזרו"), result.unavailable],
     ]),
-    el("pre", { class: "report integration-report", dir: "auto" }, result.report),
+    el("pre", { class: "report integration-report", dir: "auto", tabindex:0 }, result.report),
     sources.length ? el("div", {},
       el("h4", {}, t("Sources", "מקורות")),
       el("ol", { class: "integration-sources" },

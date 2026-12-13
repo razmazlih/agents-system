@@ -2,7 +2,7 @@ import { actions, button, el, field, panel } from "./dom.js";
 import { api, notify, safe, t } from "./app.js";
 import { toolAction } from "./tool-panels.js";
 
-export async function recipesPage(view, { project, session, agents }) {
+export async function recipesPage(view, { project, session, agents, choose }) {
   if (session.role === "viewer") {
     view.append(
       panel(
@@ -75,6 +75,7 @@ export async function recipesPage(view, { project, session, agents }) {
                 t("Submitted to the task desk", "נשלחה לשולחן המשימות") +
                 " · " +
                 task.id;
+              result.append(button(t("View task", "הצגת המשימה"), () => choose("tasks",task.id)));
             } finally {
               run.disabled = false;
             }
