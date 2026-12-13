@@ -40,6 +40,12 @@ cd agents-system
 
 ## מה אפשר לעשות בשיחה
 
+במשימת תיקון אפשר לציין אילו קבצים מותר לערוך, אילו קבצים יש לשמר ומתי להריץ את הבדיקות. לדוגמה, ״תקן במאגר את חישוב המחיר. שנה רק את pricing.py. הרץ את הבדיקות לפני התיקון ואחריו והשאר אותן ללא שינוי.״ ההרשאות הקיימות של הפרויקט קובעות אילו קבצים זמינים. תיקון מאומת שמחייב סקירה עדיין ממתין לאישור לפני החלה.
+
+[מדיניות המיזוג לפיתוח פנימי](docs/CODEX_COMPARISON.md#internal-development-merges) מאפשרת לדחות הערכה פרטית עצמאית. בדיקות רגרסיה, אבטחה, אינטגרציה, אימות תוצרים ו־CI נשארות חובה בהתאם להיקף השינוי ולסיכון.
+
+תוצאות הבדיקות והפערים הפתוחים מתועדים ב[דוח הייצוב](docs/validation/execution-qualification-2026-12-13.md). [נוהל ההערכה העצמאית](docs/CODEX_COMPARISON.md#independent-operator-handoff) מיועד למעריך שמחזיק ביומן הסבבים המקורי.
+
 | משימה | איך משתמשים בתוצאה |
 | --- | --- |
 | **שאלה או ניתוח** | בחרו מצב אוטומטי ואת רמת ההעמקה. שאלה פשוטה יכולה להיענות ישירות. למשימה מורכבת Relay יכולה לתכנן שלבים, להיעזר בכמה תפקידים ולבדוק את התשובה. פתחו את **תהליך החשיבה** כדי לראות אילו פעולות ובדיקות נרשמו. [מצבי העבודה](docs/ADAPTIVE_WORKFLOW.md) |
@@ -57,11 +63,15 @@ cd agents-system
 
 ## איך בקשה עוברת במערכת
 
+במצב Auto אפשר להתחיל עבודת פיתוח גם כשהתוכנית חלקית. המודל יכול לקרוא קבצים לפי מקטעים, לחפש בקוד, לעדכן טיוטה כמה פעמים ולקבל פלט מתהליך או מדפדפן מבודד. הפעולות מוצגות בפירוט הריצה. בקשת מסירה עוברת לבדיקות נפרדות, שגם תיקון נוסף חייב לעבור. [אופן העבודה והמגבלות](docs/ENGINEERING.md#adaptive-drafts)
+
 הדפדפן שולח את ההודעה לשרת FastAPI. השרת מזהה את המשתמש והפרויקט, שומר את השיחה ב־SQLite ובוחר מסלול לפי הבקשה, מצב העבודה והתקציב. במצב שיחה אוטומטי, בקשות שהכללים אינם מזהים יכולות לעבור סיווג סמנטי בידי מודל מקומי. המסלול יכול להחזיר תוצאה מחושבת, לפנות למודל דרך שער המודלים או לבקש פעולה מכלי רשום. הרשאות הפרויקט קובעות אילו כלים ומקורות זמינים. אירועי הביצוע והתשובה חוזרים לשיחה ונשמרים לעיון בהיסטוריה. [ארכיטקטורה](ARCHITECTURE.md) · [גבולות הרשאה ואמון](SECURITY.md)
 
 ידע משותף יכול להישאר ב־PostgreSQL הקיים. מפעיל מורשה מגדיר חיבור קריאה ורשימת פרויקטים. השרת קורא רשומות ידע מאומתות רק בבקשות מתאימות, ושומר את השיחות ואת תורי העבודה ב־SQLite המקומי. [הגדרות גישה](docs/SINGLE_MACHINE.md#existing-shared-database)
 
 בבקשות בנייה או תיקון, השיחה מציגה את מסלול הפיתוח ואת סביבת העבודה. אם סביבת הביצוע חסרה, הטיוטה נשארת זמינה וההודעה מסבירה מה נדרש. במסירת אתר מופיעים התצוגה המקדימה וה־ZIP לאחר בדיקה. תיקון ריפו שנבדק מציע מועמד לאימוץ בהרשאה המתאימה. [תצוגה מקדימה מבדיקת דפדפן בנייד](docs/screenshots/software-delivery-preview-he.png) · [אימות מקומי עם Ollama](TESTING.md#software-delivery-and-follow-up-through-auto)
+
+בקשה לאישור קבלה בלבד נשארת בשיחה גם אם כבר יש פרויקט פתוח. במשימת מאגר מצומצמת, מודל מקומי שתומך בכלים יכול להתחיל בקריאת קוד מיד אחרי בדיקת סביבת העבודה. בבניית אתר עם קובצי מקור מוגדרים, Relay מנסה תחילה לקבוע מה ייבדק. אם התוכנית חלקית, אפשר להמשיך בטיוטה מבודדת. מעבר לבדיקה אינו אישור למסירה.
 
 בבניית אתר סטטי מתבנית, [engineering.py](orchestration/engineering.py) בוחר את המחולל ושומר את המזהה שלו לחידוש העבודה. כל מחולל מגדיר את התוכן והפעולות לבדיקה. [browser_static.py](orchestration/browser_static.py) מרכיב את מסמך ה־HTML ומקשר או מטמיע את ה־CSS וה־JavaScript לפי רשימת הקבצים המבוקשת.
 
@@ -84,9 +94,11 @@ cd agents-system
 | ממשק, שיחה ומקורות | [ממשק השיחה](frontend/conversations.js) · [תצוגת המקורות](frontend/chat-sources.js) · [API לשיחות](backend/conversations.py) · [אחסון שיחות](memory/conversations.py) |
 | בחירת מסלול, מודלים ואימות | [ניתוב תוכנה](backend/strategy_routing.py) · [תכנון אדפטיבי](orchestration/adaptive.py) · [שער המודלים](models/gateway.py) |
 | ביצוע תוכנה ומסירה | [מתזמן השיחות](backend/conversation_runs.py) · [מנוע הפעולות](orchestration/action_engine.py) · [פעולות בניית מקור](orchestration/source_actions.py) · [גרסאות מאומתות](execution/engineering_revisions.py) |
+| חקירה ותיקון של טיוטה | [בחירת פעולה ושמירת התקדמות](orchestration/engineering_actions.py) · [תצפיות בסביבה מבודדת](execution/engineering_explore.py) · [אימות חוזר](orchestration/candidate_loop.py) |
 | כלים, מחקר ופיתוח | [רישום כלים](tools/registry.py) · [כניסה למחקר מתוך שיחה](backend/chat_research.py) · [איסוף וייחוס מקורות](integrations/research.py) · [סביבת ביצוע](execution/) |
 | תורים, למידה ומשאבים | [קיבולת תורים](orchestration/capacity.py) · [בקרת משאבי מודלים](models/resources.py) · [מעבדה](lab/) · [אישור מדיניות](docs/RUNTIME_POLICY.md) |
 | בדיקות וראיות | [חבילות הבדיקה](tests/) · [מסלולי CI](.github/workflows/checks.yml) · [דוחות אימות](docs/validation/) |
+| השוואת ביצוע ב־Auto | [משימות פיתוח](scripts/fixtures/execution_pilot.py) · [מדידת פעולות](scripts/execution_observations.py) · [הרצה](scripts/execution_pilot.py) · [בדיקות המשך](scripts/fixtures/execution_reliability.py) · [תוצאות ומגבלות](docs/validation/execution-qualification-2026-12-13.md) |
 
 לאחר ההתקנה אפשר להריץ את בדיקות היחידה על המק. Linux משמש ל־CI ולבדיקות בידוד OCI. למסלול האינטגרציה המלא ב־Linux, התקינו את התלויות עם `RELAY_LINUX_VALIDATION=1 ./scripts/setup --with-postgres` ואת כלי PostgreSQL לפי מדריך הבדיקות. לאחר ההתקנה, `.venv/bin/python -m scripts.test_offline integration --with-postgres` מפעיל מסד זמני ומסיר אותו בסיום. [דרישות ופקודות לכל מסלול](TESTING.md#offline-regression)
 

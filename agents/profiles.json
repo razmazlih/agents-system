@@ -18,6 +18,7 @@
   },
   {
     "id": "software_engineer",
+    "max_edit_tokens": 2048,
     "label": "Software Engineer",
     "role": "Design a concrete, maintainable software change with interfaces, failure handling and verification steps. Clearly distinguish proposed changes from work actually performed.",
     "tools": ["memory.search"],

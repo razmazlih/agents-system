@@ -1,7 +1,9 @@
 """Authenticated operator entry points for the optional private execution broker."""
 
 import json
+import logging
 import secrets
+import sqlite3
 import time
 from typing import Annotated, Literal
 
@@ -14,6 +16,7 @@ from execution.protocol import ExecutionError, SHA, digest
 from security.ingress import administrator, writer
 
 router = APIRouter(prefix="/api/projects/{project}/engineering", dependencies=[Depends(writer)])
+logger = logging.getLogger(__name__)
 _DELIVERED_RUN = "/conversations/{conversation}/runs/{run_id}"
 RunID = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 
@@ -100,7 +103,7 @@ async def delivered_files(request: Request, project: Project, conversation: RunI
 async def delivered_links(request: Request, project: Project, conversation: RunID, run_id: RunID):
     delivery = _delivered_run(request, project, conversation, run_id)
     return await reopen_delivery(_broker(request, project), request.app.state.store.conversations,
-                                 project, conversation, run_id, delivery)
+                                 project, conversation, run_id, delivery, memory=request.app.state.memory)
 
 
 @router.post("/approval")
@@ -185,4 +188,9 @@ async def invoke(request: Request, project: Project, action: Action):
     else:
         result = await broker.call(project, action.operation, args)
     store.audit(role, "engineering.action", {"project": project, "operation": action.operation})
+    if action.operation in {"repository.adopt", "application.adopt"}:
+        try:
+            request.app.state.memory.record_adoption(project, action.operation, args, result)
+        except (sqlite3.Error, KeyError, ValueError, TypeError):
+            logger.warning("Could not record the optional adoption lesson")
     return result

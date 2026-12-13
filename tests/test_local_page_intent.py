@@ -68,3 +68,21 @@ class LocalPageIntentTests(unittest.TestCase):
                   "Use exactly index.html, scale.js and view.css.")
         self.assertIsNone(local_page_intent(prompt))
         self.assertEqual(delivery_intent(prompt).mode, "engineering")
+
+    def test_explicit_archive_files_are_deliverables_not_interaction_targets(self):
+        for prompt in (
+            "Create a map of the hall. Provide an archive with only index.html and hall.js. Click a room to zoom.",
+            "בנה לוח שעות למשמרות. מסור ארכיון שמכיל רק את index.html. לחץ על יום כדי להציג אותו.",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(delivery_intent(prompt).mode, "engineering")
+                self.assertIsNone(local_page_intent(prompt))
+        for prompt in (
+            "On index.html, click an unspecified control.",
+            "Create a CRM contact on the imported page. Click #save.",
+            "Create a contact on the imported page. Click #save.\n```\nProvide an archive with only index.html.\n```",
+            "Make sure to click #apply on the imported page.",
+            "פתח את index.html, לחץ על #apply.",
+        ):
+            self.assertEqual(local_page_intent(prompt), {})
+        self.assertEqual(local_page_intent(self.request), self.action)

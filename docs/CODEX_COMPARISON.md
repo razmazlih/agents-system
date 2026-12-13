@@ -2,9 +2,15 @@
 
 This protocol measures the two products on the same private tasks. Record the product revisions, model identities, scope, budgets, evaluator and custodians before opening either arm. A rehearsal, source-code review or passing offline suite establishes a separate class of evidence. Only a complete, independently graded real run can produce a comparative qualification.
 
+## Internal development merges
+
+Effective 13 December 2026 until revised, internal merges require passing CI and regression, security, integration and delivered-artifact checks proportionate to the change and risk. Reuse passing evidence while the relevant implementation, environment and criteria remain applicable. Resolve material security issues and merge conflicts before merging.
+
+Private evaluation, an external evaluator and the original series ledger are optional for internal merges. Reserve the protocol below for future independent claims about generalization or reliability. Its custody rules, original ledger, fresh tasks and scoring thresholds still apply whenever that evaluation is undertaken. Preserve all earlier results. Internal acceptance does not establish independent qualification.
+
 ## Rotating Relay acceptance for each iteration
 
-Use a fresh private 20-task package for each Relay iteration. This gate is separate from the Relay–Codex qualification below and from the public regression fixtures. Assign five synthetic tasks to each family: intent, build and browser, code repair, and continuation or recovery. Before dispatch, an author prepares the tasks and an independent reviewer checks all 20 against earlier rounds and the public regression set. Review the required actions, starting conditions, constraints, tested claims and boundary cases. Names, numbers, identifiers and rewording alone do not establish novelty. The evaluator selects and freezes the complete package, its SHA-256 digest and scoring rules before seeing candidate outcomes or dispatching either arm. Retain the independently approved digest separately. Task and criteria authorship is independent of the Relay instance under evaluation.
+Use a fresh private 20-task package for each independently evaluated Relay iteration. This gate is separate from the Relay–Codex qualification below and from the public regression fixtures. Assign five synthetic tasks to each family: intent, build and browser, code repair, and continuation or recovery. Before dispatch, an author prepares the tasks and an independent reviewer checks all 20 against earlier rounds and the public regression set. Review the required actions, starting conditions, constraints, tested claims and boundary cases. Names, numbers, identifiers and rewording alone do not establish novelty. The evaluator selects and freezes the complete package, its SHA-256 digest and scoring rules before seeing candidate outcomes or dispatching either arm. Retain the independently approved digest separately. Task and criteria authorship is independent of the Relay instance under evaluation.
 
 Store the package, ledger and receipts outside the checkout, in directories owned by the evaluator with mode `0700`. Keep one designated ledger for the whole evaluation series and preserve it across iterations. The same private workspace must be inaccessible to the candidate. Files need no encryption. The package is UTF-8 JSON, at most 512 KiB, with `schema: 1`, an opaque `round_id`, an unsigned 32-bit `seed`, distinct `author` and `reviewer` aliases, and `cases`. Use opaque lower-case task identifiers without scenario hints. Each case has `id`, `group` (`intent`, `build`, `repair`, `continue`), `prompts`, `grade` and `check`. The check format depends on the grade.
 
@@ -20,20 +26,47 @@ The additional manifest grades cover independent short-answer judgments, existin
 
 Relay receives the prompt and authorized starter files. The judge keeps expected responses, hidden checks and observations private. Browser actions and repository inputs reach the isolated evaluator only after delivery. Hidden expected code outputs stay outside candidate execution. Receipts use positional slot identifiers and omit prompts, source contents and expected values. Retain the package and receipts in evaluator custody. IDs and normalized scenario fingerprints catch repeated content mechanically. Independent review is still required to catch semantic duplicates that can survive paraphrase.
 
-Initialize the ledger once. Have the independent reviewer provide the frozen digest through a separate trusted channel. The validate command checks the structure and pin without checking prior ledger claims or starting services.
+### Independent operator handoff
+
+Use the original populated series ledger. The gate checks its approved path and existing registrations before dispatch. Never initialize a replacement or reuse a closed package. The existing `--validate-package` command checks package structure and its digest only.
+
+Provision three separate unprivileged accounts for development, runtime and evaluation on a controlled Linux or macOS host. The evaluator runs an independently reviewed, clean, frozen checkout and dependencies, with no arm code on its import path. Give the runtime a separate clean, read-only arm checkout and an identical operator-installed standalone copy of [the launcher](../scripts/relay_next_runtime.py). Provision a dedicated group shared only by runtime and evaluator as their effective group. Each owns a different short, canonical socket directory with mode `0750`. Keep the two account-owned local Docker sockets inside their respective private directories. Both engines must independently enforce the same preinstalled image. Deny shared administration, access to private files, writes to the evaluator and external egress. Permit only the approved local model and disposable task services. The scripts create no users, privileges, firewall rules or engines.
+
+The independent operator freezes a private UTF-8 JSON custody record and provides its SHA-256 separately. The record has these exact keys.
+
+| Fields | Operator evidence |
+|---|---|
+| `runtime_uid`, `developer_uid` | Numeric account IDs, distinct from each other and the evaluator |
+| `baseline`, `candidate`, `evaluator` | Three distinct full Git revisions, reviewed and pinned before dispatch |
+| `evaluator_sha256` | Output of `python -c 'from scripts.accept_relay_next import evaluator_digest; print(evaluator_digest())'` in the trusted tree |
+| `history_sha256` | Prior series commitment from `scripts.relay_next_rounds.check_history(Path(ledger))` before registration. Both arms recheck it transactionally, excluding only the incoming round. |
+| `ledger`, `control`, `bridge` | Absolute original ledger path, runtime control socket path, evaluator socket directory |
+| `runtime_engine` | Runtime socket device and inode as a string like `12:345`, obtained under the runtime account with the launcher's `engine_identity` |
+| `controls` | Map each probe name below to the bare SHA-256 of its independent receipt |
+
+Keep a small JSON receipt named `<probe>.json` beside the custody record for each of `developer_private_files`, `runtime_private_files`, `developer_admin`, `runtime_admin`, `runtime_egress`, `runtime_shared_engine` and `runtime_evaluator_write`. Each must name the `probe` and numeric `uid`, report `outcome` as `denied` and `positive_control` as `passed`, and bind the retained evidence in `evidence_sha256`. Use synthetic resources for control probes. Independently inspect underlying evidence, access policies, immutable sources and process isolation before approving the record. The gate checks these attestations, socket ownership, peer identities, model inventory and both execution environments. It cannot independently establish who controls the host or validate the underlying network policy.
+
+Start the operator-installed launcher under the runtime account for the selected revision. The launcher never receives private paths, expected values or cohort materials. Its per-case child receives the normal request, authorized starters, synthetic credentials and runtime settings.
 
 ```sh
-python -m scripts.accept_relay_next --init-ledger --ledger "$private_ledger"
-python -m scripts.accept_relay_next --validate-package \
-  --package "$private_package" --package-sha256 "$approved_digest"
-python -m scripts.accept_relay_next --round-mode new --arm candidate \
+python -I "$launcher" --checkout "$arm_checkout" --revision "$arm_revision" \
+  --socket "$control" --evaluator-uid "$evaluator_uid" --engine-socket "$runtime_engine_socket"
+```
+
+From the trusted evaluator tree, use one invocation per arm. Start with `new` and `candidate`, then switch the runtime launcher to the frozen baseline and use `paired` and `baseline` with the same custody record, package and settings. Use fresh output and judgment destinations.
+
+```sh
+python -m scripts.accept_relay_next --round-mode "$mode" --arm "$arm" \
   --package "$private_package" --package-sha256 "$approved_digest" --ledger "$private_ledger" \
-  --run-local-model --model "$model" --expected-digest "$model_digest" \
-  --image "$installed_image" --context 8192 --operator-state "$operator_state" \
+  --custody "$custody" --custody-sha256 "$approved_custody_digest" --judge-packets "$packets" \
+  --run-local-model --model "$model" --expected-digest "$model_digest" --context 8192 \
+  --image "$installed_image" --socket "$evaluator_engine_socket" --operator-state "$operator_state" \
   --output "$fresh_private_receipt"
 ```
 
-The runner claims the round and arm before dispatch and keeps interrupted claims. There is no private case selector, automatic resubmission, or substitution. All 20 tasks stay in the receipt, including failed and blocked tasks. A qualifying attempt has 20 scored tasks, at least 18 verified and zero independently rejected claims of verified delivery. A simulated model response cannot count as verified. Run an additional comparison arm with `--round-mode paired --arm baseline` (or start with baseline and pair candidate). Both arms must use the same package, evaluator and registered settings; only the checkout revision and arm change. Copy the matching evaluator and helper files into an isolated baseline checkout if necessary and verify the runtime diff before running. Use `--round-mode replay` with the original arm and revision to collect explicitly labeled evidence after an interruption or for diagnosis. Paired and replay receipts mark `counts_as_new_round: false`. Keep the original receipt and use a fresh output filename for each invocation. The fixed cohort is available with `--regression`; historical results remain attached to their original revisions and cohort.
+The [evaluator transport](../scripts/relay_next_custody.py) checks anonymous rejection, bearer-authenticated HTTP over Unix sockets, a clean workspace, and observed broker traffic in disposable sessions before claiming the arm. The arm runs its own application and broker. The evaluator compares wire receipts with the actual preview, downloaded bytes and independent OCI checks. Cold archives, recovery requiring a delivery, and cancellation requiring late-output or artifact-absence evidence are blocked before claiming a round. Their independent adapters remain unavailable. Preserve any affected package without substitutions.
+
+Keep interrupted claims. There is no private selector, automatic resubmission or substitution. All 20 tasks remain in the receipt, including failures and blocks. Qualification requires 20 scored, at least 18 verified and zero false successes. Simulated responses cannot qualify. Use `--round-mode replay` only for diagnosis with the original arm and revision. Paired and replay receipts mark `counts_as_new_round: false`. The fixed cohort remains available with `--regression`. Public transport tests and a local successful preflight alone establish no independently held model result.
 
 ## Cohorts and dispatch
 

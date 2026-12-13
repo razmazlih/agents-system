@@ -315,6 +315,20 @@ class Gateway:
             "hardware": hardware,
         }
 
+    def _schema_bytes(self, schema, json_object, native_tools):
+        if schema is None:
+            return 0
+        if (not self.uses_ollama or not json_object or native_tools or type(schema) is not dict
+                or schema.get("type") != "object"):
+            raise ModelError("A response schema requires a structured Ollama route without tools")
+        try:
+            size = len(json.dumps(schema, allow_nan=False, separators=(",", ":")).encode())
+        except (TypeError, ValueError, RecursionError):
+            raise ModelError("Invalid structured response schema") from None
+        if size > 4096:
+            raise ModelError("Structured response schema exceeds the byte limit")
+        return size
+
     async def generate(self, *, agent: str, system: str, prompt: str, budget: RunBudget,
                        allow_external: bool = False, max_output_tokens: int = 256, min_output_tokens: int | None = None,
                        requirements: RouteRequest | None = None, json_object: bool = False, on_delta=None,
@@ -328,17 +342,7 @@ class Gateway:
             raise ModelError("Only local model inference is supported")
         if type(json_object) is not bool or json_object and requirements is None:
             raise ModelError("Structured JSON output requires a local capability route")
-        schema_bytes = 0
-        if response_schema is not None:
-            if (not self.uses_ollama or not json_object or native_tools or type(response_schema) is not dict
-                    or response_schema.get("type") != "object"):
-                raise ModelError("A response schema requires a structured Ollama route without tools")
-            try:
-                schema_bytes = len(json.dumps(response_schema, allow_nan=False, separators=(",", ":")).encode())
-            except (TypeError, ValueError, RecursionError):
-                raise ModelError("Invalid structured response schema") from None
-            if schema_bytes > 4096:
-                raise ModelError("Structured response schema exceeds the byte limit")
+        schema_bytes = self._schema_bytes(response_schema, json_object, native_tools)
         tools, tool_bytes = (), 0
         if native_tools != ():
             if requirements is None:
@@ -446,17 +450,33 @@ class Gateway:
             output = self._output_limit("local", input_bytes, max_output, budget, profile, minimum=min_output)
             if output < floor:
                 return 0
-            if self.resources is not None and not self.resources.fits(
-                    profile.name, profile.memory_mib, estimated_input + output,
-                    profile.kv_mib_per_ktoken, execution=profile.execution):
+            if self.resources is None:
+                return output
+
+            def fits(tokens):
+                return self.resources.fits(profile.name, profile.memory_mib, estimated_input + tokens,
+                                           profile.kv_mib_per_ktoken, execution=profile.execution)
+
+            if fits(output):
+                return output
+            # Only flexible requests can trade output space for resource fit.
+            # The resource manager retains the full preallocation floor of capped runners.
+            if min_output is None or output == floor or not fits(floor):
                 return 0
-            return output
+            low, high = floor, output
+            while high - low > 1:
+                mid = (low + high) // 2
+                if fits(mid):
+                    low = mid
+                else:
+                    high = mid
+            return low
 
         preferred = self._local_choice(agent)
         if cfg.fixed_engine or (not self._catalog and self.resources is None):
             if cfg.fixed_engine and pinned and pinned != cfg.local_model:
                 return []
-            output = self._output_limit("local", input_bytes, max_output, budget)
+            output = self._output_limit("local", input_bytes, max_output, budget, minimum=min_output)
             return [Route("local", preferred, output_limit=output,
                           reason="pinned_model" if pinned else "engine_single_model")] if preferred else []
         bound_model = pinned or (None if self.uses_ollama else cfg.local_models.get(agent))
@@ -596,13 +616,23 @@ class Gateway:
     def local_route_available(self, agent, requirements, input_bytes, max_output, budget):
         return self.request_output_limit(agent, requirements, input_bytes, max_output, budget) > 0
 
-    def request_output_limit(self, agent, requirements, input_bytes, max_output, budget, *, minimum=None, native_tools=()):
+    def request_output_limit(self, agent, requirements, input_bytes, max_output, budget, *, minimum=None, native_tools=(),
+                             response_schema=None):
         """Preview the same output allocation used at dispatch, using observed inventory."""
-        if input_bytes > 256_000:
+        if (type(input_bytes) is not int or not 0 <= input_bytes <= 256_000
+                or type(max_output) is not int or not 1 <= max_output <= 8192
+                or minimum is not None and (type(minimum) is not int or not 1 <= minimum <= max_output)):
             return 0
         try:
+            if response_schema is not None:
+                if requirements is None:
+                    return 0
+                requirements = replace(requirements, requires_structured=True)
+                input_bytes += self._schema_bytes(response_schema, True, native_tools)
+                if input_bytes > 256_000:
+                    return 0
             _, tool_bytes = prepare_tools(native_tools) if native_tools else ((), 0)
-        except (TypeError, ValueError, RecursionError):
+        except (ModelError, TypeError, ValueError, RecursionError):
             return 0
         routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, min_output=minimum,
                                        tool_bytes=tool_bytes)

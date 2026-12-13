@@ -559,6 +559,31 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_draft_probe_reads_visible_effect_without_publication(self):
+        from execution.broker import Broker
+
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        with TemporaryDirectory() as root:
+            publication = Mock()
+            broker = Broker(Path(root), sandbox, publication)
+            scope = {"conversation": "a" * 32, "fresh": True}
+            base = broker.dispatch("preview", "engineering.inspect", scope)["base"]
+            files = {"index.html": '<button id="run">Run</button><output id="value">idle</output>'
+                                   '<script src="page.js"></script>',
+                     "page.js": "document.querySelector('#run').onclick = () => "
+                                "document.querySelector('#value').textContent = 'updated';"}
+            report = broker.dispatch("preview", "engineering.explore", {
+                **scope, "base": base,
+                "edits": [{"path": path, "content": text, "expected_sha256": None} for path, text in files.items()],
+                "action": {"name": "browser", "selector": "#value", "check": {
+                    "viewports": [390], "actions": [{"type": "click", "selector": "#run"}]}},
+            })
+            self.assertTrue(report["ok"], report)
+            self.assertEqual(report["observed_text"], "updated")
+            self.assertFalse(publication.mock_calls)
+            self.assertFalse(broker._tickets)
+
     def test_hidden_expectation_rejects_any_visible_match(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
                                    socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))

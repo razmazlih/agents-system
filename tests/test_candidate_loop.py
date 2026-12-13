@@ -1,4 +1,5 @@
 import copy
+import json
 import unittest
 from unittest.mock import AsyncMock
 
@@ -17,6 +18,25 @@ def failed(passing):
 
 
 class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_rolled_back_alternative_reaches_next_worker_without_changing_the_best_source(self):
+        from orchestration.engineering import _describe_setback
+        repair = AsyncMock(side_effect=[candidate("regression" * 500), candidate("fixed")])
+        saved = []
+        result = await verify_candidates(
+            candidate("original"), base="base", verify=AsyncMock(side_effect=[failed(3), failed(1), {"ok": True}]),
+            repair=repair, blocker=lambda _: None, emit=lambda *_: None, node_id="verification",
+            failure_text=lambda result: json.dumps({"failed_actions": [
+                {"action_number": len(result["browser"]["viewports"][0]["checks"])}]}),
+            describe_setback=_describe_setback, persist=lambda state: saved.append(copy.deepcopy(state)))
+        self.assertEqual(result["edits"], candidate("fixed"))
+        source, evidence, attempt = repair.await_args_list[1].args
+        self.assertEqual((source, attempt), (candidate("original"), 1))
+        self.assertEqual(saved[2]["failure"], evidence)
+        detail = json.loads(evidence)
+        self.assertEqual(detail["failed_actions"], [{"action_number": 4}])
+        self.assertEqual(detail["rolled_back"]["failed_steps"], [2])
+        self.assertLessEqual(len(detail["rolled_back"]["changes"][0]["rejected_excerpt"]), 128)
+
     async def run_loop(self, verify, repair, checkpoints, state=None):
         return await verify_candidates(
             candidate("original"), base="base", verify=verify, repair=repair, blocker=lambda _: None,

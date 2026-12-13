@@ -77,6 +77,84 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
                                 budget=RunBudget(16000, timeout_seconds=timeout_seconds), persist=self.copies.append,
                                 emit=lambda *event: self.events.append(event), state=state, user_context=user_context)
 
+    async def test_literal_scope_can_only_narrow_existing_broker_paths(self):
+        async def run(target, scope):
+            runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+            await runner.run(project="p", goal=f"Update the repository. Edit only {target} and keep doc.md unchanged.",
+                             scope=scope, budget=RunBudget(), emit=lambda *_: None, persist=self.copies.append)
+
+        self.broker.paths = ["a.py", "b.py"]
+        for target, scope in (("b.py", {"editable_paths": self.broker.paths}), ("missing.py", {})):
+            model = Decisions([])
+            with self.assertRaises(ExecutionError) as error:
+                await run(target, scope)
+            self.assertEqual(error.exception.code, "scope_denied")
+            self.assertEqual(model.calls, [])
+        model = Decisions(['{"plan":["Read the value"]}', '{"action":"patch","edits":['
+                           '{"path":"b.py","search":"1","replacement":"2"}]}'])
+        with self.assertRaisesRegex(ExecutionError, "outside the operator"):
+            await run("a.py", {})
+        self.assertEqual(json.loads(model.calls[0]["prompt"])["editable_paths"], ["a.py"])
+        self.assertEqual(set(self.broker.ops), {"repository.inspect"})
+
+    async def test_requested_baseline_and_preservation_bind_the_broker_across_resume(self):
+        original = self.broker.call
+        checks = []
+
+        async def broker(project, operation, args):
+            if operation == "repository.inspect":
+                return dict(await original(project, operation, args),
+                            files=[{"path": path} for path in self.broker.paths])
+            self.assertEqual(args["editable_paths"], ["a.py"])
+            if operation == "repository.verify":
+                checks.append(args["edits"])
+                return dict(ok=bool(args["edits"]), source_sha256="c" * 64 if args["edits"] else ORIGINAL,
+                            base=BASE, exit_code=0 if args["edits"] else 1,
+                            tests=dict(run=1, failures=int(not args["edits"]), errors=0, skipped=0,
+                                       expected_failures=0, unexpected_successes=0),
+                            adoption=dict(candidate_id="e" * 32, base_revision=BASE,
+                                          candidate_revision="d" * 64) if args["edits"] else None)
+            if args["kind"] == "diff":
+                return dict(source_sha256="c" * 64, candidate_revision="d" * 64,
+                            changes=[{"path": "a.py", "diff": "changed", "truncated": False}])
+            return await original(project, operation, args)
+
+        self.broker.paths = ["a.py", "b.py"]
+        change = {"path": "a.py", "search": "return 1", "replacement": "return 2"}
+        model = Decisions([asyncio.CancelledError(), '{"action":"read","path":"a.py"}',
+                           json.dumps({"action": "patch", "edits": [change]}),
+                           '{"accept":true,"reason":"Correct across the requested range"}'])
+        runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+        goal = "Fix this repo. Leave b.py unchanged. Run the tests before and after the fix and keep them unchanged."
+        kwargs = dict(project="p", goal=goal, scope={}, emit=lambda *_: None, persist=self.copies.append)
+        with patch.object(self.broker, "call", broker):
+            with self.assertRaises(asyncio.CancelledError):
+                await runner.run(**kwargs, budget=RunBudget())
+            self.assertEqual(checks, [[]])
+            self.assertTrue(self.copies[-1]["baseline_without_pass"])
+            result = await runner.run(**kwargs, budget=RunBudget(), state=self.copies[-1])
+        self.assertEqual(json.loads(model.calls[-1]["prompt"])["stage"], "review")
+        self.assertIn("contrasting boundary input", model.calls[-1]["system"])
+        self.assertEqual(checks, [[], [change]])
+        self.assertEqual(result["completion"]["status"], "review_required")
+        self.assertEqual(result["repository"]["repairs"], 0)
+        pending = next(s for s in self.copies if s["stage"] == "review")
+        model.responses = iter(['{"accept":false,"reason":"Breaks a boundary condition"}', '{"action":"stop"}'])
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await runner.run(**kwargs, budget=RunBudget(), state=pending)
+        self.assertIsNone(self.copies[-1]["adoption"])
+        self.assertEqual(checks, [[], [change]])
+
+    async def test_partial_target_authorization_and_protected_only_scope_fail_before_inference(self):
+        model = Decisions([])
+        runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+        for constraint in ("Edit only a.py and b.py.", "Keep A.py unchanged.", "Edit only a.py. Leave a.py unchanged."):
+            with self.subTest(constraint=constraint), self.assertRaises(ExecutionError) as error:
+                await runner.run(project="p", goal="Fix this repo. " + constraint, scope={"editable_paths": ["a.py"]},
+                                 budget=RunBudget(), emit=lambda *_: None, persist=self.copies.append)
+            self.assertEqual(error.exception.code, "scope_denied")
+        self.assertEqual(model.calls, [])
+
     async def test_advisory_plan_output_failure_keeps_authorized_continuation_context(self):
         context = ["Preserve the existing ocean label when updating the selected report."]
         read = '{"action":"read","path":"a.py"}'
@@ -99,6 +177,15 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             await self.run_agent(['{"plan":["Inspect source"]}', '{"action":"stop"}'], user_context=context)
         self.assertEqual(json.loads(self.model.calls[-1]["prompt"])["earlier_user_context"], context)
         self.assertIn("Only the current request authorizes this task", self.model.calls[-1]["system"])
+
+    async def test_direct_native_work_can_read_on_the_first_decision(self):
+        with patch.object(Decisions, "supports_native_tools", True, create=True):
+            with self.assertRaisesRegex(ExecutionError, "stopped before a verified candidate"):
+                await self.run_agent(['{"action":"read","path":"a.py"}', '{"action":"stop"}'])
+        self.assertIn("native_tools", self.model.calls[0])
+        self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore"])
+        self.assertIn("return 1", self.model.calls[1]["prompt"])
+        self.assertEqual(len(self.model.calls), 2)
 
     async def test_invalid_native_decision_switches_the_following_action_to_structured(self):
         responses = ['{"plan":["Inspect source"]}', ProviderUnavailable("Bad tool call", reason="invalid_tool_call"),
@@ -127,6 +214,234 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('repository.explore', self.broker.ops)
         self.assertTrue(any(kind == 'repository.observation' and detail['action'] == 'plan_fallback'
                             for kind, detail in self.events))
+
+    async def test_first_inspection_and_later_action_ignore_only_invalid_optional_plan(self):
+        first = '{"action":"read","path":"a.py","limit":5,"plan":{"authority":"adopt"}}'
+        second = '{"action":"read","path":"a.py","offset":5,"plan":[null]}'
+        with self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await self.run_agent([first, second, '{"action":"stop"}'])
+        self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore", "repository.explore"])
+        self.assertEqual([call["offset"] for call in self.copies[-1]["read_context"]], [0, 5])
+        self.assertNotIn("adopt", str(self.copies[-1]["plan"]))
+        self.assertNotIn("action_format", self.copies[-1])
+        with self.assertRaises(ExecutionError):
+            await self.run_agent(['{"action":"read","path":"../bad","plan":[]}'])
+        self.assertEqual(self.broker.ops.count("repository.explore"), 2)
+
+    async def test_new_source_evidence_extends_a_small_scope_only_within_run_budget(self):
+        reads = [json.dumps(dict(action="read", path="a.py", offset=index, limit=1)) for index in range(10)]
+        with self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await self.run_agent(['{"plan":["Inspect source"]}', *reads, '{"action":"stop"}'])
+        start = next(row for row in self.copies if row["stage"] == "plan")
+        end = self.copies[-1]
+        self.assertLess(start["limits"]["model_calls"], end["model_calls"])
+        self.assertLessEqual(end["model_calls"], end["limits"]["model_calls"])
+        self.assertLessEqual(end["limits"]["model_calls"], 16)
+        self.assertEqual((end["limits"]["seconds"], end["limits"]["tokens"]), (10, 16000))
+
+    async def test_opted_in_memory_is_bounded_untrusted_and_not_checkpointed(self):
+        self.model = Decisions(['{"plan":["Inspect source"]}', '{"action":"read","path":"a.py"}',
+                                '{"action":"stop"}'])
+        runner = RepositoryAgent(self.broker, self.model, AgentRegistry.load())
+        ref = "memory:" + "1" * 32 + "@1"
+        memory = {"items": [
+            {"reference": ref, "excerpt": "Preserve previous units", "title": "PRIVATE_TITLE"},
+            {"reference": ref, "excerpt": "api_key=PRIVATE_VALUE"},
+            {"reference": ref, "category": "repository", "excerpt": "PRIVATE_FROZEN_SOURCE"},
+            {"reference": "shared:external@2", "excerpt": "PRIVATE_SHARED"},
+        ]}
+        with self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await runner.run(project="p", goal="Correct the value.", scope={"editable_paths": ["a.py"]},
+                             budget=RunBudget(24000), persist=self.copies.append, memory=memory,
+                             emit=lambda *event: self.events.append(event))
+        prompt = json.loads(self.model.calls[1]["prompt"])
+        self.assertEqual(prompt["untrusted_project_evidence"], [
+            {"reference": ref, "excerpt": "Preserve previous units"}])
+        self.assertNotIn("PRIVATE_", str(self.model.calls))
+        self.assertNotIn("Preserve previous units", str(self.copies) + str(self.events))
+
+    async def test_tight_window_keeps_the_latest_turn_alongside_a_partial_source_read(self):
+        import httpx
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        evidence = []
+        requirement = "Use a tuple for the additional return value and retain the default."
+        inspect = self.broker.call
+
+        async def broker(project, operation, arguments):
+            if operation == "repository.explore":
+                return dict(path="a.py", offset=0, content="a" * 600, next_offset=None)
+            return await inspect(project, operation, arguments)
+
+        def reply(payload):
+            evidence.append(json.loads(payload["messages"][-1]["content"]))
+            answer = '{"action":"read","path":"a.py"}' if len(evidence) == 1 else '{"action":"stop"}'
+            return httpx.Response(200, json=native(payload["model"], answer))
+
+        gateway = make_gateway(reply, pinned_model=LIGHT, env={"MODEL_CONTEXT_TOKENS": "2048"})
+        runner = RepositoryAgent(self.broker, gateway, AgentRegistry.load())
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await runner.run(project="p", goal="Apply the change we discussed.", scope={"editable_paths": ["a.py"]},
+                             budget=RunBudget(12000), user_context=[requirement],
+                             persist=self.copies.append, emit=lambda *event: self.events.append(event))
+        self.assertEqual(evidence[-1]["earlier_user_context"], [requirement])
+        source = evidence[-1]["observation"]["data"]
+        self.assertGreater(len(source["content"]), 0)
+        self.assertEqual(source["next_offset"], len(source["content"]))
+
+    async def test_compacted_page_continues_from_the_first_unseen_character_without_refetch(self):
+        import httpx
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+        from execution.source_index import source_excerpt
+        from orchestration.repository_agent import _cached_page
+
+        calls, prompts = [], []
+        source = "abcאבג" * 300
+        inspect = self.broker.call
+
+        async def broker(project, operation, args):
+            if operation == "repository.explore":
+                calls.append(args)
+                return source_excerpt("a.py", source, args["offset"], args["limit"])
+            return await inspect(project, operation, args)
+
+        def reply(payload):
+            prompts.append(json.loads(payload["messages"][-1]["content"]))
+            if len(prompts) == 1:
+                action = dict(action="read", path="a.py", limit=1800)
+            elif len(prompts) == 2:
+                offset = prompts[-1]["observation"]["data"]["next_offset"]
+                self.assertTrue(0 < offset < len(source))
+                action = dict(action="read", path="a.py", offset=offset, limit=37)
+            else:
+                action = dict(action="stop")
+            return httpx.Response(200, json=native(payload["model"], json.dumps(action)))
+
+        gateway = make_gateway(reply, pinned_model=LIGHT, env={"MODEL_CONTEXT_TOKENS": "2048"})
+        runner = RepositoryAgent(self.broker, gateway, AgentRegistry.load())
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await runner.run(project="p", goal="Fix the value.", scope={"editable_paths": ["a.py"]},
+                             budget=RunBudget(14000), persist=self.copies.append, emit=lambda *event: self.events.append(event))
+        first, second = (prompt["observation"]["data"] for prompt in prompts[1:])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(second["offset"], first["next_offset"])
+        self.assertEqual(second["content"], source[second["offset"]:second["offset"] + 37])
+        self.assertEqual(first["sha256"], second["sha256"])
+        self.assertNotIn("warning", prompts[-1]["observation"])
+        self.assertEqual(sum(k == "repository.dispatch" for k, _ in self.events), 2)
+        saved = json.loads(json.dumps(self.copies[-1]))
+        action = dict(path="a.py", offset=second["next_offset"], limit=30)
+        self.assertIsNotNone(_cached_page(saved, action))
+        self.assertIsNone(_cached_page(saved, dict(action, path="b.py")))
+        self.assertIsNone(_cached_page(dict(saved, candidate_revision="f" * 64), action))
+
+    async def test_small_context_keeps_source_and_policy_when_action_schema_cannot_fit(self):
+        import httpx
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        requests = []
+        replies = iter(('{"action":"read","path":"a.py"}', '[]', '{"action":"stop"}'))
+
+        def reply(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"], next(replies)))
+
+        gateway = make_gateway(reply, pinned_model=LIGHT, env={"MODEL_CONTEXT_TOKENS": "2048"})
+        runner = RepositoryAgent(self.broker, gateway, AgentRegistry.load())
+        with self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await runner.run(project="p", goal="Update the existing value.", scope={"editable_paths": ["a.py"]},
+                             budget=RunBudget(12000), persist=self.copies.append,
+                             emit=lambda *event: self.events.append(event))
+        self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore"])
+        self.assertEqual(len(requests), 3)
+        correction = requests[-1]
+        self.assertEqual(correction["format"], "json")
+        self.assertIn("untrusted", correction["messages"][0]["content"])
+        data = json.loads(correction["messages"][-1]["content"])
+        self.assertIn("return 1", data["observation"]["data"]["content"])
+        self.assertEqual(data["action_format"]["code"], "invalid_json")
+
+    async def test_legacy_cursor_keeps_its_action_and_model_limits_after_progress(self):
+        with self.assertRaises(asyncio.CancelledError):
+            await self.run_agent(['{"plan":["Inspect source"]}', asyncio.CancelledError()])
+        saved = copy.deepcopy(self.copies[-1])
+        saved.pop("adaptive_limits", None)
+        saved["limits"]["model_calls"] = saved["model_calls"] + 1
+        with self.assertRaises(BudgetExceeded):
+            await self.run_agent(['{"action":"read","path":"a.py"}'], saved)
+        self.assertEqual(self.copies[-1]["limits"], saved["limits"])
+        self.assertEqual(len(self.model.calls), 1)
+
+    async def test_failed_baseline_keeps_latest_source_when_read_history_overflows(self):
+        inspect = self.broker.call
+
+        async def broker(project, operation, arguments):
+            if operation == "repository.verify":
+                return dict(ok=False, source_sha256=ORIGINAL, base=BASE, exit_code=1,
+                            tests=dict(run=2, failures=1, errors=0, skipped=0, expected_failures=0, unexpected_successes=0),
+                            diagnostic="tests_failed")
+            if operation == "repository.explore":
+                start = arguments["offset"]
+                return dict(path="a.py", offset=start, content="a" * 1650 if not start else "b" * 1650,
+                            next_offset=1650 if not start else None)
+            return await inspect(project, operation, arguments)
+
+        page = '{"action":"read","path":"a.py","offset":1650}'
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await self.run_agent(['{"action":"read","path":"a.py"}', page, '{"action":"verify"}',
+                                  page, '{"action":"stop"}'])
+        prompt = json.loads(self.model.calls[-1]["prompt"])
+        self.assertEqual([r["offset"] for r in prompt["recent_reads"]], [1650])
+        self.assertTrue(prompt["observation"]["baseline"])
+        self.assertIn("before any edit", prompt["correction"]["repair"])
+        self.assertIn("read already ran", prompt["correction"]["warning"])
+        self.assertFalse(prompt["verification"]["ok"])
+        self.assertEqual(self.copies[-1]["repairs"], 0)
+        self.assertIsNone(self.copies[-1]["adoption"])
+
+    async def test_repeated_baseline_changes_the_proposal_without_dispatching_twice(self):
+        inspect = self.broker.call
+        checks = []
+
+        async def broker(project, operation, arguments):
+            if operation == "repository.verify":
+                checks.append(arguments)
+                return dict(ok=False, source_sha256=ORIGINAL, base=BASE, exit_code=1, diagnostic="tests_failed",
+                            tests=dict(run=1, failures=1, errors=0, skipped=0, expected_failures=0, unexpected_successes=0))
+            return await inspect(project, operation, arguments)
+
+        verify = '{"action":"verify"}'
+        with (patch.object(Decisions, "uses_ollama", True, create=True), patch.object(self.broker, "call", broker),
+              self.assertRaisesRegex(ExecutionError, "Model stopped")):
+            await self.run_agent(['{"action":"read","path":"a.py"}', verify, verify, '{"action":"stop"}'])
+        self.assertEqual(len(checks), 1)
+        self.assertNotIn("response_schema", self.model.calls[-2])
+        correction = self.model.calls[-1]["response_schema"]["properties"]
+        self.assertEqual(correction["edits"]["items"]["properties"]["path"]["enum"], ["a.py"])
+        self.assertNotIn("enum", correction["path"])
+        options = self.model.calls[-1]["response_schema"]["properties"]["action"]["enum"]
+        self.assertNotIn("verify", options)
+        self.assertTrue({"read", "search", "patch", "stop"} <= set(options))
+        self.assertIsNone(self.copies[-1]["adoption"])
+
+    async def test_rejected_anchor_reuses_only_the_matching_candidate_read(self):
+        original = self.broker.call
+
+        async def broker(project, operation, args):
+            if args.get("kind") == "diff":
+                raise ExecutionError("invalid_edit", "private rejected proposal")
+            return await original(project, operation, args)
+
+        wrong = json.dumps({"action": "patch", "edits": [
+            {"path": "a.py", "search": "wrong anchor", "replacement": "return 2"}]})
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await self.run_agent(['{"action":"read","path":"a.py"}', wrong, '{"action":"stop"}'])
+        prompt = json.loads(self.model.calls[-1]["prompt"])
+        self.assertIn("return 1", prompt["observation"]["data"]["content"])
+        self.assertIn("literal", prompt["correction"]["repair"])
+        self.assertNotIn("private rejected", str(prompt))
+        self.assertEqual(self.broker.ops.count("repository.explore"), 1)
+        self.assertFalse(self.copies[-1]["edits"])
 
     async def test_repeated_read_warning_preserves_completed_source_for_next_decision(self):
         read = '{"action":"read","path":"a.py"}'
@@ -279,6 +594,138 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("INVALID_MODEL_ACTION", recovered["prompt"])
         self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore"])
 
+    async def test_cutoff_recovery_uses_edit_headroom_but_ordinary_inspection_stays_small(self):
+        for reason in ("output_limit", "thinking_exhausted"):
+            with (self.subTest(reason=reason), patch.object(Decisions, "uses_ollama", True, create=True),
+                  self.assertRaisesRegex(ExecutionError, "Model stopped")):
+                await self.run_agent(['{"plan":["Inspect implementation"]}', '{"action":"read","path":"a.py"}',
+                                      ProviderUnavailable("private malformed response", reason=reason),
+                                      '{"action":"stop"}'])
+            first, read, edit, correction = self.model.calls
+            self.assertEqual([row["max_output_tokens"] for row in (first, read, edit)], [512, 512, 512])
+            self.assertEqual(correction["max_output_tokens"], AgentRegistry.load()["software_engineer"].max_edit_tokens)
+            self.assertGreater(correction["max_output_tokens"], edit["max_output_tokens"])
+            self.assertEqual(json.loads(correction["prompt"])["action_format"]["code"], reason)
+            self.assertNotIn("plan", correction["response_schema"]["properties"])
+            self.assertEqual(correction["response_schema"]["properties"]["edits"]["maxItems"], 1)
+            self.assertNotIn("private malformed response", str(self.copies))
+
+    async def test_approved_new_path_can_recover_from_cutoff_without_an_existing_source(self):
+        self.broker.paths.append("fresh.py")
+        cutoff = ProviderUnavailable("truncated", reason="output_limit")
+        with self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await self.run_agent(['{"plan":["Add the requested source"]}', cutoff, '{"action":"stop"}'],
+                                 scope={"editable_paths": ["a.py", "fresh.py"]})
+        self.assertEqual(self.broker.ops, ["repository.inspect"])
+        self.assertEqual([call["max_output_tokens"] for call in self.model.calls[-2:]], [512, 2048])
+        self.assertFalse(self.copies[-1]["edits"])
+        self.assertIsNone(self.copies[-1]["adoption"])
+
+    async def test_continuation_cutoff_retains_source_and_output_space_at_dispatch(self):
+        import httpx
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        inspect = self.broker.call
+        patch_action = {"action": "patch", "edits": [
+            {"path": "a.py", "search": "return 1", "replacement": "return 2"}]}
+        diff = {"path": "a.py", "diff": "-    return 1\n+    return 2", "truncated": False}
+        source, revision = "c" * 64, "d" * 64
+
+        async def broker(project, operation, args):
+            if operation == "repository.explore" and args["kind"] == "diff":
+                self.assertEqual(args["editable_paths"], ["a.py"])
+                self.assertEqual(args["edits"], patch_action["edits"])
+                return dict(source_sha256=source, candidate_revision=revision, changes=[diff])
+            if operation == "repository.verify":
+                self.assertEqual(args["edits"], patch_action["edits"])
+                return dict(ok=True, source_sha256=source, base=BASE, exit_code=0,
+                            tests=dict(run=1, failures=0, errors=0, skipped=0, expected_failures=0, unexpected_successes=0),
+                            adoption=dict(candidate_id="1" * 32, base_revision=BASE, candidate_revision=revision))
+            result = await inspect(project, operation, args)
+            if operation == "repository.inspect":
+                result["guidance"]["text"] = "Optional project guidance. " * 60
+            return result
+
+        latest = "Keep the existing public function signature."
+        earlier = "יש לשמור על תאימות לגרסה הקודמת. " * 30
+        for window in (4096, 8192):
+            for history in ([latest], [earlier, latest]):
+                with self.subTest(window=window, turns=len(history)), patch.object(self.broker, "call", broker):
+                    requests = []
+
+                    def handler(payload):
+                        requests.append(payload)
+                        replies = ['{"action":"read","path":"a.py"}', '{"action":"patch",',
+                                   json.dumps(patch_action), '{"accept":true,"reason":"Signature preserved."}']
+                        response = native(payload["model"], replies[len(requests) - 1])
+                        if len(requests) == 2:
+                            response.update(done_reason="length", eval_count=payload["options"]["num_predict"])
+                        return httpx.Response(200, json=response)
+
+                    gateway = make_gateway(handler, pinned_model=LIGHT, env={"MODEL_CONTEXT_TOKENS": str(window)})
+                    gateway.resources.context_limit = window
+                    runner = RepositoryAgent(self.broker, gateway, AgentRegistry.load())
+                    budget = RunBudget(24000)
+                    budget.limit_calls(4)
+                    result = await runner.run(project="p", goal="Change the result to two.",
+                                              scope={"editable_paths": ["a.py"]}, user_context=history,
+                                              budget=budget, persist=self.copies.append,
+                                              emit=lambda *event: self.events.append(event))
+                    self.assertEqual(result["completion"]["status"], "review_required")
+                    self.assertEqual((len(requests), budget.calls), (4, 4))
+                    _, edit, recovery, review = requests
+                    for payload in (edit, recovery):
+                        data = json.loads(payload["messages"][-1]["content"])
+                        self.assertIn("return 1", data["observation"]["data"]["content"])
+                        self.assertEqual(data["earlier_user_context"][-1], latest)
+                        self.assertEqual(payload["options"]["num_ctx"], window)
+                    correction = json.loads(recovery["messages"][-1]["content"])
+                    self.assertEqual(correction["action_format"]["code"], "output_limit")
+                    if window == 8192:
+                        self.assertEqual(correction["earlier_user_context"], history)
+                        self.assertEqual(recovery["format"]["properties"]["edits"]["maxItems"], 1)
+                    elif len(history) > 1:
+                        self.assertTrue(correction["earlier_user_context_truncated"])
+                    self.assertEqual(edit["options"]["num_predict"], 512)
+                    self.assertEqual(recovery["options"]["num_predict"], 2048)
+                    review_data = json.loads(review["messages"][-1]["content"])
+                    self.assertEqual(review_data["earlier_user_context"], history)
+                    self.assertEqual(review_data["diff"]["changes"], [diff])
+                    self.assertNotIn("action_format", review_data)
+
+    async def test_second_cutoff_stops_within_the_small_context_without_a_patch(self):
+        import httpx
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            if len(requests) == 1:
+                return httpx.Response(200, json=native(payload["model"], '{"action":"read","path":"a.py"}'))
+            frame = native(payload["model"], '{"action":"patch",')
+            frame.update(done_reason="length", eval_count=payload["options"]["num_predict"])
+            return httpx.Response(200, json=frame)
+
+        gateway = make_gateway(handler, pinned_model=LIGHT, env={"MODEL_CONTEXT_TOKENS": "2048"})
+        runner = RepositoryAgent(self.broker, gateway, AgentRegistry.load())
+        budget = RunBudget(12000)
+        with self.assertRaises(ProviderUnavailable) as failed:
+            await runner.run(project="p", goal="Change the result to two.", scope={"editable_paths": ["a.py"]},
+                             budget=budget, persist=self.copies.append, emit=lambda *event: self.events.append(event))
+        self.assertEqual(failed.exception.reason, "output_limit")
+        self.assertEqual((len(requests), budget.calls), (3, 3))
+        self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore"])
+        recovery = requests[-1]
+        self.assertEqual(recovery["format"], "json")
+        data = json.loads(recovery["messages"][-1]["content"])
+        self.assertIn("return 1", data["observation"]["data"]["content"])
+        self.assertEqual(data["action_format"]["code"], "output_limit")
+        size = sum(len(message["content"].encode()) for message in recovery["messages"])
+        self.assertEqual(recovery["options"]["num_predict"], 2048 - 64 - size)
+        self.assertFalse(self.copies[-1]["edits"])
+        self.assertIsNone(self.copies[-1]["adoption"])
+
     async def test_native_invalid_output_can_recover_but_model_and_tool_denials_never_retry(self):
         failed = ProviderUnavailable('REJECTED_REPLY_SENTINEL', reason='invalid_output')
         read = '{"action":"read","path":"a.py"}'
@@ -307,6 +754,23 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ExecutionError, "Omit test edits"):
             await self.run_agent([plan, forbidden, forbidden])
         self.assertEqual(self.broker.ops.count("repository.explore"), 1)
+
+    async def test_extra_fields_are_discarded_with_the_whole_proposal_before_one_correction(self):
+        plan = '{"plan":["Read source"]}'
+        malformed = '{"action":"verify","argv":["PRIVATE_COMMAND"],"plan":["PRIVATE_PLAN"]}'
+        read = '{"action":"read","path":"a.py"}'
+        with self.assertRaisesRegex(ExecutionError, "stopped before"):
+            await self.run_agent([plan, malformed, read, '{"action":"stop"}'])
+        self.assertEqual(self.broker.ops, ["repository.inspect", "repository.explore"])
+        prompt = self.model.calls[2]["prompt"]
+        self.assertEqual(json.loads(prompt)["action_format"]["code"], "unexpected_fields")
+        self.assertNotIn("PRIVATE_", prompt + str(self.events) + str(self.copies))
+        with self.assertRaisesRegex(ExecutionError, "Unexpected action fields"):
+            await self.run_agent([plan, malformed, '{"action":"read","path":"a.py","approved":true}'])
+        with self.assertRaisesRegex(ExecutionError, "outside the repository tool policy"):
+            await self.run_agent([plan, '{"action":"adopt"}'])
+        self.assertEqual(self.broker.ops.count("repository.explore"), 1)
+        self.assertNotIn("repository.verify", self.broker.ops)
 
     async def test_lost_broker_reply_does_not_retry_an_action_automatically(self):
         original = self.broker.call
@@ -407,7 +871,8 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.broker = SimpleNamespace(call=call)
         actions = [{"plan": ["Check and repair carton rounding"]}, {"action": "verify"},
                    {"action": "read", "path": "test_cartons.py"}, {"action": "read", "path": "cartons.py"},
-                   proposal(imported), proposal(corrected)]
+                   proposal(imported), proposal(corrected),
+                   {"accept": True, "reason": "Correct rounding and zero behavior preserved"}]
         await self.run_agent(map(json.dumps, actions), scope={}, timeout_seconds=30)
         denied = [v for k, v in self.events if k == "repository.receipt" and v["outcome"] == "denied"]
         self.assertEqual([(v["kind"], v["error"], v["policy_category"]) for v in denied],
@@ -415,6 +880,7 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         payloads = [json.loads(call["prompt"]) for call in self.model.calls]
         self.assertIn("visible source inventory", payloads[3]["correction"]["repair"])
         self.assertIn("avoid new imports", payloads[5]["correction"]["repair"])
+        self.assertEqual(payloads[-1]["stage"], "review")
         self.assertNotIn("class CartonTests", json.dumps(payloads))
         self.assertEqual(exits, [1, 0])
         self.assertTrue(self.copies[-1]["adoption"])

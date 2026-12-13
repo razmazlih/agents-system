@@ -20,6 +20,8 @@ from execution.broker import Broker
 from execution.browser import MAX_BROWSER_ACTIONS
 from execution.client import BrokerClient
 from execution.dependencies import ApprovedDependencies
+from execution.delivery import _zip
+from execution.engineering_checks import verification_digest
 from execution.protocol import ExecutionError, VERSION, digest, encode, fingerprint
 from memory.store import CONVERSATION_SCHEMA, SCHEMA, SCHEMA_VERSION, Store
 from models import Gateway, ProviderUnavailable, RunBudget
@@ -80,7 +82,7 @@ class BrokerTests(unittest.TestCase):
         return {"passed": self.browser_passes, "viewports": [], "error": None}, None
 
     def publish(self, project, files, *, entry="index.html", screenshot=None):
-        return {"artifact_id": "synthetic", "files": len(files)}
+        return {"artifact_id": "synthetic", "files": len(files), "sha256": digest(_zip(files))}
 
     def test_verified_ticket_is_bound_to_project_and_candidate_never_edits_source(self):
         base = self.broker.dispatch("one", "engineering.inspect", {})["base"]
@@ -208,6 +210,10 @@ class BrokerTests(unittest.TestCase):
 
         delivered = self.broker.dispatch("one", "engineering.deliver",
                                          {"ticket": verified["ticket"], "conversation": conversation})
+        self.assertEqual(delivered["parent_revision"], retained["revision"])
+        self.assertEqual(delivered["revision"], verified["revision"])
+        self.assertEqual(delivered["sha256"], verified["archive_sha256"])
+        self.assertEqual(delivered["sha256"], digest(_zip({"index.html": child.encode()})))
         retained["revision"] = delivered["revision"]
         base = self.broker.dispatch("one", "engineering.inspect", retained)["base"]
         pass_prior = False
@@ -291,6 +297,91 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_verification_cannot_certify_different_edits_checks_or_zip(self):
+        scope = {"conversation": "a" * 32, "fresh": True}
+        base = "b" * 64
+        design = {"browser": BROWSER, "build_outputs": []}
+        request = EngineeringRun._verification_request(base, [HTML], design, scope, False)
+        evidence = {"ok": True, "ticket": "c" * 32, "commands": [], "browser": {"passed": True},
+                    "source_sha256": fingerprint({"index.html": HTML["content"].encode()}),
+                    "archive_sha256": digest(_zip({"index.html": HTML["content"].encode()})),
+                    "revision": "d" * 32, "verification_sha256": verification_digest("one", request, [])}
+        issued = {"source_sha256": evidence["source_sha256"], "sha256": evidence["archive_sha256"],
+                  "revision": evidence["revision"], "download_url": "/d/fixture"}
+        broker = SimpleNamespace(call=AsyncMock(return_value=issued))
+        runner = EngineeringRun(broker, SimpleNamespace(), AgentRegistry.load())
+        budget = RunBudget()
+        plan = await runner.prepare("Build a page", [], "engineering", budget, lambda *_: None)
+
+        async def deliver(edit=HTML, contract=design):
+            prior = {"design": {"design": contract, "workspace": {"base": base}},
+                     "verification": {"edits": [edit], "evidence": evidence}}
+            return await runner.execute_step(
+                plan.nodes[-1], plan=plan, goal="Build a page", context=[], prior=prior, budget=budget,
+                project="one", run_id="fixture", emit=lambda *_: None, conversation=scope["conversation"], intent="build")
+
+        for override in ({"edit": dict(HTML, content="Different")},
+                         {"contract": dict(design, browser=dict(BROWSER, path="/another"))}):
+            with self.assertRaises(ExecutionError) as rejected:
+                await deliver(**override)
+            self.assertEqual(rejected.exception.code, "invalid_evidence")
+        broker.call.assert_not_awaited()
+        broker.call.return_value = dict(issued, sha256="e" * 64)
+        with self.assertRaises(ExecutionError) as rejected:
+            await deliver()
+        self.assertEqual(rejected.exception.code, "digest_mismatch")
+        broker.call.return_value = issued
+        self.assertEqual((await deliver())["delivery"], issued)
+
+    def test_unfamiliar_workflow_still_requires_a_changed_result(self):
+        goal = "Use #sample to calibrate #signal."
+        actions = [["fill", "#sample", "7"], ["click", "#apply"], ["expect_text_exact", "#signal", "14"]]
+        design = Design(design="Calibrate", browser={"actions": actions}).model_dump()
+        checked = EngineeringRun._check_design(design, goal)["browser"]["actions"]
+        self.assertEqual(checked[-1], {"type": "click_expect_change", "selector": "#apply",
+                                      "result_selector": "#signal", "text": "14"})
+        with self.assertRaisesRegex(InvalidReport, "observable"):
+            EngineeringRun._check_design(dict(design, browser={"actions": [["expect_text", "h1", "OK"], *actions[:2]]}), goal)
+
+    def test_initial_literal_is_required_even_when_missing_from_the_first_design(self):
+        from orchestration.engineering import _check_browser_behavior
+        actions = [["click_expect_change", "#send", "#info", "Sent"]]
+        for opening in ('Initially #info shows "Draft".', 'בתחילה הצג ב־#info "Draft".'):
+            goal = opening + ' Click #send, expect "Sent" in #info.'
+            proposal = Design(design="Message status", browser={"actions": actions}).model_dump()
+            checked = EngineeringRun._check_design(proposal, goal)["browser"]["actions"]
+            first = {"type": "expect_text_exact", "selector": "#info", "text": "Draft"}
+            self.assertEqual(checked[0], first)
+            for invalid in (checked[1:], [*checked[1:], first], [dict(first, text="Sent"), *checked[1:]]):
+                with self.assertRaisesRegex(InvalidReport, "initial text"):
+                    _check_browser_behavior(goal, {"actions": invalid}, [])
+
+    def test_literal_input_sequence_cannot_be_preconditioned_by_an_extra_mutation(self):
+        goal = ('Fill #sample with "4", click #apply, and expect "8" in #signal. '
+                'Fill #sample with "7", click #apply, and expect "14" in #signal.')
+        design = Design(design="Calibrate", browser=BROWSER).model_dump()
+        expected = EngineeringRun._check_design(design, goal)["browser"]["actions"]
+        self.assertEqual([a["text"] for a in expected if a["type"] == "fill"], ["4", "7"])
+        for extra in ([["click", "#prepare"], *expected], [*expected, ["fill", "#sample", "4"]]):
+            checked = EngineeringRun._check_design(dict(design, browser={"actions": extra}), goal)
+            self.assertEqual(checked["browser"]["actions"], expected)
+
+    def test_distinct_submissions_and_each_explicit_control_need_their_own_proof(self):
+        goal = "Use #sample to calibrate #signal with #apply and #clear."
+        first = [["fill", "#sample", "7"], ["click_expect_change", "#apply", "#signal", "14"]]
+        second = [["fill", "#sample", "8"], ["click", "#apply"]]
+        reset = ["click_expect_change", "#clear", "#signal", ""]
+
+        def design(actions):
+            return EngineeringRun._check_design(Design(design="Calibrate", browser={"actions": actions}).model_dump(), goal)
+
+        with self.assertRaisesRegex(InvalidReport, "distinct value of #sample"):
+            design([*first, *second, reset])
+        with self.assertRaisesRegex(InvalidReport, "#clear"):
+            design([*first, ["click", "#clear"]])
+        checked = design([*first, *second, ["expect_text_exact", "#signal", "16"], reset])
+        self.assertEqual(checked["browser"]["actions"][-2]["text"], "16")
+
     async def test_native_faq_checks_both_disclosures_and_independent_state(self):
         goal = ('Create a responsive web FAQ for a repair cafe. Use native details and summary controls, '
                 'with both answers collapsed initially. The questions should be "Do I need to book?" and '
@@ -583,6 +674,10 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         material = {"base": "c" * 64, "files": [{"path": "index.html"}], "wheels": [],
                     "verification": {"browser": BROWSER, "build_outputs": []}}
         proof = {"ok": True, "commands": [], "browser": {"passed": True}, "source_sha256": "d" * 64}
+        proof["verification_sha256"] = verification_digest("one", {
+            **scope, "base": material["base"], "browser": BROWSER, "edits": [], "worktree": None,
+            "build_outputs": [], "test_only": True,
+        }, [])
         broker = SimpleNamespace(call=AsyncMock(side_effect=[material, proof]))
         model = SimpleNamespace(generate=AsyncMock(side_effect=AssertionError("unexpected model call")))
         runner = EngineeringRun(broker, model, AgentRegistry.load())
@@ -619,8 +714,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         prior = {"design": {"design": {"browser": BROWSER}, "workspace": {"base": "c" * 64}},
                  "implementation": {"edits": [HTML]}}
         browser = {"passed": False, "error": "chromium_unavailable"}
+        request = adapter._verification_request("c" * 64, [HTML], {"browser": BROWSER}, None, False)
         adapter.broker.call.side_effect = [{"ok": False, "commands": [], "browser": browser},
                                            {"ok": True, "commands": [], "browser": browser,
+                                            "verification_sha256": verification_digest("one", request, []),
+                                            "archive_sha256": "f" * 64,
                                             "source_sha256": "d" * 64, "ticket": "fixture"}]
         for code in ("sandbox_unavailable", "invalid_evidence"):
             with self.assertRaises(ExecutionError) as failed:
@@ -849,6 +947,13 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         paths = ("index.html", "theme.css", "app/main.mjs")
         self.assertEqual(standalone_manifest("השתמש בדיוק ב־`index.html`, theme.css ו־app/main.mjs."), (paths, "."))
+        self.assertEqual(standalone_manifest("Deliver a bundle containing exactly index.html, theme.css and app/main.mjs."),
+                         (paths, "."))
+        self.assertEqual(standalone_manifest("Provide an archive containing index.html and other files."), ((), None))
+        self.assertEqual(standalone_manifest("Provide an archive with only index.html + lib.js."), ((), None))
+        self.assertEqual(standalone_manifest(
+            "Create a checklist. Provide a description of an archive containing exactly index.html and app.js."),
+            ((), None))
         self.assertEqual(standalone_manifest("Build a site and include index.html, theme.css and app/main.mjs."),
                          ((), None))
 
@@ -1075,6 +1180,31 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(asks_for_page_replay("Build a list. Keep records until the page resets after a reload."))
         self.assertFalse(asks_for_page_replay("Build an app. Show the welcome screen after a reload."))
         self.assertFalse(asks_for_page_replay("Build a form. Restore defaults after a refresh."))
+
+    def test_contrasting_submission_separates_equal_results_without_dropping_invalid_inputs(self):
+        def submit(x, y, result):
+            return [["fill", "#left", x], ["fill", "#right", y],
+                    ["click_expect_change", "#compute", "#total", result]]
+
+        def design(steps):
+            return EngineeringRun._check_design(
+                Design(design="Compare both numbers", browser={"actions": steps}).model_dump(),
+                "Build a local calculator with two input fields.", check_static_plan=True,
+            )["browser"]["actions"]
+
+        good = submit("3", "2", "5")
+        first, second = submit("?", "2", "Invalid"), submit("3", "?", "Invalid")
+        original = good + first + second
+        actual = design(original)
+        self.assertEqual(actual, design(good + first + good + second))
+        self.assertEqual([step["text"] for step in actual if step["type"] == "click_expect_change"],
+                         ["5", "Invalid", "5", "Invalid"])
+        self.assertEqual(design(actual), actual)
+        self.assertEqual(len(design(good + first + second[1:])), 8)
+        self.assertEqual(len(design(good + first + [["navigate", "/"]] + second)), 10)
+        self.assertEqual(len(design(good + first + first)), 9)
+        with self.assertRaisesRegex(InvalidReport, "action limit"):
+            design(original + first + second)
 
     def test_mixed_list_requires_nondefault_state_after_same_page_reload(self):
         goal = ("Build an interactive browser app for a recipe box. Enter a recipe name and click Add. "
@@ -3450,6 +3580,27 @@ function render() { output.textContent = price.value * quantity.value; }
             design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
             self.assertEqual(EngineeringRun._check_design(design, goal)["browser"]["actions"], actions)
 
+    def test_grouped_control_ids_cannot_be_renamed_in_both_source_and_checks(self):
+        from orchestration.engineering import _requested_control_selectors
+
+        for goal in ("Use #raise and #lower buttons to update #reading.",
+                     "Provide buttons: `#raise`, `#lower`. Show output in #reading.",
+                     "בנה מד עם הכפתורים #raise ו־#lower ועדכן את #reading."):
+            self.assertEqual(_requested_control_selectors(goal), {"#raise", "#lower"})
+            for second in ("#lower", "#alias"):
+                plan = Design(design="Display measurement", browser={"actions": [
+                    ["click_expect_change", "#raise", "#reading", "5"],
+                    ["click_expect_change", second, "#reading", "0"],
+                ]}).model_dump()
+                if second == "#lower":
+                    EngineeringRun._check_design(plan, goal)
+                else:
+                    with self.assertRaisesRegex(InvalidReport, "Missing change evidence for #lower"):
+                        EngineeringRun._check_design(plan, goal)
+        self.assertEqual(_requested_control_selectors("Show #one and #two as output fields."), set())
+        self.assertEqual(_requested_control_selectors("Use #first, #middle, and #last buttons."),
+                         {"#first", "#middle", "#last"})
+
     def test_each_naturally_named_control_needs_its_own_bound_result(self):
         def expect(selector, value):
             return {"type": "expect_text_exact", "selector": selector, "text": value}
@@ -3536,7 +3687,9 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertTrue(EngineeringRun._requires_service_state("Add a search field", plan))
         self.assertNotIn("require_service_state", design["browser"])
         proof = {"ok": True, "commands": [], "browser": {"passed": True}, "source_sha256": "a" * 64,
-                 "ticket": "fixture"}
+                 "archive_sha256": "f" * 64, "ticket": "fixture"}
+        request = EngineeringRun._verification_request("b" * 64, [], plan, None, False)
+        proof["verification_sha256"] = verification_digest("proj", request, [])
         broker = SimpleNamespace(call=AsyncMock(return_value=proof))
         adapter = EngineeringRun(broker, SimpleNamespace(), AgentRegistry.load())
         with self.assertRaisesRegex(ExecutionError, "required verification evidence"):
@@ -4224,8 +4377,9 @@ function render() { output.textContent = price.value * quantity.value; }
                     return {"ok": False, "commands": [], "browser": {"error": "browser_assertion_failed",
                             "viewports": [{"width": 390, "status": 200, "document_width": 390, "checks": checks}]}}
                 return {"ok": True, "commands": [], "browser": {"passed": True}, "ticket": "fixture",
-                        "source_sha256": "a" * 64}
-            return {"source_sha256": "a" * 64}
+                        "verification_sha256": verification_digest(project, args, []),
+                        "source_sha256": "a" * 64, "archive_sha256": "b" * 64}
+            return {"source_sha256": "a" * 64, "sha256": "b" * 64}
 
         adapter = EngineeringRun(SimpleNamespace(call=send), SimpleNamespace(generate=generate), AgentRegistry.load())
         budget = RunBudget()

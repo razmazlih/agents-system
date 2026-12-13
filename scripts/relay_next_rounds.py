@@ -1,6 +1,8 @@
 """Keep private, transactional commitments for rotating Relay acceptance rounds."""
 
 from contextlib import closing, contextmanager
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -103,7 +105,31 @@ def _existing_ledger(path):
     return path
 
 
-def claim_round(path, package, *, mode, arm, revision, evaluator_digest, settings_digest):
+def _history_digest(db, exclude):
+    historical = {}
+    for table in ("rounds", "signatures", "attempts", "judgments"):
+        key = "id" if table == "rounds" else "round_id"
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
+        historical[table] = db.execute(
+            f"SELECT * FROM {table} WHERE {key} <> ? ORDER BY 1,2", (exclude,)
+        ).fetchall() if exists else []
+    if db.execute("PRAGMA user_version").fetchone()[0] != 1 or not all(
+            historical[k] for k in ("rounds", "signatures", "attempts")):
+        raise RoundError("This series requires the original evaluation history.")
+    return sha256(json.dumps(historical, separators=(",", ":")).encode()).hexdigest()
+
+
+def check_history(path, exclude=""):
+    """Pin the prior evaluation series, excluding only the active round on re-entry."""
+    path = _existing_ledger(path)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=5)) as db:
+            return _history_digest(db, exclude)
+    except sqlite3.Error:
+        raise RoundError("The original evaluation history is unreadable.") from None
+
+
+def claim_round(path, package, *, mode, arm, revision, evaluator_digest, settings_digest, history=None):
     """Reserve a run before dispatch. Deliberate evidence replays leave no claim."""
     _check_commitments(package, mode, arm, revision, evaluator_digest, settings_digest)
     path = _existing_ledger(path)
@@ -111,6 +137,8 @@ def claim_round(path, package, *, mode, arm, revision, evaluator_digest, setting
     with _transaction(path) as db:
         if db.execute("PRAGMA user_version").fetchone()[0] != 1:
             raise RoundError("The private ledger schema is invalid or incomplete.")
+        if history is not None and _history_digest(db, package.round_id) != history:
+            raise RoundError("The original evaluation history changed before registration.")
         if mode == "new":
             try:
                 db.execute("INSERT INTO rounds VALUES (?, ?, ?, ?)", (package.round_id, *commitments))

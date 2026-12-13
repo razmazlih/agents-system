@@ -140,7 +140,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
                     from orchestration.engineering import EngineeringRun
                     from orchestration.repository_agent import RepositoryAgent
                     application = ApplicationEngineer(broker, gateway, registry)
-                    engineering = EngineeringRun(broker, gateway, registry)
+                    engineering = EngineeringRun(broker, gateway, registry, strategy=dynamic_strategy, limits=chat_limits)
                     repository = RepositoryAgent(broker, gateway, registry)
                 app.state.execution_broker = broker
                 app.state.integrations = IntegrationService(store, Vault(data / "integration-credentials"),

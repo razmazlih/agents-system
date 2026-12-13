@@ -1,5 +1,25 @@
 # Architecture
 
+## Adaptive execution in conversation runs
+
+`orchestration/delivery_intent.py` resolves file restrictions, preservation and explicit baseline requests for Auto and Repository. The worker intersects these constraints with the operator's scope and broker inventory on both entry and resume. The existing action journal records the baseline. It tracks fetched ranges separately from the ranges that fit the final model prompt. Reusing an unseen suffix requires the same file and candidate revision. A baseline without a passing check escalates to the existing full-diff reviewer under the original budget. A malformed action with unexpected fields is discarded in full before one bounded correction.
+
+Engineering verification binds a digest of the project, proposal and ordered inherited checks to the broker receipt. Delivery also compares the deterministic ZIP digest, retained revision and parent. A rejected adaptive repair restores the best snapshot with a bounded description of the unsuccessful alternative. For generated static form checks, a previous contrasting submission can separate consecutive expected changes to the same text. The original assertions stay in order. Earlier checkpoints without the new proof need fresh verification. Existing retained revisions remain readable.
+
+Requests for acknowledgement alone stay in conversation even with a retained project. Auto uses the original compact classification vocabulary and validates the intent and target together before dispatch. A direct native repository decision can carry a plan alongside a read. If the model chooses a plan alone, that choice is available once. The input builder reserves the latest user requirement when sizing source excerpts. On a cutoff it compacts optional context, then instructions and the correction schema within the existing call allowance.
+
+An explicit closed archive inventory identifies the intended deliverable even when its brief mentions clicks. Unresolved interactions with existing pages still require a target and complete details. For interactive static builds, the same correction attempt can express a missing browser effect as a scenario. Relay retains exact initial assertions grounded in the request before the first interaction, expands the scenario and applies the original behavior checks. When the user names a group of buttons by ID, every ID must have change evidence. A failure to establish a valid contract still prevents delivery.
+
+A fresh engineering project with a declared web source can propose its checks before generating the files. Unconstrained native development can start on the inspected workspace. Team selection no longer decides whether the first action can run. A closed inventory can proceed from its last confirmed write to the verifier, with an explicit continue option for coordinated changes. [Design experiment](docs/validation/execution-reliability-2026-12-12.md)
+
+`backend/strategy_routing.py` resolves the goal against the current conversation. Exact answers can avoid inference. For ambiguous software requests an optional local classification schema must fit the selected route. Labels never grant capabilities. The conversation worker preserves the original user depth, token ledger, scheduler and project scope.
+
+Engineering plan v4 negotiates `engineering_explore=1`. Its design checkpoint can hold an initial action instead of a full plan. `engineering_actions.develop` uses the same journal as other `run_actions` adapters. The worker checkpoints the normalized pending action before dispatch and records observed results before choosing again. A cursor binds project, conversation, source and dependency revision, run, requirements, depth, inventory and any frozen checks. The old plan readers remain available for interrupted runs. A complete plan can still take the batch or per-file path.
+
+The runner can solicit independent advice from ranked roles within the strategy, hardware and remaining budget. Only the main adapter issues draft actions. A separate design call for draft-first work gets the request, relevant user turns, paths and structural locators. Application validation freezes the behavioral contract. `candidate_loop.verify_candidates` selects the best observed repair point. Verification and delivery stay separate. The broker checks the archive, retained revision and publication claims. [Details](docs/ENGINEERING.md#adaptive-drafts)
+
+Repository mode can inspect before supplying a plan and earns additional steps for new source coverage and changes within hard ceilings. Managed apps keep descriptor validation and their own adoption policy. Both use the gateway's request sizing and bounded project excerpts. Outcome lessons record permitted facts from durable runs. Their default model-context permission is off.
+
 Relay runs the Single Machine workbench and native Ollama on an Apple Silicon MacBook. Linux CI and OCI execution have separate runtime and isolation requirements. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 ## Single Machine

@@ -383,6 +383,19 @@ class EngineTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ProfileTest(unittest.TestCase):
+    def test_repository_edit_allowance_is_optional_and_checked_separately(self):
+        self.assertEqual(AgentRegistry.load()["software_engineer"].describe()["limits"],
+                         {"max_output_tokens": 512, "max_edit_tokens": 2048})
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / "profiles.json"
+            editor = {"id": "editor", "label": "Editor", "role": "Edit clarity", "max_output_tokens": 384}
+            file.write_text(json.dumps([editor]))
+            self.assertIsNone(AgentRegistry.load(file)["editor"].max_edit_tokens)
+            for bad in (True, 255, 2049, "2048"):
+                file.write_text(json.dumps([dict(editor, max_edit_tokens=bad)]))
+                with self.assertRaisesRegex(ValueError, "edit limit"):
+                    AgentRegistry.load(file)
+
     def test_custom_registry_caps_cycles_and_routes(self):
         with tempfile.TemporaryDirectory() as directory:
             file = Path(directory) / "profiles.json"

@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 
 VERSION = 1
 SCOPED_ENGINEERING = 1
+ENGINEERING_EXPLORE = 1
 FRAME_LIMIT = 480_000
 PROJECT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}")
 SHA = re.compile(r"[a-f0-9]{64}")

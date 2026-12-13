@@ -1,5 +1,21 @@
 # Status
 
+## Adaptive execution qualification · 2026-12-13
+
+Runtime `5c20d7d` verified 20/20 public Auto tasks including 5/5 continuations, with zero false successes or blocks. Gemma 4 12B used 49 calls, 39,600 measured tokens and 174.465 summed case seconds. A preceding 19/20 run exposed an intent regression and is retained.
+
+Seven development probes verified 4/7 on main and 7/7 after corrections, including two sites with unchanged verification paths. A separate new transfer case passed on both versions. An intermediate false success led to full-diff review after a baseline without passing checks. The private comparison is outstanding. A synthetic two-UID transport check shares an administrator and cannot qualify a release. PR #44 is accepted for internal development under the [updated policy](docs/CODEX_COMPARISON.md#internal-development-merges). This supersedes earlier merge restrictions in the historical reports. Generalization remains independently unverified. [Results and operator handoff](docs/validation/execution-qualification-2026-12-13.md)
+
+## Earlier execution reliability · 2026-12-13
+
+Runtime `dcafb4d` verified 20/20 public cases including all five continuations with zero false successes. Main also verified 20/20. Calls fell from 65 to 52, accounted tokens from 52,706 to 46,702 and summed case time from 232.147 to 193.388 seconds. One call had estimated usage.
+
+A separate Chrome check rejected an edited ZIP on `d943f2d`. After retaining opening assertions, `781ed95` passed 96 independent Chrome checks. Another three-task comparison tied at 1/3 and caught a false success for a group of requested controls. The new binding passed the targeted diagnostic. General improvement remains unproven. The independent private gate is outstanding and PR #44 remains a draft. [Reliability evidence and restart point](docs/validation/execution-reliability-2026-12-12.md)
+
+## Earlier adaptive execution · 2026-12-12
+
+The candidate supports incremental engineering in Auto and progress-based repository work. The release gate remains open. In the second independently held intake, both `544bfe0` and `139f157` verified 9 of 20 tasks against a threshold of 18. A separate Chrome exercise verified both the initial website and the retained edit. See the [validation report](docs/validation/adaptive-execution-2026-12-12.md) for the failed first intake and the limits of these observations.
+
 **Current deployment target.** Relay Single Machine on an Apple Silicon MacBook with native Ollama. The current release gates are native Mac inference and bilingual quality, sustained workload, reboot and recovery, plus separately qualified execution isolation. Earlier Ubuntu/NVIDIA results describe legacy server deployments. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
 ## Local page interaction in Auto · 2026-12-11

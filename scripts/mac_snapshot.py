@@ -39,6 +39,14 @@ wait "$offline"
 """
 
 
+def volume_free_image(inspect, image):
+    # Docker Desktop can omit the Volumes key entirely. Dot access then
+    # raises a template error. A missing Config is still an invalid result.
+    template = '{{.Id}} {{if .Config}}{{json (index .Config "Volumes")}}{{end}}'
+    identity = inspect("image", "inspect", "--format", template, image)
+    return identity in (f"{image} null", f"{image} {{}}")
+
+
 def run(sha, image):
     if sys.platform != "darwin" or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError("Mac validation requires macOS and a full commit SHA")
@@ -56,7 +64,7 @@ def run(sha, image):
 
         if inspect("info", "--format", "{{.OperatingSystem}}") != "Docker Desktop":
             raise RuntimeError("Local Docker Desktop required")
-        if inspect("image", "inspect", "--format", "{{if not .Config.Volumes}}{{.Id}}{{end}}", image) != image:
+        if not volume_free_image(inspect, image):
             raise RuntimeError("Expected a local image without declared volumes")
 
         # Only this commit and its tree. No history, archive substitutions or working files.

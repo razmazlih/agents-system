@@ -8,12 +8,26 @@ import sqlite3
 
 from execution.protocol import ExecutionError
 from .hybrid import Hybrid
-from .knowledge import Knowledge, clip
+from .knowledge import Knowledge
 from .passages import PassageQuery
 
 logger = logging.getLogger(__name__)
 _SHA = re.compile(r"[a-f0-9]{64}")
 _TESTS = ("run", "failures", "errors", "skipped", "expected_failures", "unexpected_successes")
+_ACTIONS = {"read", "search", "write", "patch", "build", "test", "lint", "inspect", "serve", "browser", "cli",
+            "submit", "stage_descriptor", "plan", "implementation", "repair", "verify", "review", "read_pinned"}
+_CAUSES = {
+    "invalid_plan": "planning", "plan_rejected": "planning", "verification_failed": "verification",
+    "checks_failed": "verification", "invalid_output": "format", "invalid_tool_call": "format",
+    "truncated_design": "format", "output_limit": "output budget", "local_context": "context",
+    "budget_exhausted": "budget", "deadline": "deadline", "local_deadline": "deadline",
+    "action_limit": "action budget", "repair_limit": "repair budget", "stalled": "no progress",
+    "scope_denied": "permission", "policy_denied": "permission", "denied": "permission",
+    "dependency_approval_required": "dependency approval", "capability_denied": "permission",
+    "local_resources": "hardware", "out_of_memory": "hardware", "model_unavailable": "model",
+    "thinking_exhausted": "reasoning budget", "broker_unavailable": "broker",
+    "sandbox_unavailable": "sandbox", "sandbox_timeout": "sandbox timeout",
+}
 
 
 class MemoryService:
@@ -166,37 +180,128 @@ class MemoryService:
                         logger.warning("Could not record failed memory index refresh for %s", project)
             return result
 
+    def _execution_facts(self, saved):
+        """Read a bounded set of event discriminators. Only allowlisted labels leave this method."""
+        with self.knowledge.store._lock:
+            rows = self.knowledge.db.execute("""
+                SELECT kind, json_extract(detail,'$.action') AS action, json_extract(detail,'$.status') AS status,
+                       json_extract(detail,'$.stage') AS stage, json_extract(detail,'$.reason') AS reason,
+                       json_extract(detail,'$.fallback_reason') AS fallback,
+                       json_type(detail,'$.simulated') AS simulated, json_extract(detail,'$.provider') AS provider,
+                       json_extract(detail,'$.transport') AS transport
+                FROM conversation_run_events WHERE run_id=? AND kind IN (
+                    'model.call','model.route','intent.classified','execution.action','engineering.adapting',
+                    'repository.observation','run.stage') ORDER BY id LIMIT 257
+            """, (saved["id"],)).fetchall()
+        if len(rows) > 256:
+            return None
+        action = recovery = cause = None
+        for row in rows:
+            if row["simulated"] == "true" or row["provider"] == "mock" or row["transport"] == "injected":
+                return None
+            kind = row["kind"]
+            if row["action"] in _ACTIONS:
+                action = row["action"]
+            if kind == "engineering.adapting":
+                cause = _CAUSES.get(row["reason"])
+                recovery = "incremental work"
+            elif kind == "model.route" and row["fallback"]:
+                recovery = "model retry"
+                cause = _CAUSES.get(row["fallback"], cause)
+            elif kind == "repository.observation" and row["action"] == "plan_fallback":
+                cause, recovery = "planning", "advisory plan fallback"
+            elif kind == "execution.action" and row["status"] == "invalid_action":
+                cause, recovery = "invalid action", "action correction"
+            elif kind == "run.stage" and row["stage"] == "correct":
+                recovery = recovery or "targeted correction"
+        usage, error = saved["usage"], saved.get("error") or {}
+        cause = _CAUSES.get(error.get("reason"), _CAUSES.get(error.get("code"), cause))
+        facts = []
+        if cause:
+            facts.append(f"Observed issue was {cause}.")
+        if action:
+            facts.append(f"Last tracked action was {action}.")
+        if recovery:
+            facts.append(f"The run attempted {recovery}.")
+        for key, unit in (("calls", "model calls"), ("elapsed_ms", "ms elapsed")):
+            value = usage.get(key)
+            if type(value) is int and 0 <= value <= 10**9:
+                facts.append(f"{value} {unit}.")
+        return " ".join(facts)
+
     def record_outcome(self, record, *, result=None, error=None):
-        """Learn from verified broker evidence, never from self-reported success."""
-        if record.get("strategy") == "repository":
-            self._repository_outcome(record, result, error)
-            return
-        if record.get("strategy") != "engineering":
+        """Keep task evidence separate from delivery and administrator adoption."""
+        strategy = record.get("strategy")
+        if strategy not in {"engineering", "repository", "application"}:
             return
         project, run_id = record["project"], record["id"]
+        facts, saved = "", None
+        if record.get("conversation"):
+            saved = self.knowledge.store.conversations.run(project, record["conversation"], run_id)
+            if saved.get("strategy") != strategy or saved["status"] not in {"completed", "failed"}:
+                return
+            result, error = saved.get("result"), saved.get("error")
+            facts = self._execution_facts(saved)
+            if facts is None:
+                return
+        if result is not None and result.get("simulated") is not False:
+            return
+        if error and saved:
+            cursor = (saved["steps"].get(strategy) or {}).get("checkpoint") or {}
+            if any(p.get("simulated") is not False for p in cursor.get("provenance", [])):
+                return
+            if strategy == "repository" and cursor.get("verification"):
+                self._repository_failure(saved, cursor, facts)
+                return
+            if error.get("code") in _CAUSES:
+                self.knowledge.lesson(project, run_id, "lesson", f"Unverified {strategy} run",
+                                      f"Inspect the originating receipts before retrying. {facts}")
+            return
+        if strategy == "repository":
+            self._repository_outcome(record, result, facts)
+            return
+        if strategy == "application":
+            if result:
+                self._application_outcome(record, result, facts)
+            return
         if result is not None:
             engineering, delivery = result.get("engineering") or {}, result.get("delivery") or {}
             browser, commands = engineering.get("browser") or {}, engineering.get("commands") or []
             cli = engineering.get("cli") or {}
             fingerprint = delivery.get("source_sha256") or ""
-            if (result.get("simulated") is not False or not _SHA.fullmatch(fingerprint)
+            if (not isinstance(fingerprint, str) or not _SHA.fullmatch(fingerprint)
                     or fingerprint != engineering.get("source_sha256")
                     or (result.get("verification") or {}).get("status") != "passed"
                     or (browser.get("passed") is not True and cli.get("passed") is not True)
-                    or any(command.get("exit_code") != 0 for command in commands)):
+                    or any(type(command.get("exit_code")) is not int or command["exit_code"] for command in commands)):
                 return
-            checks = ", ".join(clip(" ".join(command["argv"]), 140) for command in commands[:12])
             if browser.get("passed") is True:
-                sizes = ", ".join(str(view["width"]) for view in browser["viewports"][:3])
+                widths = [view.get("width") for view in browser.get("viewports", [])[:3]]
+                if not widths or any(type(value) is not int or not 0 < value <= 16384 for value in widths):
+                    return
+                sizes = ", ".join(map(str, widths))
                 behavior = f"its isolated browser plan at widths {sizes}"
             else:
                 assertions = len(cli.get("files", {})) + (cli.get("stdout") is True)
                 if not assertions or any(passed is not True for passed in cli.get("files", {}).values()):
                     return
                 behavior = f"{assertions} isolated command-line output assertions"
+            status = (result.get("completion") or {}).get("status")
+            if status == "waiting_for_delivery" or delivery.get("status") == "waiting_for_delivery":
+                self.knowledge.lesson(project, run_id, "lesson", "Delivery was deferred",
+                                      f"Checks passed but delivery had to wait. {facts}", fingerprint)
+                return
+            if saved or status is not None:
+                archive = delivery.get("sha256")
+                if (status != "verified" or not delivery.get("download_url")
+                        or not isinstance(archive, str) or not _SHA.fullmatch(archive)):
+                    return
+            if any(item.get("status") != "passed" or item.get("method") != "broker"
+                   for item in result["verification"].get("criteria", [])):
+                return
             self.knowledge.lesson(project, run_id, "solution", "Verified engineering delivery",
                                   f"Candidate {fingerprint} passed {behavior}. "
-                                  f"Successful commands: {checks or 'none required'}.", fingerprint)
+                                  f"{len(commands)} successful commands. {facts}", fingerprint)
             self.knowledge.lesson(project, run_id, "workflow", "Reusable engineering workflow",
                                   "Inspect the managed source revision. Propose changes on a candidate. "
                                   "Run the registered offline checks and the selected behavior checks. "
@@ -208,7 +313,7 @@ class MemoryService:
                                   "Inspect the original command and browser receipts before retrying. "
                                   "Record a smaller reproducible case and keep the same expected behavior.")
 
-    def _repository_outcome(self, record, result, error):
+    def _repository_outcome(self, record, result, facts):
         project, run_id = record["project"], record["id"]
         if result is not None:
             checked = result.get("verification") or {}
@@ -222,26 +327,75 @@ class MemoryService:
                     or base == candidate or not self._test_counts(counts) or counts["run"] == 0
                     or any(counts[key] for key in _TESTS[1:])):
                 return
-            self.knowledge.lesson(
-                project, run_id, "solution", "Repository candidate passed the original tests",
-                f"From base {base}, candidate {candidate} passed all {counts['run']} frozen tests. "
-                "Review the recorded diff and its test scope before reusing the change.", candidate)
-        elif error and record.get("conversation"):
-            saved = self.knowledge.store.conversations.run(project, record["conversation"], run_id)
-            cursor = (saved["steps"].get("repository") or {}).get("checkpoint") or {}
-            observed = cursor.get("verification") or {}
-            counts = observed.get("tests") or {}
-            fingerprint = observed.get("source_sha256")
-            provenance = cursor.get("provenance") or []
-            if (saved["status"] != "failed" or not provenance or any(p.get("simulated") is not False for p in provenance)
-                    or observed.get("ok") is not False or not self._test_counts(counts)
-                    or not isinstance(fingerprint, str) or not _SHA.fullmatch(fingerprint)):
+            pending = (result.get("completion") or {}).get("status")
+            if pending not in {None, "review_required"} or (record.get("conversation") and not pending):
                 return
+            # Older check-only receipts did not carry a completion field.
             self.knowledge.lesson(
-                project, run_id, "lesson", "Repository run ended with an unsuccessful frozen check",
-                f"Latest source {fingerprint}. Tests run {counts['run']}, failures {counts['failures']}, "
-                f"errors {counts['errors']}. Inspect the originating run and rerun the unchanged checks before reuse.",
-                fingerprint)
+                project, run_id, "workflow" if pending else "solution", "Repository candidate passed the original tests",
+                f"From base {base}, candidate {candidate} passed all {counts['run']} frozen tests. "
+                f"The change required operator review. {facts}", candidate)
+
+    def _repository_failure(self, saved, cursor, facts):
+        observed = cursor["verification"]
+        counts = observed.get("tests") or {}
+        fingerprint = observed.get("source_sha256")
+        if (not cursor.get("provenance") or observed.get("ok") is not False or not self._test_counts(counts)
+                or not isinstance(fingerprint, str) or not _SHA.fullmatch(fingerprint)):
+            return
+        self.knowledge.lesson(
+            saved["project"], saved["id"], "lesson", "Repository run ended with an unsuccessful frozen check",
+            f"Latest source {fingerprint}. Tests run {counts['run']}, failures {counts['failures']}, "
+            f"errors {counts['errors']}. Rerun the unchanged checks before reuse. {facts}", fingerprint)
+
+    def _application_outcome(self, record, result, facts):
+        checked, app = result.get("verification") or {}, result.get("application") or {}
+        candidate = app.get("candidate_revision")
+        tests = app.get("tests") or {}
+        if ((result.get("completion") or {}).get("status") != "review_required"
+                or checked.get("method") != "broker" or checked.get("status") != "passed"
+                or not isinstance(candidate, str) or not _SHA.fullmatch(candidate)
+                or candidate == app.get("base_revision") or tests != checked.get("tests")
+                or any(type(tests.get(k)) is not int for k in ("total", "passed", "failed"))
+                or not 2 <= tests["total"] <= 24 or tests["total"] != tests["passed"] or tests["failed"]
+                or len(tests.get("cases", [])) != tests["total"]
+                or any(case.get("passed") is not True for case in tests["cases"])):
+            return
+        self.knowledge.lesson(record["project"], record["id"], "workflow", "Managed application prepared for review",
+                              f"{tests['total']} declared checks passed. Adoption required operator review. {facts}",
+                              candidate)
+
+    def record_adoption(self, project, operation, args, result):
+        """Called after the privileged broker mutation. The approval token alone is insufficient."""
+        candidate = args.get("candidate_revision")
+        if (operation not in {"application.adopt", "repository.adopt"} or result.get("status") != "adopted"
+                or not isinstance(candidate, str) or not _SHA.fullmatch(candidate)):
+            return
+        application = operation == "application.adopt"
+        if application:
+            if set(args) != {"base_revision", "candidate_revision"} or result.get("revision") != candidate:
+                return
+        elif (set(args) != {"base_revision", "candidate_revision", "candidate_id"}
+              or result != dict(args, status="adopted")):
+            return
+        path = "$.application" if application else "$.repository.adoption"
+        with self.knowledge.store._lock:
+            row = self.knowledge.db.execute("""
+                SELECT r.id FROM project_memory m
+                JOIN conversation_runs r ON r.id=m.locator JOIN conversations c ON c.id=r.conversation
+                WHERE m.project=? AND c.project=m.project AND m.source_kind='run' AND m.category='workflow'
+                AND m.source_sha256=? AND m.status='active' AND r.status='completed'
+                AND json_type(r.result,'$.simulated')='false'
+                AND json_extract(r.result,'$.completion.status')='review_required'
+                AND json_extract(r.result,?)=? AND json_extract(r.result,?) IS ?
+                AND json_extract(r.result,?) IS ? ORDER BY r.updated_at DESC LIMIT 1
+            """, (project, candidate, path + ".candidate_revision", candidate,
+                  path + ".base_revision", args.get("base_revision"),
+                  path + ".candidate_id", args.get("candidate_id"))).fetchone()
+        if row:
+            kind = "application" if application else "repository"
+            self.knowledge.lesson(project, row["id"], "solution", f"Reviewed {kind} adoption",
+                                  f"The broker adopted {kind} revision {candidate} after operator approval.", candidate)
 
     @staticmethod
     def _test_counts(counts):

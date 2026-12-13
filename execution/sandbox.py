@@ -773,17 +773,21 @@ class ContainerSandbox:
 
     @staticmethod
     def _browser_spec(raw):
-        from pydantic import ValidationError
+        from pydantic import TypeAdapter, ValidationError
         from .browser import BrowserCheck
+        from .engineering_explore import BrowserProbe
 
         try:
-            return BrowserCheck.model_validate_json(raw)
+            return TypeAdapter(BrowserCheck | BrowserProbe).validate_json(raw)
         except ValidationError:
             raise _fail("invalid_command", "Invalid browser verification arguments") from None
 
     def _run_backend_browser(self, files, browser, *, artifacts, timeout, cancel, wheels):
         from pydantic import ValidationError
         from .browser import _Report
+        from .engineering_explore import BrowserProbe, ProbeReport
+
+        report_type = ProbeReport if isinstance(browser, BrowserProbe) else _Report
 
         if type(timeout) not in {int, float} or not 1 <= timeout <= 90:
             raise _fail("invalid_command", "Invalid sandbox timeout")
@@ -809,7 +813,7 @@ class ContainerSandbox:
             if result.exit_code:
                 return finish(result)
             try:
-                report = _Report.model_validate_json(result.stdout)
+                report = report_type.model_validate_json(result.stdout)
                 if ([row.width for row in report.viewports] not in ([], [width]) or report.api_results
                         or not report.isolated_backend
                         or report.passed and (not report.viewports or not report.screenshot or report.error)):

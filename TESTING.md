@@ -1,5 +1,7 @@
 # Verification
 
+For adaptive execution, run `python -m unittest tests.test_engineering_actions tests.test_engineering_explore tests.test_engineering_learning` and the gateway, repository and application tests. The authenticated Auto replay uses an injected transport. The enforcing Chromium probe lives in `tests.test_execution_delivery.PreviewBrowserOCITests`. Run the pinned public comparison separately from the evaluator-controlled paired round. Keep private inputs, judge packets, browser credentials and raw traces out of Git. [Run record](docs/validation/adaptive-execution-2026-12-12.md)
+
 Qualify Relay on an Apple Silicon MacBook with the [Mac checklist](docs/MAC_ACCEPTANCE.md). The native shell launcher requires macOS ARM64. Linux CI runs the full offline suite and qualifies enforcing OCI separately. Scripted provider, browser and real native-model results provide different evidence.
 
 The original macOS-only launcher commit `1513a26` was reported to pass offline setup with an existing locked virtual environment, native `start`, `status`, `verify`, `stop`, and the development reload entry point on an Apple Silicon MacBook. Chrome opened the disposable native workbench and passed the scripted chat lane. The native verification recalled a reference across two turns through installed Ollama `gemma3:4b`. The Mac Compose configuration rendered successfully with disposable settings.

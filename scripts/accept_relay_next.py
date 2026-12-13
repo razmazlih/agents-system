@@ -30,7 +30,7 @@ from scripts.fixtures import relay_next as cohort
 from scripts.fixtures.relay_next import CASES
 from scripts.intelligence_trial import deny_integration
 from scripts import relay_next_cancellation, relay_next_judgment, relay_next_package, relay_next_page, relay_next_recovery
-from scripts import relay_next_repository, relay_next_restore, relay_next_rounds
+from scripts import relay_next_repository, relay_next_restore, relay_next_rounds, relay_next_custody as custody
 from scripts.validation_evidence import revision, write_receipt
 
 
@@ -142,6 +142,8 @@ def score_views(report, exam):
 async def grade_browser(sandbox, case, run, publication, row, seed):
     artifact = run["result"].get("delivery")
     require(isinstance(artifact, dict), "delivery_missing")
+    if isinstance(publication, custody.BrokerObserver):
+        publication.verify_delivery(artifact)
     files, headers = await fetch_delivery(artifact, publication.last_url)
     row["artifact"] = {"source_sha256": artifact["source_sha256"], "zip_sha256": artifact["sha256"],
                        "bytes": artifact["bytes"]}
@@ -268,6 +270,7 @@ async def exercise(client, sandbox, publication, case, profile, row, seed, *, pr
     if case.grade == "judged":
         await relay_next_judgment.verify_clean_project(client, scope, judged_workspace)
         await relay_next_judgment.exercise(client, scope, case, profile, row, judge_packets)
+        await relay_next_judgment.verify_clean_project(client, scope, judged_workspace)
         return None
     if case.grade in _STATE_EXERCISES:
         return await _STATE_EXERCISES[case.grade](client, sandbox, publication, scope, case, profile, row, seed)
@@ -364,6 +367,15 @@ def summarize(rows, *, full):
             "by_group": {group: dict(Counter(r["status"] for r in rows if r["group"] == group)) for group in GROUPS}}
 
 
+def model_settings(profile, context):
+    return {
+        **local.settings(profile, context, "repository"),
+        "TASK_TIMEOUT_SECONDS": str(TASK_SECONDS),
+        "TASK_TOKENS": str(TASK_TOKENS),
+        "RELAY_CHAT_MODEL_CALL_LIMIT": str(CALL_LIMIT),
+    }
+
+
 async def measure(args, cases, profile, report, checkpoint):
     pin, state = profile.inventory()
     report["model"].update(digest=pin, inventory=state)
@@ -382,12 +394,7 @@ async def measure(args, cases, profile, report, checkpoint):
             row.update(reason=reason, false_success=False)
         return
 
-    settings = {
-        **local.settings(profile, args.context, "repository"),
-        "TASK_TIMEOUT_SECONDS": str(TASK_SECONDS),
-        "TASK_TOKENS": str(TASK_TOKENS),
-        "RELAY_CHAT_MODEL_CALL_LIMIT": str(CALL_LIMIT),
-    }
+    settings = model_settings(profile, args.context)
     private = report.get("suite") == "relay-next-rotating-cohort"
     for case, row in zip(cases, report["cases"], strict=True):
         row["false_success"] = False
@@ -400,12 +407,20 @@ async def measure(args, cases, profile, report, checkpoint):
         try:
             with TemporaryDirectory(prefix="relay-next-", dir="/tmp") as directory:
                 root = Path(directory).resolve()
-                if getattr(case, "archive", None):
+                if private:
+                    custody.check_observations((case,))
+                elif getattr(case, "archive", None):
                     root = await asyncio.to_thread(relay_next_restore.restore, case.archive, args.state_bundles, root)
                 row["host_before"] = await local.ready_model(profile, args.context, pin, root / "preflight")
                 row["transport"] = "loopback_http_and_unix_broker" if case.needs_broker else "in_process_asgi_http"
-                if case.needs_broker:
-                    role = "ADMIN" if case.source or case.grade in {"page_state", "scoped_repository"} else "OPERATOR"
+                role = "ADMIN" if case.source or case.grade in {"page_state", "scoped_repository"} else "OPERATOR"
+                if private:
+                    row["transport"] = "authenticated_http_separate_uid"
+                    execution = {"image": args.image, "engine": args.engine} if case.needs_broker else None
+                    async with custody.session(args.runtime, settings, execution, role) as (api, delivery, workspace):
+                        count = await exercise(api, sandbox, delivery, case, profile, row, args.seed, private=True,
+                                               judge_packets=args.judge_packets, judged_workspace=workspace)
+                elif case.needs_broker:
                     overrides = {"broker_factory": relay_next_page.ObservedPageBroker} if case.grade == "page_state" else {}
                     async with services(root, sandbox, client_role=role, model_settings=settings,
                                         pinned_model=profile.model, **overrides,
@@ -473,12 +488,13 @@ def private_path(path):
 def evaluator_digest():
     modules = (local, relay_next_package, relay_next_rounds, cohort, relay_next_judgment,
                relay_next_page, relay_next_repository, relay_next_recovery, relay_next_restore,
-               relay_next_cancellation)
+               relay_next_cancellation, custody)
     files = [Path(__file__), *(Path(module.__file__) for module in modules)]
     root = files[0].resolve().parents[1]
     files.extend(root / name for name in ("scripts/accept_repository_model.py", "scripts/accept_website.py",
                                            "scripts/accept_development.py", "scripts/archive.py",
-                                           "scripts/system_archive.py", "execution/browser.py"))
+                                           "scripts/system_archive.py", "scripts/relay_next_runtime.py",
+                                           "scripts/acceptance_profile.py", "execution/browser.py"))
     return sha256(b"".join(sha256(path.read_bytes()).digest() for path in files)).hexdigest()
 
 
@@ -561,6 +577,8 @@ def main():
     parser.add_argument("--judge-reviews", type=Path, help="Private directory of independent review verdicts")
     parser.add_argument("--review-pending", type=Path, help="Finalize a pending private receipt without Relay dispatch")
     parser.add_argument("--ledger", type=Path, help="Existing private round ledger")
+    parser.add_argument("--custody", type=Path, help="Evaluator-owned arm and role pins for independent dispatch")
+    parser.add_argument("--custody-sha256", help="Independently approved custody record digest")
     parser.add_argument("--init-ledger", action="store_true", help="Initialize the evaluator's round ledger once")
     parser.add_argument("--round-mode", choices=("new", "paired", "replay"))
     parser.add_argument("--arm", choices=("baseline", "candidate"))
@@ -580,6 +598,8 @@ def main():
     args = parser.parse_args()
     package = None
     state_options = (args.state_bundles, args.judge_packets, args.judge_reviews, args.review_pending)
+    if (args.custody or args.custody_sha256) and (args.init_ledger or args.regression or args.validate_package or args.review_pending):
+        parser.error("--custody applies only to private dispatch")
     if args.init_ledger:
         if (args.ledger is None or any((args.package, args.package_sha256, args.regression, args.list,
                                         args.group, args.case, args.validate_package, args.run_local_model,
@@ -644,8 +664,8 @@ def main():
                 args.state_bundles = private_directory(args.state_bundles)
         except (ValueError, OSError, RuntimeError):
             parser.error("The private archive or judgment directory is unavailable")
-        if not (args.run_local_model and args.ledger and args.expected_digest and args.image):
-            parser.error("A private round requires --run-local-model, --ledger, --expected-digest and --image")
+        if not (args.run_local_model and args.ledger and args.expected_digest and args.image and args.custody and args.custody_sha256):
+            parser.error("A private round requires --run-local-model, --ledger, --expected-digest, --image and --custody with --custody-sha256")
         args.round_mode = args.round_mode or "new"
         args.arm = args.arm or "candidate"
         args.seed = package.seed
@@ -668,7 +688,16 @@ def main():
         profile = AcceptanceProfile(args.model, args.endpoint, args.expected_digest)
     except ValueError as error:
         parser.error(str(error))
-    sha, dirty = revision()
+    evaluator_sha, dirty = revision()
+    sha = evaluator_sha
+    if package:
+        try:
+            custody.check_observations(cases)
+            args.runtime = custody.approved_arm(private_path(args.custody), args.arm, ledger, (evaluator_sha, dirty),
+                                                args.custody_sha256, evaluator_digest(), package.round_id, args.expected_digest)
+            sha = args.runtime.revision
+        except (KeyError, TypeError, ValueError, OSError, RuntimeError):
+            parser.error("Independent custody, original history, frozen revisions or required observations unavailable")
     report = {
         "suite": "relay-next-rotating-cohort" if package else "relay-next-public-cohort",
         "schema": 1, "commit_sha": sha, "dirty_before": dirty,
@@ -684,29 +713,43 @@ def main():
                      "external_fallback": False},
         "cases": [public_row(case) for case in cases],
     }
+    guard = local.idle_workbench(args.operator_state) if args.run_local_model and args.operator_state else nullcontext()
     if package:
+        report["evaluator_revision"] = evaluator_sha
+        report["settings"]["transport"] = "authenticated_http_separate_uid"
+        report["settings"]["evaluator_revision"] = evaluator_sha
+        report["settings"]["custody_sha256"] = args.custody_sha256
         settings = {key: report[key] for key in ("model", "sandbox", "settings")}
         settings_digest = sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
-        try:
-            relay_next_rounds.claim_round(ledger, package, mode=args.round_mode, arm=args.arm, revision=sha,
-                                          evaluator_digest=report["evaluator_sha256"], settings_digest=settings_digest)
-        except relay_next_rounds.RoundError as error:
-            parser.error(str(error))
-        report["round"] = {"id": package.round_id, "mode": args.round_mode, "arm": args.arm,
-                           "settings_sha256": settings_digest, "counts_as_new_round": args.round_mode == "new"}
-    guard = local.idle_workbench(args.operator_state) if args.run_local_model and args.operator_state else nullcontext()
-    write_receipt(partial, {**report, "status": "IN_PROGRESS"})
     try:
         with guard:
+            if package:
+                try:
+                    execution = {"image": args.image, "engine": args.engine}
+                    asyncio.run(custody.preflight(args.runtime, model_settings(profile, args.context),
+                                                  execution, profile, args))
+                except (ValueError, KeyError, TypeError, RuntimeError, OSError, httpx.HTTPError):
+                    parser.error("Independent runtime preflight failed before round registration")
+                try:
+                    relay_next_rounds.claim_round(ledger, package, mode=args.round_mode, arm=args.arm, revision=sha,
+                                                  evaluator_digest=report["evaluator_sha256"], settings_digest=settings_digest,
+                                                  history=args.runtime.history)
+                except relay_next_rounds.RoundError as error:
+                    parser.error(str(error))
+                report["round"] = {"id": package.round_id, "mode": args.round_mode, "arm": args.arm,
+                                   "settings_sha256": settings_digest, "counts_as_new_round": args.round_mode == "new"}
+            write_receipt(partial, {**report, "status": "IN_PROGRESS"})
             asyncio.run(measure(args, cases, profile, report, lambda: save_checkpoint(partial, report)))
     except (local.Blocked, KeyboardInterrupt) as error:
+        if package and "round" not in report:
+            parser.error("Independent runtime unavailable before round registration")
         reason = str(error) if isinstance(error, local.Blocked) else "operator_interrupted"
         for row in report["cases"]:
             if row["status"] == "BLOCKED":
                 row.update(reason=reason, false_success=False)
     report["status"] = report_outcome(report)
     ending_sha, report["dirty_after"] = revision()
-    if ending_sha != sha or (not dirty and report["dirty_after"]):
+    if ending_sha != evaluator_sha or (not dirty and report["dirty_after"]):
         report.update(status="FAILED", reason="checkout_changed_during_gate")
     if report["status"] == "PENDING_JUDGMENT":
         try:

@@ -27,7 +27,7 @@ from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, 
 from orchestration.exact_checks import arithmetic_result
 from orchestration.finite_selection import selection_problem
 from orchestration.goals import GoalPlan, build_plan
-from orchestration.model_requirements import SHARED_MODEL_FAILURES
+from orchestration.model_requirements import SHARED_MODEL_FAILURES, engineering_memory
 from orchestration.strength import STRENGTH_CAPS
 from orchestration.planning import InvalidTask
 from orchestration.reports import AnswerLanguageError, InvalidReport
@@ -188,7 +188,7 @@ class ConversationRuns:
             self._started = True
             if self.execution_broker is not None:
                 self._delivery_worker = asyncio.create_task(
-                    publish_pending_deliveries(self.execution_broker, self.store), name="relay-delivery"
+                    publish_pending_deliveries(self.execution_broker, self.store, memory=self.memory), name="relay-delivery"
                 )
 
     async def close(self):
@@ -468,6 +468,13 @@ class ConversationRuns:
             return {"answer": json.dumps(result["output"], ensure_ascii=False, indent=2),
                     "skill": result, "execution": {"engine": "reviewed_skill", "model_calls": 0},
                     "sources": [], "simulated": False}
+        if (record.get("strategy") in {"application", "repository"} and retrieve_memory and self.memory
+                and delivery.get("intent") != "test" and not (plan.get("scope") or {}).get("test_only")):
+            evidence = await self.memory.evidence(record["project"], goal[:390],
+                                                  (budget.remaining_tokens - len(goal)) // 5)
+            if evidence.get("items"):
+                reference["memory"] = engineering_memory(
+                    evidence, lookup=lambda key: self.memory.knowledge.get(record["project"], key))
         if record.get("strategy") == "application":
             if record["plan"].get("version") != 1:
                 raise InvalidTask("Unsupported saved application plan")
@@ -556,6 +563,8 @@ class ConversationRuns:
                 memory = await self.memory.evidence(
                     record["project"], query, (remaining - len(goal)) // 5, shared_query=goal[:390],
                 )
+            if engineering and memory:
+                memory = engineering_memory(memory, lookup=lambda key: self.memory.knowledge.get(record["project"], key))
             if memory and memory["items"]:
                 emit("memory.retrieved", {"method": memory["method"], "sources": [
                     {"id": row["id"], "revision": row["revision"]} for row in memory["items"]
@@ -637,20 +646,21 @@ class ConversationRuns:
         if ((result.get("verification") or {}).get("status") != "passed"
                 or not isinstance(source, str) or not re.fullmatch(r"[a-f0-9]{64}", source)):
             raise ExecutionError("verification_failed", "No passing verification receipt matched the software source.")
+        prior = (route.get("base") or {}).get("revision")
         if read_only:
-            prior = (route.get("base") or {}).get("revision")
             if proof or prior and evidence.get("revision") != prior:
                 raise ExecutionError("digest_mismatch", "The checks did not match the selected source revision.")
             return dict(result, completion={"status": "verified_checks"})
+        archive = evidence.get("archive_sha256")
+        bound = (proof.get("source_sha256") == source and isinstance(archive, str)
+                 and re.fullmatch(r"[a-f0-9]{64}", archive) and proof.get("sha256") == archive
+                 and proof.get("parent_revision") == prior and proof.get("revision") == evidence.get("revision")
+                 and (not route or re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))))
         if proof.get("status") == "waiting_for_delivery":
-            if (proof.get("source_sha256") != source or proof.get("download_url") is not None
-                    or proof.get("preview_url") is not None or not route
-                    or not re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))
-                    or not re.fullmatch(r"[a-f0-9]{64}", str(proof.get("sha256")))):
+            if not bound or proof.get("download_url") is not None or proof.get("preview_url") is not None or not route:
                 raise ExecutionError("digest_mismatch", "The pending deliverable does not match the verified revision.")
             return dict(result, completion={"status": "waiting_for_delivery"})
-        if (proof.get("source_sha256") != source or not proof.get("download_url")
-                or route and not re.fullmatch(r"[a-f0-9]{32}", str(proof.get("revision")))):
+        if not bound or not proof.get("download_url"):
             raise ExecutionError("digest_mismatch", "The deliverable does not match the verified source revision.")
         return dict(result, completion={"status": "verified"})
 
@@ -745,6 +755,10 @@ class ConversationRuns:
                         retrieved["persist_construction"] = lambda state: self.store.save_engineering_progress(
                             run_id, "engineering", state, budget.snapshot(), slot="engineering_build")
                     if runner is self.engineering and step.id == "verification" and not plan.test_only:
+                        if "contract" in prior["implementation"]:
+                            retrieved["draft_repair"] = self.store.engineering_progress(run_id, "engineering_repair")
+                            retrieved["persist_draft_repair"] = lambda state: self.store.save_engineering_progress(
+                                run_id, "engineering", state, budget.snapshot(), slot="engineering_repair")
                         retrieved["repair_state"] = self.store.engineering_progress(run_id, "engineering")
                         retrieved["persist_repair"] = lambda state: self.store.save_engineering_progress(
                             run_id, "engineering", state, budget.snapshot())

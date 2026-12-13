@@ -3,10 +3,10 @@
 from dataclasses import dataclass
 import re
 
-from execution.protocol import ExecutionError
+from execution.protocol import ExecutionError, source_path
 from orchestration.browser_revision_edits import footer_addition
 from orchestration.reports import InvalidReport
-from orchestration.source_actions import standalone_manifest
+from orchestration.source_actions import QUOTED_EXAMPLE, standalone_manifest
 
 
 _REQUEST = re.compile(
@@ -46,7 +46,7 @@ _DEMO_REQUEST = re.compile(
 )
 
 _REPO = re.compile(
-    r"\b(?:(?:(?:in|inside) )?(?:this|the|my|our|a) (?:(?:multi-file|current) )?(?:repository|repo|codebase)|"
+    r"\b(?:(?:(?:in|inside) )?(?:this|the|my|our|a) (?:(?:multi-file|current|attached) )?(?:repository|repo|codebase)|"
     r"ב(?:תוך )?(?:ה?מאגר(?: הקוד)?|ה?ריפו|ה?קוד)(?: (?:הזה|שלי|שלנו|הפרויקט))?)\b", re.I,
 )
 _REPO_DECLARATION = re.compile(
@@ -55,7 +55,7 @@ _REPO_DECLARATION = re.compile(
 )
 _LEADING_CONTEXT = re.compile(r"^(?:(?:for|in|inside)\s+|[בל](?=\w))[^,\n.!?;:\"" r"“”>`]{1,80},\s*", re.I)
 _REPOSITORY_EDIT = re.compile(
-    r"^(?:(?:find and |מצא ו)?(?:fix|repair|תקן|תקני|תתקן|תתקני)|refactor|update|implement|modify|extend|עדכן|שנה|ממש)\s+",
+    r"^(?:(?:find and |מצא ו)?(?:fix|repair|תקן|תקני|תתקן|תתקני)|refactor|update|implement|modify|edit|change|extend|עדכן|שנה|ערוך|ממש)\s+",
     re.I,
 )
 _EDIT = re.compile(r"^(?:add|remove|rename|change|update|replace|fix|extend|"
@@ -89,6 +89,101 @@ _ADVICE = re.compile(
     r"(?:אל|לא) (?:תיצור|תצרי|תכתוב|תכתבי|תשנה|תשני|תערוך|תערכי|תבנה|תבני|תתקן|תתקני)"
     r"(?:\s+(?:שום |את )?(?:ה?קובץ|ה?קבצים|index\.html|ה?אתר|ה?קוד)|\s*$))\b", re.I,
 )
+# Only complete preservation clauses with known objects can exempt a local
+# prohibition. Mask quotes with a sentinel so two separated objects cannot join.
+_TESTS = (r"(?:(?:(?:the|any|all|original|existing|current|protected) ){0,3}(?:test suite|tests?)"
+          r"|(?:את )?ה?(?:בדיקות(?: ה?(?:קיימות|מקוריות))?|בדיקה(?: ה?(?:קיימת|מקורית))?))")
+_RUN_TESTS = rf"\b(?:(?:re-?)?run|execute|ו?(?:הרץ|הריצי|תריץ|תריצי)) (?:first |תחילה )?{_TESTS}\b"
+_TIMING = (r"(?:before(?: and after)?(?: (?:(?:the|your) )?(?:fix|change|edit|repair|patch|changes|editing))?"
+           r"|לפני(?: ואחרי)?(?: ה?(?:תיקון|שינוי|עריכה))?(?: ואחר(?:יו|יה))?)")
+_BASELINE = re.compile(
+    rf"{_RUN_TESTS} (?:{_TIMING}|first|תחילה)\b|\b(?:first|תחילה),? {_RUN_TESTS}"
+    rf"|\b(?:run|execute|הרץ|הריצי) (?:first|תחילה) {_TESTS}\b", re.I,
+)
+_CHECK_THEN_EDIT = re.compile(
+    rf"^{_RUN_TESTS}(?: first| תחילה)?(?:[.,;] +(?:then |and |ואז )?| (?:and |then |ו))", re.I,
+)
+_NEGATIVE = (r"(?:(?:do not|don't|never) (?:modify|edit|change)|without (?:changing|editing|modifying)"
+             r"|ו?אל (?:תשנה|תשני|תערוך|תערכי)|(?:בלי|ללא) (?:לשנות|לערוך))")
+_KEEP = r"(?:keep|leave|ו?(?:השאר|השאירי|הותר))"
+_UNCHANGED = r"(?:unchanged|intact|(?:בלי|ללא) שינוי(?:ים)?)"
+_END = r"(?=[ \t]*(?:$|\n|[.!?;](?:\s|$)))"
+# A single grammatical subject in the immediately preceding clause can
+# supply a referent. Lists, quoted text and intervening directives cannot.
+_TEST_SUBJECT = (rf"(?:^|[.!?;]\s+){_TESTS} "
+                 r"(?:(?:are |is )?(?:already )?(?:included|present|available|ready|passing|exist)"
+                 r"|(?:כבר )?(?:קיימות|מוכנות|עוברות|כלולות))")
+_TEST_REFERENCE = re.compile(
+    rf"(?:{_RUN_TESTS}(?: {_TIMING})?|{_TEST_SUBJECT})[,.;]? +(?:and )?"
+    rf"(?:{_KEEP} (?:them|אותן) {_UNCHANGED}|{_NEGATIVE} (?:them|אותן)){_END}", re.I,
+)
+_LITERAL_FILE = r"[\w/-][\w./-]{0,171}\.[a-z0-9]{1,7}"
+_FILE_JOIN = r"(?:, (?:and )?| and | ואת )"
+_FILE_LIST = rf"{_LITERAL_FILE}(?:{_FILE_JOIN}{_LITERAL_FILE}){{0,23}}"
+_OBJECT = rf"(?:{_TESTS}|(?:את )?{_FILE_LIST})"
+_PRESERVE = re.compile(
+    rf"(?:,? and )?\b(?:(?:{_NEGATIVE}|preserve|ו?שמור על) (?P<negative>{_OBJECT})|{_KEEP} "
+    rf"(?:(?P<default>את [\w -]{{1,80}} כברירת מחדל) ו)?(?P<keep>{_OBJECT}) {_UNCHANGED}){_END}", re.I,
+)
+_ONLY = r"(?:(?:edit|change|modify|update) only |(?:שנה|עדכן|ערוך) רק (?:את )?)"
+_FILE_LIMIT = re.compile(rf"\b{_ONLY}(?P<paths>{_FILE_LIST}){_END}", re.I)
+_UNRESOLVED = re.compile(
+    rf"\b{_ONLY}|\b{_KEEP} (?=[^!?;\n]{{1,200}} {_UNCHANGED}\b)"
+    rf"(?:…|{_LITERAL_FILE}|(?:the |all |any ){{0,2}}(?:them|it|אותן|אותם|files?|code|project|repo(?:sitory)?|tests?|everything(?! else))\b)"
+    r"|\b(?:read[- ]only|discussion only|"
+    r"no (?:code |file )?(?:edits|changes)|do not make (?:any )?changes|לקריאה בלבד|"
+    r"(?:do not|don't|never) (?:run|execute)|אל (?:תריץ|תריצי))\b", re.I,
+)
+# Negated return values describe function behavior, not permission to mutate.
+# Every other unclassified prohibition remains a veto on a scoped edit.
+_OTHER_BAN = re.compile(r"\b(?:never|do not|don't|without|אל|בלי|ללא|לא)\b"
+                        r"(?! (?:return|returning|להחזיר|תחזיר|מחזיר[ה]?)\b)", re.I)
+
+
+@dataclass(frozen=True, slots=True)
+class RepositoryConstraints:
+    only: tuple[str, ...]
+    preserve: frozenset[str]
+    baseline: bool
+    scoped: bool
+    blocked: bool
+
+
+def repository_constraints(prompt):
+    """Resolve current user instructions only. File lists never grant access."""
+    text = _QUOTES.sub("…", prompt.lstrip().replace("’", "'"))
+    remaining, references = _TEST_REFERENCE.subn(" ", text)
+    preserve = set()
+
+    def keep(match):
+        target = match["negative"] or match["keep"]
+        if not re.fullmatch(_TESTS, target, re.I):
+            preserve.update(re.split(_FILE_JOIN, target.removeprefix("את ").casefold()))
+        return match["default"] or " "
+
+    remaining, protections = _PRESERVE.subn(keep, remaining)
+    limits = _FILE_LIMIT.findall(remaining)
+    only = tuple(re.split(_FILE_JOIN, limits[0], flags=re.I)) if limits else ()
+    scoped = bool(only or references or protections)
+    remaining = _FILE_LIMIT.sub(" ", remaining)
+    folded = {path.casefold() for path in only}
+    blocked = bool(len(limits) > 1 or len(folded) != len(only) or folded & preserve
+                   or _ADVICE.search(remaining) or _NO_MUTATION.search(remaining)
+                   or _UNRESOLVED.search(remaining) or scoped and _OTHER_BAN.search(remaining))
+    try:
+        for path in (*only, *preserve):
+            source_path(path)
+    except ExecutionError:
+        blocked = True
+    return RepositoryConstraints(only, frozenset(preserve), bool(_BASELINE.search(text) or _CHECK_THEN_EDIT.match(text)),
+                                 scoped, blocked)
+
+
+def restricted_edit_path(prompt):
+    constraints = repository_constraints(prompt)
+    return constraints.only[0] if not constraints.blocked and len(constraints.only) == 1 else None
+
+
 _DISCUSSION = re.compile(
     r"^(?:how (?:can|do|should|would|to)|explain|summari[sz]e|give me advice|review this quote|"
     r"איך|הסבר|הסבירי|תסביר|סכם|סכמי|תן לי עצה)(?:\s|:|$)", re.I,
@@ -99,7 +194,15 @@ _ACKNOWLEDGE_FUTURE = re.compile(
     r"acknowledge(?:\s+\w+){0,5}[.!]?\s*$",
     re.I,
 )
-_QUOTES = re.compile(r'```[\s\S]*?(?:```|$)|`[^`\n]+`|["“][^"”\n]*["”]|^>[^\n]*', re.M)
+# A request for a receipt alone does not authorize executing the work
+# described in a note, even in a conversation with an active project.
+_ACKNOWLEDGE_ONLY = re.compile(
+    r"(?:^|[.!?;:,\n]|\bbut\b|\bאבל\b)\s*(?:(?:for now|now|כרגע|בינתיים|כעת)[,\s]+)?(?:please |אנא |בבקשה )?"
+    r"(?:(?:only|just) (?:acknowledge|confirm receipt|confirm you (?:got|received|understood))"
+    r"(?:\s+(?!and\b|then\b)\w+){0,5}(?:,? and wait)?"
+    r"|רק (?:ת?אשר(?:י)?|אשרו|אישור קבלה)(?:\s+(?!ו\w)\w+){0,5}(?:,? והמת[ןי])?)[.!]?\s*$", re.I,
+)
+_QUOTES = re.compile(QUOTED_EXAMPLE.pattern + r"|`[^`\n]+`|(?<!\w)'[^'\n]+'(?!\w)", re.M)
 _TEXT_ONLY = re.compile(
     r"^(?:show|give|send) (?:me |us )?(?:an? )?(?:code |python |javascript )?(?:example|snippet)\b|"
     r"^(?:תן|תני|תראה|תראי|הראה|הראי)(?: לי)? (?:דוגמה|דוגמא|קטע קוד)\b|"
@@ -120,7 +223,7 @@ _CHECK_REQUEST = re.compile(
 _NO_MUTATION = re.compile(
     r"\b(?:(?:don't|do not|never) (?:modify|edit|change|write|fix|repair)|"
     r"without (?:modifying|editing|changing|writing|fixing|repairing))\b|"
-    r"(?:בלי|ללא) (?:שינוי|שינויים|עריכ[הת]|תיקון)|"
+    r"(?:בלי|ללא) (?:שינוי|שינויים|עריכ[הת]|תיקון|לערוך|לשנות|לתקן)|"
     r"אל (?:תשנ[הי]|תערו[ךכ]|תתקנ[יי])", re.I,
 )
 _INLINE_CODE_REQUEST = re.compile(
@@ -205,19 +308,49 @@ def _directive(prompt):
     return text, False
 
 
-def delivery_intent(prompt):
+def delivery_intent(prompt, *, mode="auto"):
     text = prompt.lstrip().replace("’", "'")
     directive, repository = _directive(text)
     unquoted = _QUOTES.sub(lambda match: " " * len(match[0]), text)
+    line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
+    instruction = _QUOTES.sub("…", directive)
+    if first := _CHECK_THEN_EDIT.match(instruction):
+        instruction = _REQUEST.sub("", instruction[first.end():])
+    sentences = re.split(r"\.(?=\s|$)", instruction)
+    edit_directive = _REPOSITORY_EDIT.match(sentences[0])
+    repository_edit = edit_directive and (repository or _REPO.search(sentences[0]))
     future_note = _ACKNOWLEDGE_FUTURE.search(unquoted)
     acknowledge_later = future_note and (_EDIT.match(directive) is None
         and not any(_BUILD_DIRECTIVE.match(clause) or _EDIT.match(clause)
                     for sentence in re.split(r"[.!?;\n]+", unquoted[:future_note.start()])
                     if (clause := _REQUEST.sub("", sentence.strip()))))
     if (text.startswith(('>', '"', "'", '“', '‘', '```', '~~~')) or _DISCUSSION.match(directive)
-            or _TEXT_ONLY.match(directive) or acknowledge_later
-            or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))
-            or _ADVICE.search(unquoted)):
+            or _TEXT_ONLY.match(directive) or acknowledge_later or _ACKNOWLEDGE_ONLY.search(unquoted)
+            or _SHORT_CREATIVE_REPLY.fullmatch(directive.strip().rstrip(".!?"))):
+        return DeliveryIntent(discussion=True)
+    # The task may start with a repository, symptoms and expected behavior.
+    # Only a separate imperative can authorize editing. Stop at a different
+    # request, a question or an example instead of mining it for commands.
+    if not repository_edit and (repository or _REPO.search(sentences[0])):
+        for index, sentence in enumerate(sentences):
+            clause = _REQUEST.sub("", sentence.strip())
+            if (not clause or _DISCUSSION.match(clause) or _TEXT_ONLY.match(clause)
+                    or _ACKNOWLEDGE_ONLY.search(clause) or _BUILD_DIRECTIVE.match(clause)
+                    or re.search(r"[?>\n]|^(?:plan|outline|תכנן|תכנני)\b", clause, re.I)):
+                break
+            if index and _REPOSITORY_EDIT.match(clause) and not re.match(_ONLY, clause, re.I):
+                repository_edit = True
+                break
+            if ":" in clause:
+                break
+    constraints = repository_constraints(text)
+    if constraints.scoped:
+        if (constraints.blocked or mode not in {"auto", "repository"}
+                or not (repository_edit or mode == "repository" and edit_directive)
+                or _MANAGED_EDIT.match(directive) or _BUILD_DIRECTIVE.match(directive)):
+            return DeliveryIntent(discussion=True)
+        return DeliveryIntent(mode="repository")
+    if constraints.blocked:
         return DeliveryIntent(discussion=True)
     if _MANAGED_EDIT.match(directive):
         return DeliveryIntent(mode="application", follows_project_work=True,
@@ -234,14 +367,7 @@ def delivery_intent(prompt):
     if (_WEBSITE.match(directive) or _SOURCE.match(directive) or _ENTRY_REQUEST.match(directive)
             or _DEMO_REQUEST.match(directive)):
         return DeliveryIntent(mode="engineering")
-    line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
-    if _REPOSITORY_EDIT.match(line) and (repository or _REPO.search(_QUOTES.sub("", line))):
-        return DeliveryIntent(mode="repository")
-    # A problem statement can identify the repository before a separate
-    # instruction tells Relay to edit it.
-    scope, separator, instruction = directive.partition(".")
-    if (separator and _REPO.search(_QUOTES.sub("", scope))
-            and _REPOSITORY_EDIT.match(_REQUEST.sub("", instruction.lstrip()))):
+    if repository_edit:
         return DeliveryIntent(mode="repository")
     if footer_addition(text):
         return DeliveryIntent(follows_project_work=True, artifact_scope_needed=True)
@@ -270,7 +396,8 @@ def explicitly_read_only_check(prompt: str) -> bool:
     """An instruction to run an existing check with an explicit ban on changes."""
     text = _QUOTES.sub("", prompt.lstrip().replace("’", "'"))
     directive, _ = _directive(text)
-    return bool(_CHECK_REQUEST.match(directive) and _NO_MUTATION.search(text))
+    return bool(_CHECK_REQUEST.match(directive) and _NO_MUTATION.search(text)
+                and not (_ACKNOWLEDGE_ONLY.search(text) or _ACKNOWLEDGE_FUTURE.search(text)))
 
 
 def short_factual_question(prompt: str) -> bool:

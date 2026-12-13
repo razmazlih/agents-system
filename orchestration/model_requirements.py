@@ -21,6 +21,49 @@ SHARED_MODEL_FAILURES = frozenset({
     "local_capability", "local_deadline",
 })
 
+_CREDENTIAL = re.compile(
+    r"(?:password|secret|token|api[ _-]?key|authorization|credential|cookie|סיסמ[הא]|מפתח גישה)[\"']?\s*[:=]"
+    r"|\b(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{12,}"
+    r"|\bbearer\s+\S+|-----BEGIN [^-]*PRIVATE KEY-----|://[^/\s:]+:[^/\s]+@", re.I,
+)
+
+
+def project_evidence(memory):
+    """Project only approved local MemoryService.evidence excerpts, never file mirrors or metadata."""
+    items = memory.get("items") if isinstance(memory, dict) else None
+    result = []
+    for item in items[:4] if isinstance(items, list) else ():
+        if not isinstance(item, dict) or item.get("category") == "repository":
+            continue
+        reference, text = item.get("reference"), item.get("excerpt")
+        if (not isinstance(reference, str) or not re.fullmatch(r"memory:[0-9a-f]{32}@[1-9][0-9]{0,9}", reference)
+                or not isinstance(text, str) or not 0 < len(text) <= 1024 or _CREDENTIAL.search(text)):
+            continue
+        excerpt = " ".join(text.split()).encode("utf-8", "ignore")[:384].decode("utf-8", "ignore")
+        if excerpt and excerpt.isprintable():
+            result.append({"reference": reference, "excerpt": excerpt})
+        if len(result) == 2:
+            break
+    return result
+
+
+def engineering_memory(memory, *, lookup=None):
+    """Keep attribution in the conversation without storing file mirrors, paths or raw metadata."""
+    items = []
+    for row in project_evidence(memory):
+        item_id, revision = row["reference"].split(":", 1)[1].split("@")
+        if lookup:
+            try:
+                current = lookup(item_id)
+            except KeyError:
+                continue
+            if (current["revision"] != int(revision) or current["status"] != "active"
+                    or current["conflict"] or not current["model_context"] or current["category"] == "repository"
+                    or _CREDENTIAL.search(current["content"])):
+                continue
+        items.append({**row, "id": item_id, "revision": int(revision), "title": row["reference"]})
+    return {"method": memory.get("method", "lexical"), "items": items}
+
 
 def referenced_goal(goal, history):
     """Resolve the topic for routing only. The current instruction stays authoritative."""

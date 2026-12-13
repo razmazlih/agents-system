@@ -6,7 +6,7 @@ const stepKinds = new Set(["node.started", "node.retry", "node.skipped", ...term
 const visibleKinds = new Set([
   ...stepKinds, "task.route", "plan.route", "plan.fallback", "run.planned", "run.replanned", "run.stalled", "intent.classified",
   "model.call", "model.route", "tool.receipt", "report.validation", "context.reduced", "context.visual_omitted", "engineering.checked",
-  "execution.action",
+  "execution.action", "engineering.adapting", "engineering.observed", "engineering.advised",
 ]);
 const limit = 24;
 const text = value => typeof value === "string" ? value : "";
@@ -291,6 +291,21 @@ function describe(event, t) {
         status:source, detail:detail(d.model, d.provider, actionLabel(t, d.action), timing, tokens, attemptText, routing, ...reasoningReceipt(t, d),
           routingReason(t, d.limitation), routingReason(t, d.fallback_reason))};
     }
+    case "engineering.adapting": {
+      const decisions = {
+        inspect_existing: ["Inspecting existing files", "בודק את הקבצים הקיימים"],
+        plan_rejected: ["Revising the draft before planning checks", "ממשיך בטיוטה לפני תכנון הבדיקות"],
+        truncated_design: ["Splitting the work into smaller actions", "מחלק את העבודה לפעולות קטנות יותר"],
+        local_context: ["Working with shorter file excerpts", "עובר לקריאת קטעי קבצים קצרים יותר"],
+      };
+      return {label:Object.hasOwn(decisions, d.reason) ? t(...decisions[d.reason])
+        : t("Working on a private draft", "עובד על טיוטה מבודדת")};
+    }
+    case "engineering.advised":
+      return {label:t("Specialist observations received", "התקבלו הערות מהמומחים")};
+    case "engineering.observed":
+      return {label:t("Draft action", "פעולה בטיוטה"), detail:text(d.action),
+        status:d.ok === true ? received : t("Needs attention", "נדרש תיקון")};
     case "execution.action":
       return {label:d.status === "observed" ? t("Action result received", "התקבלה תוצאת פעולה") :
         d.status === "invalid_action" ? t("Action format rejected", "פורמט הפעולה נדחה") :

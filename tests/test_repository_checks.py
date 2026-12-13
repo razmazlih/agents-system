@@ -55,6 +55,30 @@ class RepositoryChecks(unittest.TestCase):
     def call(self, name, **args):
         return self.broker.dispatch("sample", "repository." + name, args)
 
+    def test_repair_only_source_cannot_claim_a_baseline_or_run_until_replaced(self):
+        original = "def midpoint(left, right):\n    return sum(i for i in range(len(left)))\n"
+        self.broker.dispatch("repair", "files.import", {"files": {
+            "arithmetic.py": original, "test_arithmetic.py": TEST}})
+        receipt = self.broker.dispatch("repair", "repository.inspect", {})
+        args = {"base": receipt["base"], "editable_paths": ["arithmetic.py"], "edits": []}
+        with self.assertRaisesRegex(ExecutionError, "requires repair"):
+            self.broker.dispatch("repair", "repository.verify", args)
+        args["edits"] = [dict(EDIT, search="sum(i for i in range(len(left)))", replacement="0")]
+        with self.assertRaisesRegex(ExecutionError, "python_range"):
+            self.broker.dispatch("repair", "repository.verify", dict(args, edits=[dict(
+                EDIT, search="len(left)", replacement="len(right)")]))
+        with self.assertRaises(ExecutionError):
+            self.broker.dispatch("sample", "repository.verify", args)
+        self.assertFalse(self.calls)
+        args["edits"] = [dict(EDIT, search="return sum(i for i in range(len(left)))")]
+        verified = self.broker.dispatch("repair", "repository.verify", args)
+        self.assertTrue(verified["ok"])
+        self.assertEqual(len(self.calls), 1)
+        staged = self.calls[0][0]
+        self.assertEqual(staged["test_arithmetic.py"], TEST.encode())
+        self.assertNotIn(b"range", staged["arithmetic.py"])
+        self.assertEqual(self.broker.dispatch("repair", "files.read", {"path": "arithmetic.py"})["content"], original)
+
     def test_manifest_text_symbol_dependency_and_diff_are_scoped_to_candidate(self):
         self.assertEqual([row["path"] for row in self.inspect["files"]], ["arithmetic.py"])
         self.assertEqual(self.inspect["editable_paths"], ["arithmetic.py"])

@@ -1,10 +1,17 @@
-"""Typed behavior checks for command-line software in the existing sandbox."""
+"""Engineering verification identities and typed command-line behavior checks."""
 
+import json
 from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
-from .protocol import ExecutionError, Strict, validate_tree_paths
+from .protocol import ExecutionError, Strict, digest, validate_tree_paths
+
+
+def verification_digest(project, request, replays):
+    """Bind the exact edits, scope, behavioral checks and ordered inherited checks."""
+    return digest(json.dumps([project, request, replays], sort_keys=True, separators=(",", ":"),
+                             ensure_ascii=True, allow_nan=False).encode())
 
 
 _Text = Annotated[str, Field(max_length=512)]
