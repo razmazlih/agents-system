@@ -12,6 +12,7 @@ import sys
 from typing import Callable
 
 from .development_lock import resolve
+from .web_builds import BUILDS, claims_web_build
 from .protocol import ExecutionError, MAX_FILES, MAX_FILE_BYTES, MAX_PROJECT_BYTES, validate_tree_paths
 
 
@@ -67,8 +68,8 @@ def _object(pairs):
     return result
 
 
-def _json(data):
-    if len(data) > MAX_CONFIG:
+def _json(data, *, limit=MAX_CONFIG):
+    if len(data) > limit:
         _problem("manifest_limit")
     try:
         value = json.loads(data.decode("utf-8"), object_pairs_hook=_object)
@@ -82,6 +83,7 @@ def _json(data):
 @dataclass
 class Sources:
     files: dict[str, bytes]
+    web_profile: str | None = None
     languages: set[str] = field(default_factory=set)
     frameworks: set[str] = field(default_factory=set)
     py: list[str] = field(default_factory=list)
@@ -368,11 +370,17 @@ class Adapter:
     server: tuple[str, str] | None = None
 
     def plan(self, action, source):
+        if spec := BUILDS.get(self.profile):
+            if action == "typecheck":
+                return [spec.typecheck]
+            return [spec.build] if action in {"build", "test"} else []
         factories = {"build": self.build, "test": self.test, "lint": self.lint}.get(action, ())
         return [cmd for make in factories for cmd in make(source)]
 
 
 ADAPTERS = (
+    *(Adapter(spec.profile, lambda s, key=spec.profile: s.web_profile == key, (), (), (), ("static", spec.entry))
+      for spec in BUILDS.values()),
     Adapter("bottle-web", lambda s: s.bottle_pin and s.bottle_entry and "index.html" in s.html and bool(s.js)
             and not s.node_runtime and s.languages <= WEB | {"Python"} and s.frameworks == {"Bottle"},
             (_python_build, _javascript_build, _html_build), (_python_test, _javascript_test),
@@ -394,12 +402,17 @@ def _inspect(files):
     s = Sources(files)
     try:
         _inventory(s)
-        _packages(s)
-        _imports(s)
-        _typescript(s)
-        _test_layout(s)
-        _assets(s)
-        _python(s)
+        if web := claims_web_build(files):
+            s.frameworks.update(web.frameworks)
+            web.validate(files, _json)
+            s.web_profile = web.profile
+        else:
+            _packages(s)
+            _imports(s)
+            _typescript(s)
+            _test_layout(s)
+            _assets(s)
+            _python(s)
     except ExecutionError as error:
         s.issues.add(error.code)
     adapter = next((a for a in ADAPTERS if a.matches(s)), None) if not s.issues else None
@@ -413,7 +426,7 @@ def _inspect(files):
 
 def detect(files: dict[str, bytes]) -> dict:
     source, adapter = _inspect(files)
-    actions = [op for op in ("build", "test", "lint") if adapter and adapter.plan(op, source)]
+    actions = [op for op in ("build", "test", "lint", "typecheck") if adapter and adapter.plan(op, source)]
     if adapter and adapter.server:
         actions.append("serve")
     return {"profile": adapter.profile if adapter else None, "status": "supported" if adapter else "unsupported",
@@ -423,7 +436,7 @@ def detect(files: dict[str, bytes]) -> dict:
 
 def commands(files: dict[str, bytes], profile: str, action: str) -> list[tuple[str, ...]]:
     source, adapter = _inspect(files)
-    if adapter is None or adapter.profile != profile or action not in ("build", "test", "lint"):
+    if adapter is None or adapter.profile != profile or action not in ("build", "test", "lint", "typecheck"):
         _problem("unsupported_action")
     plan = adapter.plan(action, source)
     if not plan:

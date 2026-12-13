@@ -33,8 +33,19 @@ RUN --mount=type=secret,id=build_ca,target=/etc/ssl/certs/ca-certificates.crt \
     PIP_CERT=/etc/ssl/certs/ca-certificates.crt python -m pip install --disable-pip-version-check --no-cache-dir --upgrade -r /tmp/relay-pip-bootstrap.txt \
     && rm /tmp/relay-pip-bootstrap.txt
 
+# Provision the reviewed web toolchain once. No npm resolution or lifecycle
+# scripts run in a project job. The broker checks this lock against its own.
+COPY execution/react_vite/package.json execution/react_vite/package-lock.json /opt/relay-web/
+RUN --mount=type=secret,id=build_ca,target=/etc/ssl/certs/ca-certificates.crt \
+    cd /opt/relay-web && npm ci --ignore-scripts --no-audit --no-fund --engine-strict \
+        --cafile=/etc/ssl/certs/ca-certificates.crt && npm cache clean --force \
+    && chmod -R a+rX /opt/relay-web
+
 ENV HOME=/tmp PATH=/usr/local/bin:/usr/bin:/bin PYTHONUNBUFFERED=1
 USER 65532:65532
+RUN test -r /opt/relay-web/package-lock.json \
+    && node /opt/relay-web/node_modules/typescript/bin/tsc --version \
+    && node /opt/relay-web/node_modules/vite/bin/vite.js --version
 
 # The registered full-checkout lanes for Relay itself require Git and the locked
 # Python dependencies before the networkless job starts.

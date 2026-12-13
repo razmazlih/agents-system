@@ -1,5 +1,9 @@
 # Status
 
+## React/Vite TypeScript · 2026-12-13
+
+Auto creation, compiler feedback, repair and retained edits have [controlled Cloud evidence](docs/validation/react-vite-2026-12-13.md). The enforcing OCI and real-model gates remain open. Existing model scores below predate this profile.
+
 ## Adaptive execution qualification · 2026-12-13
 
 Runtime `5c20d7d` verified 20/20 public Auto tasks including 5/5 continuations, with zero false successes or blocks. Gemma 4 12B used 49 calls, 39,600 measured tokens and 174.465 summed case seconds. A preceding 19/20 run exposed an intent regression and is retained.

@@ -13,7 +13,7 @@ from orchestration.reports import InvalidReport
 _PROBES = {
     "inspect": (set(), set()), "read": ({"path"}, {"offset", "limit"}),
     "search": ({"query"}, set()), "build": (set(), set()), "test": (set(), set()),
-    "lint": (set(), set()), "serve": (set(), set()),
+    "typecheck": (set(), set()), "lint": (set(), set()), "serve": (set(), set()),
     "browser": ({"check"}, {"selector"}), "cli": ({"runtime", "entry"}, set()),
 }
 _EDITS = {"write": {"path", "content"}, "patch": {"path", "old", "new"}}

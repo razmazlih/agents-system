@@ -65,6 +65,7 @@ from orchestration.planning import EngineLimits, InvalidTask
 from orchestration.auto_routing import route_goal, warrants_deliberation
 from strategy_contract import DynamicStrategy
 from orchestration.source_actions import construct_source, source_signature, standalone_manifest
+from execution import web_builds
 from orchestration.engineering_actions import Correction, InspectedEdit, develop, inspected_sources
 from orchestration.action_engine import action_key
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS
@@ -2107,7 +2108,7 @@ _INTERFACE = re.compile(
 def _file_interface(edit):
     path, content = edit["path"], edit["content"]
     result = {"path": path}
-    if path.lower().endswith((".html", ".htm")):
+    if path.lower().endswith((".html", ".htm", ".tsx")):
         parser = _MarkupInterface()
         try:
             parser.feed(content)
@@ -3991,7 +3992,8 @@ class EngineeringRun:
     async def _work(self, step, goal, workspace, scope, project, run_id, budget, emit, *, context, replies,
                     memory, state, persist, initial=None, previous=(), failure=None, contract=None):
         """The work cursor may precede a design. Only the checked contract leaves this node."""
-        manifest, entry = standalone_manifest(goal) if not workspace["files"] else ((), None)
+        web = web_builds.BUILDS.get(workspace.get("selected_web_build"))
+        manifest, entry = standalone_manifest(goal) if not web and not workspace["files"] else ((), None)
         previous_user = [row["content"][:450] for row in context[-4:] if row["role"] == "user"]
         inputs = {"requirements": goal, **({"replies": replies} if replies else {}),
                   **({"earlier_user_turns": previous_user} if previous_user else {}),
@@ -4017,6 +4019,14 @@ class EngineeringRun:
             'Serve locally, no external resources or secrets. Implement general behavior. '
             'When edits are ready return {"action":"submit"} immediately. Relay then builds, tests and requests repairs.'
         )
+        if web:
+            system += ("\n" + web.instructions + " Use stable literal id attributes for browser checks. "
+                       "Probe with typecheck, build or browser. The browser serves the compiled dist.")
+            if not known:
+                required.update(web.required)
+                if not previous:
+                    previous = [{"path": path, "content": data.decode(), "expected_sha256": None}
+                                for path, data in web.starter().items()]
         memory_items = project_evidence(memory)
         if (workspace.get("verification") or {}).get("browser"):
             system += ('\nPreserve existing interactions and responsive layout on narrow and wide screens. '
@@ -4059,7 +4069,7 @@ class EngineeringRun:
                     return {"action": "read", "path": path, "offset": offset, "limit": sizes[path] - offset}
             # Spend the first decision on the project itself. Optional advice
             # is useful after a setback or when the operator requests depth.
-            if ("advice" not in current and not previous and
+            if ("advice" not in current and not failure and
                     (journal["feedback"] or (current["observation"] or {}).get("ok") is False
                      or step.strength in {"deep", "strong"})):
                 current["advice"] = await self._advice(step, goal, budget, emit)
@@ -4186,6 +4196,9 @@ class EngineeringRun:
             # Reuse inspection only for this edit's target in the actual
             # dispatched prompt. Unrelated previews grant no future coverage.
             target = raw.get("path")
+            if web and raw.get("action") in ("write", "patch") and not (
+                    isinstance(target, str) and web.editable(target)):
+                raise Correction("edit_only_profile_source_files")
             if (raw.get("action") in ("write", "patch") and isinstance(target, str)
                     and target in data.get("inspected_source", {})):
                 return InspectedEdit(raw, data["inspected_source"][target])
@@ -4205,7 +4218,7 @@ class EngineeringRun:
                             for row in interfaces}
             saved = workspace.get("verification") or {}
             service_state = self._requires_service_state(goal, saved)
-            static_page = not service_state and bool(manifest or (saved.get("browser") or {}).get("server") == "static"
+            static_page = not service_state and bool(web or manifest or (saved.get("browser") or {}).get("server") == "static"
                                                     or "index.html" in selector_map and not saved and
                                                     not any(p.endswith((".py", ".cjs", ".mjs")) or p == "package.json"
                                                             for p in selector_map))
@@ -4231,6 +4244,11 @@ class EngineeringRun:
                 if static_page:
                     value = _ground_button_checks(value, goal)
                 browser = value.get("browser") or {}
+                if web:
+                    if not browser or browser.get("server", "static") != "static" or value.get("cli"):
+                        raise InvalidReport("Use static browser actions on the compiled application")
+                    browser = dict(browser, entry=web.entry)
+                    value = dict(value, browser=browser, build_outputs=list(web.outputs))
                 static = browser.get("server", "static") == "static" and bool(browser)
                 if static and "entry" not in browser and (saved.get("browser") or {}).get("server") == "static":
                     # A compact plan describes behavior. The approved revision
@@ -4274,6 +4292,8 @@ class EngineeringRun:
         if step.id == "design":
             args = (dict(scope, preflight=True),) if scope else ()
             workspace = await self.broker.call(project, "engineering.inspect", *args)
+            if workspace.get("unsupported_web_build"):
+                raise ExecutionError("unsupported_environment", "Review the web profile, package versions and lock")
             if test_only:
                 if not workspace["files"]:
                     raise ExecutionError("checks_unavailable", "Open a conversation with a software revision or provide a project workspace with tests")
@@ -4287,6 +4307,18 @@ class EngineeringRun:
                         **({"first_action": first} if first else {}),
                         **({"consulted_memory": memory} if memory else {})}
 
+            profile = (workspace.get("development") or {}).get("profile")
+            if not workspace["files"]:
+                profile = web_builds.requested(goal)
+                if profile and standalone_manifest(goal)[0]:
+                    raise ExecutionError("unsupported_environment", "A web build requires its manifest, lock and compiled files")
+            elif web_builds.requested(goal) and profile not in web_builds.BUILDS:
+                raise ExecutionError("unsupported_environment", "This workspace does not match an approved web build")
+            if profile in web_builds.BUILDS:
+                if not adaptive or profile not in workspace.get("web_builds", ()):
+                    raise ExecutionError("broker_upgrade_required", "The web build requires an updated execution broker")
+                workspace["selected_web_build"] = profile
+                return start_work("web_build")
             if not replies and (heading := await self._heading_edit(project, scope, workspace, goal)):
                 checked, edit = heading
                 emit("engineering.designed", {"node_id": step.id, "steps": 0})

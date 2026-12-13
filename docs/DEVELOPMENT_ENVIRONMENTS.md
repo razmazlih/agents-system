@@ -1,5 +1,27 @@
 # Managed development environments
 
+## React with Vite and TypeScript
+
+In **Auto**, ask Relay to build an interactive React app. For example, ask for a searchable reading list with a filter and separate list and form components. In the same conversation, request a second filter, then ask to run the tests without changing anything. Use a new conversation to create a separate project. This path requires the current full broker and a rebuilt, pinned [execution image](ENGINEERING.md). An older image lacks the reviewed toolchain.
+
+Relay stages the starter through ordinary revision-bound source edits. It includes a root HTML document, a strict compiler configuration, an npm manifest and lock, and a small `src/main.tsx` that mounts the default export of `src/App.tsx`. The worker can read, search, write and patch modules, probe the project, then submit it to the existing verifier. The lock consumes about 29 KB of the initial 60 KB draft allowance. Later edits only include changed files. Existing project quotas, per-command limits and replay budgets apply.
+
+### Compatible imports
+
+An administrator can import a project into an empty workspace using the existing source approval process. Include source and manifests only. Ask Auto to update the imported React application. The resulting revision belongs to the conversation. The imported workspace stays intact. Explicit repository scope, frozen tests and adoption continue through repository engineering.
+
+- Use the approved [package manifest](../execution/react_vite/package.json), [lock](../execution/react_vite/package-lock.json) and [compiler options](../execution/react_vite/tsconfig.json). JSON formatting and key order may vary. Use the same simple project name and optional numeric version in the manifest and both root lock records. Standard Vite dev, preview and build scripts may be present. The broker ignores them.
+- Use the [starter HTML structure](../execution/web_builds.py) with one root and one module at `/src/main.tsx`. The title, language and direction can vary. Keep local TypeScript, TSX and CSS in `src/`. Import React, React DOM and local components. The profile excludes custom Vite configurations, plugins, alternative package managers, additional dependencies, backend servers and arbitrary asset pipelines.
+- A dependency change requires reviewing and updating the application-owned lock, rebuilding the image and pinning its immutable ID. The build-time npm installation checks tarball integrity and ignores lifecycle scripts. No per-project npm acquisition or grants are added. The Python wheel approval path remains separate.
+
+### What the checks cover
+
+The named `typecheck` action runs the pinned compiler with no emission. The `build` action type-checks and bundles the app with an application-owned Vite driver. The `test` and `serve` actions build and check the rendered mount and responsive layout in isolated Chromium. Serve can also require visible text. Use a draft browser action for specific interactions. The profile has no project-defined unit test runner.
+
+Conversation verification independently rebuilds the exact candidate and uses browser assertions on the compiled output. Continuations must replay inherited checks. A read-only rerun compares the rebuilt digest with the retained delivery. The archive holds source, lock and fixed `dist/` outputs. Only the output directory is exposed to the preview frame. The server lives for the browser job and the delivery links follow the existing expiration policy.
+
+To extend web support, register a reviewed `WebBuild` and corresponding fixed sandbox command. Keep detection, allowed inputs, dependency identity, entry, outputs and edit policy application-owned. Exercise both approval denials and the [Auto and OCI tests](../tests/test_web_builds.py). [Cloud evidence and local verification](validation/react-vite-2026-12-13.md)
+
 ## Phase 10 acceptance criteria
 
 The Cloud checkout began at the unpublished Phase 9 checkpoint `cadef04db4e1f72f68de149f015ff2046fdd0b83`. Upstream main was `dc4030bf1096e1937d38265b3459c8677d877716`. All 360 existing offline tests passed before the change. Codex implements the adapters and public fixtures. The trusted harness evaluates outputs. No model inference is needed to qualify a package workflow.

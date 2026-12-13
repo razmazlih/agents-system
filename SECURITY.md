@@ -2,6 +2,8 @@
 
 ## Engineering drafts
 
+The [React/Vite profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) moves npm acquisition to operator provisioning of the execution image. The broker checks the complete approved lock and fixed compiler configuration. The driver checks the image lock hash, uses immutable tools, disables Vite configuration and environment file discovery and ignores package scripts. Every build still needs the existing sandbox checks. Treat compiled code as untrusted. Preview serves only registered output files under the existing content policy. A successful browser probe grants no ticket or adoption authority.
+
 User file restrictions can narrow repository work. Relay asks the broker for the original scope first. Named targets must already be visible and editable. A missing file, protected test or target outside the operator's list cannot be enrolled through prose. On resume, the same source, scope and request checks apply. Conflict with a wider prohibition keeps the operation out of execution.
 
 A Python module whose only unsupported construct is sequence traversal with a variable length bound can be marked `repair_only`. It can supply an exact edit anchor. It cannot enter the executable source graph, satisfy imports, authorize an unrelated file, or claim baseline verification. Every touched module must pass the original bounded profile before verification, and the operator still controls adoption. A requested baseline on such a target is blocked.
