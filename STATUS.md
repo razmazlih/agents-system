@@ -4,7 +4,7 @@
 
 Runtime `5c20d7d` verified 20/20 public Auto tasks including 5/5 continuations, with zero false successes or blocks. Gemma 4 12B used 49 calls, 39,600 measured tokens and 174.465 summed case seconds. A preceding 19/20 run exposed an intent regression and is retained.
 
-Seven development probes verified 4/7 on main and 7/7 after corrections, including two sites with unchanged verification paths. A separate new transfer case passed on both versions. An intermediate false success led to full-diff review after a baseline without passing checks. The private comparison is outstanding. A synthetic two-UID transport check shares an administrator and cannot qualify a release. PR #44 stays in draft. [Results and operator handoff](docs/validation/execution-qualification-2026-12-13.md)
+Seven development probes verified 4/7 on main and 7/7 after corrections, including two sites with unchanged verification paths. A separate new transfer case passed on both versions. An intermediate false success led to full-diff review after a baseline without passing checks. The private comparison is outstanding. A synthetic two-UID transport check shares an administrator and cannot qualify a release. PR #44 is accepted for internal development under the [updated policy](docs/CODEX_COMPARISON.md#internal-development-merges). This supersedes earlier merge restrictions in the historical reports. Generalization remains independently unverified. [Results and operator handoff](docs/validation/execution-qualification-2026-12-13.md)
 
 ## Earlier execution reliability · 2026-12-13
 
