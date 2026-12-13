@@ -5,6 +5,8 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -13,6 +15,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from agents import AgentRegistry
+from execution.broker import Broker
 from execution.engineering_checks import verification_digest
 from execution.protocol import ExecutionError, digest, fingerprint
 from execution.source_index import source_excerpt
@@ -520,6 +523,121 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_auto_medium_changes_strategy_when_a_failed_candidate_returns(self):
+        await self._exercise_candidate_recovery(can_fix=True)
+
+    async def test_auto_medium_exhausts_repeated_repairs_without_delivery_or_resume(self):
+        await self._exercise_candidate_recovery(can_fix=False)
+
+    async def test_auto_medium_resumes_the_same_recovery_without_rechecking_failed_drafts(self):
+        await self._exercise_candidate_recovery(can_fix=True, interrupt=True)
+
+    async def _exercise_candidate_recovery(self, *, can_fix, interrupt=False):
+        goal = "Build a Python CLI script named answer.py that prints the number 81."
+        original, repeated, fixed = "print(9*2)", "print(9+2)", "print(9**2)"
+        observed, corrections = [], []
+        interrupted = False
+
+        class ObservedBroker(Broker):
+            def dispatch(self, project, operation, args, **options):
+                nonlocal interrupted
+                if operation in {"engineering.explore", "engineering.verify"}:
+                    action = args.get("action", {}).get("name", "verify")
+                    edits = [edit["content"] for edit in args.get("edits", [])]
+                    if (interrupt and not interrupted and action == "inspect" and edits == [original]
+                            and ("verify", [repeated]) in observed):
+                        interrupted = True
+                        raise ExecutionError("broker_unavailable", "Synthetic interruption during recovery")
+                    observed.append((action, edits))
+                return super().dispatch(project, operation, args, **options)
+
+        class Commands:
+            def run(self, files, argv, **options):
+                source = files["answer.py"].decode()
+                if set(files) != {"answer.py"} or source not in {original, repeated, fixed}:
+                    raise AssertionError("Unexpected fixture source")
+                if argv == ("python", "-m", "compileall", "-q", "."):
+                    compile(source, "answer.py", "exec")
+                    return SimpleNamespace(exit_code=0, stderr="", stdout="", duration_ms=1, artifacts={})
+                if argv != ("python", "answer.py"):
+                    raise AssertionError("Unexpected fixture command")
+                result = subprocess.run([sys.executable, "-I", "-c", source], capture_output=True, text=True,
+                                        check=False, timeout=3)
+                return SimpleNamespace(exit_code=result.returncode, stderr=result.stderr, stdout=result.stdout,
+                                       duration_ms=1, artifacts={})
+
+        def send(request):
+            messages = json.loads(request.content)["messages"]
+            payload = json.loads(messages[-1]["content"])
+            if messages[0]["content"].startswith("Software delivery intent"):
+                answer = {"intent": "build", "target": "source"}
+            elif "browser_test_date" in payload:
+                answer = {"design": "Check the requested stdout", "cli": {
+                    "runtime": "python", "entry": "answer.py", "stdout_contains": "81"}}
+            elif "failure_evidence" in payload:
+                corrections.append(payload)
+                self.assertEqual(payload["frozen_checks"]["stdout_contains"], "81")
+                changed_strategy = len(corrections) > 2
+                if changed_strategy:
+                    evidence = json.loads(payload["failure_evidence"])
+                    self.assertEqual(evidence["error"], "cli_assertion_failed")
+                    self.assertIn("candidate_recovery", evidence)
+                    self.assertEqual(payload["current_source"]["answer.py"], original)
+                replacement = "9**2" if changed_strategy and can_fix else "9+2"
+                answer = {"action": "patch", "path": "answer.py", "old": "9*2", "new": replacement}
+            elif payload.get("draft"):
+                answer = {"action": "submit"}
+            else:
+                answer = {"action": "write", "path": "answer.py", "content": original}
+            return httpx.Response(200, json={"model": "fixture:local", "choices": [
+                {"message": {"content": json.dumps(answer)}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 150, "completion_tokens": 30}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(send))
+        with TemporaryDirectory(dir="/tmp") as root, patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with services(Path(root), Commands(), broker_factory=ObservedBroker,
+                                client_role="OPERATOR") as (api, publication):
+                route = "/api/projects/default/conversations"
+                created = (await api.post(route, json={"title": "Adaptive recovery"})).raise_for_status().json()
+                chat = f"{route}/{created['id']}"
+                response = await api.post(chat + "/messages", json={"prompt": goal, "mode": "auto", "strength": "medium"})
+                run_path = f"{chat}/runs/{response.raise_for_status().json()['id']}"
+                row, events = await observe_run(api, run_path, timeout=12)
+                if interrupt:
+                    self.assertTrue(interrupted)
+                    self.assertEqual(row["error"]["code"], "broker_unavailable")
+                    self.assertTrue(row["resumable"])
+                    self.assertEqual(publication.publish_count, 0)
+                    (await api.post(run_path + "/resume", json={})).raise_for_status()
+                    row, events = await observe_run(api, run_path, timeout=12)
+                checked = [edits for action, edits in observed if action == "verify"]
+                strategies = [(event["detail"]["strategy"], event["detail"]["attempt"]) for event in events
+                              if event["kind"] == "run.stage" and event["detail"].get("reason") == "repeated_candidate"]
+                self.assertEqual((row["strategy"], row["status"]),
+                                 ("engineering", "completed" if can_fix else "failed"), row.get("error"))
+                self.assertIn(("inspect", [original]), observed[observed.index(("verify", [repeated])) + 1:])
+                if can_fix:
+                    self.assertEqual(checked, [[original], [repeated], [fixed]])
+                    self.assertEqual(len(corrections), 3)
+                    self.assertEqual(strategies, [("inspect_and_repair", 3)] * (2 if interrupt else 1))
+                    delivery = row["result"]["delivery"]
+                    self.assertEqual(delivery["source_sha256"], fingerprint({"answer.py": fixed.encode()}))
+                    self.assertEqual(delivery["download_url"], publication.last_url)
+                    self.assertEqual(publication.publish_count, 1)
+                    self.assertTrue(row["result"]["simulated"])
+                else:
+                    self.assertEqual(checked, [[original], [repeated]])
+                    self.assertEqual(len(corrections), 4)
+                    self.assertEqual(strategies, [("inspect_and_repair", 3), ("rework_behavior", 4)])
+                    self.assertEqual(row["error"]["code"], "checks_failed")
+                    self.assertEqual(row["error"]["recovery"], {
+                        "checked_candidates": 2, "repair_attempts": 4, "strategy_switches": 2})
+                    self.assertFalse(row["resumable"])
+                    self.assertFalse(row["result"])
+                    self.assertEqual(publication.publish_count, 0)
+                    self.assertEqual((await api.post(run_path + "/resume")).status_code, 409)
+
     async def test_incomplete_design_can_probe_revise_and_verify_without_leaking_observations(self):
         goal = "Build a Python CLI script named answer.py that prints the number 81."
         source = "print(9**2)"

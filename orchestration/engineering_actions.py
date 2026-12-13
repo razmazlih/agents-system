@@ -148,7 +148,7 @@ def _record_read(state, observation, existing):
 
 async def develop(*, workspace, scope, project, goal, broker, propose, emit, node_id, persist, state,
                   manifest=(), contract=None, initial=None, previous=(), failure=None, binding=None, required=(),
-                  read_fits=None):
+                  read_fits=None, investigation_only=False):
     """Collect model-selected actions until a draft is submitted. No verification authority here."""
     base = workspace["base"]
     existing = {row["path"]: row["sha256"] for row in workspace["files"]}
@@ -175,7 +175,10 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
             if failure and raw == {"action": "submit"} and current["files"] == {
                     edit["path"]: edit["content"] for edit in previous}:
                 raise Correction("repair_before_resubmitting")
-            return _checked(raw, current, existing, manifest, required)
+            action = _checked(raw, current, existing, manifest, required)
+            if investigation_only and action["action"] not in {"inspect", "read", "search", "write", "submit"}:
+                raise Correction("investigate_source_before_verification")
+            return action
         except (ValidationError, UnicodeError):
             raise Correction("invalid_action_format") from None
 

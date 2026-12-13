@@ -716,17 +716,58 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         browser = {"passed": False, "error": "chromium_unavailable"}
         request = adapter._verification_request("c" * 64, [HTML], {"browser": BROWSER}, None, False)
         adapter.broker.call.side_effect = [{"ok": False, "commands": [], "browser": browser},
+                                           {"ok": False, "commands": [], "error": "retained_browser_replay_failed",
+                                            "browser_replays": [{"passed": False, "error": "browser_runtime_error"}]},
                                            {"ok": True, "commands": [], "browser": browser,
                                             "verification_sha256": verification_digest("one", request, []),
                                             "archive_sha256": "f" * 64,
                                             "source_sha256": "d" * 64, "ticket": "fixture"}]
-        for code in ("sandbox_unavailable", "invalid_evidence"):
+        for code in ("sandbox_unavailable", "sandbox_unavailable", "invalid_evidence"):
             with self.assertRaises(ExecutionError) as failed:
                 await adapter.execute_step(plan.nodes[2], plan=plan, goal="Build", context=[], prior=prior,
                                            budget=budget, project="one", run_id="fixture", emit=emit)
             self.assertEqual(failed.exception.code, code)
         adapter.gateway.generate.assert_not_called()
-        self.assertEqual(adapter.broker.call.await_count, 2)
+        self.assertEqual(adapter.broker.call.await_count, 3)
+
+    async def test_staged_repair_switches_with_a_broker_without_draft_exploration(self):
+        source = {"path": "answer.py", "content": "print(5)", "expected_sha256": None}
+        fixed = dict(source, content="print(25)")
+        contract = {"cli": {"entry": "answer.py", "runtime": "python", "stdout_contains": ["25"]},
+                    "single_file": False}
+        workspace = {"base": "c" * 64, "files": [], "wheels": []}
+        request = EngineeringRun._verification_request(workspace["base"], [fixed], contract, None, False)
+        broker = SimpleNamespace(call=AsyncMock(side_effect=[
+            {"ok": False, "commands": [], "cli": {"passed": False, "stdout": False}},
+            {"ok": True, "commands": [], "cli": {"passed": True, "stdout": True},
+             "verification_sha256": verification_digest("one", request, []),
+             "archive_sha256": "f" * 64, "source_sha256": "d" * 64, "ticket": "fixture"},
+        ]))
+        prompts = []
+
+        async def generate(**kwargs):
+            prompts.append(json.loads(kwargs["prompt"]))
+            proposal = source if len(prompts) == 1 else fixed
+            return SimpleNamespace(text=json.dumps({"edits": [{"path": proposal["path"],
+                                                              "content": proposal["content"]}]}),
+                                   provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget()
+        goal = "Build a command line program to print five squared"
+        emit = lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        result = await runner.execute_step(plan.nodes[2], plan=plan, goal=goal, context=[],
+                                           prior={"design": {"design": contract, "workspace": workspace},
+                                                  "implementation": {"edits": [source]}},
+                                           budget=budget, project="one", run_id="fixture", emit=emit)
+        self.assertEqual(result["edits"], [fixed])
+        self.assertEqual([call.args[1] for call in broker.call.await_args_list], ["engineering.verify"] * 2)
+        self.assertEqual(len(prompts), 2)
+        failure = json.loads(prompts[1]["failure_evidence"])
+        self.assertEqual(failure["candidate_recovery"]["strategy"], "inspect_and_repair")
+        self.assertFalse(failure["cli"]["stdout"])
 
     async def test_native_envelope_progresses_at_same_budget_and_refuses_large_required_input(self):
         shift_goal, sources = CASES["shifts"]

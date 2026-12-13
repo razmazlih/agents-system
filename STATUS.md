@@ -1,5 +1,9 @@
 # Status
 
+## Engineering candidate recovery · 2026-12-13
+
+Auto engineering can switch methods when a repair reproduces rejected source. The lookup avoids a duplicate check and the saved cursor retains the best observed source and evidence. An authenticated synthetic replay passed, and a hybrid Ollama repair passed enforcing OCI and an independent check of the downloaded ZIP. The unscripted smoke stopped before candidate verification. [Case, evidence and remaining gates](docs/validation/candidate-recovery-2026-12-13.md)
+
 ## React/Vite TypeScript · 2026-12-13
 
 The [hosted OCI gate](https://github.com/razmazlih/agents-system/actions/runs/49101597648/job/151043732693) passed on `ac303dfd` with scripted Auto decisions and real isolated compilation, browser checks, repair, retained edits and delivery. The [validation record](docs/validation/react-vite-2026-12-13.md) distinguishes this from the earlier Cloud adapter. Autonomous React development with an installed model remains unverified. Existing model scores below predate this profile.

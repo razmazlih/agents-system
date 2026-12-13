@@ -7,6 +7,7 @@ import re
 import sqlite3
 
 from execution.protocol import ExecutionError
+from orchestration.candidate_loop import MAX_CHECKS, MAX_REPAIR_ATTEMPTS, RECOVERY_STRATEGIES
 from .hybrid import Hybrid
 from .knowledge import Knowledge
 from .passages import PassageQuery
@@ -28,6 +29,17 @@ _CAUSES = {
     "thinking_exhausted": "reasoning budget", "broker_unavailable": "broker",
     "sandbox_unavailable": "sandbox", "sandbox_timeout": "sandbox timeout",
 }
+_CANDIDATE_RECOVERY = {
+    "inspect_and_repair": "source inspection and targeted repair",
+    "rework_behavior": "a redesign of the failing behavior",
+}
+_CANDIDATE_STOPS = {
+    "check_limit": "The verification limit was reached.",
+    "repair_limit": "The repair limit was reached.",
+    "no_progress": "The checks showed no further progress.",
+}
+_CANDIDATE_CHECKS = {"commands": "build or test commands", "cli": "command-line behavior", "browser": "browser behavior",
+                     "retained_browser": "retained browser behavior", "verification": "sandbox verification"}
 
 
 class MemoryService:
@@ -188,14 +200,25 @@ class MemoryService:
                        json_extract(detail,'$.stage') AS stage, json_extract(detail,'$.reason') AS reason,
                        json_extract(detail,'$.fallback_reason') AS fallback,
                        json_type(detail,'$.simulated') AS simulated, json_extract(detail,'$.provider') AS provider,
-                       json_extract(detail,'$.transport') AS transport
+                       json_extract(detail,'$.transport') AS transport, json_extract(detail,'$.strategy') AS strategy,
+                       json_extract(detail,'$.failure_profile') AS failure_profile,
+                       CASE WHEN json_type(detail,'$.attempt')='integer'
+                           THEN json_extract(detail,'$.attempt') END AS attempt,
+                       CASE WHEN json_type(detail,'$.checked_candidates')='integer'
+                           THEN json_extract(detail,'$.checked_candidates') END AS checked_candidates,
+                       CASE WHEN json_type(detail,'$.repair_attempts')='integer'
+                           THEN json_extract(detail,'$.repair_attempts') END AS repair_attempts,
+                       CASE WHEN json_type(detail,'$.strategy_switches')='integer'
+                           THEN json_extract(detail,'$.strategy_switches') END AS strategy_switches
                 FROM conversation_run_events WHERE run_id=? AND kind IN (
                     'model.call','model.route','intent.classified','execution.action','engineering.adapting',
-                    'repository.observation','run.stage') ORDER BY id LIMIT 257
+                    'repository.observation','run.stage','engineering.recovery') ORDER BY id LIMIT 257
             """, (saved["id"],)).fetchall()
         if len(rows) > 256:
             return None
         action = recovery = cause = None
+        candidate_strategy = candidate_counts = candidate_profile = None
+        candidate_attempt = 0
         for row in rows:
             if row["simulated"] == "true" or row["provider"] == "mock" or row["transport"] == "injected":
                 return None
@@ -214,6 +237,19 @@ class MemoryService:
                 cause, recovery = "invalid action", "action correction"
             elif kind == "run.stage" and row["stage"] == "correct":
                 recovery = recovery or "targeted correction"
+                if (row["reason"] == "repeated_candidate" and row["strategy"] in _CANDIDATE_RECOVERY
+                        and 1 <= (row["attempt"] or 0) <= MAX_REPAIR_ATTEMPTS):
+                    candidate_strategy = _CANDIDATE_RECOVERY[row["strategy"]]
+                    candidate_attempt = max(candidate_attempt, row["attempt"])
+            elif kind == "engineering.recovery":
+                checks, attempts, switches = (row[key] or 0 for key in
+                                              ("checked_candidates", "repair_attempts", "strategy_switches"))
+                if (row["status"] in {"verified", "exhausted"} and row["strategy"] in _CANDIDATE_RECOVERY
+                        and 1 <= checks <= MAX_CHECKS and 1 <= attempts <= MAX_REPAIR_ATTEMPTS
+                        and 1 <= switches <= len(RECOVERY_STRATEGIES)):
+                    candidate_strategy = _CANDIDATE_RECOVERY[row["strategy"]]
+                    candidate_counts = checks, attempts, switches
+                    candidate_profile = _CANDIDATE_CHECKS.get(row["failure_profile"])
         usage, error = saved["usage"], saved.get("error") or {}
         cause = _CAUSES.get(error.get("reason"), _CAUSES.get(error.get("code"), cause))
         facts = []
@@ -221,7 +257,20 @@ class MemoryService:
             facts.append(f"Observed issue was {cause}.")
         if action:
             facts.append(f"Last tracked action was {action}.")
-        if recovery:
+        if candidate_strategy:
+            if candidate_profile:
+                facts.append(f"The first failed check was in {candidate_profile}.")
+            facts.append(f"A repeated candidate prompted {candidate_strategy}.")
+            if candidate_counts:
+                checks, attempts, switches = candidate_counts
+                facts.append(f"{checks} {'candidate' if checks == 1 else 'candidates'} checked, "
+                             f"{attempts} repair {'attempt' if attempts == 1 else 'attempts'}, "
+                             f"{switches} strategy {'change' if switches == 1 else 'changes'}.")
+            elif candidate_attempt:
+                facts.append(f"Recovery reached repair attempt {candidate_attempt}.")
+            if error.get("code") == "checks_failed" and error.get("reason") in _CANDIDATE_STOPS:
+                facts.append(_CANDIDATE_STOPS[error["reason"]])
+        elif recovery:
             facts.append(f"The run attempted {recovery}.")
         for key, unit in (("calls", "model calls"), ("elapsed_ms", "ms elapsed")):
             value = usage.get(key)

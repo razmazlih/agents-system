@@ -442,6 +442,58 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([entry["kind"] for entry in events].count("run.planned"), 1)
         self.assertEqual(self.repo.events(*self.key, run_id, after=events[-2]["id"]), [events[-1]])
 
+    async def test_engineering_lifetime_deadline_cannot_be_resumed(self):
+        from unittest.mock import patch
+
+        cursor = {"version": 2, "checked": ["a" * 64, "b" * 64], "failure": "private check sentinel",
+                  "repair_attempts": 3, "strategy_switches": 1}
+
+        async def wait_past_deadline(record, budget, **kwargs):
+            self.repo.set_plan(record["id"], EngineeringPlan().as_data())
+            self.repo.save_engineering_progress(record["id"], "engineering", cursor, budget.snapshot())
+            await asyncio.Event().wait()
+
+        fixture = _Fixture(_no_wait)
+        worker = ConversationRuns(self.store, fixture, EngineLimits(timeout_seconds=0.02), engineering=fixture)
+        await worker.start()
+        self.addAsyncCleanup(worker.close)
+        with patch.object(worker, "_execute", new=wait_past_deadline):
+            run = await worker.submit(*self.key, "Build an example", mode="engineering", actor="operator")
+            failed = await self.wait(worker, run["id"])
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["error"]["code"], "deadline")
+        self.assertFalse(failed["error"]["retryable"])
+        self.assertEqual(failed["error"]["recovery"], {"checked_candidates": 2, "repair_attempts": 3, "strategy_switches": 1})
+        self.assertNotIn("private check sentinel", str(failed["error"]))
+        self.assertEqual(failed["steps"]["engineering"]["checkpoint"], cursor)
+        self.assertFalse(failed["resumable"])
+        self.assertFalse(self.repo.conversation(*self.key)["runs"][-1]["resumable"])
+        with self.assertRaises(ConversationConflict):
+            await worker.resume(*self.key, run["id"], actor="operator")
+        self.assertEqual(self.repo.run(*self.key, run["id"])["dispatches"], 1)
+
+    async def test_engineering_short_continuation_deadline_keeps_resume_available(self):
+        from unittest.mock import patch
+
+        async def stop_early(record, budget, **kwargs):
+            raise TimeoutError
+
+        async def wait_past_deadline(record, budget, **kwargs):
+            await asyncio.Event().wait()
+
+        fixture = _Fixture(_no_wait)
+        worker = ConversationRuns(self.store, fixture, EngineLimits(timeout_seconds=3), engineering=fixture)
+        await worker.start()
+        self.addAsyncCleanup(worker.close)
+        with patch.object(worker, "_execute", new=stop_early):
+            run = await worker.submit(*self.key, "Build an example", mode="engineering", actor="operator")
+            self.assertTrue((await self.wait(worker, run["id"]))["resumable"])
+        with patch.object(worker, "_execute", new=wait_past_deadline):
+            await worker.resume(*self.key, run["id"], actor="operator", timeout_seconds=0.02)
+            failed = await self.wait(worker, run["id"])
+        self.assertEqual((failed["status"], failed["error"]["code"], failed["dispatches"]), ("failed", "deadline", 2))
+        self.assertTrue(failed["resumable"])
+
     async def test_cancel_active_then_double_resume_in_new_scheduler(self):
         entered = asyncio.Event()
         wait_forever = asyncio.Event()

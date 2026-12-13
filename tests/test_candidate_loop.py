@@ -3,8 +3,8 @@ import json
 import unittest
 from unittest.mock import AsyncMock
 
-from execution.protocol import ExecutionError
-from orchestration.candidate_loop import verify_candidates
+from execution.protocol import ExecutionError, digest
+from orchestration.candidate_loop import CandidateRecoveryExhausted, candidate_digest, verify_candidates
 
 
 def candidate(content):
@@ -24,22 +24,22 @@ class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
         saved = []
         result = await verify_candidates(
             candidate("original"), base="base", verify=AsyncMock(side_effect=[failed(3), failed(1), {"ok": True}]),
-            repair=repair, blocker=lambda _: None, emit=lambda *_: None, node_id="verification",
+            repair=repair, recover=AsyncMock(), blocker=lambda _: None, emit=lambda *_: None, node_id="verification",
             failure_text=lambda result: json.dumps({"failed_actions": [
                 {"action_number": len(result["browser"]["viewports"][0]["checks"])}]}),
             describe_setback=_describe_setback, persist=lambda state: saved.append(copy.deepcopy(state)))
         self.assertEqual(result["edits"], candidate("fixed"))
         source, evidence, attempt = repair.await_args_list[1].args
         self.assertEqual((source, attempt), (candidate("original"), 1))
-        self.assertEqual(saved[2]["failure"], evidence)
+        self.assertEqual(saved[-2]["failure"], evidence)
         detail = json.loads(evidence)
         self.assertEqual(detail["failed_actions"], [{"action_number": 4}])
         self.assertEqual(detail["rolled_back"]["failed_steps"], [2])
         self.assertLessEqual(len(detail["rolled_back"]["changes"][0]["rejected_excerpt"]), 128)
 
-    async def run_loop(self, verify, repair, checkpoints, state=None):
+    async def run_loop(self, verify, repair, checkpoints, state=None, *, recover=None, blocker=lambda _: None):
         return await verify_candidates(
-            candidate("original"), base="base", verify=verify, repair=repair, blocker=lambda _: None,
+            candidate("original"), base="base", verify=verify, repair=repair, recover=recover or AsyncMock(), blocker=blocker,
             failure_text=lambda result: str(result["browser"]), emit=lambda *_: None,
             node_id="verification", state=state, persist=lambda saved: checkpoints.append(copy.deepcopy(saved)),
         )
@@ -52,17 +52,105 @@ class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"evidence": passed, "edits": candidate("three")})
         self.assertEqual(verify.await_count, 4)
 
-    async def test_stagnation_and_unchanged_candidates_are_bounded(self):
+    async def test_distinct_non_improving_candidates_are_bounded(self):
         verify = AsyncMock(return_value=failed(1))
         repair = AsyncMock(side_effect=[candidate("one"), candidate("two")])
         with self.assertRaisesRegex(ExecutionError, "sufficient progress"):
             await self.run_loop(verify, repair, [])
         self.assertEqual(verify.await_count, 3)
         self.assertEqual(repair.await_count, 2)
-        verify.reset_mock()
-        with self.assertRaisesRegex(ExecutionError, "repeated"):
-            await self.run_loop(verify, AsyncMock(return_value=candidate("original")), [])
+
+    async def test_initial_pass_calls_only_the_verifier(self):
+        verify, repair, recover = AsyncMock(return_value={"ok": True}), AsyncMock(), AsyncMock()
+        self.assertEqual((await self.run_loop(verify, repair, [], recover=recover))["edits"], candidate("original"))
+        verify.assert_awaited_once_with(candidate("original"))
+        repair.assert_not_awaited()
+        recover.assert_not_awaited()
+
+    async def test_redundant_base_edit_does_not_trigger_another_verification(self):
+        repeated = [*candidate("original"), {"path": "unchanged.css", "content": "base",
+                                              "expected_sha256": digest(b"base")}]
+        fixed = candidate("fixed")
+        verify = AsyncMock(side_effect=[failed(1), {"ok": True}])
+        recover = AsyncMock(return_value=fixed)
+        await self.run_loop(verify, AsyncMock(return_value=repeated), [], recover=recover)
+        self.assertEqual([call.args[0] for call in verify.await_args_list], [candidate("original"), fixed])
+        recover.assert_awaited_once()
+
+    async def test_repeat_switches_strategy_and_resumes_with_best_evidence_and_same_attempt(self):
+        best = failed(3)
+        original, rejected, fixed = map(candidate, ("original", "rejected", "fixed"))
+        verify = AsyncMock(side_effect=[best, failed(1)])
+        repair = AsyncMock(side_effect=[rejected, rejected])
+        recover = AsyncMock(side_effect=TimeoutError)
+        checkpoints = []
+        with self.assertRaises(TimeoutError):
+            await self.run_loop(verify, repair, checkpoints, recover=recover)
+        self.assertEqual([call.args[0] for call in verify.await_args_list], [original, rejected])
+        self.assertEqual(checkpoints[-1]["edits"], original)
+        self.assertEqual(checkpoints[-1]["failure"], str(best["browser"]))
+        self.assertEqual(checkpoints[-1]["repair_attempts"], 3)
+        source, evidence, round_index, attempt = recover.await_args.args
+        self.assertEqual((source, evidence, round_index), (original, str(best["browser"]), 2))
+        self.assertEqual(attempt["strategy"], "inspect_and_repair")
+        self.assertEqual(attempt["repeated"], [{"id": candidate_digest(rejected)[:12], "repair_attempt": 2}])
+        self.assertEqual(len(attempt["checked"]), 2)
+
+        before = copy.deepcopy(checkpoints[-1])
+        resumed_repair, resumed_recover = AsyncMock(), AsyncMock(return_value=fixed)
+        resumed_verify = AsyncMock(return_value={"ok": True})
+        result = await self.run_loop(resumed_verify, resumed_repair, [], checkpoints[-1], recover=resumed_recover)
+        resumed_verify.assert_awaited_once_with(fixed)
+        resumed_repair.assert_not_awaited()
+        resumed_recover.assert_awaited_once_with(source, evidence, round_index, attempt)
+        self.assertEqual(result["edits"], fixed)
+        self.assertEqual(checkpoints[-1], before)
+
+    async def test_repeated_candidates_exhaust_two_alternatives_without_rechecking(self):
+        verify = AsyncMock(return_value=failed(1))
+        repair = AsyncMock(return_value=candidate("original"))
+        recover = AsyncMock(return_value=candidate("original"))
+        checkpoints = []
+        with self.assertRaises(CandidateRecoveryExhausted) as stopped:
+            await self.run_loop(verify, repair, checkpoints, recover=recover)
+        self.assertEqual(stopped.exception.reason, "repair_limit")
+        self.assertEqual(stopped.exception.checked_candidates, 1)
+        self.assertEqual(stopped.exception.repair_attempts, 3)
+        self.assertEqual(stopped.exception.strategy_switches, 2)
+        self.assertEqual([call.args[-1]["strategy"] for call in recover.await_args_list],
+                         ["inspect_and_repair", "rework_behavior"])
         self.assertEqual(verify.await_count, 1)
+        with self.assertRaises(CandidateRecoveryExhausted):
+            await self.run_loop(verify, repair, [], checkpoints[-1], recover=recover)
+        self.assertEqual((verify.await_count, repair.await_count, recover.await_count), (1, 1, 2))
+
+    async def test_legacy_staged_duplicate_can_switch_without_rechecking(self):
+        best, rejected = map(candidate, ("original", "rejected"))
+        rejected.append({"path": "same.css", "content": "base", "expected_sha256": digest(b"base")})
+        legacy = {"version": 1, "base": "base", "edits": rejected,
+                  "checked": [candidate_digest(best), candidate_digest(rejected, include_base=True)], "best": [2, 2],
+                  "non_improving": 1, "failure": None,
+                  "repair_anchor": {"edits": best, "failure": "initial observed failure"}}
+        fixed = candidate("fixed")
+        verify, repair, recover = AsyncMock(return_value={"ok": True}), AsyncMock(), AsyncMock(return_value=fixed)
+        await self.run_loop(verify, repair, [], legacy, recover=recover)
+        self.assertEqual(recover.await_args.args[:3], (best, "initial observed failure", 2))
+        verify.assert_awaited_once_with(fixed)
+        repair.assert_not_awaited()
+
+    async def test_infrastructure_and_authority_failures_escape_without_repair(self):
+        for code in ("capability_denied", "dependency_approval_required", "broker_unavailable", "sandbox_unavailable",
+                     "invalid_evidence"):
+            with self.subTest(code=code):
+                error = ExecutionError(code, "blocked")
+                verify = (AsyncMock(return_value=failed(1)) if code == "sandbox_unavailable"
+                          else AsyncMock(side_effect=error))
+                repair, recover = AsyncMock(), AsyncMock()
+                with self.assertRaises(ExecutionError) as blocked:
+                    await self.run_loop(verify, repair, [], recover=recover, blocker=lambda _: error)
+                self.assertIs(blocked.exception, error)
+                repair.assert_not_awaited()
+                recover.assert_not_awaited()
 
     async def test_observed_result_keeps_the_repair_when_pass_count_is_unchanged(self):
         missing = failed(2)
@@ -94,6 +182,17 @@ class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
         await self.run_loop(verify, repair, [])
         self.assertEqual(repair.await_args_list[1].args,
                          (candidate("working handler"), str(changed["browser"]), 1))
+
+    async def test_partial_progress_in_retained_browser_checks_keeps_the_improved_draft(self):
+        def replay(passing):
+            return {"ok": False, "error": "retained_browser_replay_failed", "browser": None,
+                    "browser_replays": [failed(passing)["browser"]]}
+
+        verify = AsyncMock(side_effect=[replay(1), replay(2), {"ok": True}])
+        improved, fixed = map(candidate, ("improved retained page", "verified retained page"))
+        repair = AsyncMock(side_effect=[improved, fixed])
+        await self.run_loop(verify, repair, [])
+        self.assertEqual(repair.await_args_list[1].args[0], improved)
 
     async def test_resumes_after_staging_a_repair_without_regenerating_or_rechecking(self):
         failure = failed(0)

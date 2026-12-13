@@ -24,7 +24,7 @@ const publicDetails = new Set([
 ]);
 const errorTypes = new Set(["Error", "TypeError", "SyntaxError", "ReferenceError", "RangeError", "NetworkError",
   "TimeoutError", "SecurityError", "QuotaExceededError"]);
-const publicCodes = new Set(("model_unavailable budget_exhausted deadline attempt_limit verification_failed workflow_stalled invalid_plan denied " +
+const publicCodes = new Set(("model_unavailable budget_exhausted deadline attempt_limit verification_failed checks_failed workflow_stalled invalid_plan denied " +
   "model_error execution_failed broker_unavailable sandbox_unavailable parser_unavailable credential_unavailable " +
   "approval_required capability_denied destination_denied invalidated conflict limit busy disabled queue_full " +
   "research_unavailable research_search_unavailable research_sports_unavailable research_weather_unavailable " +
@@ -425,9 +425,13 @@ export function reportFailedRun(kind, run, path, origin, progress = [], savedPro
   const observation = read?.epoch === sessionEpoch ? read : null;
   const failedAt = timestamp(run.finished_at) ? Date.parse(run.finished_at) : NaN;
   const delay = Math.floor((Date.now() - failedAt) / 1000);
+  const recovery = run.strategy === "engineering" ? error?.recovery : null;
   const facts = ["status: failed",
     modes.has(run.strategy) && "strategy: " + run.strategy,
     typeof run.resumable === "boolean" && "resumable: " + run.resumable,
+    recovery && ["check_limit", "no_progress", "repair_limit"].includes(error.reason) && "recovery stop: " + error.reason,
+    ...["checked_candidates", "repair_attempts", "strategy_switches"].filter(field => count(recovery?.[field]))
+      .map(field => field + ": " + recovery[field]),
     timestamp(receipt?.accepted_at) && t("Server saved the original chat POST (UTC)", "השרת שמר את השליחה המקורית (UTC)") +
       ": POST /api/projects/{id}/conversations/{id}/messages | " + receipt.accepted_at,
     initialId && t("Original POST correlation ID", "מזהה בקשת השליחה המקורית") + ": " + initialId,
