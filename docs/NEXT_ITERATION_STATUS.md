@@ -1,5 +1,9 @@
 # Engineering checkpoint
 
+## Adaptive regression · 2026-12-14
+
+The integration branch starts at `a1916acac766f59102845024fd86215aea6c6d4f`. Resume from the [validation record](validation/adaptive-regression-engine.md). Preserve the full per-revision gates and the independent evaluator's original ledger.
+
 The current product target is native Relay on Apple Silicon with native Ollama. Historical Linux/Cloud and Ubuntu/NVIDIA rows report their original environment. The [Mac acceptance checklist](MAC_ACCEPTANCE.md) tracks current deployment requirements.
 
 ## Engineering candidate recovery · 2026-12-13

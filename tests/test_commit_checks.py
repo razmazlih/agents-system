@@ -1,3 +1,5 @@
+from contextlib import chdir
+import json
 import os
 from pathlib import Path
 import shutil
@@ -99,6 +101,26 @@ class LocalCommitChecks(unittest.TestCase):
         self.assertFalse(hook.exists())
         self.assertFalse((self.root / "team-hooks").exists())
 
+    def test_mac_identity_uses_the_committed_policy_including_new_tests(self):
+        from scripts import mac_receipt
+
+        with chdir(self.root):
+            policy = mac_receipt.inputs("HEAD")
+            (self.root / "content").write_text("application-only change")
+            self.git("commit", "-qam", "application")
+            self.assertEqual(policy, mac_receipt.inputs("HEAD"))
+            for name in ("tests/test_new.py", "scripts/regression/rules.py", "requirements.txt",
+                         ".github/workflows/checks.yml", "lab/grader.py"):
+                path = self.root / name
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text("changed")
+                self.assertEqual(policy, mac_receipt.inputs("HEAD"))
+                self.git("add", name)
+                self.git("commit", "-qm", "policy")
+                changed = mac_receipt.inputs("HEAD")
+                self.assertNotEqual(policy, changed, name)
+                policy = changed
+
 
 class MacPushChecks(unittest.TestCase):
     def test_desktop_omitted_volumes_still_requires_image_identity_and_valid_config(self):
@@ -120,14 +142,26 @@ class MacPushChecks(unittest.TestCase):
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
             sha, image = "a" * 40, "sha256:" + "b" * 64
             trust = image + " " + " ".join(key.with_suffix(".pub").read_text().split()[:2])
-            signed = receipt.sign(key, sha, image)
-            self.assertTrue(receipt.verified(signed, trust, sha))
-            self.assertFalse(receipt.verified(signed, trust, "c" * 40))
-            self.assertFalse(receipt.verified(signed, trust.replace(image, "sha256:" + "c" * 64), sha))
-            self.assertFalse(receipt.verified(signed, trust + "\nother", sha))
-            self.assertFalse(receipt.verified(signed[:-5], trust, sha))
-            with patch("time.time", return_value=int(signed.split(":")[0]) + 3601):
-                self.assertFalse(receipt.verified(signed, trust, sha))
+            policy = "e" * 64
+            signed = receipt.sign(key, sha, image, policy)
+            self.assertTrue(receipt.verified(signed, trust, sha, policy))
+            self.assertFalse(receipt.verified(signed, trust, "c" * 40, policy))
+            self.assertFalse(receipt.verified(signed, trust, sha, "a" * 64))
+            self.assertFalse(receipt.verified(signed, trust.replace(image, "sha256:" + "c" * 64), sha, policy))
+            self.assertFalse(receipt.verified(signed, trust + "\nother", sha, policy))
+            self.assertFalse(receipt.verified(signed[:-5], trust, sha, policy))
+            for offset in (-1, 3601):
+                with patch("time.time", return_value=int(signed.split(":")[0]) + offset):
+                    self.assertFalse(receipt.verified(signed, trust, sha, policy))
+
+            # The bundle is only a lookup aid. A signed result for another revision
+            # cannot be relabelled or override a duplicate.
+            other = "c" * 40
+            batch = json.dumps([[other, signed], [sha, signed]])
+            self.assertTrue(receipt.verified(receipt.for_tip(batch, sha), trust, sha, policy))
+            self.assertFalse(receipt.verified(receipt.for_tip(batch, other), trust, other, policy))
+            for value in ("[bad", "[null]", json.dumps([[sha, signed], [sha, signed]])):
+                self.assertFalse(receipt.for_tip(value, sha))
 
     def test_mac_gate_reuses_success_and_never_publishes_failed_checks(self):
         from scripts import mac_push as hook
@@ -142,7 +176,7 @@ class MacPushChecks(unittest.TestCase):
                 patch.object(hook.mac_receipt, "verified", return_value=True):
             (Path(tmp) / "inputs").write_text("fixture")
             mock_inputs = patch.object(hook, "inputs", return_value="fixture")
-            self.enterContext(mock_inputs)
+            installed = self.enterContext(mock_inputs)
             (Path(tmp) / "trust").write_text("image key")
             hook.push(remote, [branch.replace(sha, "0" * 40)])
             hook.push("other", [branch])
@@ -156,12 +190,20 @@ class MacPushChecks(unittest.TestCase):
             hook.push(remote, [branch])
             self.assertEqual(run.call_count, 2)
             publish.assert_called_once_with("RECEIPT", "signed")
+            second = "b" * 40
+            hook.push(remote, [branch, branch.replace(sha, second)])
+            self.assertEqual(json.loads(publish.call_args.args[1]), [[sha, "signed"], [second, "signed"]])
+            installed.return_value = "new policy"
+            hook.push(remote, [branch])
+            self.assertEqual(publish.call_count, 2)
+            self.assertEqual(run.call_count, 3)
 
     def test_mac_only_reuses_the_three_signed_push_tiers(self):
         from scripts import mac_receipt
         from unittest.mock import patch
 
-        with tempfile.TemporaryDirectory() as tmp, patch.object(mac_receipt, "verified", return_value=True):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mac_receipt, "verified", return_value=True), \
+                patch.object(mac_receipt, "inputs", return_value="e" * 64):
             output = Path(tmp) / "out"
             env = dict(GITHUB_REPOSITORY=mac_receipt.REPO, GITHUB_SHA="a" * 40, GITHUB_OUTPUT=str(output),
                        GITHUB_REF="refs/heads/dev", RUNNER_TEMP=tmp)
@@ -170,8 +212,12 @@ class MacPushChecks(unittest.TestCase):
                 with patch.dict(os.environ, **env, GITHUB_EVENT_NAME=event, TIER=tier):
                     mac_receipt.main()
                 self.assertFalse(output.exists())
+            with patch.dict(os.environ, **(env | {"GITHUB_REF": "refs/heads/main"}), GITHUB_EVENT_NAME="push", TIER="unit"):
+                mac_receipt.main()
+            self.assertFalse(output.exists())
             for tier in mac_receipt.TIERS:
                 with patch.dict(os.environ, **env, GITHUB_EVENT_NAME="push", TIER=tier):
                     mac_receipt.main()
-                self.assertTrue((Path(tmp) / f"relay-{tier}.json").is_file())
+                receipt = json.loads((Path(tmp) / f"relay-{tier}.json").read_text())
+                self.assertEqual(receipt["execution"], "reused")
             self.assertEqual(output.read_text().splitlines(), ["reuse=true"] * 3)

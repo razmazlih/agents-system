@@ -42,7 +42,9 @@ class PrivacyProjectionTests(unittest.TestCase):
         data = {"text": private, "reason": private, "node_id": private, "error": {"message": private}}
         event = self.event(private, data)
         self.assertEqual((event["kind"], event["detail"], event["id"]), ("unknown", {}, 7))
-        self.assertEqual(self.event("answer_delta", data)["detail"], {})
+        for kind in ("answer_delta", "model.route", "run.request"):
+            event = self.event(kind, data)
+            self.assertEqual((event["kind"], event["detail"]), (kind, {}))
         retry = self.event("node.retry", dict(data, attempt=2))["detail"]
         self.assertEqual(retry["attempt"], 2)
         self.assertNotIn("retry_scope", retry)

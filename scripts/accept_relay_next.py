@@ -21,7 +21,7 @@ import httpx
 from execution.browser import BrowserCheck, check_browser
 from execution.protocol import fingerprint, source_revision
 from execution.sandbox import ContainerSandbox, SandboxError
-from scripts import accept_local_execution as local
+from scripts import accept_local_execution as local, fresh_evaluation as fresh
 from scripts.accept_development import services
 from scripts.accept_repository_model import CriterionFailed, action, observe_run, require
 from scripts.accept_website import POLICY_SERVER, Failed as WebsiteFailed, fetch_delivery
@@ -376,6 +376,26 @@ def model_settings(profile, context):
     }
 
 
+def finish_exposure(ticket, row, *, submitted):
+    """Seal accounting separately from the independently graded report."""
+    turns = row["turns"]
+    # A submission can fail before the grader adds a turn or receives usage.
+    # Even a rejection can follow Auto classification. Only sum measured counts.
+    counts = [turn["accounting"].get("calls") for turn in turns[:submitted]
+              if isinstance(turn.get("accounting"), dict)]
+    complete = len(counts) == submitted and all(type(n) is int and n >= 0 for n in counts)
+    calls = sum(counts) if complete else None
+    models = tuple(model for turn in turns for model in turn.get("models", {}))
+    status = "unverified" if row["status"] == "PENDING_JUDGMENT" else row["status"].lower()
+    reason = row.get("reason")
+    if not complete:
+        status, reason = "unverified", "missing_accounting"
+    elif reason and not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason):
+        reason = "evaluation_error"
+    ticket.finish(status=status, attempts=calls, models=models, failure=reason,
+                  receipt_sha256=receipt_sha256(row))
+
+
 async def measure(args, cases, profile, report, checkpoint):
     pin, state = profile.inventory()
     report["model"].update(digest=pin, inventory=state)
@@ -388,21 +408,28 @@ async def measure(args, cases, profile, report, checkpoint):
             sandbox = None
             report["sandbox"]["blocker"] = error.code
     report["sandbox"]["ready"] = sandbox is not None
+    tickets = getattr(args, "fresh_tickets", {})
     if not args.run_local_model or state != "installed":
         reason = state if state != "installed" else "inference_not_requested"
         for row in report["cases"]:
             row.update(reason=reason, false_success=False)
+            if ticket := tickets.get(row["id"]):
+                finish_exposure(ticket, row, submitted=0)
         return
 
     settings = model_settings(profile, args.context)
     private = report.get("suite") == "relay-next-rotating-cohort"
     for case, row in zip(cases, report["cases"], strict=True):
         row["false_success"] = False
+        ticket = tickets.get(case.id)
         if case.needs_broker and sandbox is None:
             row["reason"] = "enforcing_execution_image_unavailable"
+            if ticket:
+                finish_exposure(ticket, row, submitted=0)
             print(f"{case.id}: BLOCKED (enforcing_execution_image_unavailable)", flush=True)
             checkpoint()
             continue
+        guard = None
         started = monotonic()
         try:
             with TemporaryDirectory(prefix="relay-next-", dir="/tmp") as directory:
@@ -418,8 +445,16 @@ async def measure(args, cases, profile, report, checkpoint):
                     row["transport"] = "authenticated_http_separate_uid"
                     execution = {"image": args.image, "engine": args.engine} if case.needs_broker else None
                     async with custody.session(args.runtime, settings, execution, role) as (api, delivery, workspace):
+                        if ticket:
+                            state_spec = case.state or {}
+                            guard = fresh.SubmissionGuard(
+                                ticket, case.prompts, setup=(p["prompt"] for p in state_spec.get("history", ())),
+                                resume_run_id=state_spec.get("run_id") if case.grade == "recovery" else None)
+                            api.event_hooks["request"].append(guard)
                         count = await exercise(api, sandbox, delivery, case, profile, row, args.seed, private=True,
                                                judge_packets=args.judge_packets, judged_workspace=workspace)
+                        if ticket:
+                            require(guard.sent == len(case.prompts), "evaluation_submission_incomplete")
                 elif case.needs_broker:
                     overrides = {"broker_factory": relay_next_page.ObservedPageBroker} if case.grade == "page_state" else {}
                     async with services(root, sandbox, client_role=role, model_settings=settings,
@@ -457,6 +492,8 @@ async def measure(args, cases, profile, report, checkpoint):
                 )
         finally:
             row["seconds"] = round(monotonic() - started, 3)
+        if ticket:
+            finish_exposure(ticket, row, submitted=guard.sent if guard is not None else 0)
         print(f"{case.id}: {row['status']} ({row['seconds']} s)", flush=True)
         checkpoint()
 
@@ -486,7 +523,7 @@ def private_path(path):
 
 
 def evaluator_digest():
-    modules = (local, relay_next_package, relay_next_rounds, cohort, relay_next_judgment,
+    modules = (local, fresh, relay_next_package, relay_next_rounds, cohort, relay_next_judgment,
                relay_next_page, relay_next_repository, relay_next_recovery, relay_next_restore,
                relay_next_cancellation, custody)
     files = [Path(__file__), *(Path(module.__file__) for module in modules)]
@@ -495,7 +532,8 @@ def evaluator_digest():
                                            "scripts/accept_development.py", "scripts/archive.py",
                                            "scripts/system_archive.py", "scripts/relay_next_runtime.py",
                                            "scripts/acceptance_profile.py", "execution/browser.py"))
-    return sha256(b"".join(sha256(path.read_bytes()).digest() for path in files)).hexdigest()
+    return sha256(b"".join(sha256(path.read_bytes()).digest() for path in files)
+                  + bytes.fromhex(fresh.public_history_digest())).hexdigest()
 
 
 def private_directory(path):
@@ -731,9 +769,15 @@ def main():
                 except (ValueError, KeyError, TypeError, RuntimeError, OSError, httpx.HTTPError):
                     parser.error("Independent runtime preflight failed before round registration")
                 try:
-                    relay_next_rounds.claim_round(ledger, package, mode=args.round_mode, arm=args.arm, revision=sha,
-                                                  evaluator_digest=report["evaluator_sha256"], settings_digest=settings_digest,
-                                                  history=args.runtime.history)
+                    # The pre-existing paired/replay protocols require the exact
+                    # original pins. Only a new round may claim fresh exposure.
+                    tickets = relay_next_rounds.claim_round(
+                        ledger, package, mode=args.round_mode, arm=args.arm, revision=sha,
+                        evaluator_digest=report["evaluator_sha256"], settings_digest=settings_digest,
+                        history=args.runtime.history,
+                        dispatch_model=profile.model if args.round_mode == "new" else None)
+                    if tickets is not None:
+                        args.fresh_tickets = dict(zip((case.id for case in cases), tickets, strict=True))
                 except relay_next_rounds.RoundError as error:
                     parser.error(str(error))
                 report["round"] = {"id": package.round_id, "mode": args.round_mode, "arm": args.arm,
@@ -745,8 +789,14 @@ def main():
             parser.error("Independent runtime unavailable before round registration")
         reason = str(error) if isinstance(error, local.Blocked) else "operator_interrupted"
         for row in report["cases"]:
-            if row["status"] == "BLOCKED":
+            if row["status"] == "BLOCKED" and not row.get("reason"):
                 row.update(reason=reason, false_success=False)
+            ticket = getattr(args, "fresh_tickets", {}).get(row["id"])
+            if ticket:
+                status = fresh.record(ticket.path, ticket.task_id)["status"]
+                if status in {"reserved", "exposed"}:
+                    ticket.finish(status="interrupted", attempts=0 if status == "reserved" else None,
+                                  failure="round_interrupted", receipt_sha256=receipt_sha256(row))
     report["status"] = report_outcome(report)
     ending_sha, report["dirty_after"] = revision()
     if ending_sha != evaluator_sha or (not dirty and report["dirty_after"]):

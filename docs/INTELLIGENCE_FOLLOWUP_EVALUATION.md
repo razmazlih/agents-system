@@ -4,9 +4,9 @@
 
 The trusted evaluator registered 12 fresh bilingual cases at 23:07:35 UTC on 6 December 2026 (7 December in Jerusalem), while the checkout was clean at `1df575a9e64015ebd821b1495083cea3104a9f7d`. The preregistered file SHA-256 is `0bb86f056768a88bc88aaa63595968a727772a12fb7432c1e23cdcbd828368e6`. Its private prompts and answer keys stay outside the checkout and its cases were withheld from runtime authors. The primary outcome is the paired count of strict whole-answer successes, counting terminal failures and missing turns as incorrect. Newly hidden tasks, the 20 public development tasks and the six previously evaluated private tasks are three separate groups.
 
-## Reproduce the comparison
+## Historical command
 
-From the repository root, supply the two evaluator-owned case files when available. The public suite also works by itself.
+This study used a repeated-input protocol. Its recorded command applies only to the archived evaluator. For a new study, follow [single-use evaluation](validation/adaptive-evaluation.md) and preserve the original acceptance thresholds.
 
 ```sh
 .venv/bin/python -m scripts.intelligence_eval \

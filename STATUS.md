@@ -1,5 +1,9 @@
 # Status
 
+## Adaptive regression candidate · 2026-12-14
+
+The developer command selects by impact and can compare against full execution. The [controlled sample](docs/validation/adaptive-benchmark.md) detected all six introduced faults. Full pre-commit and hosted gates remain required. [Candidate scope, blockers and restart](docs/validation/adaptive-regression-engine.md)
+
 ## Local model routing · 2026-12-14
 
 [Two isolated Auto requests](docs/validation/isolated-routing-2026-12-14.md) exercised a lightweight answer and a software analysis with different models and admitted contexts. Desktop measurement remains opt-in. The broader development and recovery qualification remains open.

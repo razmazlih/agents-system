@@ -1,4 +1,4 @@
-"""Run one reproducible unittest lane from the repository checkout."""
+"""Select development checks or run an explicit full unittest lane."""
 
 import argparse
 import os
@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Use names relative to the tests package, matching unittest's case IDs.
 SELECTORS = {
     "unit": {
+        "test_regression", "test_regression_evaluation", "test_regression_lifecycle",
         "test_web_builds.WebPolicyTests", "test_engineering_actions.WorkTests", "test_engineering_explore",
         "test_push_commits", "test_strategy_evolution.StrategyContractTests",
         "test_learning_protocol", "test_learning_receipts", "test_learning_cohorts",
@@ -128,18 +129,37 @@ def partition(suite, selectors):
 def discover_lanes():
     loader = unittest.TestLoader()
     suite = loader.discover(str(ROOT / "tests"), top_level_dir=str(ROOT))
+    # Component suites may be namespace packages that unittest.discover silently
+    # excludes. Enroll them alongside the top-level tests without importing the CLI.
+    extra_paths = sorted((ROOT / "ops").glob("*/tests/test*.py"))
+    for path in extra_paths:
+        suite.addTests(loader.loadTestsFromName(".".join(path.relative_to(ROOT).with_suffix("").parts)))
     if loader.errors:
         raise ValueError("\n".join(loader.errors))
     # unittest silently ignores unpackaged subdirectories and modules with no cases.
     modules = {case.__class__.__module__ for case in cases(suite)}
-    for path in sorted((ROOT / "tests").rglob("test*.py")):
+    for path in [*sorted((ROOT / "tests").rglob("test*.py")), *extra_paths]:
         if ".".join(path.relative_to(ROOT).with_suffix("").parts) not in modules:
             raise ValueError(f"No unittest cases discovered in {path.relative_to(ROOT)}")
-    return partition(suite, SELECTORS)
+    # New modules enter the stricter disposable integration environment until
+    # explicitly classified. Never silently drop a test or override an OCI selector.
+    selectors = {lane: names.copy() for lane, names in SELECTORS.items()}
+    known = set.union(*selectors.values())
+    for module in modules:
+        name = module.removeprefix("tests.")
+        if not any(key == name or key.startswith(name + ".") for key in known):
+            selectors["integration"].add(name)
+    return partition(suite, selectors)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    args = sys.argv[1:] if argv is None else argv
+    adaptive = {"run", "plan", "full", "shadow", "watch", "registry", "audit", "incident"}
+    if not args or args[0] in adaptive or args[0].partition("=")[0] in {"--base", "--output"}:
+        from scripts.regression.__main__ import main as feedback
+        return feedback(args)
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="Without a lane, select by impact. For adaptive options use run --help.")
     parser.add_argument("lane", choices=[*SELECTORS, "all"],
                         help="all runs both offline lanes; container requires two pinned local image IDs")
     parser.add_argument("--with-postgres", action="store_true",
@@ -159,9 +179,15 @@ def main(argv=None):
     except ValueError as error:
         parser.exit(2, f"{error}\n")
     names = ("unit", "integration") if args.lane == "all" else (args.lane,)
-    suite = unittest.TestSuite(lanes[name] for name in names)
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
-    return 0 if result.wasSuccessful() and not result.skipped else 1
+    expected = sum(lanes[name].countTestCases() for name in names)
+    if destination := os.environ.get("RELAY_SHADOW_REPORT"):
+        from scripts.regression.shadow import observe
+        result = observe(lanes, names, destination)
+    else:
+        suite = unittest.TestSuite(lanes[name] for name in names)
+        result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if (result.wasSuccessful() and result.testsRun == expected > 0
+                 and not result.skipped and not result.expectedFailures) else 1
 
 
 if __name__ == "__main__":

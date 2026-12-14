@@ -2,7 +2,7 @@
 
 ## Adaptive execution
 
-The [isolated routing checks](docs/validation/isolated-routing-2026-12-14.md) cover model choice and resource limits. The next planned step is the Adaptive Regression Engine. Keep delivery reliability and independent evaluation as separate milestones.
+The [isolated routing checks](docs/validation/isolated-routing-2026-12-14.md) cover model choice and resource limits. The [Adaptive Regression Engine](docs/validation/adaptive-regression-engine.md) now guides development runs. Monitor real shadow misses and cold startup before proposing changes to mandatory CI policy. Keep delivery reliability and independent evaluation as separate milestones.
 
 The [first compiled frontend profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) supports a reviewed React/Vite dependency set and passed hosted OCI with scripted decisions. Qualify real-model performance before expanding the package catalog or adding another web framework.
 

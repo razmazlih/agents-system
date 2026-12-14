@@ -204,6 +204,7 @@ _REPO_STATE = {
     **_counters("actions model_calls repairs"), "limits": _limits,
 }
 _EVENT_FIELDS = {
+    "run.request": {}, "model.route": {},  # retain chronology, never request or route details
     "run.status": {"status": _status, "resumed": _boolean},
     "run.planned": {"mode": _mode, "nodes": _integer},
     "run.stage": {**_NODE_FIELDS, "stage": _stage},

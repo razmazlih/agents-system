@@ -418,7 +418,11 @@ def measure(tier, run_local_model=False, image=None):
             status, receipt["reason"] = "BLOCKED", "local_model_run_requires_opt_in"
     if status is None:
         receipt["executed"] = True
-        code, data = run_gate(tier, env)
+        if tier in {"unit", "integration"} and os.environ.get("RELAY_REGRESSION_SHADOW") == "1":
+            from scripts.regression.shadow import hosted_gate
+            code, data, receipt["shadow"] = hosted_gate(tier, env, run_gate)
+        else:
+            code, data = run_gate(tier, env)
         receipt["exit_code"] = code
         if tier == "browser" and code == 1:
             receipt.update(browser_failure_metadata(data))
@@ -436,6 +440,8 @@ def measure(tier, run_local_model=False, image=None):
                 try:
                     counts, assertions_passed = (model_counts if tier == "real-model" else unittest_counts)(data)
                     receipt["counts"] = counts
+                    if "shadow" in receipt and receipt["shadow"].get("observed") != counts["run"]:
+                        receipt["shadow"] = {"status": "unavailable"}
                     passed = passed and assertions_passed
                     if tier in UNITTEST_TIERS and not passed:
                         failures = unittest_failure_ids(data)
@@ -499,6 +505,8 @@ def main():
         write_receipt(args.output, receipt)
     except FileExistsError:
         parser.exit(1, "Another writer used this filename. The existing entry was preserved.\n")
+    if "shadow" in receipt:
+        print("Adaptive comparison", json.dumps(receipt["shadow"], sort_keys=True))
     print(f"{args.suite} {receipt['status']} {receipt.get('reason', '')}".rstrip())
     return {"VERIFIED": 0, "FAILED": 1, "BLOCKED": 2}[receipt["status"]]
 

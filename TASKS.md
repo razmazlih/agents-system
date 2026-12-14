@@ -2,6 +2,11 @@
 
 **Current release target.** An Apple Silicon MacBook running Relay and Ollama natively. Use the [Mac acceptance checklist](docs/MAC_ACCEPTANCE.md) for active release gates. Linux CI and enforcing OCI have independent gates.
 
+## Regression coverage
+
+- [x] Connect development selection, isolated runner, history and shadow reports. [Replay measurements](docs/validation/adaptive-benchmark.md)
+- [ ] Review the [candidate gates](docs/validation/adaptive-regression-engine.md) on the proposed merge, qualify optional Mac v2 reuse and monitor missed failures and first-result cost before any change to per-revision requirements.
+
 ## Software execution
 
 - [x] Isolate [Desktop resource admission, model selection and context limits](docs/validation/isolated-routing-2026-12-14.md) and check both real model identities.

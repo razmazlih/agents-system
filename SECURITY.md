@@ -1,5 +1,11 @@
 # Security model
 
+## Adaptive verification
+
+Treat candidate code, test IDs, diagnostics, logs and planner output as untrusted. A proposer gets advice and cannot sign, install or approve through the development API. A test worker inherits the validation environment allowlist and runs with the developer's operating-system identity. Process separation and temporary state do not sandbox hostile code. Use a disposable account without production credentials for candidate execution. Never give the developer process private evaluator data or the Mac signing key.
+
+Local SQLite metrics never authorize a skipped case. Temporary in-memory unit evidence expires, cannot be imported from a file and has no CI authority. The [signed push protocol](docs/validation/adaptive-delivery.md) uses reviewed main for verification. The [fresh ledger](docs/validation/adaptive-evaluation.md) belongs to the independent evaluator. Keep tests, policy, grading, workflow edits and operator trust changes under independent review. A workflow in a contributor-controlled revision cannot enforce its own immutability. Repository administrators retain responsibility for protected rules. [Recovery and full checks](TESTING.md#adaptive-development-checks)
+
 ## Engineering drafts
 
 The [React/Vite profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) moves npm acquisition to operator provisioning of the execution image. The broker checks the complete approved lock and fixed compiler configuration. The driver checks the image lock hash, uses immutable tools, disables Vite configuration and environment file discovery and ignores package scripts. Every build still needs the existing sandbox checks. Treat compiled code as untrusted. Preview serves only registered output files under the existing content policy. A successful browser probe grants no ticket or adoption authority.

@@ -1,5 +1,9 @@
 # Validation backlog for phases 8–14
 
+## Adaptive regression
+
+Compare predictions with observed failures across hosted lanes. Track cold-start latency separately from total work. Reproduce [native receipt reuse](validation/adaptive-delivery.md) only after operator approval of the trusted installation. Keep independent merge-tree, enforced OCI and model claims distinct. [Restart point](validation/adaptive-regression-engine.md)
+
 ## Relay Next execution recovery
 
 Qualify the feature revision with the pinned Gemma profile and unchanged external evaluator. Keep separate evidence for the final fixed cohort, the independent holdout, the browser workflow and the OCI policy checks. [Current evidence and inputs](validation/relay-execution-recovery-2026-12-10.md)

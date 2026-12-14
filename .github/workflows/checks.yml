@@ -79,8 +79,16 @@ jobs:
             echo "::group::Offline checks for $sha"
             work="$RUNNER_TEMP/offline-$sha"
             if git worktree add --quiet --detach "$work" "$sha" && (
-              cd "$work" && RELAY_LINUX_VALIDATION=1 ./scripts/setup || exit 1
-              if [[ -f requirements-postgres.txt ]]; then .venv/bin/python -m pip install --require-hashes -r requirements-postgres.txt || exit 1; fi
+              cd "$work" || exit 1
+              # This reviewed installer and lock set support one hash-locked install.
+              # Keep the original sequence for older or changed installers and locks.
+              inputs=$(git ls-tree -z HEAD -- scripts/setup requirements.txt requirements-postgres.txt infrastructure/pip-bootstrap.txt | sha256sum)
+              if [[ "${inputs%% *}" == 950098e5d3e8fcb6660ecb53c03de27c32ce8a9976aa4addca0337e1844eb82a ]]; then
+                RELAY_LINUX_VALIDATION=1 PIP_REQUIRE_HASHES=1 ./scripts/setup --with-postgres || exit 1
+              else
+                RELAY_LINUX_VALIDATION=1 ./scripts/setup || exit 1
+                if [[ -f requirements-postgres.txt ]]; then .venv/bin/python -m pip install --require-hashes -r requirements-postgres.txt || exit 1; fi
+              fi
               .venv/bin/python -m pip check || exit 1
               result=0
               for tier in unit integration; do
@@ -117,24 +125,37 @@ jobs:
       matrix:
         tier: [unit, integration, browser, container, oci]
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Load the Mac policy from main before checking out any candidate code
+        id: mac_policy
+        if: github.event_name == 'push' && github.repository == 'razmazlih/agents-system' && startsWith(github.ref, 'refs/heads/') && github.ref != 'refs/heads/main' && !github.event.deleted && vars.RELAY_MAC_TRUST != '' && vars.RELAY_MAC_RECEIPT != '' && matrix.tier != 'container' && matrix.tier != 'oci'
+        continue-on-error: true
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: refs/heads/main
           persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
       - name: Verify the operator's signed Mac result for this branch tip
         id: mac
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/') && !github.event.deleted && vars.RELAY_MAC_TRUST != '' && vars.RELAY_MAC_RECEIPT != '' && matrix.tier != 'container' && matrix.tier != 'oci'
+        if: steps.mac_policy.outcome == 'success'
         env:
           TIER: ${{ matrix.tier }}
           MAC_TRUST: ${{ vars.RELAY_MAC_TRUST }}
           MAC_RECEIPT: ${{ vars.RELAY_MAC_RECEIPT }}
         run: |
-          if [[ -f scripts/mac_receipt.py ]]; then
-            python -I scripts/mac_receipt.py || echo "::warning::Mac receipt unavailable, using hosted validation"
-          fi
+          python3 -I - <<'PYTHON' || echo "::warning::Mac receipt unavailable, using hosted validation"
+          import runpy
+          verifier = runpy.run_path("scripts/mac_receipt.py")
+          if verifier.get("NAMESPACE") == "relay-mac-checks-v2":
+              verifier["main"]()
+          PYTHON
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: steps.mac.outputs.reuse != 'true'
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: steps.mac.outputs.reuse != 'true'
+        with:
+          python-version: '3.12'
       - name: Install locked Python dependencies and create disposable settings
         if: steps.mac.outputs.reuse != 'true'
         run: RELAY_LINUX_VALIDATION=1 ./scripts/setup
@@ -206,6 +227,8 @@ jobs:
         if: steps.mac.outputs.reuse != 'true'
         env:
           TIER: ${{ matrix.tier }}
+          # Compare with actual lane outcomes. Never use candidate plans to skip a CI job.
+          RELAY_REGRESSION_SHADOW: '1'
         run: |
           args=()
           if [[ "$TIER" == oci ]]; then args+=(--image "$RELAY_EXECUTION_IMAGE"); fi
