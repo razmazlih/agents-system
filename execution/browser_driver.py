@@ -28,6 +28,22 @@ ORIGIN = "http://127.0.0.1:4173"
 HEIGHT = 800
 EVIDENCE = Path("/tmp/relay-controller/browser-evidence")
 EXACT_TEXT = r"""
+var rendersText = (element, expected) => {
+    if (!expected) return true;
+    const options = {opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true};
+    if (element.closest('input, textarea, select') || !element.checkVisibility(options)) return false;
+    if (!element.childElementCount) return true;
+    // Keep the exact DOM predicate. Also reject a match contributed only by
+    // hidden descendants, without treating layout line breaks as extra data.
+    const nodes = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let visible = '';
+    while (nodes.nextNode()) {
+        const node = nodes.currentNode;
+        if (!node.parentElement.closest('input, textarea, select') &&
+            node.parentElement.checkVisibility(options)) visible += node.data;
+    }
+    return visible.replace(/\s/g, '').includes(expected.replace(/\s/g, ''));
+};
 var exactText = (element, expected) => {
     if (!element) return null;
     const raw = element.textContent.trim();
@@ -260,8 +276,12 @@ class Chrome:
             if (ACTION.type === 'expect_direction') {
                 return getComputedStyle(element).direction === ACTION.direction || 'direction_mismatch';
             }
-            if (ACTION.type === 'expect_text') return element.textContent.includes(ACTION.text) || 'text_mismatch';
-            if (ACTION.type === 'expect_text_exact') return exactText(element, ACTION.text) === ACTION.text || 'text_mismatch';
+            if (ACTION.type === 'expect_text' || ACTION.type === 'expect_text_exact') {
+                const matches = ACTION.type === 'expect_text' ? element.textContent.includes(ACTION.text)
+                    : exactText(element, ACTION.text) === ACTION.text;
+                if (!matches) return 'text_mismatch';
+                return rendersText(element, ACTION.text) || 'result_hidden';
+            }
             if (ACTION.type === 'set_checked') {
                 if (document.querySelectorAll(ACTION.selector).length !== 1) return 'selector_ambiguous';
                 if (!(element instanceof HTMLInputElement) || element.type !== 'checkbox')
@@ -310,15 +330,20 @@ class Chrome:
         """Sample live state, click once, then poll the exact postcondition."""
         prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step) + "; " + EXACT_TEXT
         prefix += """
-        function sampleResult() {
+        function sampleResult(afterClick = false) {
             const element = document.querySelector(ACTION.result_selector);
             if (!ACTION.text_parts?.length) {
-                return exactText(element, ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null;
+                const value = exactText(element, ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null;
+                if (afterClick && value === ACTION.text && !rendersText(element, ACTION.text)) return false;
+                return value;
             }
             if (!element) return null;
             if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
             const text = element.innerText ?? '';
-            return ACTION.text_parts.every(part => text.includes(part));
+            const matches = ACTION.text_parts.every(part => text.includes(part));
+            if (afterClick && matches && !ACTION.text_parts.every(part => rendersText(element, part)))
+                return 'result_hidden';
+            return matches;
         }
         """
         click = """(() => {
@@ -347,7 +372,7 @@ class Chrome:
             return before if isinstance(before, str) else "page_unavailable"
         observe = """(() => {
             if (location.origin !== ORIGIN) return 'wrong_document';
-            return [sampleResult()];
+            return [sampleResult(true)];
         })()"""
         outcome = "page_unavailable"
         while time.monotonic() < end:
@@ -358,7 +383,10 @@ class Chrome:
                 elif step.get("text_parts"):
                     if after[0] is True and before[0] is not True:
                         return True
-                    outcome = "text_unchanged" if after[0] is True else "text_mismatch"
+                    outcome = ("result_hidden" if after[0] == "result_hidden" else
+                               "text_unchanged" if after[0] is True else "text_mismatch")
+                elif after[0] is False:
+                    outcome = "result_hidden"
                 elif after == before and len(after[0]) <= len(step["text"].encode("utf-16-le")) // 2:
                     outcome = "text_unchanged"
                 elif after[0] == step["text"]:
@@ -507,8 +535,14 @@ class Chrome:
         return {"observation": observation, "failure_reason": outcome} if observation is not None else outcome
 
     def observed_text(self, selector):
-        return self.evaluate("document.querySelector(" + json.dumps(selector, ensure_ascii=True)
-                             + ")?.textContent?.trim().slice(0, 160) ?? null")
+        script = """((origin, selector) => {
+            if (location.origin !== origin) return null;
+            const node = document.querySelector(selector);
+            if (!node) return null;
+            const text = node.textContent.trim().slice(0, 160).toWellFormed();
+            return rendersText(node, text) ? text : null;
+        })"""
+        return self.evaluate(EXACT_TEXT + script + "(" + json.dumps(ORIGIN) + ", " + json.dumps(selector) + ")")
 
     def probe_text(self, selector):
         # Read rendered text only in the isolated world. Never inspect control values or page JS.

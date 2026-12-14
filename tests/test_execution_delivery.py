@@ -642,6 +642,76 @@ class PreviewBrowserOCITests(TestCase):
         self.assertFalse(invalid["passed"], invalid)
         self.assertEqual(invalid["viewports"][0]["checks"][1]["failure_reason"], "control_not_fillable")
 
+    def test_hidden_result_is_not_a_successful_browser_assertion(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        source = {"index.html": b'<button id="go">Go</button><section hidden><output id="out"></output>'
+                                b'</section><script src="page.js"></script>',
+                  "page.js": b'document.querySelector("#go").onclick = () => {'
+                             b'document.querySelector("#out").textContent="24"; };'}
+        click = {"type": "click_expect_change", "selector": "#go", "result_selector": "#out", "text": "24"}
+        for actions in ([click], [{"type": "click", "selector": "#go"},
+                                   {"type": "expect_text_exact", "selector": "#out", "text": "24"}]):
+            with self.subTest(actions=actions):
+                report, _ = check_browser(sandbox, source, BrowserCheck(viewports=[390], actions=actions))
+                self.assertFalse(report["passed"])
+                check = report["viewports"][0]["checks"][len(actions)]
+                self.assertEqual(check["failure_reason"], "result_hidden")
+                self.assertNotIn("observed_text", check)
+        revealed = source["page.js"].replace(b'="24";', b'="24"; document.querySelector("section").hidden=false;')
+        passed, _ = check_browser(sandbox, {**source, "page.js": revealed},
+                                  BrowserCheck(viewports=[390], actions=[click]))
+        self.assertTrue(passed["passed"], passed)
+        unreadable = b'<button id="go">Go</button><input id="out" readonly><script src="page.js"></script>'
+        failed, _ = check_browser(sandbox, {**source, "index.html": unreadable},
+                                  BrowserCheck(viewports=[390], actions=[click]))
+        self.assertEqual(failed["viewports"][0]["checks"][1].get("failure_reason"), "result_hidden")
+
+    def test_hidden_descendant_cannot_supply_a_text_part_or_diagnostic(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        files = {"index.html": b'<button id="go">Go</button><div id="out">Open <span></span></div>'
+                               b'<link rel="stylesheet" href="style.css"><script src="page.js"></script>',
+                 "style.css": b'span {opacity:0}',
+                 "page.js": b'document.querySelector("#go").onclick = () => '
+                            b'document.querySelector("span").textContent="Secret";'}
+        action = {"type": "click_expect_change", "selector": "#go", "result_selector": "#out", "text": "Open Secret"}
+        for change, reason in (({"text_parts": ["Open", "Secret"]}, "result_hidden"),
+                               ({"text": "different"}, "text_mismatch")):
+            check = BrowserCheck(viewports=[390], actions=[action | change])
+            report, _ = check_browser(sandbox, files, check)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["viewports"][0]["checks"][1].get("failure_reason"), reason)
+            self.assertNotIn("Secret", str(report))
+        parts = BrowserCheck(viewports=[390], actions=[dict(action, text_parts=["Open", "Secret"])])
+        shown, _ = check_browser(sandbox, {**files, "style.css": b"span {opacity:1}"}, parts)
+        self.assertTrue(shown["passed"], shown)
+
+    def test_generated_collection_verifies_real_cells_reload_edit_and_deletion(self):
+        from orchestration.browser_records import parse_record_brief
+        from orchestration.engineering import Design, EngineeringRun
+
+        goal = "Build a website to manage room bookings"
+        recipe = parse_record_brief(goal)
+        fields = [{"label": name, "type": kind} for name, kind in (
+            ("Room", "text"), ("Day", "date"), ("From", "time"), ("To", "time"), ("Fee", "amount"))]
+        plan = EngineeringRun._check_delivery_design(
+            Design.model_validate(recipe.browser_plan(fields)).model_dump(), goal,
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        check = BrowserCheck.model_validate(plan["browser"])
+        files = {path: raw.encode() for path, raw in recipe.source(fields).items()}
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        report, _ = check_browser(sandbox, files, check)
+        self.assertTrue(report["passed"], report)
+        # A count and a plausible success message cannot replace the submitted value.
+        broken = files["app.js"].replace(b'cell(labels[i],v,', b'cell(labels[i],"Saved",')
+        self.assertNotEqual(broken, files["app.js"])
+        rejected, _ = check_browser(sandbox, {**files, "app.js": broken}, check.model_copy(update={"viewports": [390]}))
+        self.assertFalse(rejected["passed"])
+        self.assertEqual(rejected["viewports"][0]["checks"][len(fields) + 1]["failure_reason"], "text_mismatch")
+
     def test_reload_checks_saved_list_entries_in_order_before_clearing(self):
         from orchestration.engineering import Design, EngineeringRun
 
@@ -962,9 +1032,24 @@ class PreviewBrowserOCITests(TestCase):
             with self.subTest(passed=passed, changed=sorted(k for k in sources if candidate[k] != sources[k])):
                 report, _ = check_browser(sandbox, candidate, check)
                 self.assertIs(report["passed"], passed, report)
-                if not passed:
-                    self.assertTrue(any(check.get("failure_reason") in {"font_size_mismatch", "control_hidden"}
-                                        for check in report["viewports"][0]["checks"]), report)
+                if passed:
+                    continue
+                checks = report["viewports"][0]["checks"]
+                if candidate["app.js"] == no_style:
+                    self.assertEqual(checks[4].get("failure_reason"), "font_size_mismatch", report)
+                    continue
+                self.assertEqual(checks[1].get("failure_reason"), "result_hidden", report)
+                self.assertNotIn("observed_text", checks[1])
+                self.assertTrue(checks[4]["skipped"])
+                # The invisible text now fails first. Independently exercise
+                # the original computed-style gate with the right font size.
+                styled = {**candidate, "app.css": candidate["app.css"] + b" #sample { font-size:30px }"}
+                probe = BrowserCheck(viewports=[390], actions=[check.actions[3]])
+                hidden, _ = check_browser(sandbox, styled, probe)
+                self.assertFalse(hidden["passed"])
+                assertion = hidden["viewports"][0]["checks"][1]
+                self.assertEqual(assertion.get("failure_reason"), "control_hidden")
+                self.assertNotIn("observed_text", assertion)
 
     def test_background_color_checks_live_rendering_and_rejects_label_only_or_hidden_matches(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
@@ -987,7 +1072,16 @@ class PreviewBrowserOCITests(TestCase):
             with self.subTest(reason=reason):
                 report, _ = check_browser(sandbox, {"index.html": html, "style.css": css}, check)
                 self.assertIs(report["passed"], reason is None, report)
-                assertion = report["viewports"][0]["checks"][2]
+                checks = report["viewports"][0]["checks"]
+                assertion = checks[2]
+                if b"opacity: 0" in css:
+                    self.assertEqual(checks[1].get("failure_reason"), "result_hidden")
+                    self.assertNotIn("observed_text", checks[1])
+                    self.assertTrue(assertion["skipped"])
+                    probe = BrowserCheck(viewports=[390], actions=[check.actions[1]])
+                    hidden, _ = check_browser(sandbox, {"index.html": html, "style.css": css}, probe)
+                    self.assertFalse(hidden["passed"])
+                    assertion = hidden["viewports"][0]["checks"][1]
                 self.assertEqual(assertion.get("failure_reason"), reason)
                 self.assertNotIn("observed_text", assertion)
 

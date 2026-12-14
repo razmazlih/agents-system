@@ -5,7 +5,7 @@ import re
 
 _ID = re.compile(r"#[A-Za-z][A-Za-z0-9_-]{0,63}")
 _IDENTIFIER = r"[A-Za-z_$][\w$]*"
-_CLICK = re.compile(r"\b(?:click|press|tap)\b|לחץ|לחצו", re.I)
+_CLICK = re.compile(r"\b(?:click|press|tap)\b|לחץ|לחצו|לחיצה", re.I)
 _LIVE = re.compile(
     r"\b(?:live|instant(?:ly)?|real[- ]time|automatically|while\s+typing|as\s+(?:you|users?)\s+(?:type|enter|change))\b"
     r"|בזמן אמת|אוטומטי|תוך כדי הקלדה",
@@ -92,8 +92,11 @@ def defer_generated_input_updates(script, transition, goal):
         return None
 
     click = re.escape(bindings.pop(control))
+    # A generated page may inline the same short callback twice. Only
+    # consider identical, parameterless blocks without nested syntax.
+    handler = rf"(?:{_IDENTIFIER}|\(\s*\)\s*=>\s*\{{[^{{}}'\x22\x60/\\]{{1,512}}\}})"
     handles = re.findall(
-        rf"""^[ \t]*{click}\.addEventListener\(\s*['"]click['"]\s*,\s*({_IDENTIFIER})\s*\)[ \t]*;?[ \t]*$""",
+        rf"""^[ \t]*{click}\.addEventListener\(\s*['"]click['"]\s*,\s*({handler})\s*\)[ \t]*;?[ \t]*$""",
         script, re.M,
     )
     if len(handles) != 1:

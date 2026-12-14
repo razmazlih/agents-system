@@ -2,6 +2,18 @@
 
 ## Engineering drafts
 
+Collection layouts accept two to five typed fields. Model labels are checked,
+escaped and rendered as text. Selectors, paths, test fixtures and code come from
+Relay. The generated page keeps records in browser storage under a schema-specific
+key. Its preview uses the isolated storage origin for a verified refresh.
+Browser storage provides no confidentiality or cross-device backup. Use synthetic
+data in previews. No new tools, grants or network access accompany this path.
+Scenario diagnostics expose allowlisted categories and schema names. A context
+reduction retains the local action limits, behavior checks and broker verification.
+Text assertions require matching DOM content and a rendered target for nonempty
+results. Hidden results report a category without their contents. This does not
+prove visual contrast, absence of clipping or complete accessibility.
+
 For a current-project edit with no prior delivery, selecting scoped engineering
 requires a matching static import inventory, an approved profile and an available
 scoped broker. A pinned checkout, protected checks, explicit path restrictions

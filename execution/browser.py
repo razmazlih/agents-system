@@ -277,7 +277,7 @@ class _BrowserAssertion(Strict):
     failure_reason: Annotated[
         Literal["http_status", "wrong_document", "selector_invalid", "selector_missing", "text_mismatch",
                 "control_disabled", "control_hidden", "control_visible", "control_not_fillable", "value_rejected",
-                "page_unavailable", "text_unchanged", "selector_ambiguous", "control_not_clickable",
+                "page_unavailable", "text_unchanged", "result_hidden", "selector_ambiguous", "control_not_clickable",
                 "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch",
                 "font_size_mismatch", "direction_mismatch"] | None,
         Field(exclude_if=lambda value: value is None),
@@ -293,6 +293,10 @@ class _BrowserAssertion(Strict):
             raise ValueError("A color mismatch requires a color assertion")
         if self.failure_reason == "font_size_mismatch" and self.type != "expect_font_size":
             raise ValueError("A font size mismatch requires a font size assertion")
+        if self.failure_reason == "result_hidden" and (
+                self.type not in {"expect_text", "expect_text_exact", "click_expect_change"}
+                or self.observed_text is not None):
+            raise ValueError("A hidden result reports a text assertion without its content")
         if self.type in {"expect_background_color", "expect_font_size"} and self.observed_text is not None:
             raise ValueError("A style assertion reports only a pass or a sanitized reason")
         if self.observation is not None and (self.type != "fill_click_read_number" or self.skipped):

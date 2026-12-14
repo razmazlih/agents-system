@@ -320,6 +320,41 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidReport):
             await revise(entry=".")
 
+    async def test_post_draft_keeps_a_closed_browser_plan_when_full_grammar_does_not_fit(self):
+        goal = "Build a website to record deliveries."
+        markup = ('<div id="page"><div id="heading"><div id="results"><table id="table"><tbody id="records">'
+                  '<div id="editor"><div id="form"><input type="date" id="day"><input type="time" id="start">'
+                  '<input type="time" id="end"><select id="driver"></select><button type="button" id="add">')
+        edits = [{"path": path, "content": markup if path == "index.html" else ""}
+                 for path in ("index.html", "app.js", "app.css")]
+        answer = {"design": "Record one delivery", "browser": {"actions": [
+            ["fill", "#day", "2026-04-08"], ["fill", "#start", "09:30"], ["fill", "#end", "10:30"],
+            ["fill", "#driver", "K"], ["click_expect_change", "#add", "#records td", "2026-04-08"]]}}
+        calls, events = [], []
+
+        def respond(body):
+            calls.append(body)
+            self.assertEqual(body["options"]["num_ctx"], 4096)
+            self.assertGreaterEqual(body["options"]["num_predict"], 384)
+            self.assertIsInstance(body["format"], dict)
+            self.assertFalse(body["format"]["additionalProperties"])
+            self.assertIn("browser", body["format"]["required"])
+            self.assertIn("actions", body["format"]["properties"]["browser"]["required"])
+            return httpx.Response(200, json=native(body["model"], json.dumps(answer)))
+
+        runner = EngineeringRun(self.broker, make_gateway(respond, pinned_model=LIGHT), AgentRegistry.load())
+        budget = RunBudget(24000)
+        budget.limit_calls(1)
+        step = replace(EngineeringPlan().nodes[1], strength="medium", route_goal=goal)
+        with patch("orchestration.engineering.develop", AsyncMock(return_value=edits)):
+            result = await runner._work(step, goal, {"base": BASE, "files": []}, SCOPE, "home", "run", budget,
+                                        lambda *args: events.append(args), context=[], replies=None,
+                                        memory=None, state=None, persist=None)
+        self.assertEqual(budget.calls, 1)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["contract"]["browser"]["actions"][-1]["text"], "2026-04-08")
+        self.assertEqual(result["edits"], edits)
+
     async def test_post_draft_replay_respects_short_context_and_observed_class_bounds(self):
         goal = "Build an interactive browser guest book. Keep saved names after refreshing the page."
         field = "label.className = 'saved'; label.textContent = visitor.name;"
@@ -931,6 +966,118 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_auto_medium_post_draft_browser_correction_preserves_sources_and_fails_closed(self):
+        goal = "Build a website to calculate the area of a rectangle from its width and height."
+        sources = {
+            "index.html": '<html><link href="app.css"><input id="width"><input id="height">'
+                          '<button id="measure" type="button">Measure</button><output id="area"></output>'
+                          '<script src="app.js" defer></script></html>\n',
+            "app.js": 'const field = id => document.getElementById(id); field("measure").onclick = () => '
+                      'field("area").textContent = field("width").value * field("height").value;\n',
+            "app.css": "input { max-width: 100%; }\n",
+        }
+        snapshot = {name: source.encode() for name, source in sources.items()}
+        fields = {"#width": "3", "#height": "4"}
+        sentinel = "private_proposal_value"
+        fixed = {**snapshot, "app.css": snapshot["app.css"] + b"\n*, *::before, *::after { box-sizing: border-box; }\n"}
+
+        def expected_source():
+            return fixed if case == "layout" and operations.count("engineering.verify") == 2 else snapshot
+
+        def command(files, argv, **options):
+            self.assertEqual((files, argv), (expected_source(), ("node", "--check", "app.js")))
+            return SimpleNamespace(exit_code=0, stdout="", stderr="", duration_ms=1, artifacts={})
+
+        def browser(sandbox, files, check, **options):
+            self.assertEqual(files, expected_source())
+            self.assertEqual([(a.type, a.selector, a.text) for a in check.actions], [
+                ("fill", "#width", "3"), ("fill", "#height", "4"), ("click_expect_change", "#measure", "12")])
+            self.assertEqual(check.actions[-1].result_selector, "#area")
+            if case == "layout" and files == snapshot:
+                return {"passed": False, "error": "browser_assertion_failed", "viewports": [
+                    {"width": 390, "status": 200, "document_width": 402,
+                     "checks": [{"type": "http_status", "passed": True},
+                                *({"type": a.type, "passed": True} for a in check.actions),
+                                {"type": "responsive", "passed": False}]}]}, None
+            return {"passed": True, "viewports": [], "error": None}, None
+
+        class ObservedBroker(Broker):
+            def dispatch(self, project, operation, args, **options):
+                operations.append(operation)
+                return super().dispatch(project, operation, args, **options)
+
+        def send(body):
+            payload = json.loads(body["messages"][-1]["content"])
+            if "target_file" in payload:
+                writes.append(payload["target_file"])
+                answer = sources[writes[-1]]
+            else:
+                self.assertIn("browser_test_date", payload)
+                checks.append(body["format"])
+                if case == "valid":
+                    proposal = {"design": "Area", "browser": {"actions": [
+                        ["fill", "#width", "3"], ["fill", "#height", "4"],
+                        ["click_expect_change", "#measure", "#area", "12"]]}}
+                elif len(checks) == 1:
+                    proposal = {"design": "Area", sentinel: "unexpected"}
+                else:
+                    self.assertIn("Previous rejection", body["messages"][0]["content"])
+                    self.assertNotIn(sentinel, str(body["messages"]))
+                    proposal = {"design": "Area", "independent": True, "scenarios": [{
+                        "fields": fields, "button": "#measure", "result": "#measure" if reject else "#area",
+                        "after": sentinel if reject else "12"}]}
+                answer = json.dumps(proposal)
+            return httpx.Response(200, json=native(body["model"], answer))
+
+        for case in ("valid", "recovered", "overlap", "layout"):
+            reject = case == "overlap"
+            operations, writes, checks = [], [], []
+            gateway = make_gateway(send, pinned_model=LIGHT)
+            with self.subTest(case=case), TemporaryDirectory(dir="/tmp") as root, patch(
+                    "backend.app.Gateway.from_env", return_value=gateway):
+                async with services(Path(root), SimpleNamespace(run=command), client_role="OPERATOR",
+                                    broker_factory=lambda *args: ObservedBroker(*args, browser=browser)) as (api, delivery):
+                    route = "/api/projects/default/conversations"
+                    chat = (await api.post(route, json={"title": "Area"})).raise_for_status().json()
+                    path = f"{route}/{chat['id']}"
+                    response = await api.post(path + "/messages", json={
+                        "prompt": goal, "mode": "auto", "strength": "medium"})
+                    self.assertEqual(response.status_code, 202)
+                    row, events = await observe_run(api, f"{path}/runs/{response.json()['id']}", timeout=12)
+                    self.assertEqual(row["strategy"], "engineering")
+                    self.assertEqual(writes, list(sources))
+                    self.assertEqual([e["detail"]["action"] for e in events if e["kind"] == "engineering.observed"],
+                                     ["write"] * 3)
+                    self.assertEqual(len(checks), 1 if case == "valid" else 2)
+                    self.assertNotIn(sentinel, str((row["error"], events)))
+                    diagnostics = [e["detail"] for e in events if e["kind"] == "engineering.draft_diagnostic"]
+                    if case != "valid":
+                        self.assertEqual(diagnostics[0]["issue"], "extra_forbidden")
+                        self.assertIn("scenarios", checks[-1]["required"])
+                        props = checks[-1]["properties"]["scenarios"]["items"]["properties"]
+                        self.assertEqual(set(props["fields"]["properties"]), set(fields))
+                        self.assertFalse(props["fields"]["additionalProperties"])
+                        self.assertEqual(props["button"]["enum"], ["#measure"])
+                        self.assertEqual(props["result"]["enum"], ["#area"])
+                        self.assertEqual(set(props["also"]["properties"]), {"#area"})
+                        self.assertNotIn("enum", props["after"])
+                    if reject:
+                        self.assertEqual(row["status"], "failed")
+                        self.assertFalse(row["result"])
+                        self.assertNotIn("engineering.verify", operations)
+                        self.assertNotIn("engineering.deliver", operations)
+                        self.assertEqual(delivery.publish_count, 0)
+                        failure = row["error"]
+                        self.assertEqual((failure["stage"], failure["attempt"], failure["reason"]),
+                                         ("design", 2, "browser_scenario_overlap"))
+                        self.assertEqual(failure["layer"], "verification_plan")
+                        self.assertEqual(diagnostics[-1]["category"], failure["reason"])
+                    else:
+                        self.assertEqual(row["status"], "completed", row["error"])
+                        self.assertEqual(operations.count("engineering.verify"), 2 if case == "layout" else 1)
+                        self.assertEqual(delivery.publish_count, 1)
+                        self.assertEqual(row["result"]["delivery"]["source_sha256"], fingerprint(expected_source()))
+
     async def test_auto_medium_rejects_empty_design_before_verification(self):
         await self._exercise_design(reject=True)
 

@@ -82,6 +82,10 @@ cd agents-system
 
 בבניית אתר סטטי מתבנית, [engineering.py](orchestration/engineering.py) בוחר את המחולל ושומר את המזהה שלו לחידוש העבודה. כל מחולל מגדיר את התוכן והפעולות לבדיקה. [browser_static.py](orchestration/browser_static.py) מרכיב את מסמך ה־HTML ומקשר או מטמיע את ה־CSS וה־JavaScript לפי רשימת הקבצים המבוקשת.
 
+בבקשה קצרה לאתר חדש לניהול רשומות, מודל מקומי דרך Ollama יכול לבחור 2–5 שדות בשפת הבקשה. [browser_records.py](orchestration/browser_records.py) מאמת את השדות ומגדיר פעולות בדיקה. [browser_record_source.py](orchestration/browser_record_source.py) יוצר טופס עם חיפוש, עריכה ומחיקה. הנתונים נשמרים בדפדפן הנוכחי בלבד, ללא סנכרון בין משתמשים. דרישות נוספות כמו שרת או מסד נתונים ממשיכות במסלול הפיתוח הרגיל. [פרטי האימות](docs/validation/design-recovery-2026-12-14.md)
+
+![דוגמה מתצוגת הבדיקה עם שתי משמרות ו־13 שעות בסך הכול](docs/screenshots/record-form-example-he.png)
+
 כשבקשת בנייה כוללת שמירת נתונים אחרי רענון, בדיקת הדפדפן יכולה לשמור ערך לדוגמה, לטעון מחדש את העמוד ולוודא שאותו ערך נשאר לפני שממשיכים לפעולות כמו ניקוי הרשימה. כללי הבדיקה נמצאים ב־[browser_persistence.py](orchestration/browser_persistence.py).
 
 <a id="continuous-learning"></a><a id="automation"></a>

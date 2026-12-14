@@ -2,6 +2,10 @@
 
 ## Adaptive execution
 
+Track [short collection builds and post-draft recovery](docs/validation/design-recovery-2026-12-14.md)
+separately from open-ended development. Measure field relevance and delivery
+behavior with additional unseen requests and more than one eligible local model.
+
 The [five-task evaluation](docs/validation/execution-stability-2026-12-13.md) blocks
 the merge. Prioritize separating invalid browser plans from broken
 implementations before spending the correction budget on source edits.

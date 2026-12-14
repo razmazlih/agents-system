@@ -1,5 +1,11 @@
 # Status
 
+## Design recovery · 2026-12-14
+
+The [incident and isolated checks](docs/validation/design-recovery-2026-12-14.md)
+cover a rejected post-draft verifier, small local collection builds and hidden
+results in Chromium. The previous five-task evaluation still blocks release.
+
 ## Execution stability · 2026-12-13
 
 The [Auto/Medium evaluation](docs/validation/execution-stability-2026-12-13.md)

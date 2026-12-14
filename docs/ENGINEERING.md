@@ -13,6 +13,42 @@ unambiguous Python or Node command it can also receive the entry and runtime
 from the draft inventory. It must derive the assertions from the request.
 The broker validates fixture paths and runs the submitted code in isolation.
 
+For a bound static draft the verifier first checks whether the full action
+grammar fits alongside the actual prompt and the minimum response. The smaller
+schema omits source paths and runtime selection already owned by Relay. Local
+validators still enforce action arity, selectors, effects and declared checks.
+If a proposal fails, scenario recovery retains the observed interface and the
+safe rejection reason. The second attempt can use another eligible model
+through the existing gateway. A pin and the run budget remain binding.
+
+When a verifier fails after construction, its rejection retains the design
+node and records `layer=verification_plan`. A simple complete page can bind
+scenario inputs, controls and outputs to observed locators. The model chooses
+examples from the requirements. A rendered-text assertion on an editable
+input is rejected. Independent submissions must be consistent. Stateful
+sequences can legitimately change on repeated inputs. Staged pages now get
+the same independent conversion and text-measurement checks as plan-first
+pages. Explicit operator checks take precedence.
+
+The candidate loop preserves the frozen checks and the best observed source.
+A duplicated click handler running while typing can be removed from the
+input when an explicit click was requested and the result was already present.
+A failed CSS correction can supply measured overflow for an unambiguous
+full-width box with matching margins. Neither correction establishes success.
+The broker must verify the complete candidate. Missing isolation, failed
+runtime receipts and missing dependencies remain environment blockers.
+
+A short standalone request to manage or track one collection can use
+`record_form_compiler` on Ollama. The model selects two to five fields. Relay
+checks labels and types, builds a local CRUD page and requests exact browser
+checks for saved values, refresh, editing and removal. Amounts use integer
+minor units. Two adjacent times define an interval of less than 24 hours
+which can cross midnight. The form displays a warning if storage is unavailable.
+The page supports one browser profile. Existing projects, follow-ups and
+explicit service requirements keep their usual planning path. If the layout
+is rejected, an eligible adaptive broker can continue with incremental construction.
+Resource or permission denials remain binding. See the [validation record](validation/design-recovery-2026-12-14.md).
+
 In incremental builds the available source actions depend on the broker inventory and the current draft. An empty tree starts with a write. A rejected read on that tree triggers a write-only correction on Ollama, scoped to the manifest when one exists. Once files exist, normal reads and probes return. Existing files still require verified source before editing. Repeated invalid proposals without new evidence stop under the action journal's cycle guard.
 
 For eligible new browser builds Relay writes markup, script and styles separately. A cut-off reply cannot be staged. On open-ended projects a truncated action can trigger an exact patch or a compact new file. The corrective request for a missing file can request up to 5,400 output tokens. The gateway enforces the remaining context and cumulative limits. Repeated inspection during repair can supply the complete changed files for a focused patch when they fit. The original tool, read and verification boundaries still apply.

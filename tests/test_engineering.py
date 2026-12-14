@@ -488,6 +488,27 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         evidence["browser"]["viewports"][1]["failed_checks"] = ["click_expect_change"]
         self.assertIsNone(_repair_generated_layout(json.dumps(evidence), files, "Build a phone-friendly page."))
 
+    def test_layout_setback_repairs_only_a_matching_margin_in_its_original_scope(self):
+        from orchestration.engineering import _describe_setback
+        files = {"style.css": (".panel { width: 100%; }\n@media (max-width: 700px) {\n"
+                               "  .panel { margin: 0 16px; }\n}")}
+        page = {"width": 414, "document_width": 432, "failed_checks": ["responsive"]}
+        failure = json.dumps({"browser": {"viewports": [page]}})
+        first = _repair_generated_layout(failure, files, "")
+        anchor = {"edits": [{"path": "style.css", "content": files["style.css"]}], "failure": failure}
+
+        def retry(width, goal=""):
+            rejected = json.dumps({"browser": {"viewports": [dict(page, document_width=width)]}})
+            return _repair_generated_layout(_describe_setback(anchor, [first], rejected), files, goal)
+
+        changed = retry(430)["content"]
+        self.assertIn("margin: 0 16px; width: calc(100% - 32px)", changed)
+        self.assertEqual(changed.count("@media"), 1)
+        self.assertNotIn("414px", changed)
+        self.assertNotIn("overflow", changed)
+        self.assertIsNone(retry(427))
+        self.assertIsNone(retry(430, "Preserve the width"))
+
     def test_explicit_text_transform_plan_has_exact_outputs_for_each_input(self):
         for goal, label, outputs in [
             ("Display characters in reverse order.", "Reverse", ["!24 nooM", "?tac-eulB"]),
@@ -2949,6 +2970,39 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(results("Build an interactive converter from Celsius to Fahrenheit. " + literal),
                          ["-4.0 °F"])
 
+    def test_edited_field_cannot_supply_model_generated_visible_text_evidence(self):
+        raw = Design.model_validate({"design": "Check input", "browser": dict(BROWSER, actions=[
+            ["fill", "#name", "Jade"], ["click_expect_change", "#add", "#count", "1"],
+            ["expect_text_exact", "#name", "Jade"],
+        ])}).model_dump()
+        with self.assertRaises(InvalidReport) as failure:
+            EngineeringRun._check_design(raw, "Build an interactive directory.", check_static_plan=True)
+        self.assertEqual(failure.exception.category, "browser_result_target")
+
+    def test_text_measurements_use_the_requested_unit_and_keep_operator_examples(self):
+        raw = Design.model_validate({"design": "Measure text", "browser": dict(BROWSER, actions=[
+            ["fill", "#phrase", "Red fox"], ["click_expect_change", "#show", "#value", "30"],
+            ["fill", "#phrase", "ירח"], ["click_expect_change", "#show", "#value", "20"],
+        ])}).model_dump()
+
+        def results(goal):
+            checked = EngineeringRun._check_delivery_design(
+                raw, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+            return [a["text"] for a in checked["browser"]["actions"]
+                    if a["type"] in {"click_expect_change", "expect_text", "expect_text_exact"}]
+
+        self.assertEqual(results("Create a page that counts words. Display only the number."), ["2", "1"])
+        self.assertEqual(results("Show the character count as a number."), ["7", "3"])
+        self.assertEqual(results("הצג את מספר האותיות כמספר בלבד."), ["6", "3"])
+        for goal in ("Count unique words", "Count letters and words", "Count words longer than 5 characters",
+                     "Show a cumulative word count", "Display the number of words that start with A"):
+            self.assertEqual(results(goal + ". Display only the number."), ["30", "20"])
+        literal = 'Fill #phrase with "Red fox", click #show, and expect "30" in #value.'
+        self.assertEqual(results("Count words. Display only the number. " + literal), ["30"])
+        raw["browser"]["actions"][0][2] = "Blue"
+        self.assertEqual(results("Count words. Display only the number."), ["1", "2", "1"])
+
     def test_syntax_repair_uses_node_diagnostic_for_trailing_html_only(self):
         from orchestration.engineering import _strip_appended_html
 
@@ -3001,6 +3055,13 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertIsNone(defer_generated_input_updates(script, evidence, goal + " Also update live while typing."))
         self.assertIsNone(defer_generated_input_updates(script, {**evidence, "observed_text": "11"}, goal))
         self.assertIsNone(defer_generated_input_updates(changed, evidence, goal))
+        inline = "() => { total.textContent = price.value * quantity.value; }"
+        repeated = script.replace(", render);", f", {inline});")
+        self.assertEqual(defer_generated_input_updates(repeated, evidence, goal),
+                         changed.replace(", render);", f", {inline});"))
+        different = repeated.replace(inline, "() => { validate(); }", 2)
+        self.assertIsNone(defer_generated_input_updates(different, evidence, goal))
+        self.assertIsNone(defer_generated_input_updates(repeated, evidence, goal + " Also update live while typing."))
 
     def test_compact_length_plan_uses_independent_exact_conversion(self):
         def results(goal, first, second, suffix=""):
@@ -4806,6 +4867,12 @@ class EngineeringApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(evidence["failed_actions"][0]["expected_in_control_value"])
         self.assertEqual(evidence["failed_actions"][0]["observed_text"], "")
         self.assertIn("Blank text and zero are different", evidence["exact_result_contract"])
+
+        result["browser"]["viewports"][0]["checks"][1] = {
+            "type": "click_expect_change", "passed": False, "failure_reason": "result_hidden"}
+        hidden = json.loads(_repair_evidence(result, [action]))
+        self.assertIn("ancestors", hidden["repair_hint"])
+        self.assertNotIn("expected_in_control_value", hidden["failed_actions"][0])
 
     def test_text_failure_reports_only_successful_fills_for_the_current_click(self):
         actions = [

@@ -34,6 +34,9 @@ const publicCodes = new Set(("model_unavailable budget_exhausted deadline attemp
 // Treat stored validator diagnostics as untrusted, even when the server filtered them.
 const proposalReasons = new Set(("proposal_schema invalid_design invalid_proposal invalid_json invalid_output output_limit " +
   "browser_schema browser_effect_missing browser_contract browser_action_format browser_result_target browser_selector_format " +
+  "browser_scenario_initial browser_scenario_shape browser_scenario_count browser_scenario_fields browser_scenario_after " +
+  "browser_scenario_input browser_scenario_assertion record_labels record_types " +
+  "browser_scenario_overlap browser_scenario_checked browser_scenario_conflict browser_action_limit " +
   "browser_choice_missing browser_multiline_fixture browser_conflicting_submissions browser_checkbox_modes_missing " +
   "browser_state_conflict browser_unspecified_input browser_duplicate_click browser_markup_expectation browser_reload_missing " +
   "browser_live_text_missing browser_sort_toggle_missing missing_markup_ids invalid_action choose_one_action " +
@@ -41,7 +44,7 @@ const proposalReasons = new Set(("proposal_schema invalid_design invalid_proposa
   "invalid_edit_fields read_entire_file_before_edit use_unique_existing_anchor invalid_source_size unchanged_source " +
   "repair_before_resubmitting investigate_source_before_verification invalid_action_format output_truncated_use_shorter_edit " +
   "edit_only_profile_source_files").split(" "));
-const proposalFields = new Set(("design summary steps browser cli source_files build_outputs single_file checks edits replacements " +
+const proposalFields = new Set(("design summary steps browser cli source_files build_outputs single_file fields checks edits replacements " +
   "server entry path viewports actions api_checks require_responsive require_service_state").split(" "));
 const proposalIssues = new Set(("missing extra_forbidden string_type int_type string_too_short string_too_long list_type " +
   "too_short too_long dict_type bool_type bool_parsing literal_error union_tag_invalid union_tag_not_found " +
@@ -446,6 +449,7 @@ export function reportFailedRun(kind, run, path, origin, progress = [], savedPro
     modes.has(run.strategy) && "strategy: " + run.strategy,
     typeof run.resumable === "boolean" && "resumable: " + run.resumable,
     ["design", "implementation", "verification"].includes(proposal?.stage) && "Failure stage: " + proposal.stage,
+    proposal?.layer === "verification_plan" && "Failure layer: verification_plan",
     proposalReasons.has(proposal?.reason) && "Proposal rejection: " + proposal.reason,
     proposalFields.has(proposal?.field) && "Proposal field: " + proposal.field,
     proposalIssues.has(proposal?.issue) && "Proposal issue: " + proposal.issue,

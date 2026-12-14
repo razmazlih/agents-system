@@ -1,5 +1,13 @@
 # Verification
 
+For [design recovery](docs/validation/design-recovery-2026-12-14.md), run
+`python -m unittest tests.test_staged_page tests.test_engineering_actions.WorkTests tests.test_engineering_actions.AdaptiveChatTests`.
+The HTTP controls inject model responses. With the private execution image and
+socket configured, run `python -m unittest tests.test_execution_delivery.PreviewBrowserOCITests`
+to check actual rendering and the deliberately broken controls. Use a new
+conversation per real-model request and compare the downloaded ZIP and preview
+against independent user actions. A completed row alone does not qualify.
+
 For adaptive execution, run `python -m unittest tests.test_engineering_actions tests.test_engineering_explore tests.test_engineering_learning` and the gateway, repository and application tests. The authenticated Auto replay uses an injected transport. The enforcing Chromium probe lives in `tests.test_execution_delivery.PreviewBrowserOCITests`. Run the pinned public comparison separately from the evaluator-controlled paired round. Keep private inputs, judge packets, browser credentials and raw traces out of Git. [Run record](docs/validation/adaptive-execution-2026-12-12.md)
 
 Qualify Relay on an Apple Silicon MacBook with the [Mac checklist](docs/MAC_ACCEPTANCE.md). The native shell launcher requires macOS ARM64. Linux CI runs the full offline suite and qualifies enforcing OCI separately. Scripted provider, browser and real native-model results provide different evidence.

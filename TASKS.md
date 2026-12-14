@@ -4,6 +4,10 @@
 
 ## Software execution
 
+- [x] Retain a constrained post-draft check where it fits and distinguish bad input,
+  output and conflicting selectors in [recovery tests](docs/validation/design-recovery-2026-12-14.md).
+  Keep resource denials terminal and verify the saved layout before rendering.
+
 - [ ] Close the [Auto/Medium execution gate](docs/validation/execution-stability-2026-12-13.md).
   Preserve the failed browser contracts and the incomplete observer receipt
   when evaluating a new revision.

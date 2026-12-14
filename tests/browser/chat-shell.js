@@ -538,10 +538,11 @@ async (page) => {
     return summary;
   };
   const proposal = await proposalReport("rejected", {
-    stage: "design", reason: "proposal_schema", field: "design", issue: "missing", attempt: 3,
+    stage: "design", layer: "verification_plan", reason: "proposal_schema", field: "design", issue: "missing", attempt: 3,
   });
   ensure(["Last recorded execution stage: correct", "Failure stage: design", "Proposal rejection: proposal_schema",
-    "Proposal field: design", "Proposal issue: missing", "Proposal attempt: 3"].every(line => proposal.includes(line))
+    "Failure layer: verification_plan", "Proposal field: design", "Proposal issue: missing",
+    "Proposal attempt: 3"].every(line => proposal.includes(line))
     && !proposal.includes("private diagnostic sentinel"), "Missing or unsafe engineering failure diagnostics");
   const invalidRead = await proposalReport("unlisted", {
     stage: "implementation", reason: "read_listed_paths", attempt: 2,
