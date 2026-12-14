@@ -428,6 +428,10 @@ def measure(tier, run_local_model=False, image=None):
                 receipt["container_failure_stage"] = stages[-1].decode("ascii")
         if code is None:
             status, receipt["reason"] = "FAILED", "test_timeout"
+        elif code == 2 and tier == "real-model" and data.strip() == json.dumps(
+            {"status": "BLOCKED", "reason": "fresh_prompt_required"}, indent=2
+        ).encode():
+            status, receipt["reason"] = "BLOCKED", "fresh_prompt_required"
         elif code == 2 and tier in {"browser", "container"}:
             status, receipt["reason"] = "BLOCKED", "missing_runtime_prerequisite"
         else:

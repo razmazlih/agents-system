@@ -60,7 +60,9 @@ def result(response, status=200):
 
 async def run(args, root):
     keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
-    config = {**keys, "DATA_DIR": str(root / "state")}
+    # Absence of --model must keep this an extractive integration check even
+    # when the application default provider is a real local model.
+    config = {**keys, "DATA_DIR": str(root / "state"), "MODEL_PROVIDER": "mock"}
     if args.model:
         config.update(MODEL_PROVIDER="local", MODEL_LOCAL_URL=args.model_url, MODEL_LOCAL_NAME=args.model)
     if args.image:
@@ -172,6 +174,10 @@ def main():
     parser.add_argument("--search", action="store_true", help="Also send the fixed public query to Wikimedia")
     parser.add_argument("--github", action="store_true", help="Also inspect public python/cpython repository metadata")
     args = parser.parse_args()
+    if args.model or args.require_model:
+        from scripts.fresh_evaluation import guard_published
+
+        guard_published(parser, (QUESTION,))
     with TemporaryDirectory(prefix="relay-research-", dir="/tmp") as directory:
         root = Path(directory)
         broker = None

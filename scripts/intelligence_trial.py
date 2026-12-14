@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import secrets
 import sys
@@ -97,7 +98,7 @@ async def direct_turn(ollama, model, history):
                     answer = "".join(parts)
                     return dict(answer=answer, seconds=monotonic() - started, ttft=first,
                                 ttft_source="ollama_content" if first is not None else None,
-                                calls=1, tool_calls=0, input_tokens=frame.get("prompt_eval_count"),
+                                calls=1, tool_calls=0, observed_models=[model], input_tokens=frame.get("prompt_eval_count"),
                                 output_tokens=frame.get("eval_count"), estimated=False, mode="raw",
                                 load_seconds=frame["load_duration"] / 1e9 if "load_duration" in frame else None,
                                 provider_samples=[{key.removesuffix("_duration"): round(frame[key] / 1e6)
@@ -149,9 +150,15 @@ async def relay_turn(api, conversation, prompt, project="default"):
     first = (datetime.fromisoformat(published["created_at"]) - wall_start).total_seconds() if published else (
         seconds if answer else None)
     usage = job.get("usage") or {}
-    model_calls = [e["detail"] for e in events if e["kind"] == "model.call"]
+    model_calls = [e["detail"] for e in events if e["kind"] in {"model.call", "intent.classified"}
+                   or e["kind"] == "model.route" and e["detail"].get("phase") == "failed"
+                   and e["detail"].get("dispatched") is True]
     provider_samples = [call["provider_ms"] for call in model_calls if call.get("provider_ms")]
-    return dict(provider_samples=provider_samples, dispatch_samples_ms=[
+    return dict(provider_samples=provider_samples, observed_models=[
+                    call["model"] for call in model_calls if call.get("provider") == "local"
+                    and call.get("simulated") is False and isinstance(call.get("model"), str)
+                    and call.get("response_model") == call["model"]],
+                dispatch_samples_ms=[
                     call["dispatch_ms"] for call in model_calls if isinstance(call.get("dispatch_ms"), (int, float))],
                 answer=answer, seconds=seconds, ttft=first,
                 ttft_source="relay_answer_delta" if published else "final_result" if answer else None,
@@ -203,7 +210,10 @@ async def run(arm, model, tasks):
                    MODEL_CONTEXT_TOKENS=str(CONTEXT), MODEL_LOCAL_MAX_PARALLEL="1", MODEL_ENGINE_PARALLEL="1",
                    MODEL_TIMEOUT_SECONDS=str(TIMEOUT), TASK_TIMEOUT_SECONDS=str(TIMEOUT), TASK_TOKENS=str(TOKENS),
                    RELAY_AUTOMATIONS_DISABLED="1")
-        app = create_app(env, integration_transport=httpx.MockTransport(deny_integration))
+        # Older baselines do not expose a per-instance pin. Any ambiguous
+        # or different answering model stays unverified in the evaluator.
+        pin = {"pinned_model": model} if "pinned_model" in inspect.signature(create_app).parameters else {}
+        app = create_app(env, integration_transport=httpx.MockTransport(deny_integration), **pin)
         async with app.router.lifespan_context(app), httpx.AsyncClient(
             base_url=OLLAMA, timeout=TIMEOUT, trust_env=False, follow_redirects=False,
         ) as ollama, httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",

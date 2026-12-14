@@ -1,0 +1,55 @@
+# Fresh Relay evaluations
+
+Use a different task for every real-model capability trial, including diagnostics, model comparisons and later sessions. Keep the original graders, fixtures, simulated transports and saved evidence for deterministic regression checks. A fixed or identical-input protocol that reports `fresh_prompt_required` has no live result. A new diagnostic cannot close that historical gate.
+
+## Custody and history
+
+The evaluator owns a persistent SQLite file outside both Git and the candidate. All internal diagnostic runners use `~/.relay-evaluator/fresh.sqlite3`. Provision it **once** under the evaluator account on first installation.
+
+```sh
+.venv/bin/python - <<'PY'
+from scripts.fresh_evaluation import DEFAULT_LEDGER
+from scripts.relay_next_rounds import initialize_ledger
+
+DEFAULT_LEDGER.parent.mkdir(mode=0o700, exist_ok=True)
+initialize_ledger(DEFAULT_LEDGER)
+PY
+```
+
+Keep the directory owner-only and the file mode 0600. Retain the original file across sessions and worktrees. If a previously provisioned ledger disappears, restore its verified backup before further evaluation. Never start a new series to avoid a conflict. The runners open the existing ledger in read/write mode and fail if it is missing, linked or publicly accessible. Initialization refuses to overwrite any existing file.
+
+The protected Relay Next series retains its own original ledger, pinned history, approved evaluator, private packages and separate runtime identity. Its live `new` claim records fresh tasks and original round commitments in **one transaction**. Live replay and the same-input paired arm conflict with freshness. Recorded evidence, package validation and judgment review remain available. Keep the original protected ledger and answer keys with the trusted evaluator. Developer diagnostics cannot use that series.
+
+A transaction serializes writers to **one file**. Different accounts, machines and protected series have separate histories. Before freezing a plan, the trusted evaluator must check authorized prior exposures across those boundaries and coordinate any concurrent series. For internal historical synthetic inputs, call `register_history(DEFAULT_LEDGER, prompts)` in the evaluator process. This idempotently adds fingerprints of individual turns. Record gaps when earlier inputs are unavailable. Never collect private conversations to complete the history.
+
+## Before dispatch
+
+* Freeze the code, model policy and configuration, all assignments, substantive behaviors, grading criteria, sample size and stop rules. Use distinct tasks at matched difficulty for separate arms. Keep plans and oracles private. A developer-visible run is internal evidence.
+* Check the entire task, including every follow-up. The registry checks public fixtures, exact digests and normalized forms of wording, numbers, quoted labels, selectors and names. These checks may flag close alternatives and miss paraphrases. Review structure and meaning separately. Substantive novelty requires changed requirements, domain, logic or combination of capabilities. Different wording of the same objective can establish semantic equivalence only.
+* Use a clean isolated conversation and state for each task. Seed only designated synthetic context for continuity checks. Keep criteria, sibling tasks, scripts, ledger, answer keys and previous outcomes outside Relay's inputs, memory, tools and retrieval paths. A local diagnostic worker does not provide the separate OS identity used for protected acceptance.
+* Preserve failed, partial, blocked and interrupted tasks in the planned denominator. Internal model calls, retries and same-run recovery count against the same task. A crash consumes the entire reservation, including any rows still marked `reserved` or `exposed`. Report unfinished rows as incomplete. Never silently resample.
+
+## Running a fresh diagnostic
+
+Use a reviewed private JSON array outside the checkout. Each chat task has a unique opaque `id`, a short `family`, an ordered `prompts` list and one `grade`. The chat scorer supports `exact`, `number`, `calculation`, `one_of` and `json`. A designated memory task can include synthetic `notes` with explicit eligibility. Routing tasks require one prompt, no notes and one preassigned `strength` per task. Routing `exact` grades retain case-sensitive equality after trimming. Use different inputs for each command, arm and depth.
+
+```sh
+.venv/bin/python -m scripts.intelligence_eval --arms after --holdout "$private/chat.json" --output "$private/chat-results.json"
+.venv/bin/python -m scripts.measure_model_routing --mode auto --fresh-plan "$private/routing.json" > "$private/routing-results.jsonl"
+```
+
+For research use `scripts.accept_research_questions` with the [external question format](../BENCHMARK_GUIDE.md). Its MOCK and REPLAY options describe web sources. Real inference still consumes fresh prompts. Set `MODEL_PROVIDER=mock` for a reusable simulated check. LIVE requires separately authorized public questions and reads. Research results remain unverified pending independent evidence review.
+
+For other evaluator-owned tasks use [fresh_evaluation.py](../scripts/fresh_evaluation.py) and [fresh_engineering.py](../scripts/fresh_engineering.py). Call `reserve_batch` with a task list, revision, evaluation kind, plan SHA-256 and truthful developer exposure. Bind the complete private plan with `commitment`. Use a stable behavior fingerprint in `scenario_sha256` for generalization. Register the same scenario across equivalent formulations. Bind the actual request sequence with `SubmissionGuard` or call `ticket.expose(prompts=...)` immediately before passing one frozen task to its worker. Seal its original outcome with `ticket.finish`, measured call count, observed models, fixed failure code and sanitized receipt digest. Use `unverified` and a null count for missing evidence. Counts include retries. Preflight blockers have zero dispatches.
+
+Inspect a task with `record(ledger, task_id)`. Diagnostic IDs combine the first 16 plan hash characters, a dot and the input ID. Protected IDs combine the round and case IDs. Record subsequent disclosure with `mark_development(ledger, task_id, used_for_change=False)` and set the flag to true when the result informs a code change. These flags are permanent and preserve the original verdict. Keep private evidence outside Git. Opaque identifiers, model names and fixed codes must contain no private text or credentials.
+
+## Readiness and local recall
+
+`python -m scripts.check_server` and `./scripts/start status` check readiness without submitting a task. The former `--inference` probe would write a published task to a running operator server. It now reports `fresh_prompt_required`. Run the isolated native diagnostic from a clean committed checkout with the same persistent evaluator ledger.
+
+```sh
+RELAY_VERIFY_PLAN="$private/recall.json" ./scripts/start verify
+```
+
+Use an absolute path to an owner-only file outside the checkout. Supply a one-element JSON array with exactly `id`, `family`, `prompts` and `grade`. Write two genuinely new prompts. The first introduces a synthetic reference and requests that reference alone. The second asks for it without providing it. Put the exact reference under `grade.exact`. Both replies must match it after trimming and have one attributable local call each. Relay receives only the prompts in a disposable conversation. The evaluator retains the grade and seals this internal diagnostic under the printed task ID.

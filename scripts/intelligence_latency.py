@@ -96,6 +96,9 @@ def main():
     cases = {row["id"]: row for row in load_cases(CASES)}
     sequence = [("before", "capacity"), ("after", "capacity"), ("after", "constraint"), ("before", "constraint"),
                 ("after", "capacity"), ("before", "capacity"), ("before", "constraint"), ("after", "constraint")]
+    from scripts import fresh_evaluation as fresh
+
+    fresh.guard_published(parser, (cases[key]["prompts"][0] for _, key in sequence))
     baseline = git("rev-parse", "--verify", "--end-of-options", args.baseline_ref + "^{commit}")
     env = {k: os.environ[k] for k in ("PATH", "TMPDIR", "LANG", "SYSTEMROOT") if k in os.environ}
     rows = []
@@ -130,4 +133,5 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "_worker":
         worker(sys.argv[2], sys.stdin.read())
     else:
+        sys.path.insert(0, str(SCRIPTS.parent))
         main()

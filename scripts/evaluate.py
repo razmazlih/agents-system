@@ -137,6 +137,10 @@ def main():
     parser.add_argument("--timeout", type=int, choices=range(1, 301), default=90, metavar="SECONDS")
     parser.add_argument("--gpu", action="store_true")
     args = parser.parse_args()
+    if args.provider == "local":
+        from scripts import fresh_evaluation as fresh
+
+        fresh.guard_published(parser, (case["prompt"] for case in json.loads(FIXTURES.read_bytes())))
     models = args.model or [os.environ.get("MODEL_LOCAL_NAME", "qwen2.5:7b")]
     if len(models) > 4 or len(set(models)) != len(models) or (args.provider == "mock" and len(models) > 1):
         parser.error("Choose up to four distinct local models or one simulated model")

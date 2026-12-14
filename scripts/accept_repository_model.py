@@ -118,21 +118,32 @@ async def wait_finished(client, run, *, timeout):
             await asyncio.sleep(0.05 if timeout < 60 else 0.5)
 
 
+async def run_events(client, url):
+    """Drain bounded, ordered pages, including an empty page after an exact multiple."""
+    events = []
+    cursor = 0
+    async with asyncio.timeout(30):
+        while True:
+            response = await client.get(url + "/events", params={"after": cursor, "limit": 100})
+            batch = response.raise_for_status().json()
+            # The server also caps the size of each event. Never score a prefix.
+            require(isinstance(batch, list) and len(batch) <= 100 and len(events) + len(batch) <= 4096,
+                    "observation_event_limit")
+            for item in batch:
+                require(isinstance(item, dict) and type(item.get("id")) is int and item["id"] > cursor,
+                        "observation_event_cursor")
+                cursor = item["id"]
+            events.extend(batch)
+            if len(batch) < 100:
+                return events
+
+
 async def observe_run(client, url, *, timeout, receipt=None):
     run = await wait_finished(client, url, timeout=timeout)
     if receipt is not None:
         receipt.update(run_id=run["id"], terminal_state=run["status"],
                        terminal_code=(run.get("error") or {}).get("code"), accounting=run["usage"])
-    events = []
-    for _ in range(5):
-        after = events[-1]["id"] if events else 0
-        response = await client.get(url + "/events", params={"after": after, "limit": 100})
-        batch = response.raise_for_status().json()
-        events.extend(batch)
-        if len(batch) < 100:
-            break
-    else:
-        raise CriterionFailed("observation_event_limit")
+    events = await run_events(client, url)
     if receipt is not None:
         for event in events:
             kind, detail = event["kind"], event["detail"]
@@ -339,6 +350,8 @@ async def exercise(root, sandbox, observations, profile, pin):
 
 
 def measure(image, opt_in, profile=AcceptanceProfile()):
+    from scripts import fresh_evaluation as fresh
+
     sha, dirty = revision()
     args = ["python", "-m", "scripts.accept_repository_model", "--image", image,
             "--model", profile.model, "--endpoint", profile.endpoint]
@@ -370,6 +383,8 @@ def measure(image, opt_in, profile=AcceptanceProfile()):
         observation["blockers"].append("enforcing_local_engine_or_image_unavailable")
     if not opt_in:
         observation["blockers"].append("local_model_run_requires_opt_in")
+    elif not observation["blockers"] and fresh.published((REPAIR, FEATURE, repository_regression.GOAL)):
+        observation["blockers"].append(fresh.HISTORICAL_BLOCKER)
     if not observation["blockers"]:
         observation.update(executed=True, status="FAILED")
         try:

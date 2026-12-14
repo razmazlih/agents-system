@@ -31,7 +31,7 @@ SELECTORS = {
         "test_lab_evaluation.DatasetTests",
         "test_lab_proposals.FailureAnalysisTests",
         "test_memory_retrieval.EmbeddingSettingsTests",
-        "test_offline_suites", "test_intelligence_eval", "test_local_runtime.RuntimeConfigurationTests",
+        "test_offline_suites", "test_intelligence_eval", "test_fresh_evaluation", "test_local_runtime.RuntimeConfigurationTests",
         "test_development_lock", "test_development_profiles",
         "test_repository_edits", "test_repository_agent",
         "test_repository_workflow.IndependentInvoiceGradeTests",

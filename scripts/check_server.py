@@ -1,4 +1,4 @@
-"""Check authenticated local readiness; optionally verify a synthetic real-inference task."""
+"""Check authenticated local readiness without submitting tasks to the operator's server."""
 import argparse
 import ctypes
 import json
@@ -72,44 +72,60 @@ def managed_acceptance_host(cli):
     }
 
 
+HISTORICAL_PROMPT = "Return the sum of 12 and 3."
+_INFERENCE_CONFLICT = ("fresh_prompt_required. Run an isolated diagnostic from a clean checkout "
+                       "with RELAY_VERIFY_PLAN and ./scripts/start verify. See docs/FRESH_EVALUATION.md.")
+
+
 def check(client, inference=False, timeout=120):
     readiness = client.get("/api/readiness").raise_for_status().json()
-    if not inference:
-        return readiness
-    models = client.get("/api/session").raise_for_status().json()["models"]
-    if models["provider"] != "local":
-        raise ValueError("Inference check requires a local model")
-    receipt = client.post("/api/tasks", json={"prompt": "Return the sum of 12 and 3.",
-                          "workers": ["quality_assurance"], "project": "server-check"}).raise_for_status().json()
-    path = "/api/tasks/" + receipt["id"]
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        job = client.get(path).raise_for_status().json()
-        if job["status"] not in {"queued", "running"}:
-            break
-        time.sleep(1)
-    else:
-        client.post(path + "/cancel")
-        raise TimeoutError("Deadline exceeded for " + receipt["id"])
-    calls = [e["detail"] for e in client.get(path + "/events").raise_for_status().json() if e["kind"] == "model.call"]
-    if job["status"] != "completed" or not job["result"] or not calls or any(
-            c["provider"] != "local" or c["simulated"] for c in calls):
-        raise ValueError("Local inference acceptance failed for " + receipt["id"])
-    return {**readiness, "task": receipt["id"], "models": sorted({c["model"] for c in calls}),
-            "calls": len(calls), "usage": job["usage"], "summary": job["result"].splitlines()[0]}
+    if inference:
+        raise ValueError(_INFERENCE_CONFLICT)
+    return readiness
+
+
+def replay_inference(transport, timeout=120):
+    """Retain the historical evidence check exclusively on an injected offline transport."""
+    if not isinstance(transport, httpx.MockTransport):
+        raise ValueError("Historical replay requires a mock transport.")
+    with httpx.Client(transport=transport, base_url="http://testserver", trust_env=False) as client:
+        readiness = check(client)
+        models = client.get("/api/session").raise_for_status().json()["models"]
+        if models["provider"] != "local":
+            raise ValueError("Inference check requires a local model")
+        receipt = client.post("/api/tasks", json={"prompt": HISTORICAL_PROMPT,
+                              "workers": ["quality_assurance"], "project": "server-check"}).raise_for_status().json()
+        path = "/api/tasks/" + receipt["id"]
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            job = client.get(path).raise_for_status().json()
+            if job["status"] not in {"queued", "running"}:
+                break
+            time.sleep(1)
+        else:
+            client.post(path + "/cancel")
+            raise TimeoutError("Deadline exceeded for " + receipt["id"])
+        calls = [e["detail"] for e in client.get(path + "/events").raise_for_status().json() if e["kind"] == "model.call"]
+        if job["status"] != "completed" or not job["result"] or not calls or any(
+                c["provider"] != "local" or c["simulated"] for c in calls):
+            raise ValueError("Local inference acceptance failed for " + receipt["id"])
+        return {**readiness, "task": receipt["id"], "models": sorted({c["model"] for c in calls}),
+                "calls": len(calls), "usage": job["usage"], "summary": job["result"].splitlines()[0]}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8780)
-    parser.add_argument("--inference", action="store_true", help="Submit one synthetic local task")
+    parser.add_argument("--inference", action="store_true", help="Historical fixed probe. Use isolated fresh verification.")
     parser.add_argument("--quiet", action="store_true", help="Print only failures")
     parser.add_argument("--timeout", type=int, default=120)
     args = parser.parse_args()
     if not 1 <= args.port <= 65535 or not 1 <= args.timeout <= 900:
         parser.error("Invalid port or timeout")
+    if args.inference:
+        parser.error(_INFERENCE_CONFLICT)
     load_env()
-    key = os.environ.get("OPERATOR_TOKEN" if args.inference else "VIEWER_TOKEN")
+    key = os.environ.get("VIEWER_TOKEN")
     if not key:
         parser.exit(1, "Matching role key missing\n")
     try:

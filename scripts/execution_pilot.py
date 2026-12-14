@@ -11,6 +11,7 @@ from time import monotonic
 import httpx
 
 from scripts import accept_relay_next as evaluation
+from scripts import fresh_evaluation as fresh
 from scripts.accept_local_execution import idle_workbench, ready_model, settings
 from scripts.acceptance_profile import AcceptanceProfile
 from scripts.execution_observations import ObservedBroker, summarize_events
@@ -117,6 +118,7 @@ def main():
     parser.add_argument("--explicit", choices=("engineering", "repository"), help="Diagnostic only, last turn")
     args = parser.parse_args()
     case = next(c for c in CASES if c.id == args.case)
+    fresh.guard_published(parser, case.prompts)
     if args.explicit and args.explicit != ("repository" if case.source else "engineering"):
         parser.error("Explicit route must match the fixture")
     profile = AcceptanceProfile(args.model, expected_digest=args.expected_digest)

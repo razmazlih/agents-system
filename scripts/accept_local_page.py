@@ -284,6 +284,8 @@ def grade(case, row, baseline):
 
 
 def main():
+    from scripts.fresh_evaluation import guard_published
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--digest", default=DIGEST)
@@ -300,6 +302,7 @@ def main():
         parser.error("--playwright-cli tests the corrected chat UI")
     if args.control and args.case and not {"preview", "import"}.intersection(args.case):
         parser.error("--control requires the preview or import case")
+    guard_published(parser, (CASES[key][0] for key in args.case or CASES))
     with local.idle_workbench(args.operator_state) if args.operator_state else nullcontext():
         passed = asyncio.run(exercise(args))
     raise SystemExit(0 if passed else 1)

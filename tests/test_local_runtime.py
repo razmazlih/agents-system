@@ -148,6 +148,9 @@ class RuntimeConfigurationTests(unittest.TestCase):
 
 class RuntimeLifecycleTests(unittest.TestCase):
     def test_verify_uses_two_local_transports_and_disposable_workbench(self):
+        from scripts.fresh_evaluation import record
+        from scripts.relay_next_rounds import initialize_ledger
+
         with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), OllamaFixture) as fixture:
             folder = Path(directory)
             config = folder / "existing.env"
@@ -161,13 +164,42 @@ class RuntimeLifecycleTests(unittest.TestCase):
             thread = Thread(target=fixture.serve_forever, daemon=True)
             thread.start()
             try:
-                result = subprocess.run([*LAUNCHER, "verify"], cwd=ROOT,
-                                        env={"PATH": os.environ["PATH"], "RELAY_PYTHON": sys.executable,
-                                             "RELAY_ENV_FILE": str(config)}, capture_output=True, text=True, timeout=40)
+                env = {"PATH": os.environ["PATH"], "HOME": directory, "RELAY_PYTHON": sys.executable,
+                       "RELAY_ENV_FILE": str(config)}
+                blocked = subprocess.run([*LAUNCHER, "verify"], cwd=ROOT, env=env, capture_output=True,
+                                         text=True, timeout=40)
+                self.assertNotEqual(blocked.returncode, 0)
+                self.assertIn("fresh_prompt_required", blocked.stderr)
+                self.assertEqual(fixture.prompts, [])
+                ledger = folder / ".relay-evaluator" / "fresh.sqlite3"
+                ledger.parent.mkdir(mode=0o700)
+                initialize_ledger(ledger)
+                plan = folder / "recall.json"
+                plan.touch(mode=0o600)
+                key = "RELAY-" + secrets.token_hex(3).upper()
+                plan.write_text(json.dumps([{"id": "control", "family": "memory", "prompts": [
+                    f"The night crew picked {key} as the winning ticket. Repeat just its code.",
+                    "מה היה קוד הזכייה של צוות הלילה? כתוב את הקוד בלבד."
+                ], "grade": {"exact": key}}]))
+                # Only stand in for the checkout identity, so local uncommitted changes
+                # never require a production override. Exercise the launcher's normal
+                # verify branch and the loopback transport in its own process.
+                command = ("from unittest.mock import patch\nfrom scripts.local_runtime import main\n"
+                           "with patch('scripts.verify_local.revision', return_value=('b'*40, False)):\n"
+                           "    raise SystemExit(main(['verify']))")
+                result = subprocess.run([sys.executable, "-c", command], cwd=ROOT,
+                                        env={**env, "RELAY_VERIFY_PLAN": str(plan)}, capture_output=True,
+                                        text=True, timeout=40)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(len(fixture.prompts), 2)
                 self.assertIn("מה היה קוד", fixture.prompts[1])
                 self.assertEqual(list(state.iterdir()), [])
+                task_id = result.stdout.split("Internal diagnostic ")[-1].strip().rstrip(".")
+                receipt = record(ledger, task_id)
+                self.assertEqual((receipt["status"], receipt["attempts"]), ("verified", 2))
+                self.assertEqual(receipt["models"], ["fixture:7b", "fixture:7b"])
+                self.assertNotIn(key, result.stdout + result.stderr)
+                self.assertNotIn(key.encode(), ledger.read_bytes())
             finally:
                 fixture.shutdown()
                 thread.join(timeout=5)

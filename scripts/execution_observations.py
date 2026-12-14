@@ -25,6 +25,69 @@ _COUNTERS = ("events", "tool_receipts", "successful_receipts", "failed_receipts"
              *_EVENTS.values(), *_ACTIONS.values())
 
 
+def inference_trace(events, usage, inventory):
+    """Reconcile actual dispatches against terminal accounting and an evaluator-owned local inventory.
+
+    A planned route or an unconfirmed failed call is never evidence of an answering model.
+    Keep identifiers and timings only. Do not forward messages, error excerpts or selected output.
+    """
+    calls = []
+    pending = {}
+    complete = True
+    for event in events:
+        kind, data = event["kind"], event["detail"]
+        model = data.get("model")
+        node = "intent" if kind == "intent.classified" else data.get("node_id")
+        key = (node, model)
+        if kind == "model.route" and data.get("phase") == "dispatch":
+            row = {"model": model if model in inventory else None, "status": "unconfirmed"}
+            for name in ("action", "reason", "profile_evidence"):
+                if re.fullmatch(r"[a-z][a-z_0-9]{0,63}", str(data.get(name) or "")):
+                    row[name] = data[name]
+            for name in ("context_tokens", "resource_wait_ms", "output_limit"):
+                if type(data.get(name)) is int and data[name] >= 0:
+                    row[name] = data[name]
+            if type(data.get("resident_before_dispatch")) is bool:
+                row["warm"] = data["resident_before_dispatch"]
+            identity = inventory.get(model)
+            if (isinstance(identity, str) and re.fullmatch(r"[a-f0-9]{64}", identity)
+                    and identity == data.get("inventory_digest")
+                    and data.get("provider") == "local" and data.get("simulated") is False):
+                row["digest"] = identity
+            if key in pending:
+                complete = False
+            pending[key] = row
+            calls.append(row)
+            continue
+        failed = kind == "model.route" and data.get("phase") == "failed" and data.get("dispatched") is True
+        if not failed and kind not in {"model.call", "intent.classified"}:
+            continue
+        row = pending.pop(key, None)
+        if row is None:
+            complete = False
+            continue
+        row["status"] = "failed" if failed else "returned"
+        if (row.get("digest") and row["digest"] == data.get("inventory_digest")
+                and data.get("response_model") == model and data.get("provider") == "local"
+                and (failed or data.get("transport") == "local") and data.get("simulated") is False):
+            row["confirmed_model"] = model
+        load = (data.get("provider_ms") or {}).get("load")
+        if type(load) is int and load >= 0:
+            row["load_ms"] = load
+        for name in ("input_tokens", "output_tokens", "latency_ms"):
+            if type(data.get(name)) is int and data[name] >= 0:
+                row[name] = data[name]
+        if failed and re.fullmatch(r"[a-z_]{1,64}", str(data.get("failure_reason") or "")):
+            row["failure"] = data["failure_reason"]
+    return {
+        "calls": calls,
+        "accounted": complete and not pending and len(calls) == usage.get("calls"),
+        "models_confirmed": complete and bool(calls) and len(calls) == usage.get("calls")
+                            and all("confirmed_model" in call for call in calls),
+        "switches": sum(a["model"] != b["model"] for a, b in zip(calls, calls[1:])),
+    }
+
+
 def _receipt_outcome(detail):
     outcome = detail.get("outcome") or detail.get("status")
     if outcome == "denied":
@@ -167,8 +230,8 @@ def summarize_broker(trace):
 class ObservedBroker(Broker):
     """Pass as services(..., broker_factory=ObservedBroker), then use delivery.observations."""
 
-    def __init__(self, root, sandbox, delivery):
-        super().__init__(root, sandbox, delivery)
+    def __init__(self, root, sandbox, delivery, *, desktop_telemetry=False):
+        super().__init__(root, sandbox, delivery, desktop_telemetry=desktop_telemetry)
         self.observations = delivery.observations = BrokerObservations()
 
     def dispatch(self, project, operation, args, *, cancel=None):

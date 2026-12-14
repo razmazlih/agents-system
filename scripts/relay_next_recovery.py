@@ -8,7 +8,7 @@ import re
 import secrets
 
 from orchestration.exact_checks import arithmetic_result
-from scripts.accept_repository_model import CriterionFailed, observe_run, require
+from scripts.accept_repository_model import CriterionFailed, observe_run, require, run_events
 
 
 _HEX = re.compile(r"[a-f0-9]{64}")
@@ -100,17 +100,6 @@ async def _snapshot(client, url):
     snapshot = await _get(client, url)
     require(snapshot["next_cursor"] is None, "recovery_conversation_inventory_incomplete")
     return snapshot
-
-
-async def _events(client, url):
-    events = []
-    for _ in range(5):
-        batch = (await client.get(url + "/events", params={"after": events[-1]["id"] if events else 0,
-                                                          "limit": 100})).raise_for_status().json()
-        events.extend(batch)
-        if len(batch) < 100:
-            return events
-    raise CriterionFailed("observation_event_limit")
 
 
 async def _preflight(client, scope, case, row, timeout):
@@ -267,7 +256,7 @@ async def observe_recovery(client, publication, scope, case, row, timeout):
             "recovery_checkpoint_not_retained")
     require(_cancelled_transcript(await _snapshot(client, url), run_id, prompt) == original,
             "recovery_conversation_changed_on_cancel")
-    preceding = await _events(client, run_url)
+    preceding = await run_events(client, run_url)
     require(_statuses(preceding) == _STOPPED and preceding[-1]["kind"] == "run.status",
             "recovery_cancellation_event_unconfirmed")
     if trigger["kind"] == "partial_answer":

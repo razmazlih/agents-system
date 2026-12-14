@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import unittest
+from unittest.mock import patch
 
 import httpx
 
@@ -47,6 +48,16 @@ class ReceiptGrading(unittest.TestCase):
 
 
 class PinnedIdentity(unittest.IsolatedAsyncioTestCase):
+    async def test_fixed_smoke_protocol_remains_blocked_before_any_request(self):
+        from scripts.fresh_evaluation import published
+
+        self.assertEqual(len(smoke.historical_prompts()), 4)
+        self.assertTrue(all(published([prompt]) for prompt in smoke.historical_prompts()))
+        with patch.object(smoke.httpx, "AsyncClient") as client:
+            with self.assertRaisesRegex(smoke.Blocked, "fresh_prompt_required"):
+                await smoke.measure({})
+            client.assert_not_called()
+
     async def test_provider_identity_needs_one_exact_manifest(self):
         model = {"name": smoke.MODEL, "digest": "sha256:" + smoke.MODEL_DIGEST}
         models = [model]

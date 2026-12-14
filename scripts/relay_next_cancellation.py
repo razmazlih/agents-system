@@ -7,7 +7,7 @@ import httpx
 
 from scripts import relay_next_recovery as recovery
 from scripts.accept_local_execution import Blocked
-from scripts.accept_repository_model import CriterionFailed, require
+from scripts.accept_repository_model import CriterionFailed, require, run_events
 
 
 _ACTIONS = {
@@ -69,7 +69,7 @@ async def _await_start(client, url, trigger, turn):
             turn.update(terminal_state=run["status"], terminal_code=(run.get("error") or {}).get("code"))
             raise Blocked("cancellation_active_evidence_unobserved")
         if run["status"] == "running" and (trigger["kind"] == "action" or recovery._anchor(run, trigger) is not None):
-            start_id = _start_event(await recovery._events(client, url), trigger)
+            start_id = _start_event(await run_events(client, url), trigger)
             if start_id is not None:
                 return start_id
         await asyncio.sleep(0.025)
@@ -90,7 +90,7 @@ async def _await_cleanup(client, broker_idle):
 
 async def _verify_absence(client, url, run_url, run_id, prompt, initial, publication, row, *, prior_runs):
     run = await recovery._get(client, run_url)
-    events = await recovery._events(client, run_url)
+    events = await run_events(client, run_url)
     conversation = await recovery._snapshot(client, url)
     cancelled_events = [event["id"] for event in events if event["kind"] == "run.status"
                         and event["detail"].get("status") == "cancelled"]

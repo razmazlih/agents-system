@@ -66,6 +66,17 @@ class DevelopmentAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             gate.check_serve(receipt)
         self.assertNotIn(gate.MARKER, gate.FILES["index.html"] + gate.FILES["app.js"])
 
+    async def test_seeded_operator_trial_does_not_inherit_import_approval(self):
+        seed = {"index.html": "<p>existing</p>"}
+        route = "/api/projects/default/engineering"
+        with TemporaryDirectory(dir="/tmp") as tmp:
+            async with gate.services(Path(tmp), None, client_role="OPERATOR", seed_files=seed) as (client, _):
+                read = await client.post(route + "/actions", json={"operation": "files.list", "arguments": {}})
+                self.assertIn("index.html", read.raise_for_status().text)
+                body = {"operation": "files.import", "arguments": {"files": seed}}
+                for endpoint in ("/approval", "/actions"):
+                    self.assertEqual((await client.post(route + endpoint, json=body)).status_code, 403)
+
     async def test_live_http_fixture_import_and_manifest_resolution_without_download(self):
         with TemporaryDirectory(prefix="development-test-", dir="/tmp") as tmp:
             async with gate.services(Path(tmp), None) as (client, _):

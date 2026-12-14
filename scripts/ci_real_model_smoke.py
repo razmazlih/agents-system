@@ -97,15 +97,26 @@ def attributed(row, events):
     return bool(verified)
 
 
+def prompt_for(content, expected, *, structured):
+    key, = expected
+    if structured:
+        return f'Return the exact text value for the key "{key}". {content}'
+    return (f"Extract the {key} from the record. Return only one valid JSON object with the "
+            f'key "{key}" and its exact text value. No explanation or Markdown. {content}')
+
+
+def historical_prompts():
+    return tuple(prompt_for(content, expected, structured=structured)
+                 for _, content, expected in CASES for structured in (False, True))
+
+
 async def exercise(client, receipt):
     (await client.post("/api/projects", json={"id": "ci-model-smoke",
                                               "title": "CI model smoke"})).raise_for_status()
     for name, content, expected in CASES:
         chat = (await client.post(SCOPE + "/conversations", json={"title": name})).raise_for_status().json()
         path = SCOPE + "/conversations/" + chat["id"]
-        key, = expected
-        prompt = (f"Extract the {key} from the record. Return only one valid JSON object with the "
-                  f'key "{key}" and its exact text value. No explanation or Markdown. {content}')
+        prompt = prompt_for(content, expected, structured=False)
         posted = (await client.post(path + "/messages", json={"mode": "direct",
                                                                "prompt": prompt})).raise_for_status().json()
         run = path + "/runs/" + posted["id"]
@@ -130,7 +141,6 @@ async def exercise(client, receipt):
 async def exercise_structured(gateway, receipt):
     """Check the structured tool contract separately from ordinary chat display."""
     for name, record, expected in CASES:
-        key, = expected
         budget = RunBudget(max_tokens=2048, timeout_seconds=30)
         budget.limit_calls(1)
         case = {"id": name, "real_local_call": False, "exact_json_pass": False}
@@ -138,7 +148,7 @@ async def exercise_structured(gateway, receipt):
         try:
             generation = await gateway.generate(
                 agent="manager", system="Extract the requested record field. Return one JSON object.",
-                prompt=f'Return the exact text value for the key "{key}". {record}',
+                prompt=prompt_for(record, expected, structured=True),
                 budget=budget, allow_external=False, max_output_tokens=96, json_object=True,
                 requirements=RouteRequest("structured"),
             )
@@ -156,6 +166,12 @@ async def exercise_structured(gateway, receipt):
 
 
 async def measure(receipt):
+    from scripts.fresh_evaluation import HISTORICAL_BLOCKER, published
+
+    # The original public fixture is pinned by this CI protocol. Substituting
+    # another task would change the meaning of its receipt.
+    if published(historical_prompts()):
+        raise Blocked(HISTORICAL_BLOCKER)
     async with httpx.AsyncClient(timeout=5, trust_env=False, follow_redirects=False) as provider:
         try:
             await identity(provider)

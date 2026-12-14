@@ -184,6 +184,8 @@ def run(args):
 
 
 def main():
+    from scripts.fresh_evaluation import guard_published
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
     parser.add_argument("--engine", choices=("docker", "podman"), default="docker")
@@ -191,7 +193,9 @@ def main():
     parser.add_argument("--model-url", default="http://127.0.0.1:21583/v1")
     parser.add_argument("--sample", choices=("static", "sqlite"), default="static")
     parser.add_argument("--output", type=Path, default=Path("output/engineering"))
-    run(parser.parse_args())
+    args = parser.parse_args()
+    guard_published(parser, (STATIC if args.sample == "static" else SQLITE,))
+    run(args)
 
 
 if __name__ == "__main__":

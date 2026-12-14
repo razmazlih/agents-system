@@ -23,6 +23,7 @@ from scripts.accept_engineering import stop, wait_ready
 
 PROJECT = "automation-lab"
 BASE = f"/api/projects/{PROJECT}/automations"
+SUMMARY_INSTRUCTION = "Quote the exact value of the report's project identifier field."
 
 
 def require(response, code=200):
@@ -113,7 +114,7 @@ def exercise(client, launch, process, output, args):
                 "budget": {"max_tokens": 6000, "timeout_seconds": 60},
                 "steps": [{"id": "report", "action": "project.summary"},
                           {"id": "summary", "action": "model.summarize", "arguments": {
-                              "instruction": "Quote the exact value of the report's project identifier field.",
+                              "instruction": SUMMARY_INSTRUCTION,
                               "include": ["report"],
                           }}],
             })
@@ -142,6 +143,10 @@ def main():
     parser.add_argument("--model-url", help="Optional already installed local Ollama HTTP /v1 endpoint")
     parser.add_argument("--model", default="qwen2.5:7b")
     args = parser.parse_args()
+    if args.model_url:
+        from scripts.fresh_evaluation import guard_published
+
+        guard_published(parser, (SUMMARY_INSTRUCTION,))
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="relay-aut-", dir="/tmp") as directory, closing(socket.socket()) as listener:
         listener.bind(("127.0.0.1", 0))

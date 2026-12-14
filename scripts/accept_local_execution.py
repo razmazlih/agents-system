@@ -23,6 +23,7 @@ from execution.sandbox import ContainerSandbox, SandboxError
 from models import Gateway
 from models.hardware import NativeHardwareProbe
 from scripts import accept_expenses as expenses
+from scripts import fresh_evaluation as fresh
 from scripts import accept_repository_model as repository, accept_website as website
 from scripts.acceptance_profile import AcceptanceProfile
 from scripts.intelligence_trial import deny_integration, host_gate, inventory
@@ -31,6 +32,7 @@ from scripts.validation_evidence import revision, write_receipt
 
 
 CHAT_GOAL = "What is the capital city of Japan? Answer with the city name only."
+REPAIR_PROMPT = "Fix the invoice bug in this repository. " + repository.REPAIR
 CAPS = {
     "chat": (60, 8_000, 3),
     "repository": (180, 24_000, 10),
@@ -166,7 +168,7 @@ async def small_repair(root, sandbox, model_settings, model, observation):
         repository.require(original["exit_code"] == 1 and "Ran 2 tests" in original["stderr"]
                            and "FAILED (failures=2)" in original["stderr"], "original_tests_did_not_fail")
         response = await api.post(url + "/messages", json={
-            "prompt": "Fix the invoice bug in this repository. " + repository.REPAIR,
+            "prompt": REPAIR_PROMPT,
         }, headers={"Authorization": "Bearer " + roles["OPERATOR_TOKEN"]})
         job = response.raise_for_status().json()
         observation["submitted"] = True
@@ -188,6 +190,10 @@ async def small_repair(root, sandbox, model_settings, model, observation):
 
 
 async def run_lane(root, lane, sandbox, profile, context, observation):
+    prompts = {"chat": (CHAT_GOAL,), "repository": (REPAIR_PROMPT,), "website": (website.GOAL,),
+               "expenses": (expenses.BUILD, expenses.FOLLOW_UP)}
+    if fresh.published(prompts[lane]):
+        raise Blocked(fresh.HISTORICAL_BLOCKER)
     model_settings = settings(profile, context, lane)
     if lane == "chat":
         return await brief_chat(root, model_settings, profile.model, observation)
@@ -284,6 +290,9 @@ def measure(profile, *, context, image, engine, socket, run, development, operat
                         attempt.update(asyncio.run(run_lane(lane_dir, lane, sandbox, profile, context, attempt)))
                         repository.require(profile.inventory() == (pin, "installed"), "selected_model_digest_changed")
                         attempt["status"] = "VERIFIED"
+                    except Blocked as exc:
+                        attempt.update(status="BLOCKED", reason=str(exc))
+                        receipt["blocker"] = str(exc)
                     except (repository.CriterionFailed, website.Failed) as exc:
                         attempt["reason"] = str(exc)
                     except Exception as exc:

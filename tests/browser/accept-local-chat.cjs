@@ -8,7 +8,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { parseArgs } = require("node:util");
 const { gradeReasoningPrices } = require("./grade-reasoning.cjs");
-const { chromium } = require("playwright");
+const { prompts, evidence_class } = require("../../scripts/fixtures/browser-local-chat.json");
 
 const { values: args } = parseArgs({ options: {
   model: { type: "string" },
@@ -95,6 +95,14 @@ async function direct(prompt) {
 let thinkingModel = false;
 
 async function main() {
+  // This historical comparison replays identical prompts through Relay and Ollama.
+  // Keep the original browser assertions and deterministic grader available.
+  if (evidence_class === "public_regression") {
+    note("BLOCKED", { reason: "fresh_prompt_required", guide: "docs/FRESH_EVALUATION.md" });
+    process.exitCode = 2;
+    return;
+  }
+  const { chromium } = require("playwright");
   const inventory = await fetch(ollama + "/api/tags", { signal: AbortSignal.timeout(3000) });
   assert(inventory.ok, "Ollama inventory unavailable");
   const installed = (await inventory.json()).models.filter(item => !item.remote_host);
@@ -300,19 +308,19 @@ async function main() {
     const { features } = await api("/api/session");
     assert.equal(Object.hasOwn(features, "cluster"), false);
     assert.equal(Object.hasOwn(features, "cluster_peer"), false);
-    const anchor = await checked("hebrew", "מה עיר הבירה של צרפת? ענה במשפט אחד.", text => /(?:פריז|פאריס|פריס)/.test(text), { compare: true });
-    await checked("english", "What is the capital of Japan? Answer in one sentence.", text => /Tokyo/i.test(text), { compare: true });
-    await checked("reasoning", "A notebook costs 8 dollars more than a pen. Together they cost 12 dollars. Return only a JSON object with numeric pen and notebook prices in dollars.",
+    const anchor = await checked("hebrew", prompts.hebrew, text => /(?:פריז|פאריס|פריס)/.test(text), { compare: true });
+    await checked("english", prompts.english, text => /Tokyo/i.test(text), { compare: true });
+    await checked("reasoning", prompts.reasoning,
       gradeReasoningPrices);
-    await checked("context_seed", "For this conversation, my imaginary lighthouse is called Alder Beacon. Reply only with its name.", text => /Alder Beacon/i.test(text));
-    await checked("context_followup_1", "What is the second word of its name? Reply with just that word.", text => /Beacon/i.test(text));
-    await checked("context_followup_2", "What is the first word instead?", text => /Alder/i.test(text));
-    await checked("context_followup_3", "Now give me the entire original name in reverse word order.", text => /Beacon\s+Alder/i.test(text));
-    const code = await checked("code_and_specialist", "Write a JavaScript function named square that returns the square of a number. Include a code block and explain it in English.",
+    await checked("context_seed", prompts.context_seed, text => /Alder Beacon/i.test(text));
+    await checked("context_followup_1", prompts.context_followup_1, text => /Beacon/i.test(text));
+    await checked("context_followup_2", prompts.context_followup_2, text => /Alder/i.test(text));
+    await checked("context_followup_3", prompts.context_followup_3, text => /Beacon\s+Alder/i.test(text));
+    const code = await checked("code_and_specialist", prompts.code_and_specialist,
       text => /square/.test(text) && /\*|Math\.pow/.test(text) && /number|multiply|multipli/i.test(text));
     assert.equal((await api(code.run)).plan.mode, "specialist", "The automatic router should use a code specialist");
     await shell.mode("direct");
-    const long = await send("List exactly 24 distinct ways to take better notes. Number them from 1 to 24 and give each two English sentences, without any introduction.");
+    const long = await send(prompts.long);
     await preview.waitFor({ timeout: 60000 });
     const partial = await preview.innerText();
     assert((await api(long.run)).status === "running", "Expected a visible preview before the run finished");
@@ -340,7 +348,7 @@ async function main() {
     reached("reopened_dom_visible");
     note("streaming_refresh_reopen", { chars: streamed.run.result.answer.length });
     await shell.mode("direct");
-    const cancellable = await send("List 80 unrelated household objects. For each object write a complete English sentence about how it is used.");
+    const cancellable = await send(prompts.cancellable);
     await preview.waitFor({ timeout: 60000 });
     const cancelledPreview = page.locator('[data-run-id="' + cancellable.id + '"] + [data-streaming-answer]');
     await cancelledPreview.locator(".message-text").waitFor();
@@ -355,9 +363,9 @@ async function main() {
       message.role === "assistant" && message.run_id === cancellable.id), "Cancelled run persisted a final answer");
     reached("cancel_ui_interrupted");
     const clarification = await checked("hebrew_clarification",
-      "בבדיקה מקומית מדומה צריך לתאם פגישה. לא נתתי זמן או תאריך. שאל אותי בעברית שאלה קצרה כדי להשלים את הפרט החסר.",
+      prompts.hebrew_clarification,
       text => text.trim() === "מה התאריך והשעה המתאימים?", { modelExpected: false });
-    const afterCancel = await checked("after_cancel", "Which ocean is the largest on Earth? Answer in one sentence.", text => /Pacific/i.test(text));
+    const afterCancel = await checked("after_cancel", prompts.after_cancel, text => /Pacific/i.test(text));
     assert.equal(clarification.chat, cancellable.chat);
     assert.equal(afterCancel.chat, cancellable.chat);
     const transcript = await api(anchor.chat);
@@ -381,7 +389,7 @@ async function main() {
     assert.equal(putSelection.status(), 405, "The legacy write must be rejected");
     note("server_restart_keeps_automatic_routing");
     const afterRestart = await checked("obsolete_model_setting_ignored",
-      "What shape has three sides? Answer in one word.", text => /triangle/i.test(text));
+      prompts.obsolete_model_setting_ignored, text => /triangle/i.test(text));
     const restored = answerFor(afterRestart);
     assert.equal(await restored.count(), 1);
     const beforeRefresh = await restored.innerText();

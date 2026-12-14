@@ -493,6 +493,10 @@ def artifact_destination(artifacts, attempt_number, label):
 
 
 async def attempt(root, attempt_record, pin, cli, artifacts, profile):
+    from scripts import fresh_evaluation as fresh
+
+    if fresh.published((GOAL, FOLLOW_UP)):
+        raise Blocked(fresh.HISTORICAL_BLOCKER)
     settings = {**profile.settings(), "TASK_TIMEOUT_SECONDS": str(TURN_TIMEOUT),
                 "MODEL_TIMEOUT_SECONDS": str(MODEL_TIMEOUT), "TASK_TOKENS": str(TURN_TOKENS), "TASK_ACTIVE": "1"}
     project = f"crm-accept-{secrets.token_hex(6)}"

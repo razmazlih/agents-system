@@ -1,10 +1,12 @@
-"""Measure fixed synthetic chat tasks against a local Relay checkout and Ollama."""
+"""Measure independently graded, single-use synthetic chat tasks on local Ollama."""
 
 import argparse
 import asyncio
 import json
+import os
 from pathlib import Path
 import secrets
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -13,7 +15,7 @@ import httpx
 
 
 DEPTHS = ("instant", "weak", "medium", "deep", "strong")
-DEFAULT_CASES = ("simple", "complex")
+# Published tasks remain available for deterministic transport regression only.
 CASES = {
     "simple": ("Reply with just the single English word READY in uppercase.", "READY"),
     "arithmetic": ("Calculate 17 * 28.", "476"),
@@ -29,7 +31,9 @@ CASES = {
 }
 RECEIPT_FIELDS = ("model", "estimated", "simulated", "input_tokens", "output_tokens", "latency_ms",
                   "provider_ms", "reasoning_requested", "reasoning_applied", "reasoning_observed",
-                  "output_limit", "routing", "requested_depth", "action", "truncated")
+                  "output_limit", "routing", "requested_depth", "action", "truncated",
+                  "response_model", "inventory_digest", "context_tokens", "resident_before_dispatch",
+                  "resource_wait_ms", "profile_evidence")
 
 
 async def read(client, path, **params):
@@ -40,18 +44,10 @@ async def post(client, path, data):
     return (await client.post(path, json=data)).raise_for_status().json()
 
 
-async def events_after(client, run):
-    events, cursor = [], 0
-    while True:
-        batch = await read(client, run + "/events", after=cursor)
-        events.extend(batch)
-        if len(batch) < 100:
-            return events
-        cursor = batch[-1]["id"]
+async def measure(client, prompt, strength, mode, inventory):
+    from scripts.accept_repository_model import run_events
+    from scripts.execution_observations import inference_trace
 
-
-async def measure(client, case, strength, mode):
-    prompt, expected = CASES[case]
     base = "/api/projects/default/conversations"
     conversation = await post(client, base, {"title": "Synthetic model routing evaluation"})
     path = f"{base}/{conversation['id']}"
@@ -59,7 +55,7 @@ async def measure(client, case, strength, mode):
     response = await client.post(path + "/messages", json={"mode": mode, "prompt": prompt, "strength": strength})
     job = response.json()
     if response.status_code != 202:
-        return {"case": case, "strength_requested": strength, "mode_requested": mode,
+        return {"strength_requested": strength, "mode_requested": mode,
                 "status": "rejected", "http_status": response.status_code, "error_code": job.get("code"),
                 "strategy": job.get("execution_route"), "independent_check_passed": False,
                 "elapsed_s": round(monotonic() - started, 3)}
@@ -72,29 +68,23 @@ async def measure(client, case, strength, mode):
                 break
             await asyncio.sleep(0.15)
     elapsed = round(monotonic() - started, 3)
-    events = await events_after(client, run)
+    events = await run_events(client, run)
     readiness = await read(client, "/api/readiness", components="true")
     hardware = readiness.get("hardware") or {}
     result = row.get("result") or {}
     plan_mode = (row.get("plan") or {}).get("mode")
     answer = result.get("answer") or ""
-    if isinstance(expected, dict):
-        try:
-            answer = json.loads(answer)
-        except ValueError:
-            answer = None
-    else:
-        answer = answer.strip()
-    correct = row["status"] == "completed" and answer == expected
     calls = [event["detail"] for event in events if event["kind"] == "model.call"]
     return {
-        "case": case, "strength_requested": strength, "mode_requested": mode, "run_id": row["id"],
+        "strength_requested": strength, "mode_requested": mode, "run_id": row["id"],
         "strategy": row.get("strategy") or plan_mode,
         "execution_engine": (result.get("execution") or {}).get("engine"),
         "status": row["status"], "verification": (result.get("verification") or {}).get("status"),
         "error_code": (row.get("error") or {}).get("code"),
-        "independent_check_passed": correct, "incorrect_completion": row["status"] == "completed" and not correct,
+        "answer": answer,
         "elapsed_s": elapsed, "usage": row.get("usage"),
+        "inference": inference_trace(events, row["usage"], inventory),
+        "simulated": result.get("simulated"),
         "intent_inference": [
             {k: v for k, v in event["detail"].items() if k in {
                 "model", "provider", "transport", "simulated", "latency_ms", "routing", "requested_depth",
@@ -117,40 +107,109 @@ async def measure(client, case, strength, mode):
     }
 
 
-async def compare(checkout, memory, cases, depths, mode):
-    sys.path.insert(0, str(checkout.resolve()))
+async def worker(prompt, strength, mode, memory):
+    # The isolated process imports only the selected candidate. The evaluator
+    # keeps the criteria, the rest of the plan and the ledger.
+    sys.path.insert(0, str(Path.cwd()))
     from backend.app import create_app
+
+    def deny_integration(request):
+        raise httpx.ConnectError("Public network disabled in this evaluation", request=request)
 
     settings = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
     settings.update(MODEL_PROVIDER="local", MODEL_LOCAL_ENGINE="ollama", MODEL_HARDWARE_MODE="auto",
-                    MODEL_CONTEXT_TOKENS="4096", MODEL_LOCAL_MAX_MEMORY_MIB=str(memory),
                     MODEL_LOCAL_MAX_PARALLEL="1", TASK_ACTIVE="1", MODEL_TIMEOUT_SECONDS="55",
-                    TASK_TIMEOUT_SECONDS="65", TASK_TOKENS="6000", RELAY_AUTOMATIONS_DISABLED="1")
+                    TASK_TIMEOUT_SECONDS="65", TASK_TOKENS="6000", RELAY_AUTOMATIONS_DISABLED="1",
+                    MODEL_CLOUD_MODE="local-only", MODEL_FALLBACK="", MODEL_LOCAL_REQUIRE_RESPONSE_MODEL="1")
+    if memory is not None:
+        settings["MODEL_LOCAL_MAX_MEMORY_MIB"] = str(memory)
     with TemporaryDirectory(prefix="relay-routing-ab-") as data:
-        app = create_app({**settings, "DATA_DIR": data})
+        app = create_app({**settings, "DATA_DIR": data}, integration_transport=httpx.MockTransport(deny_integration))
         async with app.router.lifespan_context(app), httpx.AsyncClient(
             base_url="http://test", transport=httpx.ASGITransport(app=app), trust_env=False, timeout=75,
             headers={"Authorization": "Bearer " + settings["OPERATOR_TOKEN"]},
         ) as client:
-            session = await read(client, "/api/session")
-            models = session["models"]
-            print(json.dumps({"inventory": (models.get("ollama") or {}).get("installed"),
-                              "configured_budget_tokens": 6000, "model_cap_mib": memory}), flush=True)
-            for case in cases:
-                for depth in depths:
-                    print(json.dumps(await measure(client, case, depth, mode)), flush=True)
+            models = (await read(client, "/api/session"))["models"]
+            inventory = dict(app.state.model_gateway.resources.inventory.digests)
+            row = await measure(client, prompt, strength, mode, inventory)
+            row["inventory"] = (models.get("ollama") or {}).get("installed")
+            return row
+
+
+def compare(checkout, memory, cases, mode):
+    from scripts import fresh_evaluation as fresh
+    from scripts.accept_research_questions import runtime_digest
+    from scripts.intelligence_eval import score
+
+    checkout = checkout.resolve(strict=True)
+    revision = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+    config = {"runtime": runtime_digest(checkout), "memory_mib": memory, "mode": mode,
+              "runner": fresh.commitment(Path(__file__).read_text()), "timeout": 65, "tokens": 6000}
+    tickets = fresh.reserve_diagnostics(cases, revision=revision, model="adaptive", config=config,
+                                        plan_sha256=fresh.commitment(cases))
+    command = [sys.executable, "-I", str(Path(__file__).resolve()), "--worker"]
+    for ticket, case in zip(tickets, cases, strict=True):
+        payload = {"prompt": case["prompts"][0], "strength": case["strength"], "mode": mode, "memory": memory}
+        ticket.expose(prompts=(payload["prompt"],))
+        try:
+            child = subprocess.run(command, cwd=checkout, env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
+                                   input=json.dumps(payload), text=True, capture_output=True, check=True, timeout=150)
+            row = json.loads(child.stdout)
+            answer = row.pop("answer", "")
+            grade = case["grade"]
+            correct = row["status"] == "completed" and (
+                answer.strip() == grade["exact"] if "exact" in grade else score(answer, grade)
+            )
+            proof = row.get("inference") or {}
+            usage = row.get("usage") or {}
+            local = (proof.get("accounted") is True and proof.get("models_confirmed") is True
+                     and row.get("simulated") is False and usage.get("cost_usd") == 0
+                     and usage.get("uncertain_calls") == 0 and usage.get("calls") == len(proof.get("calls", []))
+                     and bool(proof.get("calls")))
+            row.update(case=case["id"], evaluation_kind="diagnostic", developer_exposed=True,
+                       plan_sha256=ticket.plan_sha256, revision=revision, config_sha256=fresh.commitment(config),
+                       independent_check_passed=correct, local_inference_confirmed=local,
+                       incorrect_completion=row["status"] == "completed" and not correct)
+            calls = 0 if row["status"] == "rejected" else row["usage"]["calls"]
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError, AttributeError):
+            ticket.finish(status="unverified", attempts=None, failure="worker_incomplete")
+            raise RuntimeError("Routing trial stopped. Keep the incomplete task in the denominator.") from None
+        ticket.finish(status="failed" if not correct else "verified" if local else "unverified", attempts=calls,
+                      models=[c["confirmed_model"] for c in proof.get("calls", []) if c.get("confirmed_model")],
+                      failure="grade_failed" if not correct else None if local else "missing_provenance",
+                      receipt_sha256=fresh.commitment(row))
+        print(json.dumps(row), flush=True)
+    if runtime_digest(checkout) != config["runtime"]:
+        raise RuntimeError("Candidate runtime changed during the routing measurement. Results are invalid.")
 
 
 def main():
+    from scripts import fresh_evaluation as fresh
+    from scripts.intelligence_eval import load_cases
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, default=Path.cwd())
-    parser.add_argument("--memory", type=int, default=12288, choices=(8192, 12288))
-    parser.add_argument("--case", choices=CASES, action="append")
-    parser.add_argument("--depth", choices=DEPTHS, action="append")
+    parser.add_argument("--memory", type=int, help="Optional explicit local memory ceiling in MiB")
+    parser.add_argument("--fresh-plan", type=Path, help="External preassigned tasks, strengths and independent grades")
+    parser.add_argument("--case", choices=CASES, action="append", help=argparse.SUPPRESS)
+    parser.add_argument("--depth", choices=DEPTHS, action="append", help=argparse.SUPPRESS)
     parser.add_argument("--mode", choices=("direct", "auto"), default="direct")
     args = parser.parse_args()
-    asyncio.run(compare(args.checkout, args.memory, args.case or DEFAULT_CASES, args.depth or DEPTHS, args.mode))
+    if not args.fresh_plan or args.case or args.depth:
+        parser.error(fresh.HISTORICAL_CONFLICT)
+    if args.memory is not None and not 1 <= args.memory <= 1_000_000:
+        parser.error("Invalid local memory ceiling")
+    if args.fresh_plan.resolve().is_relative_to(args.checkout.resolve()):
+        parser.error("Keep diagnostic tasks outside the candidate checkout")
+    cases = load_cases(args.fresh_plan)
+    if any(case.get("strength") not in DEPTHS or len(case["prompts"]) != 1 or "notes" in case for case in cases):
+        parser.error("Assign one strength and one new prompt per routing case")
+    compare(args.checkout, args.memory, cases, args.mode)
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--worker"]:
+        print(json.dumps(asyncio.run(worker(**json.load(sys.stdin)))))
+    else:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        main()

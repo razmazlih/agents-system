@@ -130,6 +130,8 @@ async def exercise(root, args):
 
 
 def main():
+    from scripts.fresh_evaluation import guard_published
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="Immutable ID of the already provisioned execution image")
     parser.add_argument("--output", required=True, type=Path)
@@ -137,6 +139,7 @@ def main():
     parser.add_argument("--model-url", default="http://127.0.0.1:11434/v1")
     parser.add_argument("--embed-url", help="Optional already provisioned loopback Ollama /api/embed endpoint")
     args = parser.parse_args()
+    guard_published(parser, (GOAL,))
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="relay-memory-", dir="/tmp") as directory:
         root = Path(directory)

@@ -249,6 +249,8 @@ def finish_receipt(receipt):
 
 
 def measure(image=None, enabled=False, attempts=2, profile=AcceptanceProfile()):
+    from scripts import fresh_evaluation as fresh
+
     if type(attempts) is not int or not 1 <= attempts <= 2:
         raise ValueError("Select one or two attempts")
     if image is not None and not PIN.fullmatch(image):
@@ -297,6 +299,8 @@ def measure(image=None, enabled=False, attempts=2, profile=AcceptanceProfile()):
             receipt["blockers"].append("enforcing_engine_or_pinned_image_unavailable")
     if not enabled:
         receipt["blockers"].append("inference_not_requested")
+    elif not receipt["blockers"] and fresh.published((GOAL,)):
+        receipt["blockers"].append(fresh.HISTORICAL_BLOCKER)
     if receipt["blockers"]:
         return finish_receipt(receipt)
     for number in range(1, attempts + 1):

@@ -249,7 +249,10 @@ class ManagedCliTransportTests(unittest.TestCase):
         logging.basicConfig(format="%(message)s")
         logging.getLogger("httpx").setLevel(logging.INFO)
         # The exercised paths end before any browser or private app worker is needed.
-        with patch.object(gate, "managed_acceptance_host", return_value={"blockers": []}):
+        # This confined transport fixture needs to reach its wrong-model reply.
+        # No installed model receives the published prompts.
+        with (patch.object(gate, "managed_acceptance_host", return_value={"blockers": []}),
+              patch("scripts.fresh_evaluation.published", return_value=False)):
             status = gate.main()
         print("NONLOCAL_ATTEMPTS", len(nonlocal_attempts))
         raise SystemExit(status)

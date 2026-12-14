@@ -302,19 +302,36 @@ def main():
     os.umask(0o077)
     args.output.mkdir(parents=True, exist_ok=False)
     candidate_digest = runtime_digest(candidate)
-    write(args.output / "manifest.json", {
+    manifest = {
         "candidate": str(candidate), "head": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain")),
         "runtime_tree_sha256": candidate_digest, "mode_requested": args.mode, "as_of": stamp, "started_at": utc(), "model_settings": config,
         "suite_sha256": hashlib.sha256(args.cases.read_bytes()).hexdigest(),
         "cassette_sha256": hashlib.sha256(args.cassette.read_bytes()).hexdigest() if args.cassette else None,
         "case_count": len(cases), "max_reads_per_question": args.max_reads, "timeout_seconds": args.timeout,
         "parallelism": 1, "state": "fresh per case", "web_policy": "credential-free DDG/expanded/links",
-        "scoring": "Independent evidence review required. Unknown metrics are null."})
+        "scoring": "Independent evidence review required. Unknown metrics are null."}
+    tickets = {}
+    # MOCK and REPLAY select the HTTP source, not the inference transport.
+    if config["MODEL_PROVIDER"] != "mock":
+        from scripts import fresh_evaluation as fresh
+
+        tasks = [{"id": key, "family": "research", "prompts": [question]} for key, question in cases]
+        manifest.update(evaluation_kind="diagnostic", developer_exposed=True,
+                        plan_sha256=fresh.commitment([manifest["suite_sha256"], tasks]))
+        settings = {k: manifest[k] for k in ("runtime_tree_sha256", "model_settings", "cassette_sha256",
+                                              "mode_requested", "max_reads_per_question", "timeout_seconds")}
+        reserved = fresh.reserve_diagnostics(tasks, revision=manifest["head"],
+                                             model=config.get("MODEL_LOCAL_NAME") or "adaptive",
+                                             config=settings, plan_sha256=manifest["plan_sha256"])
+        tickets = {key: ticket for (key, _), ticket in zip(cases, reserved, strict=True)}
+    write(args.output / "manifest.json", manifest)
     capture = {}
     for key, question in cases:
         spec = {"question": question, "model": config, "mode": args.mode, "record": args.record,
                 "max_reads": args.max_reads, "timeout": args.timeout, "exchanges": tape.get(key, [])}
         start = time.monotonic()
+        if key in tickets:
+            tickets[key].expose(prompts=(question,))
         try:
             reply = subprocess.run([sys.executable, "-I", str(Path(__file__).resolve()), "--worker"],
                                    cwd=candidate, env={"PATH": os.defpath, "PYTHONDONTWRITEBYTECODE": "1"},
@@ -324,8 +341,12 @@ def main():
                 result = {"status": "infrastructure_error", "error": {"code": "worker_failed"}}
             else:
                 result = json.loads(reply.stdout)
+                if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+                    raise ValueError("Invalid research trial")
         except subprocess.TimeoutExpired:
             result = {"status": "infrastructure_error", "error": {"code": "worker_timeout"}}
+        except (ValueError, OSError):
+            result = {"status": "infrastructure_error", "error": {"code": "worker_incomplete"}}
         capture[key] = result.pop("capture", [])
         calls = result.get("model_calls")
         attempts = result.get("http_attempts")
@@ -335,12 +356,19 @@ def main():
         if args.mode == "REPLAY":
             result["freshness_note"] = ("Grade only against the recorded acquisition times; the candidate used "
                                         "its processing clock. Freshness-dependent inference is ungraded.")
-        result.update(id=key, question=question, source_evidence_mode=observed, at_utc=utc(), mode_requested=args.mode,
+        result.update(id=key, question_sha256=hashlib.sha256(question.encode()).hexdigest(),
+                      source_evidence_mode=observed, at_utc=utc(), mode_requested=args.mode,
                       elapsed_with_startup_seconds=round(time.monotonic() - start, 3),
                       live_responses=sum("status" in c for c in attempts) if attempts is not None and args.mode == "LIVE" else 0,
                       model_cost_usd=0 if calls is not None else None,
                       scores={k: None for k in DIMENSIONS}, unsupported_claims=None, acceptance=None)
         write(args.output / (key + ".json"), result)
+        if key in tickets:
+            # The external evaluator retains the grading authority. Completion alone is unscored.
+            tickets[key].finish(status="unverified", attempts=(result.get("run_usage") or {}).get("calls"),
+                                models=[c["model"] for c in calls or () if c.get("model") and not c.get("simulated")],
+                                failure="worker_incomplete" if result["status"] != "completed" else None,
+                                receipt_sha256=fresh.commitment(result))
         print(key, result["status"], (result.get("error") or {}).get("code", ""), flush=True)
     if args.record:
         write(args.output / "cassette.json", {"origin": "LIVE", "cases": capture})

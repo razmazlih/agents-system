@@ -23,6 +23,7 @@ from models import Gateway, ModelError, RunBudget
 from monitoring.report import measure_host, resources
 from orchestration import Engine, EngineLimits
 from orchestration.reports import Report
+from scripts import fresh_evaluation as fresh
 from tools.registry import ToolRegistry
 
 
@@ -190,6 +191,9 @@ def levels(value):
 
 
 async def benchmark(gateway, mode, parallel, repeat, timeout, gpu=False):
+    if (gateway.settings.provider == "local" and not gateway.uses_injected_transport
+            and fresh.published(prompt for _, prompt, _ in CASES)):
+        return {"status": "BLOCKED", "reason": fresh.HISTORICAL_BLOCKER}
     measurements = [await workload(gateway, mode, level, repeat, timeout, gpu) for level in parallel]
     cfg = gateway.describe()
     if cfg["provider"] == "mock":
@@ -229,6 +233,8 @@ def main():
         parser.error(str(exc))
     report = asyncio.run(benchmark(gateway, args.mode, args.parallel, args.repeat, args.timeout, args.gpu))
     print(json.dumps(report, indent=2, ensure_ascii=False))
+    if report.get("status") == "BLOCKED":
+        return 2
     return int(any(row["completed"] != row["submitted"]
                    or (args.require_exact and row["quality_exact"] != row["submitted"])
                    for row in report["levels"]))

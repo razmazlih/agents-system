@@ -25,6 +25,7 @@ PROJECT = "/api/projects/marsh"
 OTHER = "/api/projects/dunes"
 SOURCES = ("https://docs.python.org/3.12/library/contextlib.html", "https://peps.python.org/pep-0343/")
 QUESTION = "How does a Python context manager's __exit__ return value suppress an exception in a with statement?"
+MEMORY_QUESTION = "Continue the marsh project. Which tide ledger checkpoint label did we choose?"
 FIXTURES = (b"Python context managers can suppress exceptions. A true return from __exit__ suppresses the exception.",
             b"The with statement calls __exit__ on exit. A false return propagates the exception.")
 REPO = "fixture-workshop/samples"
@@ -94,7 +95,7 @@ async def message(api, path, text, mode="direct"):
 async def memory_case(root, *, real=False):
     install = Installation(root)
     word, foreign, excluded = (secrets.token_hex(6) for _ in range(3))
-    question = "Continue the marsh project. Which tide ledger checkpoint label did we choose?"
+    question = MEMORY_QUESTION
     statement = "The tide ledger checkpoint label for marsh is " + word + "."
     async with install.boot() as api:
         await projects(api)
@@ -133,6 +134,10 @@ async def memory_case(root, *, real=False):
             model_id = None
         if not model_id:
             raise Blocked("installed_loopback_model_unavailable", recorded_message=True, model=MODEL, inference_responses=0)
+        from scripts import fresh_evaluation as fresh
+
+        if fresh.published((question,)):
+            raise Blocked(fresh.HISTORICAL_BLOCKER, recorded_message=True, model=MODEL, inference_responses=0)
         settings = {"MODEL_PROVIDER": "local", "MODEL_FALLBACK": "", "MODEL_LOCAL_NAME": MODEL,
                     "MODEL_LOCAL_URL": "http://127.0.0.1:11434/v1", "MODEL_LOCAL_REQUIRE_RESPONSE_MODEL": "1",
                     "MODEL_TIMEOUT_SECONDS": "60"}

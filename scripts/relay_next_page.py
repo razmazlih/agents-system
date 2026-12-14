@@ -240,7 +240,8 @@ def _interaction(run, events, calls, selected_revision, conversation, step):
             "page_selection_unconfirmed")
 
 
-async def _download_manifest(delivery, observed_url):
+async def download_verified(delivery, observed_url):
+    """Return only the bounded bytes actually issued by the local delivery service."""
     url = delivery.get("download_url")
     parsed = urlsplit(url or "")
     require(url == observed_url and parsed.scheme == "http" and parsed.netloc == f"127.0.0.1:{parsed.port}"
@@ -270,6 +271,11 @@ async def _download_manifest(delivery, observed_url):
     except (BadZipFile, ExecutionError, OSError):
         raise CriterionFailed("page_download_inventory_invalid") from None
     require(fingerprint(files) == delivery.get("source_sha256"), "page_download_source_mismatch")
+    return bytes(data), files
+
+
+async def _download_manifest(delivery, observed_url):
+    _, files = await download_verified(delivery, observed_url)
     return {name: digest(content) for name, content in files.items()}
 
 

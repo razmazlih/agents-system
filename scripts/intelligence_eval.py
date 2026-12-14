@@ -1,4 +1,4 @@
-"""Compare a raw local model, baseline Relay and current Relay using identical scored tasks."""
+"""Grade one arm on an external, fresh set of multilingual synthetic tasks."""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ from pathlib import Path
 from statistics import median
 
 ROOT = Path(__file__).resolve().parents[1]
+if not __package__ and __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
 CASES = ROOT / "scripts/fixtures/intelligence-dev.json"
 TRIAL = ROOT / "scripts/intelligence_trial.py"
 BASE = "902ca67f5ea4dc973df95e6f7cd3074372d3959c"
@@ -135,6 +137,7 @@ def aggregate(case, trial):
             "dispatch_samples_ms": [item for t in turns for item in t.get("dispatch_samples_ms", [])],
             "id": case["id"], "family": case["family"], "correct": complete and score(last["answer"], case["grade"]),
             "error": last["error"], "residency": trial["residency"], "model_digest": trial["digest"],
+            "observed_models": [name for turn in turns for name in turn.get("observed_models", ())],
             "available_ram_mib": trial.get("available_ram_mib"), "thermal": trial.get("thermal"),
             "memory_pressure": trial.get("memory_pressure"), "power": trial.get("power"),
             "first_turn_load_seconds": turns[0].get("load_seconds"),
@@ -191,27 +194,38 @@ def candidate_snapshot(destination, revision):
     return digest.hexdigest()
 
 
-def run_arm(checkout, mode, model, cases, *, public_answers=False):
-    # Only the runner, selected revision and prompts cross into the candidate.
+def run_arm(checkout, mode, model, cases, *, revision, plan_sha256, config, public_answers=False):
+    from scripts import fresh_evaluation as fresh
+
+    tickets = fresh.reserve_diagnostics(cases, revision=revision, model=model, config=config,
+                                        plan_sha256=plan_sha256)
+    # One isolated worker per case. Never send criteria, sibling prompts or ledger details.
     env = {key: os.environ[key] for key in ("PATH", "TMPDIR", "LANG", "SYSTEMROOT") if key in os.environ}
     command = [sys.executable, "-I", str(TRIAL), mode, model]
-    with subprocess.Popen(command, cwd=checkout, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          text=True, encoding="utf-8") as child:
-        child.stdin.write(json.dumps([{key: row[key] for key in ("prompts", "notes") if key in row}
-                                     for row in cases]))
-        child.stdin.close()
+    for ticket, case in zip(tickets, cases, strict=True):
+        payload = json.dumps([{key: case[key] for key in ("prompts", "notes") if key in case}])
+        ticket.expose(prompts=case["prompts"])
         try:
-            for index, line in enumerate(child.stdout):
-                trial = json.loads(line)
-                row = aggregate(cases[index], trial)
-                if public_answers:
-                    row["observed_answer"] = trial["turns"][-1]["answer"]
-                yield row
-            if child.wait() != 0:
-                raise RuntimeError("Trial stopped. Inspect the last recorded case and host preflight.")
-        finally:
-            if child.poll() is None:
-                child.kill()
+            child = subprocess.run(command, cwd=checkout, env=env, input=payload,
+                                   capture_output=True, text=True, encoding="utf-8", timeout=300, check=True)
+            trial = json.loads(child.stdout)
+            row = aggregate(case, trial)
+        except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError, IndexError):
+            ticket.finish(status="unverified", attempts=None, failure="worker_incomplete")
+            raise RuntimeError("Trial stopped. Inspect the last recorded case and host preflight.") from None
+        local = (type(row["calls"]) is int and row["calls"] > 0 and not row["uncertain_calls"]
+                 and row["observed_models"] == [model] * row["calls"] and not row["estimated"])
+        row["local_inference_confirmed"] = local
+        if row["correct"] and not local:
+            row.update(correct=False, error="missing_provenance")
+        unknown = row["calls"] is None or row["error"] == "missing_provenance"
+        ticket.finish(status="unverified" if unknown else "verified" if row["correct"] else "failed",
+                      attempts=row["calls"], models=row["observed_models"],
+                      failure="missing_provenance" if unknown else None if row["correct"] else "grade_failed",
+                      receipt_sha256=fresh.commitment(row))
+        if public_answers:
+            row["observed_answer"] = trial["turns"][-1]["answer"]
+        yield row
 
 
 def summarize(rows):
@@ -233,9 +247,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="qwen2.5:7b")
     parser.add_argument("--baseline-ref", default=BASE)
-    parser.add_argument("--arms", nargs="+", choices=("raw", "before", "after"), default=["raw", "before", "after"])
+    parser.add_argument("--arms", nargs="+", choices=("raw", "before", "after"), default=["after"])
     parser.add_argument("--cohorts", nargs="+", choices=("dev", "private", "regression"),
-                        help="Select a cohort to complete after an interrupted run")
+                        help="Live evaluation requires a single fresh private cohort")
     parser.add_argument("--holdout", type=Path, help="Evaluator-owned external JSON cohort, kept out of the repository")
     parser.add_argument("--regression-holdout", type=Path, help="External previously evaluated cohort, reported separately")
     parser.add_argument("--evaluator-answers", type=Path, help="Optional new private answer file outside checkout for secondary review")
@@ -244,20 +258,25 @@ def main():
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new receipt filename")
-    if len(args.arms) != len(set(args.arms)):
-        parser.error("Each arm can be selected once")
+    from scripts import fresh_evaluation as fresh
+
+    if len(args.arms) != 1 or not args.holdout or args.regression_holdout or args.cohorts not in (None, ["private"]):
+        parser.error(fresh.HISTORICAL_CONFLICT)
     try:
-        cohorts = cohort_paths(args.holdout, args.regression_holdout, args.cohorts)
+        cohorts = cohort_paths(args.holdout, args.regression_holdout, ["private"])
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     definitions = {name: load_cases(path) for name, path in cohorts.items()}
-    base = git("rev-parse", "--verify", "--end-of-options", args.baseline_ref + "^{commit}")
+    base = (git("rev-parse", "--verify", "--end-of-options", args.baseline_ref + "^{commit}")
+            if "after" not in args.arms else None)
     report = {"schema": 1, "started_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
               "python": platform.python_version(), "model": args.model, "baseline_sha": base, "candidate_head": git("rev-parse", "HEAD"),
               "candidate_tracked_dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
               "case_hashes": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in cohorts.items()},
+              "plan_sha256": fresh.commitment(definitions["private"]),
               "grades_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-              "runner_sha256": hashlib.sha256(TRIAL.read_bytes()).hexdigest(), "arms": {}}
+              "runner_sha256": hashlib.sha256(TRIAL.read_bytes()).hexdigest(), "arms": {},
+              "evaluation_kind": "diagnostic", "developer_exposed": True}
     private_file = nullcontext(None)
     if args.evaluator_answers:
         protected = args.evaluator_answers.resolve()
@@ -280,8 +299,12 @@ def main():
             for name, cases in definitions.items():
                 rows = []
                 data = report["arms"][arm][name] = {"planned": len(cases), "rows": rows, "complete": False}
+                settings = {key: report.get(key) for key in ("runner_sha256", "grades_sha256", "model",
+                                                             "candidate_runtime_sha256")}
                 for row in run_arm(current_tree if arm == "after" else base_tree, "raw" if arm == "raw" else "relay",
-                                   args.model, cases, public_answers=name == "dev" or bool(args.evaluator_answers)):
+                                   args.model, cases, revision=report["candidate_head"] if arm == "after" else base,
+                                   plan_sha256=report["plan_sha256"], config={**settings, "arm": arm},
+                                   public_answers=bool(args.evaluator_answers)):
                     if name != "dev" and private is not None:
                         private.write(json.dumps({"arm": arm, "cohort": name, "id": row["id"],
                                                   "answer": row.pop("observed_answer")}, ensure_ascii=False) + "\n")
