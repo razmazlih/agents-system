@@ -142,6 +142,10 @@ def claim_round(path, package, *, mode, arm, revision, evaluator_digest, setting
             raise RoundError("The private ledger schema is invalid or incomplete.")
         if history is not None and _history_digest(db, package.round_id) != history:
             raise RoundError("The original evaluation history changed before registration.")
+        if dispatch_model is not None:
+            from scripts.fresh_evaluation import require_protected_history
+
+            require_protected_history(db)
         if mode == "new":
             try:
                 db.execute("INSERT INTO rounds VALUES (?, ?, ?, ?)", (package.round_id, *commitments))

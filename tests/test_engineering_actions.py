@@ -55,6 +55,86 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             goal="Synthetic editor", broker=self.broker, propose=propose, emit=lambda *args: self.events.append(args),
             node_id="implementation", persist=lambda row: self.records.append(deepcopy(row)), state=state, **options)
 
+    async def test_contextual_source_build_keeps_the_selected_stack_through_construction_and_checks(self):
+        from execution.web_builds import REACT
+
+        spec = "Use React, Vite and TypeScript. " + "Layout. " * 70 + "A button adds two to the displayed number."
+        goal = "Build a website based on that specification."
+        seen = []
+
+        def respond(body):
+            data = json.loads(body["messages"][-1]["content"])
+            seen.append(data)
+            self.assertEqual(data["requirements"], goal)
+            self.assertEqual(data["source_specification"], spec)
+            self.assertNotIn("earlier_user_turns", data)
+            if "browser_test_date" in data:
+                self.assertNotIn("draft", data)
+                answer = {"design": "Check increments", "browser": {"actions": [
+                    ["click_expect_change", "#add", "#score", "2"],
+                    ["click_expect_change", "#add", "#score", "4"]]}}
+            elif "src/App.tsx" in data["draft"]:
+                answer = {"action": "submit"}
+            else:
+                self.assertEqual(data["missing_files"], ["src/App.tsx"])
+                answer = {"action": "write", "path": "src/App.tsx", "content": (
+                    'import {useState} from "react"; export default function App(){const [n,setN]=useState(0);'
+                    'return <main><output id="score">{n}</output>'
+                    '<button id="add" onClick={()=>setN(n+2)}>More</button></main>;}')}
+            return httpx.Response(200, json=native(body["model"], json.dumps(answer)))
+
+        async def inspect(project, op, args):
+            self.assertTrue(args["fresh"])
+            self.assertNotIn("revision", args)
+            if op == "engineering.inspect":
+                return {"base": BASE, "files": [], "engineering_explore": 1, "web_builds": [REACT.profile]}
+            return await self.probe(project, op, args)
+
+        self.broker.call.side_effect = inspect
+        gateway = make_gateway(respond, env={"MODEL_CONTEXT_TOKENS": "16384"})
+        gateway.resources.context_limit = 16384
+        runner = EngineeringRun(self.broker, gateway, AgentRegistry.load())
+        plan = EngineeringPlan(adaptive=True)
+        common = dict(plan=plan, context=[{"role": "user", "content": spec}], budget=RunBudget(24000),
+                      project="home", run_id="run", emit=lambda *_: None, intent="build", source_context=True,
+                      conversation=SCOPE["conversation"])
+        design = await runner.execute_step(plan.nodes[0], goal=goal, prior={}, **common)
+        self.assertEqual(design["workspace"]["selected_web_build"], REACT.profile)
+        result = await runner.execute_step(plan.nodes[1], goal=goal, prior={"design": design}, **common)
+        self.assertEqual(result["contract"]["browser"]["entry"], "dist")
+        self.assertEqual(result["contract"]["build_outputs"], list(REACT.outputs))
+        self.assertEqual(len(seen), 3)
+        common["context"] = [{"role": "user", "content": "Another specification"}]
+        with self.assertRaisesRegex(ExecutionError, "requirements changed"):
+            await runner.execute_step(plan.nodes[1], goal=goal, prior={"design": design}, **common)
+
+    async def test_context_cannot_grant_scopes_or_override_current_source_requirements(self):
+        from execution.web_builds import REACT
+
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        plan = EngineeringPlan(adaptive=True)
+        args = dict(plan=plan, prior={}, budget=RunBudget(24000), project="home", run_id="run",
+                    emit=lambda *_: None, intent="build", source_context=True, conversation=SCOPE["conversation"])
+        goal = "Build a website based on that specification."
+        spec = "Use React with Vite."
+        read = [{"role": "user", "content": spec}]
+        for options in ({"context": [{"role": "assistant", "content": spec}]}, {"context": read, "revision": BASE},
+                        {"context": []}, {"context": read + read}):
+            with self.assertRaises(ExecutionError):
+                await runner.execute_step(plan.nodes[0], goal=goal, **args, **options)
+        self.broker.call.assert_not_awaited()
+        self.broker.call.side_effect = None
+        for previous, current in ((spec, "Build that site in plain HTML and JavaScript instead."),
+                                  ('Show the phrase "Use React and Vite".', goal),
+                                  ("Read src/React.tsx", goal), ("Explain how React works.", goal)):
+            self.broker.call.return_value = {"base": BASE, "files": [], "engineering_explore": 1,
+                                             "web_builds": [REACT.profile]}
+            design = await runner.execute_step(plan.nodes[0], goal=current, **args,
+                                               context=[{"role": "user", "content": previous}])
+            self.assertNotIn("selected_web_build", design["workspace"])
+            self.assertTrue(design["adaptive"])
+            self.assertEqual(self.broker.call.await_args.args[2], dict(SCOPE, preflight=True))
+
     async def test_interruption_restores_revised_candidate(self):
         put = {"action": "write", "path": "main.js", "content": "let n=1;"}
         change = {"action": "patch", "path": "main.js", "old": "n=1", "new": "n=2"}

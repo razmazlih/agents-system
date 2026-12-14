@@ -537,13 +537,21 @@ class ConversationRuns:
         engineering = record.get("strategy") == "engineering"
         read_only = engineering and delivery.get("intent") == "test"
         standalone = engineering and delivery.get("intent") == "build" and delivery.get("standalone") is True
+        source_context = (engineering and delivery.get("intent") == "build"
+                          and delivery.get("standalone") is False and not (base or replies))
         # A complete literal expression does not depend on any saved context or model.
         saved_plan = record["plan"]
         exact = (arithmetic_result(goal) if not engineering and record["mode"] == "auto" and not replies
                  and (saved_plan is None or (saved_plan["mode"] == "direct" and
                       [criterion["id"] for criterion in saved_plan["acceptance_criteria"]] == ["arithmetic"]))
                  else None)
-        context = self.store.context(conversation, run_id) if exact is None and not (read_only or standalone) else []
+        if source_context:
+            context = self.store.previous_specification(conversation, run_id)
+            if not context:
+                raise InvalidTask("Include the relevant source requirements in the current request.")
+            reference["source_context"] = True
+        else:
+            context = self.store.context(conversation, run_id) if exact is None and not (read_only or standalone) else []
         runner = self.engineering if engineering else self.orchestrator
         if runner is None:
             raise ExecutionError("broker_unavailable", "Software engineering requires the local execution broker")
@@ -581,7 +589,7 @@ class ConversationRuns:
         memory = None
         compaction = None
         if self.memory and exact is None and not read_only:
-            compaction = None if standalone else compact(self.database, conversation, run_id)
+            compaction = None if standalone or source_context else compact(self.database, conversation, run_id)
             if compaction:
                 context.insert(0, {"role": "compacted", "content": packed(compaction, 8192)})
                 emit("context.compacted", {"before_message": compaction["before_message"],

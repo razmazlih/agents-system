@@ -345,8 +345,9 @@ class ConversationStore:
                 SELECT id,status FROM conversation_runs WHERE conversation=? ORDER BY sequence DESC LIMIT 1
             """, (conversation,)).fetchone()
             recent = self._db.execute("""
-                SELECT substr(content,1,360) AS content FROM conversation_messages
-                WHERE conversation=? AND role='user' ORDER BY id DESC LIMIT 2
+                SELECT substr(m.content,1,360) AS content FROM conversation_messages m
+                JOIN conversation_runs r ON r.id=m.run_id AND r.conversation=m.conversation
+                WHERE m.conversation=? AND m.role='user' AND r.status='completed' ORDER BY m.id DESC LIMIT 2
             """, (conversation,)).fetchall()
             row = self._db.execute("""
                 SELECT id AS run_id, CASE WHEN json_type(result,'$.delivery')='object' THEN 'engineering'
@@ -400,6 +401,22 @@ class ConversationStore:
                 comments = [item["comment"] for item in json.loads(row["replies"]) if item["comment"].strip()]
                 row["content"] = "\n".join(filter(None, [row["content"], *comments]))
         return PassageQuery(target["content"]).pack_turns(reversed(rows), max_chars, 1600, utf8=False)
+
+    def previous_specification(self, conversation, run_id):
+        """The latest completed user turn, excluding replies, summaries and tool or assistant text."""
+        with self._store._lock:
+            row = self._db.execute("""
+                SELECT m.content FROM conversation_messages m
+                JOIN conversation_runs r ON r.id=m.run_id AND r.conversation=m.conversation
+                JOIN conversation_runs target ON target.conversation=r.conversation
+                WHERE m.conversation=? AND target.id=? AND r.sequence < target.sequence
+                    AND m.role='user' AND r.status='completed'
+                ORDER BY r.sequence DESC LIMIT 1
+            """, (conversation, run_id)).fetchone()
+        # A fragment might omit a constraint or split a quotation.
+        if not row or not row["content"].strip() or len(row["content"]) > 1600:
+            return []
+        return [{"role": "user", "content": row["content"]}]
 
     def _event(self, run_id, kind, detail):
         self._db.execute(

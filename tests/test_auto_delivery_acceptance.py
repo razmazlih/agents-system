@@ -158,12 +158,13 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         contexts = []
 
         async def capture(self, step, **kwargs):
-            contexts.append([item["content"] for item in kwargs["context"] if item["role"] == "user"])
+            contexts.append((kwargs.get("source_context", False), kwargs["context"]))
             raise ExecutionError("sandbox_unavailable", "Synthetic preflight stop")
 
         def respond(payload):
             data = json.loads(payload["messages"][-1]["content"])
-            self.assertTrue(data["recent_user_turns"])
+            # The failed first construction cannot become the next specification.
+            self.assertEqual(data["recent_user_turns"], [older, previous])
             self.assertIn("source_context", payload["format"]["properties"]["target"]["enum"])
             choice = {"intent": "build", "target": target}
             return httpx.Response(200, json=native(payload["model"], json.dumps(choice)))
@@ -172,9 +173,11 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         with TemporaryDirectory(dir="/tmp") as root, patch("backend.app.Gateway.from_env", return_value=gateway), \
                 patch("orchestration.engineering.EngineeringRun.execute_step", capture):
             async with services(Path(root), SimpleNamespace(), client_role="OPERATOR") as (api, _):
-                previous = "47 * 29"
-                chat, initial = await self.submit(api, previous)
+                older, previous = "5 * 7", "47 * 29"
+                chat, initial = await self.submit(api, older)
                 await observe_run(api, chat + "/runs/" + initial.json()["id"], timeout=10)
+                second = await api.post(chat + "/messages", json={"mode": "auto", "prompt": previous})
+                await observe_run(api, chat + "/runs/" + second.json()["id"], timeout=10)
                 for target, prompt in (("source_context", "Build a website showing that calculation."),
                                        ("source", "Make a website to display a calendar.")):
                     response = await api.post(chat + "/messages", json={"mode": "auto", "prompt": prompt})
@@ -183,7 +186,36 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(run["error"]["code"], "sandbox_unavailable")
                     self.assertIsNone(run["delivery_route"]["base"])
                     self.assertEqual(run["delivery_route"]["standalone"], target == "source")
-        self.assertEqual(contexts, [[previous], []])
+        self.assertEqual(contexts, [(True, [{"role": "user", "content": previous}]), (False, [])])
+
+    async def test_explicit_source_build_keeps_its_mode_when_classifying_the_parent(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.capacity import JobCapacity
+        from orchestration.planning import EngineLimits
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        def respond(payload):
+            choice = {"intent": intent, "target": target}
+            return httpx.Response(200, json=native(payload["model"], json.dumps(choice)))
+
+        gateway = make_gateway(respond, pinned_model=LIGHT)
+        limits = EngineLimits(max_tokens=9600)
+        message = ConversationMessage(prompt="Build a standalone website for tracking invoices using exactly "
+                                             "index.html, style.css and app.js.")
+        for prior, intent, target, expected in (
+            (None, "build", "managed", ("engineering", "build", "source")),
+            ("application", "build", "managed", ("engineering", "build", "source")),
+            ("application", "edit", "current", ("application", "edit", None)),
+            ("engineering", "test", "current", ("engineering", "test", None)),
+            ("engineering", "explain", "none", ("auto", "explain", None)),
+        ):
+            context = {"artifact": {"mode": prior} if prior else None, "recent": ["What is 20 plus 5?"]}
+            with self.subTest(prior=prior, intent=intent, target=target):
+                choice = await select_strategy(message, context, gateway=gateway, capacity=JobCapacity(limits),
+                                               limits=limits)
+                self.assertEqual((choice.mode, choice.intent, choice.target), expected)
+                self.assertEqual(choice.model_usage["selection"]["target"], target)
 
     def test_protected_test_constraints_do_not_cancel_a_separate_repository_edit(self):
         from orchestration.delivery_intent import delivery_intent, explicitly_read_only_check

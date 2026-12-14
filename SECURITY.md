@@ -1,5 +1,25 @@
 # Security model
 
+## Host measurement and private evaluation
+
+Mac telemetry is opt-in at both the Desktop app and the full native broker.
+The existing private broker connection carries a fixed aggregate resource
+sample. There is no path, host command, prompt, Docker socket or extra
+model capability in that request. Keep credentials and the listener under
+the operator's control. Invalid, missing and stale telemetry cannot raise
+the fallback budget. Operator limits, residency checks and provider
+restrictions apply on every dispatch. [Setup and rollback](docs/LOCAL_COMPOSE.md)
+
+Keep [evaluation plans, ledgers and answer keys](docs/FRESH_EVALUATION.md)
+outside all checkouts, app data, model context and generated-code mounts.
+One SQLite ledger serializes reservations across local processes and
+worktrees. It cannot coordinate copies or separate evaluator accounts.
+Fingerprints of short inputs can be guessed. Treat them as private. Protect
+the original ledger and its backup. A separate UID and a trusted evaluator
+are necessary for protected acceptance. A process split under one user
+supports internal diagnostics only. Record interrupted and uncertain
+submissions and never redispatch a consumed task.
+
 ## Engineering drafts
 
 Collection layouts accept two to five typed fields. Model labels are checked,

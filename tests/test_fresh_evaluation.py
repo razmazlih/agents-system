@@ -245,6 +245,59 @@ except RoundError as error:
             with self.assertRaisesRegex(RoundError, "distinct prompts"):
                 claim(data)
 
+    def test_protected_upgrade_requires_original_archive_and_rejects_one_reused_turn(self):
+        from scripts.relay_next_package import load_package
+        from scripts.relay_next_rounds import check_history, claim_round
+        from tests.test_relay_next_acceptance import _dummy_package
+
+        def save(data):
+            path = self.path.with_name(data["round_id"] + ".json")
+            payload = json.dumps(data)
+            path.write_text(payload)
+            path.chmod(0o600)
+            return path, load_package(path, digest(payload))
+
+        archive, original = save(_dummy_package(1))
+        settings = dict(arm="candidate", evaluator_digest=digest("evaluator"), settings_digest=digest("settings"))
+        # The legacy ledger retained only round and whole-conversation commitments.
+        claim_round(self.path, original, mode="new", revision="1"*40, **settings)
+        history = check_history(self.path)
+        prior = dict(round_id=original.round_id, history_sha256=history)
+        live = dict(mode="new", revision="2"*40, history=history, dispatch_model="test:1b", **settings)
+        _, clean = save(_dummy_package(2))
+        mixed = _dummy_package(2)
+        old_turn = original.cases[-1].prompts[-1]
+        mixed["cases"][-1]["prompts"][-1] = old_turn
+        _, reused = save(mixed)
+        self.assertTrue(set(original.fingerprints).isdisjoint(reused.fingerprints))
+        with self.assertRaisesRegex(RoundError, "per-turn"):
+            claim_round(self.path, clean, **live)
+        claim_round(self.path, original, mode="replay", revision="1"*40, **settings)
+        with self.assertRaisesRegex(RoundError, "history"):
+            fresh.backfill_protected_round(self.path, archive, **{**prior, "history_sha256": "0"*64})
+        altered = archive.with_name("modified.json")
+        altered.write_bytes(archive.read_bytes() + b"\n")
+        altered.chmod(0o600)
+        with self.assertRaisesRegex(RoundError, "original protected package"):
+            fresh.backfill_protected_round(self.path, altered, **prior)
+        with self.assertRaisesRegex(RoundError, "per-turn"):
+            claim_round(self.path, reused, **live)
+        for _ in range(2):
+            fresh.backfill_protected_round(self.path, archive, **prior)
+        self.assertEqual(check_history(self.path), history)
+        self.assertNotIn(old_turn.encode(), self.path.read_bytes())
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM fresh_tasks").fetchone()[0], 0)
+            db.execute("DELETE FROM fresh_archive_keys WHERE rowid=(SELECT MIN(rowid) FROM fresh_archive_keys)")
+        with self.assertRaisesRegex(RoundError, "per-turn"):
+            claim_round(self.path, clean, **live)
+        fresh.backfill_protected_round(self.path, archive, **prior)
+        with self.assertRaisesRegex(RoundError, "already reserved"):
+            claim_round(self.path, reused, **live)
+        self.assertEqual(check_history(self.path), history)
+        self.assertEqual(len(claim_round(self.path, clean, **live)), 20)
+        self.assertEqual(check_history(self.path, clean.round_id), history)
+
     def test_historical_conflicts_stop_real_dispatch_before_first_call(self):
         from scripts import accept_local_execution, accept_managed_crm, benchmark, validation_evidence
 

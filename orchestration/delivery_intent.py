@@ -397,6 +397,19 @@ def delivery_mode(mode, prompt):
     return delivery_intent(prompt).mode if mode == "auto" else mode
 
 
+def discussed_web_build(specification):
+    """An earlier user specification can suggest a registered stack, never a workspace."""
+    plain = _QUOTES.sub("…", "\n".join(line.lstrip() for line in specification.splitlines())
+                         .replace("‘", "'").replace("’", "'"))
+    route = delivery_intent(plain)
+    if (route.discussion or route.follows_project_work or route.mode in {"application", "repository"}
+            or _OTHER_BAN.search(plain) or _REPO.search(plain) or "?" in plain):
+        return None
+    # Filenames, URLs and repository paths do not select a build toolchain.
+    return web_build_requested(" ".join(word for word in plain.split()
+                                        if "/" not in word and "\\" not in word and "." not in word.rstrip(".")))
+
+
 def capability_question(prompt: str) -> bool:
     text = prompt.strip().replace("’", "'")
     return bool(_CAPABILITY_QUESTION.fullmatch(text) or _EXPLICIT_CAPABILITY_ONLY.fullmatch(text))

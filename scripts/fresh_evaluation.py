@@ -14,7 +14,7 @@ import re
 import sqlite3
 import unicodedata
 
-from scripts.relay_next_rounds import RoundError, _existing_ledger, _transaction
+from scripts.relay_next_rounds import RoundError, _existing_ledger, _history_digest, _transaction
 
 
 DEFAULT_LEDGER = Path.home() / ".relay-evaluator" / "fresh.sqlite3"
@@ -74,6 +74,13 @@ def _check_schema(db, *, protected=False):
     if not tables & names:
         for statement in _SCHEMA:
             db.execute(statement)
+    if protected:
+        db.execute("""CREATE TABLE IF NOT EXISTS fresh_archive_keys (
+            package_digest TEXT NOT NULL REFERENCES rounds(package_digest),
+            fingerprint TEXT NOT NULL REFERENCES fresh_signatures(fingerprint),
+            key_count INTEGER NOT NULL,
+            PRIMARY KEY (package_digest, fingerprint)
+        )""")
 
 
 def _digest(text):
@@ -189,6 +196,50 @@ def register_history(path, prompts):
         for prompt in prompts:
             db.executemany("INSERT OR IGNORE INTO fresh_signatures VALUES (?, NULL)",
                            ((key,) for key in _signatures(prompt)))
+
+
+def backfill_protected_round(path, package_path, *, round_id, history_sha256):
+    """Index a sealed legacy package without inventing a new attempt or verdict."""
+    from scripts.relay_next_package import PackageError, load_package
+
+    if not _valid(_ID, round_id) or not _valid(_SHA, history_sha256):
+        raise RoundError("Supply the original round ID and approved history commitment.")
+    with _transaction(_path(path)) as db:
+        if _history_digest(db, "") != history_sha256:
+            raise RoundError("The original evaluation history changed before indexing.")
+        sealed = db.execute("SELECT package_digest FROM rounds WHERE id=?", (round_id,)).fetchone()
+        if not sealed:
+            raise RoundError("The protected round is not registered.")
+        try:
+            package = load_package(_path(package_path), sealed[0])
+        except (RoundError, PackageError):
+            raise RoundError("Supply the original protected package in an owner-only file.") from None
+        original = {row[0] for row in db.execute("SELECT digest FROM signatures WHERE round_id=?", (round_id,))}
+        if package.round_id != round_id or set(package.fingerprints) != original:
+            raise RoundError("The archive does not match the registered round.")
+        keys = {key for case in package.cases for prompt in case.prompts for key in _signatures(prompt)}
+        _check_schema(db, protected=True)
+        db.executemany("INSERT OR IGNORE INTO fresh_signatures VALUES (?, NULL)", ((key,) for key in keys))
+        db.executemany("INSERT OR IGNORE INTO fresh_archive_keys VALUES (?, ?, ?)",
+                       ((package.digest, key, len(keys)) for key in keys))
+
+
+def require_protected_history(db):
+    """Check prior rounds inside the live claim transaction, before inserting its round."""
+    _check_schema(db, protected=True)
+    # Legacy commitments cover whole conversations. Only a complete archived
+    # index or the original per-task reservations cover every individual turn.
+    missing = db.execute("""SELECT 1 FROM rounds r WHERE NOT EXISTS (
+        SELECT 1 FROM fresh_plans p WHERE p.plan_sha256=r.package_digest AND p.kind='generalization'
+        AND p.size=(SELECT COUNT(*) FROM signatures WHERE round_id=r.id AND digest GLOB 'prompt-*')
+        AND p.size=(SELECT COUNT(*) FROM fresh_tasks t WHERE t.plan_sha256=p.plan_sha256
+                    AND t.task_id GLOB r.id || '.*')
+    ) AND NOT EXISTS (
+        SELECT 1 FROM fresh_archive_keys a JOIN fresh_signatures s USING (fingerprint)
+        WHERE a.package_digest=r.package_digest GROUP BY a.package_digest HAVING COUNT(*)=MAX(a.key_count)
+    ) LIMIT 1""").fetchone()
+    if missing:
+        raise RoundError("Protected history lacks per-turn fingerprints. Index the original sealed packages first.")
 
 
 @dataclass(frozen=True, slots=True)

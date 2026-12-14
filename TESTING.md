@@ -1,5 +1,17 @@
 # Verification
 
+Start with the [fresh evaluation policy](docs/FRESH_EVALUATION.md) for every
+live capability trial. Preserve existing fixtures for offline regression
+and replay. Any historical fixed-input command that returns
+`fresh_prompt_required` is blocked before live inference. Do not count
+that rejection or a Mock replay as a completed capability gate.
+
+For focused adaptive coverage run
+`python -m unittest tests.test_fresh_evaluation tests.test_adaptive_gateway tests.test_broker_admission tests.test_route_decisions tests.test_candidate_loop tests.test_engineering_actions tests.test_staged_page tests.test_auto_delivery_acceptance`.
+These tests use synthetic inputs and transports. Run the Linux offline lanes
+with temporary PostgreSQL, then the affected browser and OCI lanes. Keep
+actual local inference and independent artifact checks separate.
+
 For [design recovery](docs/validation/design-recovery-2026-12-14.md), run
 `python -m unittest tests.test_staged_page tests.test_engineering_actions.WorkTests tests.test_engineering_actions.AdaptiveChatTests`.
 The HTTP controls inject model responses. With the private execution image and
@@ -155,7 +167,7 @@ RELAY_TEST_PG_BIN="$(pg_config --bindir)" .venv/bin/python -m scripts.postgres_t
   .venv/bin/python -m unittest -v tests.test_shared_postgres
 ```
 
-For inference from installed weights run `./scripts/start verify`. For stricter browser, cancellation and timing checks, use the [real chat gate](docs/SINGLE_MACHINE.md#verify-a-release). A study on representative cases and a real broker/artifact check each have additional prerequisites. [Local study](docs/CONTINUOUS_LEARNING.md)
+For inference from installed weights prepare a [private recall plan](docs/FRESH_EVALUATION.md#readiness-and-local-recall) and run `RELAY_VERIFY_PLAN="$private/recall.json" ./scripts/start verify`. The [real chat gate](docs/SINGLE_MACHINE.md#verify-a-release) retains its original timing and cancellation requirements. Its fixed inputs are unavailable for live reuse. A study on representative cases and a real broker/artifact check each have additional prerequisites. [Local study](docs/CONTINUOUS_LEARNING.md)
 
 ## Adaptive conversation and strategy tests
 
@@ -585,7 +597,7 @@ Run the local benchmarks on the machine hosting the model. On NVIDIA hardware ad
 
 - `./scripts/server-install --dry-run --profile cpu` prints the Ubuntu deployment plan.
 - `.venv/bin/python -m scripts.rehearse_restore --run` builds the local app, verifies a synthetic task and file on two independent volumes, exercises rollback and removes its randomly named test projects. Requires a local Docker daemon and package registry access for a cold build.
-- `.venv/bin/python -m scripts.check_server` samples a running private server without submitting work. `--inference` verifies a real local model path.
+- `.venv/bin/python -m scripts.check_server` samples a running private server without submitting work. Its retired fixed `--inference` probe returns `fresh_prompt_required`.
 - Run host telemetry, queue/load tests and bilingual comparisons according to the [benchmark guide](BENCHMARK_GUIDE.md). [Current test results](STATUS.md)
 
 ## Development-cycle follow-up

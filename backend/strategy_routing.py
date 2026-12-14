@@ -41,7 +41,7 @@ a static or offline web app, games, scripts, or custom calculations and interact
 This takes precedence over CRUD: a static tracker delivered as HTML, CSS and JavaScript
 is {"intent":"build","target":"source"}. Choose managed for standard forms, CRUD, search
 and filters without these source requirements. For other runnable artifacts choose source.
-Only for a new source build needing requirements from earlier discussion choose source_context.
+Only for a new source build needing the last completed user specification choose source_context.
 For edit, repair, test or continue use current (thread artifact or unspecified project),
 managed (explicit managed app) or repository (explicit repository). Otherwise use none.
 An educational request remains explain, example or plan even when it describes a product.
@@ -139,6 +139,8 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
         if response.provider != "local" or response.truncated or response.cost_usd != 0:
             raise InvalidReport("Incomplete or unapproved intent response")
         intent, target = parse_delivery_decision(response.text)
+        if target not in targets:
+            raise InvalidReport("The selected context was absent from the classification request")
         injected = getattr(gateway, "_transport", None) is not None
         selection = {"intent": intent, "target": target, "provider": response.provider, "model": response.model,
                      "transport": "injected" if injected else response.provider,
@@ -220,6 +222,11 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy("auto", intent, "intent_unclear" if intent == "unclear" and likely_work else None, usage)
     if target == "current" and previous:
         return Strategy(previous, intent, model_usage=usage)
+    # A build classifier can identify which context to use, but cannot
+    # downgrade an explicit source request to a managed form.
+    if resolve_parent and intent == "build":
+        return Strategy("engineering", intent, model_usage=usage,
+                        target="source_context" if target == "source_context" else "source")
     if web_build_requested(message.prompt):
         if intent == "build":
             return Strategy("engineering", intent, model_usage=usage, target=target)

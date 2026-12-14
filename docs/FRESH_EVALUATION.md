@@ -22,6 +22,25 @@ Keep the directory owner-only and the file mode 0600. Retain the original file a
 
 The protected Relay Next series retains its own original ledger, pinned history, approved evaluator, private packages and separate runtime identity. Its live `new` claim records fresh tasks and original round commitments in **one transaction**. Live replay and the same-input paired arm conflict with freshness. Recorded evidence, package validation and judgment review remain available. Keep the original protected ledger and answer keys with the trusted evaluator. Developer diagnostics cannot use that series.
 
+### Upgrading a protected series
+
+Older protected rounds recorded whole conversations. A repeated follow-up could therefore be missed when the opening changed. New live claims now stop until the evaluator has indexed every prior round at the individual turn level. Rounds registered with per-turn reservations already meet this requirement.
+
+For each older round, the trusted evaluator can call the following API offline. Supply the original series ledger, the exact archived package in an evaluator-owned file with mode 0600 in a private directory outside the checkout, and the independently approved `history_sha256` for the full series before the next claim.
+
+```python
+from scripts.fresh_evaluation import backfill_protected_round
+
+backfill_protected_round(
+    ledger_path, archived_package_path,
+    round_id=original_round_id, history_sha256=approved_history_sha256,
+)
+```
+
+The operation verifies the history pin and the package bytes, round ID and case fingerprints against the original ledger. It stores only fingerprints and index metadata. It is safe to repeat and creates no model calls, attempts or grades. The original history commitment stays unchanged. If the archive is missing or cannot be verified, keep live evaluation blocked while recovering the original files. Evidence-only review remains available.
+
+### Coordinating evaluator histories
+
 A transaction serializes writers to **one file**. Different accounts, machines and protected series have separate histories. Before freezing a plan, the trusted evaluator must check authorized prior exposures across those boundaries and coordinate any concurrent series. For internal historical synthetic inputs, call `register_history(DEFAULT_LEDGER, prompts)` in the evaluator process. This idempotently adds fingerprints of individual turns. Record gaps when earlier inputs are unavailable. Never collect private conversations to complete the history.
 
 ## Before dispatch

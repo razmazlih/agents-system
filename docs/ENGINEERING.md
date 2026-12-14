@@ -4,10 +4,15 @@
 
 In Auto, a build marker alone cannot decide whether to discard a prior revision.
 The intent decision distinguishes a new independent source build, a new build
-based on earlier requirements (`source_context`), and work on an existing
-artifact. The first two receive a fresh draft. Only the first omits the earlier
-conversation and its summary. Edits start from their selected parent. Explicit
-execution modes and the scope and capability checks still apply.
+based on the last completed user specification (`source_context`), and work
+on an existing artifact. The first two receive a fresh draft. A standalone
+build omits the earlier conversation. The contextual path binds just that
+one user message by digest, without replies, failed messages or a summary.
+An unavailable or oversized specification requires restating it in the
+current request. An unambiguous prior stack can select an approved profile.
+The current request has priority. No prior paths or permissions are inherited.
+Edits start from their selected parent. Explicit execution modes and the
+scope and capability checks still apply.
 
 Auto can continue an imported static page without a prior conversation delivery.
 For an unscoped edit of the current project, Relay checks that the complete

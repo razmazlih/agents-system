@@ -1,5 +1,27 @@
 # Architecture
 
+## Admission, execution and evidence
+
+The configured local engine and operator ceilings bound every admission.
+For an opted-in Desktop connection, `models/desktop.py` validates a recent
+typed Mac sample from the existing private broker. `models/resources.py`
+combines this with the resident inventory, observed model identity, context
+and concurrency limits. A stale observation triggers a refresh before
+compacting a proposal. Missing telemetry restores the conservative envelope.
+See [resource accounting](docs/ADAPTIVE_HARDWARE.md#desktop-admission).
+
+`orchestration/model_requirements.py` describes each action. Routing can
+keep an ordinary answer on a small model and select a different eligible
+model for planning, implementation, independent checks or repair. A pin
+remains binding. The gateway records both the request and provider evidence.
+The intent call belongs to the same task budget as later inference.
+
+The evaluator runs outside Relay. `scripts/fresh_evaluation.py` reserves
+each task and its turn fingerprints before exposure in an owner-held ledger.
+`scripts/fresh_engineering.py` observes Auto over HTTP, reconciles events
+and validates the exact delivery digest. Separately held tests and reviews
+decide success. See [evaluation custody](docs/FRESH_EVALUATION.md).
+
 ## Adaptive execution in conversation runs
 
 The user request and broker receipts determine the workspace. An unscoped Auto
@@ -7,6 +29,14 @@ continuation can use scoped engineering for an approved standalone static import
 The router requires matching inventories with no checkout or repository scope.
 The verifier can receive CSS locators or a bounded CLI entry from the submitted draft.
 The expected results still come from the request and are checked by the broker.
+
+A classified new source build starts without a previous artifact. The
+`source_context` target keeps earlier requirements. A standalone build omits
+old messages and summaries. Edits retain the parent revision. On a failed
+check, `candidate_loop.py` compares both source identity and progress on
+the same frozen behavior. Repeated failure or regression can change the
+repair strategy inside existing limits. The checkpoint retains the best
+source with its evidence. [Engineering details](docs/ENGINEERING.md)
 
 Post-draft QA accounts for the grammar in the gateway context estimate. A compact
 action schema can retain the closed envelope when the full schema does not fit.
