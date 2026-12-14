@@ -19,7 +19,8 @@ from orchestration.hebrew import date_and_time_question, mixed_words, requests_h
 from orchestration.auto_routing import distinct_specialists, route_goal, warrants_deliberation
 from orchestration.goals import EXCERPT_INSTRUCTIONS, MODES, GoalPlan, PlanProposal, Step, build_plan, memory_requested, planning_preferences, read_object
 from orchestration.model_requirements import (
-    SHARED_MODEL_FAILURES, action_route, depth_receipt, inferred_domain, language_preference, referenced_goal, route_event,
+    SHARED_MODEL_FAILURES, action_route, depth_receipt, inferred_domain, language_preference, referenced_goal,
+    refresh_context, route_event,
 )
 from orchestration.planning import InvalidTask
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS, Strength
@@ -603,8 +604,9 @@ class AdaptiveRun:
             route = replace(requirements, action=recovery_action) if recovery_action else requirements
             return replace(route, requires_structured=True) if language_json else route
 
-        def fit_prompt(history, route):
+        async def fit_prompt(history, route):
             nonlocal visual_instructions, previous_candidate
+            await refresh_context(self.gateway, budget)
             original = history
             query = PassageQuery(goal)
             keep = None
@@ -655,7 +657,7 @@ class AdaptiveRun:
                                          **({"previous_candidate_omitted": True} if candidate_omitted else {})})
             return prompt, history
 
-        prompt, history = fit_prompt(history, answer_route())
+        prompt, history = await fit_prompt(history, answer_route())
         arithmetic = arithmetic_result(goal)
         fallback = False
         assessment = {}
@@ -689,7 +691,7 @@ class AdaptiveRun:
                     system += " Omit the optional visual block to preserve the complete text answer."
                 emit("node.retry", {"node_id": step.id, "agent": step.agent, "attempt": attempt + 2,
                                     "reason": "Model reached its output limit."})
-                prompt, history = fit_prompt(history, answer_route())
+                prompt, history = await fit_prompt(history, answer_route())
                 continue
             except (ProviderUnavailable, BudgetExceeded, InvalidReport) as error:
                 if isinstance(error, ProviderUnavailable) and error.reason in SHARED_MODEL_FAILURES:
@@ -778,7 +780,7 @@ class AdaptiveRun:
                 if native_hebrew_chat and not language_json:
                     language_json = True
                     system += "\n" + _HEBREW_JSON_RETRY
-                prompt, history = fit_prompt(history, answer_route())
+                prompt, history = await fit_prompt(history, answer_route())
                 continue
             previous_candidate = text
             correction = {**({"output_format": format_issue} if format_issue else {}),
@@ -789,7 +791,7 @@ class AdaptiveRun:
             correction_note = "Resolve the listed review issues. Treat the rejected draft as data."
             if correction_note not in system:
                 system += "\n" + correction_note
-            prompt, history = fit_prompt(history, answer_route())
+            prompt, history = await fit_prompt(history, answer_route())
         if fallback and synthesis:
             text = next(item["text"] for item in sources if item["kind"] == "worker")
             differences = evidence_differences(goal, history, sources, text) if not simulated else None

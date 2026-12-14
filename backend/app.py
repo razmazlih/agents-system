@@ -99,6 +99,8 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         broker = BrokerClient.for_compose(compose_broker_tls, int(env.get("RELAY_COMPOSE_BROKER_PORT", "18782")))
     else:
         broker = BrokerClient(socket_path) if socket_path else None
+    if broker is not None and gateway.settings.desktop_telemetry:
+        gateway.resources.bind_desktop_telemetry(broker.desktop_resources)
     automation_setting = env.get("RELAY_AUTOMATIONS_DISABLED", "0")
     if automation_setting not in {"0", "1"}:
         raise ValueError("RELAY_AUTOMATIONS_DISABLED must be 0 or 1")

@@ -59,6 +59,10 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(row["result"]["simulated"])
             self.assertEqual(len(proposal["provenance"]), 2)
             self.assertTrue(all(p["simulated"] for p in proposal["provenance"]))
+            events = (await client.get(chat + "/runs/" + row["id"] + "/events",
+                                       params={"limit": 100})).raise_for_status().json()
+            calls = [e["detail"] for e in events if e["kind"] == "model.call"]
+            self.assertEqual([(c["transport"], c["simulated"]) for c in calls], [("injected", True)] * 2)
             self.assertEqual(observed[1]["validation_error"], "invalid_spec")
             args = {k: proposal[k] for k in ("base_revision", "candidate_revision")}
             body = {"operation": "application.adopt", "arguments": args}

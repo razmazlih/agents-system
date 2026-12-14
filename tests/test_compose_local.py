@@ -5,6 +5,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -21,6 +22,22 @@ from scripts.config import ROOT, ROLES, initialize, read_env, update_env
 
 
 class ComposeSetupTests(unittest.TestCase):
+    def test_desktop_telemetry_requires_a_trusted_ollama_scope_and_an_explicit_flag(self):
+        for bad in ({}, {"RELAY_COMPOSE": "1", "MODEL_LOCAL_SERVICE": "ollama",
+                         "MODEL_LOCAL_URL": "http://ollama:11434/v1"}):
+            with self.assertRaisesRegex(ValueError, "Desktop telemetry"):
+                Settings.from_env(bad | {"RELAY_DESKTOP_TELEMETRY": "1"})
+        desktop = {"RELAY_COMPOSE": "1", "MODEL_LOCAL_SERVICE": "docker-desktop",
+                   "MODEL_LOCAL_URL": "http://host.docker.internal:11434/v1", "MODEL_CONTEXT_TOKENS": "16384"}
+        with self.assertRaisesRegex(ValueError, "Desktop telemetry"):
+            Settings.from_env(desktop | {"RELAY_DESKTOP_TELEMETRY": "true"})
+        legacy = Settings.from_env(desktop)
+        self.assertFalse(legacy.desktop_telemetry)
+        self.assertEqual(legacy.hardware_policy.context_limit, 4096)
+        capped = Settings.from_env(desktop | {"RELAY_DESKTOP_TELEMETRY": "1",
+                                              "COMPOSE_OLLAMA_HOST_MEMORY_MIB": "8192"})
+        self.assertEqual((capped.inference_memory_mib, capped.hardware_policy.context_limit), (8192, 4096))
+
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         (self.root / ".env.example").write_text((ROOT / ".env.example").read_text())
@@ -131,6 +148,98 @@ class ComposeBrowserAccessTests(unittest.TestCase):
 
 
 class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_desktop_telemetry_unlocks_the_wire_context_and_expires_before_the_next_call(self):
+        from models import RunBudget
+        from models.routing import RouteRequest
+
+        env = {role: secrets.token_urlsafe(32) for role in ROLES}
+        env.update(RELAY_COMPOSE="1", MODEL_LOCAL_SERVICE="docker-desktop",
+                   MODEL_LOCAL_URL="http://host.docker.internal:11434/v1", MODEL_CONTEXT_TOKENS="16384",
+                   RELAY_DESKTOP_TELEMETRY="1", RELAY_COMPOSE_BROKER_TLS_DIR="/client")
+        sent = []
+        large, small = "fixture:large", "fixture:small"
+
+        def respond(request):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [
+                    {"name": name, "size": mib * 1024**2, "capabilities": ["completion"]}
+                    for name, mib in ((large, 19400), (small, 3200))
+                ]})
+            if request.url.path == "/api/ps":
+                return httpx.Response(200, json={"models": []})
+            self.assertEqual(request.url.path, "/api/chat")
+            payload = json.loads(request.content)
+            sent.append((payload["model"], payload["options"]["num_ctx"]))
+            return httpx.Response(200, json={"model": payload["model"], "message": {"content": "ok"},
+                                            "done": True, "done_reason": "stop",
+                                            "prompt_eval_count": 3, "eval_count": 1})
+
+        with TemporaryDirectory() as data, patch("backend.app.BrokerClient.for_compose") as factory:
+            env["DATA_DIR"] = data
+            age_ms = 0
+            hardware = {"version": "mac_unified_v1", "total_mib": 65536, "available_mib": 38000,
+                        "cores": 16, "power": "ac",
+                        "thermal": "nominal", "pressure": "normal", "swapout_mib": 0}
+            factory.return_value.desktop_resources = AsyncMock(
+                side_effect=lambda: hardware | {"sampled_at_ms": time.time_ns() // 1_000_000 - age_ms})
+            factory.return_value.strategies = AsyncMock(return_value={"engineering"})
+            gateway = Gateway.from_env(env, transport=httpx.MockTransport(respond), selection_path=data)
+            with patch("backend.app.Gateway.from_env", return_value=gateway):
+                app = create_app(env)
+            async with app.router.lifespan_context(app):
+                headers = {"Authorization": "Bearer " + env["OPERATOR_TOKEN"]}
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                             headers=headers) as client:
+                    async def available():
+                        models = (await client.get("/api/session")).json()["models"]
+                        return set(models["ollama"]["available"]), models["hardware"]["context_limit"]
+
+                    async def generate(model):
+                        with gateway.pin_runtime_model(model):
+                            await gateway.generate(agent="manager", system="Synthetic", prompt="Fixture",
+                                                   budget=RunBudget(), requirements=RouteRequest("conversation"))
+
+                    self.assertEqual(await available(), ({large, small}, 16384))
+                    await generate(large)
+                    # A slow preceding generation expires the sample. Prompt
+                    # shaping must see fresh headroom *before* discarding source.
+                    from agents import AgentRegistry
+                    from orchestration.engineering import EngineeringRun, EngineeringPlan
+
+                    gateway.resources._desktop._valid_until = time.monotonic() - 1
+                    build = EngineeringRun(None, gateway, AgentRegistry.load())
+                    goal = "Preserve the source and update its label"
+                    sources = [{"path": "main.py", "content": "# " + "x" * 5000}]
+                    design = {"single_file": True, "cli": {"entry": "main.py"}}
+                    self.assertEqual(gateway.resources.context_limit, 4096)
+                    with patch.object(build, "_model", new_callable=AsyncMock) as proposal:
+                        await build._implementation(EngineeringPlan().nodes[1], goal, design,
+                                                    {"files": [], "wheels": []}, RunBudget(max_tokens=20000),
+                                                    lambda *a: None, sources=sources)
+                        data = proposal.await_args.args[2]
+                        self.assertEqual(gateway.resources.context_limit, 16384)
+                        self.assertEqual(data["existing_source"], sources)
+                        self.assertEqual(data["requirements"], goal)
+                        self.assertEqual(len(sent), 1)
+                    # 768 MiB for KV at 128 MiB per 1024 tokens. The smaller
+                    # model still fits the entire configured window.
+                    hardware["available_mib"] = 8192 + 19400 + 256 + 768
+                    await generate(large)
+                    await generate(small)
+                    age_ms = 10000
+                    self.assertEqual(await available(), ({small}, 4096))
+                    # No fallback can silently drop the required evidence or minimum output.
+                    from models import ProviderUnavailable
+                    with self.assertRaises(ProviderUnavailable) as blocked:
+                        await gateway.generate(agent="manager", system=goal, prompt=json.dumps(data),
+                                               budget=RunBudget(max_tokens=20000), min_output_tokens=512,
+                                               max_output_tokens=1024, requirements=RouteRequest("conversation"))
+                    self.assertEqual(blocked.exception.reason, "local_context")
+                    self.assertEqual(len(sent), 3)
+                    await generate(small)
+                    self.assertEqual(sent, [(large, 16384), (large, 6144), (small, 16384), (small, 4096)])
+                    self.assertGreaterEqual(factory.return_value.desktop_resources.await_count, 4)
+
     async def test_catalog_is_read_only_and_not_inference(self):
         settings = Settings.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture"})
         for listing, expected in [([{"id": "fixture:latest"}], "listed"), ([{"id": "other"}], "missing")]:

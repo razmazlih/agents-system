@@ -2,8 +2,10 @@
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import ssl
+import stat
 
 from .protocol import ENGINEERING_EXPLORE, Envelope, ExecutionError, FRAME_LIMIT, SCOPED_ENGINEERING, VERSION, encode
 
@@ -34,13 +36,31 @@ class BrokerClient:
         return await asyncio.open_connection("host.docker.internal", port, ssl=context,
                                              ssl_handshake_timeout=3, limit=FRAME_LIMIT)
 
-    async def probe(self, project):
+    async def probe(self, project, *, desktop_resources=False):
         """Bound the control exchange independently of long-running execution requests."""
         try:
             async with asyncio.timeout(2):
+                if desktop_resources:
+                    return await self.call(project, "probe", {"desktop_resources": "mac_unified_v1"})
                 return await self.call(project, "probe")
         except TimeoutError as error:
             raise ExecutionError("broker_unavailable", "The local execution broker did not respond") from error
+
+    async def desktop_resources(self):
+        """Old and opted-out brokers return their ordinary capability list."""
+        if self.tls is None:
+            # An arbitrary local listener must not be able to raise admission.
+            # Mirror the private Unix endpoint requirements of broker._serve.
+            path = Path(self.socket)
+            directory, endpoint = path.parent.lstat(), path.lstat()
+            if (not stat.S_ISDIR(directory.st_mode) or not stat.S_ISSOCK(endpoint.st_mode)
+                    or any(entry.st_uid != os.getuid() or entry.st_mode & 0o077
+                           for entry in (directory, endpoint))):
+                return None
+        reply = await self.probe("default", desktop_resources=True)
+        if type(reply.get("version")) is not int or reply["version"] != VERSION:
+            return None
+        return reply.get("desktop_resources")
 
     async def strategies(self, project="default"):
         """Discover supported engines without hanging the console on a busy or absent broker."""
@@ -86,10 +106,13 @@ class BrokerClient:
                 if not payload.endswith(b"\n"):
                     raise ValueError("Incomplete broker reply")
                 reply = json.loads(payload)
-                if type(reply) is not dict or reply.get("version") != VERSION:
+                if (type(reply) is not dict or type(reply.get("version")) is not int
+                        or reply["version"] != VERSION):
                     raise ValueError("Unsupported broker reply")
                 if "error" in reply:
                     error = reply["error"]
+                    if type(error) is not dict:
+                        raise ValueError("Invalid broker error")
                     category = error.get("category")
                     raise ExecutionError(error["code"], error["message"],
                                          category=category if isinstance(category, str) else None)

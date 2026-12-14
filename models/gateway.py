@@ -7,14 +7,14 @@ from contextlib import AsyncExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from itertools import groupby
 
 from .budget import BudgetExceeded, ModelError, RunBudget, Usage
 from .hardware import Inventory, ModelDetails, OllamaInventory
 from .providers import ProviderIdentityError, ProviderUnavailable, chat_reply, mock_reply
 from .resources import ResourceManager, ResourceUnavailable, inference_probe
 from .route_evidence import RouteEvidence
-from .routing import (EFFORTS, LIGHTWEIGHT_ACTIONS, MODEL_CATALOG_VERSION, LocalModelProfile, RouteRequest,
-                      load_builtin_profiles)
+from .routing import EFFORTS, MODEL_CATALOG_VERSION, LocalModelProfile, RouteRequest, load_builtin_profiles
 from .settings import Settings, _local_model
 from .tool_calls import ToolCall, prepare_tools
 
@@ -42,6 +42,12 @@ class Generation:
     reasoning_observed: bool | None = None
     output_limit: int | None = None
     evidence_key: tuple | None = None
+    response_model: str | None = None
+    inventory_digest: str | None = None
+    context_tokens: int | None = None
+    resident_before_dispatch: bool | None = None
+    resource_wait_ms: int | None = None
+    profile_evidence: str | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +57,7 @@ class Route:
     profile: LocalModelProfile | None = None
     output_limit: int = 0
     reason: str = "configured"
+    tool_output_limit: int = 0
 
 
 class Gateway:
@@ -84,7 +91,7 @@ class Gateway:
                     context_limit=policy.context_limit, loaded_limit=policy.loaded_limit,
                     engine_parallel=policy.engine_parallel, inventory=self._inventory_client,
                     probe=inference_probe(settings.inference_scope, settings.inference_memory_mib,
-                                          settings.inference_execution),
+                                          settings.inference_execution, desktop_telemetry=settings.desktop_telemetry),
                 )
             if self.uses_ollama:
                 for profile in load_builtin_profiles(_local_model):
@@ -199,7 +206,7 @@ class Gateway:
                      and self._available(profile) and self._unavailable_until.get(name, 0) <= now
                      and self.resources.fits(
                          name, profile.memory_mib, min(512, self._context_window(profile)),
-                         profile.kv_mib_per_ktoken, execution=profile.execution)]
+                         profile.kv_mib_per_ktoken, **self._admission(profile))]
         return {"service_ready": inventory.installed is not None, "selected_available": bool(available),
                 "inference_verified": any(model in self._inferred_models for model in models),
                 "automatic_selection": True, "selection_mode": "auto", "installed": models,
@@ -391,12 +398,22 @@ class Gateway:
         return profile.available
 
     def _context_window(self, profile):
-        return min(limit for limit in (
+        full = min(limit for limit in (
             profile.context_tokens,
             self.settings.hardware_policy.context_limit if self.settings.hardware_policy else None,
             self.resources.context_limit if self.resources is not None else None,
             self._ollama_context,
         ) if limit is not None)
+        if self.settings.inference_scope == "desktop_host" and self.resources is not None:
+            return self.resources.context_window(profile.name, profile.memory_mib, full,
+                                                 profile.kv_mib_per_ktoken, execution=profile.execution)
+        return full
+
+    def _admission(self, profile):
+        options = {"execution": profile.execution}
+        if self.settings.inference_scope == "desktop_host":
+            options["context_limit"] = self._context_window(profile)
+        return options
 
     def _output_limit(self, provider, input_bytes, maximum, budget, profile=None, *, minimum=None):
         # The fallback tokenizer is deliberately conservative. Byte ceilings are
@@ -420,17 +437,31 @@ class Gateway:
         if requirements.requires_structured and "structured" not in profile.capabilities:
             if not self.uses_ollama or "completion" not in profile.observed_capabilities:
                 return False
-        if self.uses_ollama and requirements.strength is not None:
-            # Ollama can serve likely domain matches and newly installed text
-            # models. A domain guess does not prove or disable a capability.
+        if requirements.capability in profile.capabilities:
             return True
-        return requirements.capability in profile.capabilities or (
-            self.uses_ollama and profile.name not in self._catalog
-            and requirements.capability not in {"reasoning", "hebrew"}
-        )
+        # Depth never widens an operator's capability list. Language and
+        # thinking preferences are softer than explicit capability requests.
+        if (not self.uses_ollama or profile.name in self._configured_models
+                or requirements.capability in {"reasoning", "hebrew"}):
+            return False
+        # An uncatalogued completion model can be tried on a new domain, but
+        # technical support is not a measured recommendation for that domain.
+        return profile.name not in self._catalog or requirements.strength is not None
+
+    def _tool_output(self, profile, input_bytes, output, tool_bytes, minimum, budget):
+        if not tool_bytes or not self.uses_ollama or "tools" not in profile.observed_capabilities:
+            return 0
+        estimate = self._input_estimate("local", input_bytes + tool_bytes)
+        extent = min(self._context_window(profile), budget.remaining_tokens)
+        room = min(output, extent - estimate)
+        if room < minimum or not self.resources.fits(
+                profile.name, profile.memory_mib, estimate + room, profile.kv_mib_per_ktoken,
+                **self._admission(profile)):
+            return 0
+        return room
 
     def _adaptive_routes(self, agent, requirements, input_bytes, max_output, budget, strengthen_after=None,
-                         min_output=None, tool_bytes=0):
+                         min_output=None, tool_bytes=0, *, schema=False):
         cfg = self.settings
         floor = min(64, max_output) if min_output is None else min_output
         if cfg.provider == "mock":
@@ -455,7 +486,7 @@ class Gateway:
 
             def fits(tokens):
                 return self.resources.fits(profile.name, profile.memory_mib, estimated_input + tokens,
-                                           profile.kv_mib_per_ktoken, execution=profile.execution)
+                                           profile.kv_mib_per_ktoken, **self._admission(profile))
 
             if fits(output):
                 return output
@@ -484,7 +515,7 @@ class Gateway:
         if self.uses_ollama:
             profiles = [profile for name in self._confirmed_chat_models()
                         if (profile := self._installed_profile(name)) is not None]
-        eligible = {}
+        eligible, tool_outputs = {}, {}
         for profile in profiles:
             if ((bound_model is None or profile.name == bound_model) and self._available(profile)
                     and self._supports_request(profile, requirements)
@@ -494,10 +525,13 @@ class Gateway:
                     and self._unavailable_until.get(profile.name, 0) <= now
                     and (output := allocation(profile))):
                 eligible[profile] = output
+                if tool_bytes:
+                    tool_outputs[profile] = output if requirements.requires_tools else self._tool_output(
+                        profile, input_bytes, output, tool_bytes, floor, budget)
 
         prefer_quality = requirements is None or requirements.prefer_quality
         if requirements and requirements.strength is not None:
-            routine = requirements.complexity == "routine" or requirements.action in LIGHTWEIGHT_ACTIONS
+            routine = requirements.lightweight
             prefer_quality = requirements.strength not in {"instant", "weak"} and not routine or (
                 requirements.strength == "weak" and requirements.complexity == "complex" and not routine)
         if strengthen_after is not None:
@@ -506,16 +540,19 @@ class Gateway:
             prefer_quality = policy.mode == "maximum-intelligence" or prefer_quality and policy.mode != "eco"
 
         candidates = []
-        for profile in self._rank(eligible, preferred, prefer_quality, strengthen_after, requirements):
+        for profile in self._rank(eligible, preferred, prefer_quality, strengthen_after, requirements,
+                                  tool_outputs, schema):
             if pinned is not None:
                 reason = "pinned_model"
             elif strengthen_after and profile.name != strengthen_after:
                 reason = "verification_retry"
-            elif self.resources and self.resources.loaded(profile.name) and requirements and requirements.strength:
+            elif (not prefer_quality and self.resources and self.resources.loaded(profile.name)
+                  and requirements and requirements.strength):
                 reason = "warm_fit"
             else:
                 reason = "quality_fit" if prefer_quality else "lightweight_fit"
-            candidates.append(Route("local", profile.name, profile, output_limit=eligible[profile], reason=reason))
+            candidates.append(Route("local", profile.name, profile, output_limit=eligible[profile], reason=reason,
+                                    tool_output_limit=tool_outputs.get(profile, 0)))
         return candidates
 
     def _attempt_effort(self, profile, requirements, output, *, disabled=False):
@@ -553,11 +590,13 @@ class Gateway:
             return requested, "on", True, limitation or "reasoning_boolean_only"
         return requested, None, None, "reasoning_unsupported" if requested != "none" else None
 
-    def _evidence_key(self, profile, requirements, applied):
+    def _evidence_key(self, profile, requirements, applied, *, tools=False, schema=False, context=None):
         if profile is None or not profile.digest or requirements is None:
             return None
+        protocol = "tools" if tools else "schema" if schema else "json" if requirements.requires_structured else "text"
         return (profile.digest, profile.quantization, requirements.action, requirements.domain,
-                requirements.capability, requirements.language, requirements.complexity, requirements.strength, applied)
+                requirements.capability, requirements.language, requirements.complexity, requirements.strength,
+                applied, protocol, context or self._context_window(profile))
 
     def record_verified_outcome(self, generation: Generation, *, passed: bool):
         """Only call for trusted deterministic checks, never for model judgments."""
@@ -565,11 +604,20 @@ class Gateway:
             raise ValueError("Verified outcome must be boolean")
         self._evidence.verify(generation.evidence_key, passed)
 
-    def _rank(self, eligible, preferred, prefer_quality, strengthen_after, requirements):
+    def record_proposal_validation(self, generation: Generation, *, accepted: bool):
+        """Called by the trusted proposal validator, separate from artifact verification."""
+        if type(accepted) is not bool:
+            raise ValueError("Proposal validation outcome must be boolean")
+        if (generation.evidence_key and not generation.truncated and generation.tool_call is None
+                and generation.response_model == generation.model):
+            self._evidence.proposal(generation.evidence_key, accepted)
+
+    def _rank(self, eligible, preferred, prefer_quality, strengthen_after, requirements, tool_outputs, schema):
         def loaded(profile):
             return bool(self.resources and self.resources.loaded(profile.name))
 
-        if not requirements or requirements.strength is None:
+        if not requirements or (requirements.strength is None and requirements.action == "answer"
+                                and requirements.domain is None and requirements.complexity == "standard"):
             prefer_thinking = bool(requirements and requirements.reasoning is True)
             def legacy_key(profile):
                 quality = profile.quality or profile.priority
@@ -580,38 +628,56 @@ class Gateway:
                 return (latency, profile.memory_mib, not loaded(profile), profile.name != preferred, -quality)
             return sorted(eligible, key=legacy_key)
 
-        costs, quality = {}, {}
-        for profile, output in eligible.items():
-            _, applied, _, _ = self._attempt_effort(profile, requirements, output)
-            key = self._evidence_key(profile, requirements, applied)
-            costs[profile] = self._evidence.cost(key, loaded(profile))
-            quality[profile] = self._evidence.quality(key)
-        compare_cost = all(value is not None for value in costs.values())
-        compare_quality = all(value is not None for value in quality.values())
+        def verified_preference(rate):
+            # No comparable history is neutral. More successes than failures
+            # are positive evidence and repeated failures count against a route.
+            return 0 if rate is None else 1 - 2 * rate
 
-        def action_key(profile):
+        costs, priorities = {}, {}
+        best_output = max((tool_outputs.get(p) or limit for p, limit in eligible.items()), default=0)
+        failed_digest = self._inventory_keys.get(strengthen_after, (None,))[0]
+        for profile, output in eligible.items():
+            tool_output = tool_outputs.get(profile, 0)
+            output = tool_output or output
+            requested, applied, _, _ = self._attempt_effort(profile, requirements, output)
+            key = self._evidence_key(profile, requirements, applied, tools=bool(tool_output), schema=schema)
+            costs[profile] = self._evidence.cost(key, loaded(profile))
             relevant = requirements.capability in profile.capabilities or (
                 requirements.requires_structured and "completion" in profile.observed_capabilities
                 and requirements.capability == "structured")
-            # Priority and language fit are catalog preferences. Neither field
-            # represents measured task quality.
+            lacks_specialty = requirements.software_action and "coding" not in profile.capabilities
+            failed = profile.name == strengthen_after or bool(failed_digest and profile.digest == failed_digest)
             language = requirements.language == "he" and "hebrew" in profile.capabilities
-            specialized = (requirements.action in {"plan", "implementation", "review", "repair", "debug"}
-                           and requirements.domain == "software" and "coding" in profile.capabilities)
-            requested, applied, _, _ = self._attempt_effort(profile, requirements, eligible[profile])
-            thinking_fit = requested == "none" or applied not in {None, "none"}
-            common = (profile.name == strengthen_after, not relevant, not specialized)
-            evidence = -quality[profile] if compare_quality else 0
-            cost = costs[profile] if compare_cost else 0
-            if prefer_quality:
-                measured_profile = profile.quality if profile.evidence in {"measured", "operator"} else None
-                priority = profile.priority + (4 if language else 0) + (5 if loaded(profile) else 0)
-                return (*common, evidence, not thinking_fit, -(measured_profile or priority),
-                        cost, not loaded(profile), profile.memory_mib, profile.name)
-            return (*common, evidence, not thinking_fit, cost, not loaded(profile), not language,
-                    profile.latency_ms or float("inf"), profile.memory_mib, profile.name)
+            catalog = profile.quality if profile.evidence in {"measured", "operator"} else None
+            # Keep skill across retries. Within that skill prefer a different
+            # identity, usable output space and actual checks before warm state.
+            # A valid proposal cannot override a failed behavioral check.
+            priorities[profile] = (
+                verified_preference(self._evidence.quality(key)), not relevant, lacks_specialty, failed,
+                # A major shortfall can prevent completion. Small differences
+                # in optional capacity only break ties between comparable peers.
+                prefer_quality and 4 * output < 3 * best_output,
+                (requested == "none") != (applied in {None, "none"}),
+                bool(tool_outputs) and not tool_output,
+                verified_preference(self._evidence.acceptance(key)),
+                -(catalog or profile.priority + 4 * language) if prefer_quality else 0,
+                -output if prefer_quality else 0,
+            )
 
-        return sorted(eligible, key=action_key)
+        def startup_key(profile):
+            language = requirements.language == "he" and "hebrew" in profile.capabilities
+            return (not loaded(profile), not language, profile.latency_ms or float("inf"),
+                    profile.memory_mib, profile.name)
+
+        # Compare observed timing only among peers with comparable samples.
+        # A newly installed third model keeps its estimated position, without
+        # making two measured models forget their relative performance.
+        result = []
+        for _, peers in groupby(sorted(eligible, key=priorities.get), key=priorities.get):
+            ordered = sorted(peers, key=startup_key)
+            measured = iter(sorted((p for p in ordered if costs[p] is not None), key=costs.get))
+            result.extend(next(measured) if costs[p] is not None else p for p in ordered)
+        return result
 
     def local_route_available(self, agent, requirements, input_bytes, max_output, budget):
         return self.request_output_limit(agent, requirements, input_bytes, max_output, budget) > 0
@@ -621,6 +687,7 @@ class Gateway:
         """Preview the same output allocation used at dispatch, using observed inventory."""
         if (type(input_bytes) is not int or not 0 <= input_bytes <= 256_000
                 or type(max_output) is not int or not 1 <= max_output <= 8192
+                or native_tools and requirements is None
                 or minimum is not None and (type(minimum) is not int or not 1 <= minimum <= max_output)):
             return 0
         try:
@@ -635,9 +702,11 @@ class Gateway:
         except (ModelError, TypeError, ValueError, RecursionError):
             return 0
         routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, min_output=minimum,
-                                       tool_bytes=tool_bytes)
+                                       tool_bytes=tool_bytes, schema=response_schema is not None)
         floor = min(64, max_output) if minimum is None else minimum
-        return routes[0].output_limit if routes and routes[0].output_limit >= floor else 0
+        if not routes or routes[0].output_limit < floor:
+            return 0
+        return routes[0].tool_output_limit or routes[0].output_limit
 
     async def _dispatch_route(self, route, agent, system, prompt, input_bytes, output, budget, requirements,
                               json_object, on_delta, reasons, on_status, minimum, tools, tool_bytes,
@@ -651,6 +720,9 @@ class Gateway:
                  "action": requirements.action if requirements else None,
                  "strength": requirements.strength if requirements else None,
                  "reasoning_requested": requested, "reasoning_applied": applied, "output_limit": output}
+        if requirements:
+            trace.update(capability=requirements.capability, language=requirements.language,
+                         domain=requirements.domain, complexity=requirements.complexity)
         if len(reasons) > 1:
             trace["fallback_reason"] = reasons[-2]
 
@@ -672,15 +744,7 @@ class Gateway:
                 reject("The Ollama model changed or was removed before dispatch.", "model_not_installed")
 
         stage("planned")
-        tool_output = 0
-        if tools and native and "tools" in profile.observed_capabilities:
-            estimate = self._input_estimate(route.provider, input_bytes + tool_bytes)
-            extent = min(self._context_window(profile), budget.remaining_tokens)
-            tool_output = max(0, min(output, extent - estimate))
-            if tool_output < minimum or not self.resources.fits(
-                    profile.name, profile.memory_mib, estimate + tool_output, profile.kv_mib_per_ktoken,
-                    execution=profile.execution):
-                tool_output = 0
+        tool_output = min(route.tool_output_limit, output) if tools else 0
         hard_tools = bool(requirements and requirements.requires_tools)
         if hard_tools and tool_output < minimum:
             reject("No route can fit the required native tool schema.", "local_resources")
@@ -701,6 +765,11 @@ class Gateway:
                     stage("failed", failure_reason="budget_exceeded", dispatched=False)
                     raise BudgetExceeded("Task model deadline reached before retry dispatch") from None
                 verify_identity()
+                renewed = self.resources.recheck(lease)
+                if renewed is None:
+                    reject("The model no longer fits current resources.", "local_resources")
+                kwargs["ollama_context"] = min(kwargs["ollama_context"], self._context_window(profile),
+                                               renewed.context_limit)
             requested, applied, wire, limitation = self._attempt_effort(profile, requirements, allowance,
                                                                       disabled=disable_thinking)
             if limitation and requirements and requirements.strength:
@@ -708,7 +777,18 @@ class Gateway:
             if not attempted():
                 raise BudgetExceeded("The model route attempt limit was reached")
             call_bytes = input_bytes + (tool_bytes if use_tools else 0)
-            attempt_trace = {"reasoning_applied": applied, "output_limit": allowance}
+            admission = {}
+            if native:
+                if self._input_estimate("local", call_bytes) + allowance > kwargs["ollama_context"]:
+                    reject("The admitted context cannot fit this request.", "local_context")
+                admission = {"context_tokens": kwargs["ollama_context"],
+                             "resource_wait_ms": 0 if fallback_reason else wait_ms,
+                             "profile_evidence": profile.evidence if profile.name in self._catalog else "uncatalogued"}
+                if self._model_inventory().loaded is not None:
+                    admission["resident_before_dispatch"] = self.resources.loaded(route.model)
+                if profile.digest:
+                    admission["inventory_digest"] = profile.digest
+            attempt_trace = {"reasoning_applied": applied, "output_limit": allowance, **admission}
             if fallback_reason is not None:
                 attempt_trace["fallback_reason"] = fallback_reason
             result = await self._attempt(
@@ -718,10 +798,13 @@ class Gateway:
                 on_dispatch=lambda: stage("dispatch", **attempt_trace),
                 on_failure=lambda **receipt: stage("failed", **attempt_trace, **receipt), **kwargs,
             )
-            if not self.uses_injected_transport and not self._pin():
-                key = self._evidence_key(profile, requirements, applied)
-                self._evidence.observe(key, result)
-                return replace(result, evidence_key=key)
+            if not self.uses_injected_transport and not self._pin() and result.response_model == route.model:
+                admission["evidence_key"] = self._evidence_key(
+                    profile, requirements, applied, tools=use_tools, schema=response_schema is not None,
+                    context=kwargs.get("ollama_context"))
+            if admission:
+                result = replace(result, **admission)
+                self._evidence.observe(result.evidence_key, result)
             return result
 
         if self.resources is None or profile is None:
@@ -734,11 +817,12 @@ class Gateway:
         if on_status is not None:
             on_status("model_queued")
         stage("queued")
+        queued_at = time.monotonic()
         async with AsyncExitStack() as stack:
             try:
-                await stack.enter_async_context(self.resources.reserve(
+                lease = await stack.enter_async_context(self.resources.reserve(
                     route.model, profile.memory_mib, context, profile.kv_mib_per_ktoken,
-                    deadline=budget.deadline, execution=profile.execution))
+                    deadline=budget.deadline, **self._admission(profile)))
             except ResourceUnavailable:
                 if time.monotonic() >= budget.deadline:
                     stage("failed", failure_reason="budget_exceeded", dispatched=False)
@@ -749,9 +833,20 @@ class Gateway:
                 raise
             if native:
                 verify_identity()
+                wait_ms = round((time.monotonic() - queued_at) * 1_000)
                 kwargs["ollama_context"] = self._context_window(profile)
+                if self.settings.inference_scope == "desktop_host":
+                    kwargs["ollama_context"] = min(kwargs["ollama_context"], lease.context_limit)
                 kwargs["ollama_keep_alive"] = "30s" if policy.mode == "eco" else "90s"
                 if not self.resources.loaded(route.model):
+                    # Transient classifiers and recovery calls can otherwise
+                    # strand the main model outside the desktop envelope.
+                    # Never request eviction of an already warm or pinned model.
+                    if (self.settings.inference_scope == "desktop_host" and not self._pin()
+                            and (not lease.retain or route.reason == "verification_retry" or len(reasons) > 1
+                                 or requirements and requirements.action in {"intent", "extraction", "tool_selection"}
+                                 and len(self.ollama_status()["available"]) > 1)):
+                        kwargs["ollama_keep_alive"] = 0
                     if on_status is not None:
                         on_status("model_loading")
                     stage("loading")
@@ -798,7 +893,8 @@ class Gateway:
             available = [profile for name in names if (pin is None or name == pin)
                          and (profile := self._installed_profile(name)) is not None and self._available(profile)]
             supported = [profile for profile in available if self._supports_request(profile, requirements)]
-            if requirements and requirements.requires_tools and not supported:
+            if (requirements and requirements.requires_tools
+                    and not any("tools" in p.observed_capabilities for p in available)):
                 return ProviderUnavailable("No installed model supports the required native tools.",
                                            reason="native_tools_unsupported")
             if available and not supported:
@@ -832,7 +928,7 @@ class Gateway:
             raise BudgetExceeded("Task model token limit cannot fit the input and minimum output")
         budget.check(Usage(input_estimate, floor, Decimal(0)))
         routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
-                                       min_output, tool_bytes)
+                                       min_output, tool_bytes, schema=response_schema is not None)
         if not routes:
             error = self._no_route(agent, requirements, required_bytes,
                                    floor if min_output is not None else max_output, budget.deadline)
@@ -914,7 +1010,7 @@ class Gateway:
         input_estimate = self._input_estimate(provider, input_bytes)
         estimate = Usage(input_estimate, max_output, Decimal(0))
         budget.reserve(estimate)
-        actual = provider_ms = None
+        actual = provider_ms = reply = response_model = None
         measured = published = False
         failure = None
 
@@ -951,6 +1047,7 @@ class Gateway:
             actual = Usage(reply.input_tokens, reply.output_tokens, Decimal(0))
             measured = provider == "local" and not reply.estimated
             provider_ms = reply.provider_ms
+            response_model = reply.response_model
             if reply.input_tokens > input_estimate or reply.output_tokens > max_output:
                 raise BudgetExceeded("Model usage exceeded the reserved allowance")
             if (reply.truncated and reply.reasoning_observed and ollama_think not in {None, False}
@@ -981,9 +1078,10 @@ class Gateway:
                               float(actual.cost), round((time.monotonic() - started) * 1_000),
                               provider == "mock", reply.estimated, reply.truncated, reasons, reply.provider_ms,
                               reply.tool_call, reasoning_requested, reasoning_applied, reply.reasoning_observed,
-                              max_output)
+                              max_output, response_model=reply.response_model)
         except ProviderUnavailable as error:
             failure = error.reason
+            response_model = response_model or error.response_model
             if error.usage is not None:
                 actual = Usage(*error.usage, Decimal(0))
                 measured = provider == "local"
@@ -1018,4 +1116,5 @@ class Gateway:
                 charged = actual or estimate
                 on_failure(failure_reason=failure, dispatched=True, estimated=not measured,
                            input_tokens=charged.input_tokens, output_tokens=charged.output_tokens,
-                           latency_ms=round((time.monotonic() - started) * 1_000), provider_ms=provider_ms)
+                           latency_ms=round((time.monotonic() - started) * 1_000), provider_ms=provider_ms,
+                           **({"response_model": response_model} if response_model else {}))

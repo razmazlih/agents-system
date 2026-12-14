@@ -15,7 +15,7 @@ from backend.conversation_runs import _failure
 from memory.store import Store
 from models import BudgetExceeded, Gateway, Generation, ModelError, ProviderUnavailable, RunBudget, ToolSpec
 from models.hardware import GPU, Hardware, OllamaInventory
-from models.resources import ResourceManager
+from models.resources import ResourceManager, inference_probe
 from models.route_evidence import RouteEvidence
 from models.routing import RouteRequest
 from orchestration.adaptive import AdaptiveRun
@@ -212,6 +212,37 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(rejected.exception.reason, reason)
                 self.assertEqual(requests, [STRONG])
 
+    async def test_desktop_intent_does_not_retain_a_cold_classifier_across_routes(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"]))
+
+        desktop = {"RELAY_COMPOSE": "1", "MODEL_LOCAL_SERVICE": "docker-desktop",
+                   "MODEL_LOCAL_URL": "http://host.docker.internal:11434/v1",
+                   "COMPOSE_OLLAMA_HOST_MEMORY_MIB": "30720"}
+        intent = RouteRequest("structured", strength="medium", action="intent", complexity="routine",
+                              prefer_quality=False, reasoning=False)
+        for env, pin, warm, expected in (
+                (desktop, None, [], 0), ({}, None, [], "90s"), (desktop, LIGHT, [], "90s"),
+                (desktop, None, [{"name": LIGHT, "size": 4_700_000_000}], "90s")):
+            with self.subTest(desktop=bool(env), pin=pin, warm=bool(warm)):
+                gateway = make_gateway(handler, env=env, pinned_model=pin, loaded=warm)
+                await self.generate(gateway, requirements=intent)
+                self.assertEqual(requests[-1]["keep_alive"], expected)
+        retry = RouteRequest("structured", strength="medium", action="plan", domain="software")
+        gateway = make_gateway(handler, env=desktop)
+        result = await self.generate(gateway, requirements=retry, strengthen_after=STRONG)
+        self.assertEqual((result.model, requests[-1]["keep_alive"]), (LIGHT, 0))
+        for memory, expected in ((30720, 0), (40960, "90s")):
+            gateway = make_gateway(handler, env={**desktop, "MODEL_CONTEXT_TOKENS": "16384",
+                                                  "COMPOSE_OLLAMA_HOST_MEMORY_MIB": str(memory)})
+            gateway.resources._probe = inference_probe("desktop_host", memory, "gpu")
+            gateway.resources.context_limit = 16384
+            result = await self.generate(gateway, requirements=retry)
+            self.assertEqual((result.model, requests[-1]["keep_alive"]), (STRONG, expected))
+
     async def test_warm_route_satisfies_routine_action_without_unnecessary_thinking(self):
         requests = []
         loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,
@@ -247,6 +278,9 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                 gateway = make_gateway(handler, available=available, env=env, loaded=warm)
                 result = await self.generate(gateway, requirements=requirement, json_object=True)
                 self.assertEqual(result.model, expected)
+                retry = await self.generate(gateway, requirements=requirement, json_object=True,
+                                            strengthen_after=STRONG)
+                self.assertEqual(retry.model, expected)
 
     async def test_software_specialist_answer_fits_2048_context_without_edit_allowance(self):
         goal = "Explain a Python function."
@@ -1091,6 +1125,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                                                   "input_tokens": 10, "output_tokens": 903,
                                                   "duration_calls": 0, "elapsed_ms": 0})
         failed, = [event for event in events if event["phase"] == "failed"]
+        self.assertEqual(failed.get("response_model"), STRONG)
         self.assertEqual((failed["model"], failed["failure_reason"], failed["dispatched"], failed["estimated"],
                           failed["input_tokens"], failed["output_tokens"], failed["reasoning_applied"]),
                          (STRONG, "thinking_exhausted", True, False, 5, 900, "on"))
@@ -1118,6 +1153,25 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(budget.snapshot()["calls"], 1)
         self.assertEqual((events[-1]["phase"], events[-1]["failure_reason"], events[-1]["dispatched"]),
                          ("failed", "model_not_installed", False))
+
+    async def test_thinking_retry_rechecks_live_resources_before_redispatch(self):
+        gateway = self.gateway(pinned_model=STRONG)
+        self.exhaust_thinking = True
+        events = []
+
+        def track(event):
+            events.append(event)
+            if event.get("failure_reason") == "thinking_exhausted":
+                self.available_mib = 9000
+
+        with self.assertRaises(ProviderUnavailable) as rejected:
+            await self.ask(gateway, requirements=RouteRequest("analysis"),
+                           max_output_tokens=900, on_route=track)
+        self.assertEqual(rejected.exception.reason, "local_resources")
+        self.assertEqual([call["model"] for call in self.calls], [STRONG])
+        self.assertEqual([(row["failure_reason"], row["dispatched"]) for row in events if row["phase"] == "failed"],
+                         [("thinking_exhausted", True), ("local_resources", False)])
+        self.assertEqual(gateway.resources.describe()["active"], 0)
 
     async def test_replaced_queued_tag_cannot_run_under_the_old_model_identity(self):
         tag = self.models[0]
@@ -1368,6 +1422,29 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(self.calls), {"fixture:small"})
         self.assertFalse(app.state.engine.gateway.uses_injected_transport)
 
+    async def test_managed_application_preserves_transport_on_rejected_design_and_repair(self):
+        from scripts.accept_repository_model import observe_run, repository_api
+
+        # The loopback endpoint returns a summary, never a valid app descriptor.
+        # Its failed run still needs a complete, attributable call history.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        async with repository_api(root, None, self.env, pinned_model="fixture:small") as client:
+            base = "/api/projects/default/conversations"
+            chat = (await client.post(base, json={"title": "Managed"})).raise_for_status().json()
+            url = base + "/" + chat["id"]
+            job = (await client.post(url + "/messages", json={
+                "mode": "application", "prompt": "Create a managed inventory."
+            })).raise_for_status().json()
+            row, events = await observe_run(client, url + "/runs/" + job["id"], timeout=15)
+        self.assertEqual((row["strategy"], row["status"]), ("application", "failed"))
+        terminal = [e["detail"] for e in events if e["kind"] == "model.call"]
+        self.assertEqual([e["action"] for e in terminal], ["plan", "repair"])
+        self.assertEqual(self.calls, ["fixture:small", "fixture:small"])
+        for call in terminal:
+            self.assertEqual((call["transport"], call["simulated"]), ("local", False))
+            self.assertEqual((call["model"], call["response_model"]), ("fixture:small", "fixture:small"))
+            self.assertEqual(call["inventory_digest"], "1" * 64)
+
     async def study_client(self, settings=None, *, pinned_model=None):
         from backend.local_learning import LocalLearning
 
@@ -1408,6 +1485,83 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls, ["fixture:small"])
         self.assertEqual(row["status"], "completed", row["error"])
         self.assertEqual(gate.provenance(row, events, "fixture:small"), {"confirmed_model_events": 1})
+        call, = [event["detail"] for event in events if event["kind"] == "model.call"]
+        dispatch, = [event["detail"] for event in events
+                     if event["kind"] == "model.route" and event["detail"]["phase"] == "dispatch"]
+        self.assertEqual(call["response_model"], self.calls[0])
+        self.assertNotIn("response_model", dispatch)
+        for detail in (call, dispatch):
+            self.assertEqual((detail["model"], detail["inventory_digest"]), ("fixture:small", "1" * 64))
+            self.assertEqual((detail["context_tokens"], detail["profile_evidence"]), (8192, "uncatalogued"))
+            self.assertIs(detail["resident_before_dispatch"], False)
+            self.assertGreaterEqual(detail["resource_wait_ms"], 0)
+
+    async def test_validated_proposals_have_separate_digest_and_protocol_scoped_history(self):
+        # Both peers can produce JSON. Only one has a history of rejected
+        # proposals. The endpoint runs locally and returns scripted responses.
+        from dataclasses import replace
+        from orchestration.engineering import Design, EngineeringRun, EngineeringStep
+        from orchestration.reports import InvalidReport
+
+        self.tags.insert(2, {"name": "fixture:new", "size": 512 * 1024**2, "digest": "3" * 64,
+                             "capabilities": ["completion"]})
+        gateway = Gateway.from_env(self.env)
+        runner = EngineeringRun(None, gateway, AgentRegistry.load())
+        step = EngineeringStep("design", "software_engineer", "Synthetic", (), (), "medium", "Synthetic")
+        route = runner._route(step, structured=True)
+
+        async def draft(request=route, **extra):
+            return await gateway.generate(agent="fixture", system="Return a proposal", prompt="Synthetic",
+                                          requirements=request, budget=RunBudget(), **extra)
+
+        result = await draft()
+        for _ in range(5):
+            with self.assertRaisesRegex(InvalidReport, "did not return a valid proposal"):
+                await runner._model(step, "Design", {}, Design, 256, RunBudget(), lambda *_: None,
+                                    minimum=64, attempts=1, validate=lambda value: value)
+            self.assertEqual(self.calls[-1], "fixture:small")
+        self.assertEqual(gateway._evidence.acceptance(result.evidence_key), 0)
+        self.assertIsNone(gateway._evidence.quality(result.evidence_key))
+        self.assertEqual((await draft()).model, "fixture:large")
+        for variant in (replace(route, language="he"), replace(route, action="repair"),
+                        replace(route, strength="strong")):
+            self.assertEqual((await draft(variant)).model, "fixture:small")
+        self.assertEqual((await draft(response_schema={"type": "object"})).model, "fixture:small")
+        with gateway.pin_runtime_model("fixture:large"):
+            self.assertIsNone((await draft()).evidence_key)
+        # A third peer without observations cannot disable verified outcomes.
+        # A known behavioral success takes precedence over structural evidence.
+        for _ in range(5):
+            gateway._evidence.verify(result.evidence_key, True)
+        self.assertEqual((await draft()).model, "fixture:small")
+        self.tags[0]["digest"] = "4" * 64
+        gateway.resources._refresh_seconds = 0
+        new = await draft()
+        self.assertEqual(new.inventory_digest, "4" * 64)
+        self.assertIsNone(gateway._evidence.acceptance(new.evidence_key))
+        self.assertIsNone(gateway._evidence.quality(new.evidence_key))
+
+    async def test_unknown_peer_preserves_measured_order_and_retry_skips_a_duplicate_digest(self):
+        self.tags.insert(2, {"name": "fixture:new", "size": 512 * 1024**2, "digest": "3" * 64,
+                             "capabilities": ["completion"]})
+        gateway = Gateway.from_env(self.env)
+        await gateway.refresh_hardware()
+        route = RouteRequest("conversation", strength="medium", complexity="routine")
+        for name, duration in (("fixture:small", 900), ("fixture:large", 100)):
+            profile = gateway._installed_profile(name)
+            key = gateway._evidence_key(profile, route, None)
+            for _ in range(3):
+                gateway._evidence.observe(key, Generation("{}", "local", name, 4, 128, 0, duration, False, False,
+                                          provider_ms={"load": 100, "eval": duration}, resident_before_dispatch=False))
+
+        async def ask(**options):
+            return await gateway.generate(agent="fixture", system="Reply", prompt="Synthetic",
+                                          requirements=route, budget=RunBudget(), **options)
+
+        self.assertEqual((await ask()).model, "fixture:large")
+        self.tags[0]["digest"] = self.tags[1]["digest"]
+        gateway.resources._refresh_seconds = 0
+        self.assertEqual((await ask(strengthen_after="fixture:large")).model, "fixture:new")
 
     async def test_catalog_pin_requires_an_installed_compatible_chat_profile(self):
         def profile(name):

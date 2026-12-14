@@ -328,6 +328,19 @@ def _pressure(total, available, limit=None):
     return "normal"
 
 
+def _mac_pressure(total, available, *, require_kernel=False):
+    # Reclaimable pages alone cannot detect active compression or swapping.
+    kernel = {1: "normal", 2: "constrained", 4: "critical"}.get(
+        _sysctl("kern.memorystatus_vm_pressure_level", numeric=True))
+    estimate = _pressure(total, available)
+    if kernel is None:
+        if require_kernel or estimate is None:
+            return None, None
+        return estimate, "vm_stat_headroom_estimate"
+    severity = ("normal", "constrained", "critical")
+    return max(kernel, estimate or kernel, key=severity.index), "mac_pressure_and_headroom"
+
+
 def _linux_pressure(total, available, limit):
     headroom = _pressure(total, available, limit)
     source = "memory_headroom_estimate" if headroom is not None else None
@@ -363,10 +376,10 @@ class NativeHardwareProbe:
                 self._mac_displays = _mac_gpus(unified)
             available = _mac_available(_command("/usr/bin/vm_stat"))
             power, battery = _mac_power(_command("/usr/bin/pmset", "-g", "batt"))
+            pressure, source = _mac_pressure(total, available)
             return Hardware(**common, cpu=cpu, physical_cores=_sysctl("hw.physicalcpu", numeric=True),
                             ram_total_mib=total, ram_available_mib=available, unified_memory=unified,
-                            gpus=self._mac_displays, pressure=_pressure(total, available),
-                            pressure_source="vm_stat_headroom_estimate" if total and available is not None else None,
+                            gpus=self._mac_displays, pressure=pressure, pressure_source=source,
                             thermal=_mac_thermal(), power=power, battery_percent=battery)
         if system == "Linux":
             total, available = _linux_meminfo(_read("/proc/meminfo"))
@@ -386,13 +399,27 @@ class NativeHardwareProbe:
         return Hardware(**common)
 
 
-def _local_inventory_rows(rows):
+def _local_inventory_rows(rows, *, running):
+    local = []
+    seen = set()
     for row in rows:
-        if not isinstance(row, dict) or row.get("remote_host") or row.get("remote_model"):
-            continue
+        if not isinstance(row, dict):
+            row = {}
         name = row.get("model") or row.get("name")
-        if isinstance(name, str) and MODEL_ID.fullmatch(name) and not CLOUD_TAG.search(name):
-            yield name, row
+        if (row.get("remote_host") or row.get("remote_model")
+                or isinstance(name, str) and CLOUD_TAG.search(name)):
+            continue
+        # A bad tag rules out only that candidate. Dropping an unaccounted
+        # runner or crediting two runners under one name understates residency.
+        if not isinstance(name, str) or not MODEL_ID.fullmatch(name) or _mib(row.get("size")) is None:
+            if running:
+                return None
+            continue
+        if running and name in seen:
+            return None
+        seen.add(name)
+        local.append((name, row))
+    return local
 
 
 def _mib(value, *, accept_zero=False):
@@ -403,6 +430,13 @@ def _mib(value, *, accept_zero=False):
 
 def _context_tokens(value):
     return value if type(value) is int and 512 <= value <= 2_000_000 else None
+
+
+def _manifest_digest(row):
+    value = row.get("digest")
+    if isinstance(value, str) and re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", value):
+        return value.removeprefix("sha256:")
+    return None
 
 
 class OllamaInventory:
@@ -431,7 +465,9 @@ class OllamaInventory:
     async def _rows(self, client, path):
         response = await self._json(client, "GET", path)
         rows = response.get("models") if response is not None else None
-        return list(_local_inventory_rows(rows)) if isinstance(rows, list) and len(rows) <= 1024 else None
+        if not isinstance(rows, list) or len(rows) > 1024:
+            return None
+        return _local_inventory_rows(rows, running=path == "ps")
 
     async def model_details(self, name):
         """Read capabilities and model-specific context from the show endpoint."""
@@ -463,17 +499,25 @@ class OllamaInventory:
                                      transport=self.transport) as client:
             installed = await self._rows(client, "tags")
             loaded = await self._rows(client, "ps")
-        if installed is not None:
-            installed = [(name, row) for name, row in installed if _mib(row.get("size")) is not None]
+        if loaded and installed:
+            # An alias can move while its old runner still consumes RAM.
+            # Never credit or dispatch a tag whose observed manifests conflict.
+            tags = dict(installed)
+            conflicts = {name for name, row in loaded if name in tags and "digest" in row
+                         and (not _manifest_digest(row) or "digest" in tags[name]
+                              and _manifest_digest(row) != _manifest_digest(tags[name]))}
+            if conflicts:
+                loaded = None
+                installed = [(name, row) for name, row in installed if name not in conflicts]
         return Inventory(
             None if installed is None else tuple(dict(installed)),
             None if loaded is None else tuple(
-                ResidentModel(name, size, _mib(row.get("size_vram"), accept_zero=True),
-                              _positive(row.get("context_length")),
+                ResidentModel(name, _mib(row["size"]), _mib(row.get("size_vram"), accept_zero=True),
+                              _context_tokens(row.get("context_length")),
                               "mlx" if row.get("runner") == "mlx" else None)
-                for name, row in loaded if (size := _mib(row.get("size"))) is not None
+                for name, row in loaded
             ),
-            tuple((name, size) for name, row in installed or () if (size := _mib(row.get("size"))) is not None),
+            tuple((name, _mib(row["size"])) for name, row in installed or ()),
             tuple((name, quant) for name, row in installed or ()
                   if isinstance(row.get("details"), dict)
                   and isinstance(quant := row["details"].get("quantization_level"), str)
@@ -484,7 +528,5 @@ class OllamaInventory:
             tuple((name, length) for name, row in installed or ()
                   if isinstance(row.get("details"), dict)
                   and (length := _context_tokens(row["details"].get("context_length"))) is not None),
-            tuple((name, digest) for name, row in installed or ()
-                  if isinstance(digest := row.get("digest"), str)
-                  and re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", digest)),
+            tuple((name, digest) for name, row in installed or () if (digest := _manifest_digest(row))),
         )

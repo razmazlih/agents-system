@@ -1,5 +1,9 @@
 # Status
 
+## Local model routing · 2026-12-14
+
+[Two isolated Auto requests](docs/validation/isolated-routing-2026-12-14.md) exercised a lightweight answer and a software analysis with different models and admitted contexts. Desktop measurement remains opt-in. The broader development and recovery qualification remains open.
+
 ## Engineering candidate recovery · 2026-12-13
 
 Auto engineering can switch methods when a repair reproduces rejected source. The lookup avoids a duplicate check and the saved cursor retains the best observed source and evidence. An authenticated synthetic replay passed, and a hybrid Ollama repair passed enforcing OCI and an independent check of the downloaded ZIP. The unscripted smoke stopped before candidate verification. [Case, evidence and remaining gates](docs/validation/candidate-recovery-2026-12-13.md)

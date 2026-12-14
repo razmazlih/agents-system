@@ -43,6 +43,7 @@ def runtime_environment(*, environ=None, root=ROOT):
     if env.get("RELAY_RUN_MODE") == "configured":
         env["RELAY_LOCAL_REQUIRE_KEY"] = "1"
     env.pop("RELAY_COMPOSE", None)
+    env.pop("RELAY_DESKTOP_TELEMETRY", None)
     env.update(MODEL_PROVIDER="local", MODEL_ROUTES="{}", MODEL_FALLBACK="",
                MODEL_LOCAL_SERVICE="", MODEL_LOCAL_REQUIRE_RESPONSE_MODEL="1")
     for name, default in (("MODEL_LOCAL_ENGINE", "ollama"), ("MODEL_HARDWARE_MODE", "auto"),
