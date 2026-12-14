@@ -239,9 +239,11 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
         current["observation"] = observation
         current.pop("failed_patch", None)
         current.pop("needs_read", None)
-        current["history"] = (current["history"] + [
-            {"action": name, "ok": result["ok"], **({"path": action["path"]} if "path" in action else {})}
-        ])[-8:]
+        record = {"action": name, "ok": result["ok"], **({"path": action["path"]} if "path" in action else {})}
+        if name == "read" and result["ok"]:
+            # Report the actual window after any context clipping.
+            record.update(offset=action["offset"], end_offset=action["offset"] + len(result["content"]))
+        current["history"] = (current["history"] + [record])[-8:]
         emit("engineering.observed", {"node_id": node_id, "action": name, "ok": result["ok"],
                                       "files": len(files)})
 

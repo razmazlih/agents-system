@@ -6,10 +6,17 @@ from dataclasses import replace
 
 import httpx
 
+from agents import AgentRegistry
+from backend.schemas import ConversationMessage
+from backend.strategy_routing import select_strategy
 from models import Generation, ProviderUnavailable, RunBudget, ToolSpec
 from models.providers import ProviderIdentityError
 from models.routing import RouteRequest
 from models.route_evidence import RouteEvidence
+from orchestration.adaptive import AdaptiveRun
+from orchestration.capacity import JobCapacity
+from orchestration.model_requirements import action_route, referenced_goal
+from orchestration.planning import EngineLimits
 from tests.test_adaptive_gateway import make_gateway, native
 
 
@@ -62,6 +69,74 @@ class ActionRoutingTests(unittest.IsolatedAsyncioTestCase):
         gateway = self.serve(dict(self.small, priority=40), self.specialist, warm=self.specialist["name"])
         self.assertEqual((await self.ask(gateway)).model, self.small["name"])
         self.assertEqual(len(self.calls), 6)
+
+    async def test_auto_keeps_a_routine_explanation_on_the_warm_intent_model(self):
+        goal = ("Why do some trees lose their leaves during autumn? Please answer in 2 short sentences "
+                "for a child visiting a natural history museum.")
+
+        def response(payload):
+            text = ('{"intent":"explain","target":"none"}' if payload.get("format")
+                    else "Losing leaves helps trees conserve water.")
+            return native(payload["model"], text)
+
+        gateway = self.serve(self.small, self.specialist, warm=self.small["name"], reply=response)
+        limits = EngineLimits(max_tokens=9600)
+        choice = await select_strategy(ConversationMessage(prompt=goal, strength="medium"),
+                                       {"artifact": None, "recent": []}, gateway=gateway,
+                                       capacity=JobCapacity(limits), limits=limits)
+        self.assertEqual((choice.mode, choice.intent), ("auto", "explain"))
+        runner = AdaptiveRun(AgentRegistry.load(), gateway, None, limits)
+        budget = RunBudget()
+        plan = await runner.prepare(goal, [], choice.mode, budget, lambda *_: None, strength="medium")
+        self.assertEqual(plan.mode, "direct")
+        await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+                                  project="test", run_id="fixture", emit=lambda *_: None, strength="medium")
+        self.assertEqual([call["model"] for call in self.calls], [self.small["name"]] * 2)
+
+    async def test_reply_cost_tracks_both_the_current_instruction_and_its_topic(self):
+        topic = ("הסבר במילים פשוטות לילדים שמגיעים לראשונה לביקור ליד הים מדוע הקצף על פני הגלים "
+                 "נראה לבן כשהגלים נשברים בקרבת החוף.")
+        goal = "תסביר לי עוד"
+        previous = referenced_goal(goal, [{"role": "user", "content": topic}])
+        self.assertEqual(previous, topic)
+        gateway = self.serve(self.small, self.specialist, warm=self.small["name"])
+        for text, subject in ((topic, None), (goal, previous)):
+            route = action_route("conversation", text, topic=subject, action="answer", strength="medium")
+            self.assertEqual(route.complexity, "routine")
+            self.assertEqual((await self.ask(gateway, route)).model, self.small["name"])
+        for text, subject in ((goal, "Compare the alternatives and recommend a route."),
+                              ("Prove this result.", topic)):
+            route = action_route("conversation", text, topic=subject, action="answer", strength="medium")
+            self.assertEqual(route.complexity, "complex")
+            self.assertEqual((await self.ask(gateway, route)).model, self.specialist["name"])
+
+    async def test_substantive_answers_keep_quality_priority_over_a_warm_light_model(self):
+        gateway = self.serve(self.small, self.specialist, warm=self.small["name"])
+        brief = ("Design a seating arrangement for a hall with several entrances and a central stage. "
+                 "People sitting together need a clear view and a continuous path to the exit "
+                 "that does not cross the performance area.")
+        for text, options in (
+            ("Explain the concept.", {"strength": "deep"}),
+            ("Explain the concept.", {"strength": "strong"}),
+            ("Explain the concept.", {"domain": "research"}),
+            ("Explain the concept.", {"reasoning": True}),
+            ("Explain the concept.", {"structured": True}),
+            ("Explain the concept.", {"complexity": "standard"}),
+            ("Explain the loop.", {"capability": "coding"}),
+            ("What does `return items[::-1]` do?", {}),
+            ("Find x when x² + y² = 25.", {}),
+            ("A tank loses 7 litres each hour. When will its 84 litres run out?", {}),
+            ("Explain the steps.\n- Sketch a timeline.\n- Reconcile the conflicting dates.", {}),
+            ("Draft an outline, then review it for gaps.", {}),
+            ("מדוע התוצאה משתנה למרות התנאים הקבועים?", {}),
+            (brief, {}),
+            (brief.replace(". ", ".\n"), {}),
+        ):
+            with self.subTest(text=text, options=options):
+                route = action_route(goal=text, action="answer",
+                                     **({"capability": "conversation", "strength": "medium"} | options))
+                self.assertTrue(route.prefer_quality)
+                self.assertEqual((await self.ask(gateway, route)).model, self.specialist["name"])
 
     async def test_full_repair_has_priority_over_a_peer_barely_fitting_the_minimum(self):
         short = dict(self.specialist, context_tokens=2048)

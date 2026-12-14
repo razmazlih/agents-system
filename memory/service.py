@@ -33,6 +33,11 @@ _CANDIDATE_RECOVERY = {
     "inspect_and_repair": "source inspection and targeted repair",
     "rework_behavior": "a redesign of the failing behavior",
 }
+_RECOVERY_TRIGGERS = {
+    "repeated_candidate": "A repeated candidate",
+    "repeated_failure": "The same check failing on different candidates",
+    "verification_regression": "A loss of verification progress",
+}
 _CANDIDATE_STOPS = {
     "check_limit": "The verification limit was reached.",
     "repair_limit": "The repair limit was reached.",
@@ -218,6 +223,7 @@ class MemoryService:
             return None
         action = recovery = cause = None
         candidate_strategy = candidate_counts = candidate_profile = None
+        candidate_trigger = "A failed verification"
         candidate_attempt = 0
         for row in rows:
             if row["simulated"] == "true" or row["provider"] == "mock" or row["transport"] == "injected":
@@ -237,8 +243,9 @@ class MemoryService:
                 cause, recovery = "invalid action", "action correction"
             elif kind == "run.stage" and row["stage"] == "correct":
                 recovery = recovery or "targeted correction"
-                if (row["reason"] == "repeated_candidate" and row["strategy"] in _CANDIDATE_RECOVERY
+                if (row["reason"] in _RECOVERY_TRIGGERS and row["strategy"] in _CANDIDATE_RECOVERY
                         and 1 <= (row["attempt"] or 0) <= MAX_REPAIR_ATTEMPTS):
+                    candidate_trigger = _RECOVERY_TRIGGERS[row["reason"]]
                     candidate_strategy = _CANDIDATE_RECOVERY[row["strategy"]]
                     candidate_attempt = max(candidate_attempt, row["attempt"])
             elif kind == "engineering.recovery":
@@ -260,7 +267,7 @@ class MemoryService:
         if candidate_strategy:
             if candidate_profile:
                 facts.append(f"The first failed check was in {candidate_profile}.")
-            facts.append(f"A repeated candidate prompted {candidate_strategy}.")
+            facts.append(f"{candidate_trigger} prompted {candidate_strategy}.")
             if candidate_counts:
                 checks, attempts, switches = candidate_counts
                 facts.append(f"{checks} {'candidate' if checks == 1 else 'candidates'} checked, "

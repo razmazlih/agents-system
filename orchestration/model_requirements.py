@@ -1,13 +1,16 @@
 """Derive model requirements from workflow actions and operator context."""
 
 import asyncio
+from itertools import groupby
 import re
 import time
+import unicodedata
 
 from models import BudgetExceeded, Gateway, Generation
 from models.routing import RouteRequest
-from orchestration.auto_routing import task_affinity, warrants_deliberation
+from orchestration.auto_routing import has_task_structure, task_affinity, warrants_deliberation
 from orchestration.delivery_intent import delivery_intent
+from orchestration.exact_checks import arithmetic_result
 from orchestration.web_intent import needs_topic_context
 
 
@@ -102,12 +105,27 @@ def inferred_domain(registry, topic, agent=None):
     return _DOMAINS.get(best.id) if task_affinity(best, topic) else None
 
 
+def _routine_text(text):
+    # A single number can specify answer length. Multiple quantities, formulas
+    # and code deserve more care unless the exact arithmetic checker applies.
+    if arithmetic_result(text) is not None:
+        return True
+    return (not has_task_structure(text) and "`" not in text
+            and not any(unicodedata.category(char) == "Sm" for char in text)
+            and sum(numeric for numeric, _ in groupby(text, str.isnumeric)) <= 1)
+
+
 def action_route(capability, goal, *, strength=None, action, complexity=None, domain=None, topic=None,
                  structured=False, reasoning=None):
     if complexity is None:
-        complexity = "complex" if warrants_deliberation(topic or goal) else (
-            "routine" if action == "answer" and not domain and len((topic or goal).split()) < 20 else "standard"
-        )
+        subjects = (topic, goal) if action == "answer" and topic and topic != goal else (topic or goal,)
+        if any(warrants_deliberation(text) for text in subjects):
+            complexity = "complex"
+        elif (action == "answer" and capability == "conversation" and not (domain or structured or reasoning)
+              and strength not in {"deep", "strong"} and all(_routine_text(text) for text in subjects)):
+            complexity = "routine"
+        else:
+            complexity = "standard"
     lightweight = {"intent", "tool_selection", "extraction", "lookup", "format"}
     prefer_quality = action not in lightweight and complexity != "routine"
     return RouteRequest(capability, prefer_quality, reasoning, strength=strength, action=action,

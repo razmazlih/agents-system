@@ -2,6 +2,13 @@
 
 ## Adaptive drafts
 
+In Auto, a build marker alone cannot decide whether to discard a prior revision.
+The intent decision distinguishes a new independent source build, a new build
+based on earlier requirements (`source_context`), and work on an existing
+artifact. The first two receive a fresh draft. Only the first omits the earlier
+conversation and its summary. Edits start from their selected parent. Explicit
+execution modes and the scope and capability checks still apply.
+
 Auto can continue an imported static page without a prior conversation delivery.
 For an unscoped edit of the current project, Relay checks that the complete
 inventory matches the approved static profile and that no checkout, protected
@@ -38,6 +45,14 @@ full-width box with matching margins. Neither correction establishes success.
 The broker must verify the complete candidate. Missing isolation, failed
 runtime receipts and missing dependencies remain environment blockers.
 
+A changed source digest can still fail the same check. The recovery cursor
+tracks the failed action, viewport and check type, or corresponding CLI/build
+evidence. A repeated failure without progress or a regression can spend the
+next available repair on a different strategy, starting from the best source
+and its matching evidence. Ties prefer interaction coverage and then smaller
+overflow across the same failed widths. Strategy changes survive restart and
+never replenish the limits.
+
 A short standalone request to manage or track one collection can use
 `record_form_compiler` on Ollama. The model selects two to five fields. Relay
 checks labels and types, builds a local CRUD page and requests exact browser
@@ -48,6 +63,32 @@ The page supports one browser profile. Existing projects, follow-ups and
 explicit service requirements keep their usual planning path. If the layout
 is rejected, an eligible adaptive broker can continue with incremental construction.
 Resource or permission denials remain binding. See the [validation record](validation/design-recovery-2026-12-14.md).
+
+For an indirect request, only an already classified new build can offer an
+unambiguous collection subject to the field extractor. It must confirm that
+the *entire* request fits a local collection. A custom scope or rejected
+layout falls back to general work when authorized. The engineering receipt
+records `build_path` as `compiled`, `hybrid` (compiled then modified), `free`
+or `edit`. Count them separately.
+
+For a new staged page with missing entry fields, static references can prompt
+one bounded markup correction before styling. A proposed fill of an unknown
+static ID can return to the verifier. Dynamic or requested IDs and controls
+beyond the first interface excerpt remain eligible. On an unbounded first
+read of its own small private draft the worker may see the matching suffix
+when the hash, prefix, offset and context fit. Broker read coverage is unchanged.
+
+Before freezing a new static contract, a generated sequence with distinct
+inputs and consecutive exact list checks can drop an intervening unchecked
+duplicate submission. Explicit sequences and deliberate repeats take priority.
+For one inconsistent result in a table of at least three distinct positive
+integer input pairs, an optional separate interpretation sees only the request
+and two operator-named input IDs. A correction requires a unique arithmetic
+relation, agreement with that interpretation and a second validation of the
+whole contract. An ambiguous interpretation leaves the proposal unchanged.
+A conflicting one blocks it. Corrections record the action and contract hashes.
+Neither path can use candidate output to pick an expectation or modify a frozen
+check. An external acceptance test is still needed to establish task coverage.
 
 In incremental builds the available source actions depend on the broker inventory and the current draft. An empty tree starts with a write. A rejected read on that tree triggers a write-only correction on Ollama, scoped to the manifest when one exists. Once files exist, normal reads and probes return. Existing files still require verified source before editing. Repeated invalid proposals without new evidence stop under the action journal's cycle guard.
 

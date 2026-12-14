@@ -62,6 +62,7 @@ async def observe_fresh(api, publication, ticket, prompts, inventory, receipt, *
             row["simulated"] = result.get("simulated")
             issued = result.get("delivery")
             row["source_method"] = (result.get("engineering") or {}).get("source_method")
+            row["build_path"] = (result.get("engineering") or {}).get("build_path")
             row["publications"] = publication.publish_count - before
             require(row["publications"] == int(bool(issued)) and (not issued or run["status"] == "completed"),
                     "trial_publication_mismatch")

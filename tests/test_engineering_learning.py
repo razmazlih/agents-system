@@ -106,6 +106,15 @@ class EngineeringLearningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("source inspection and targeted repair", solution["content"])
         self.assertIn("2 candidates checked", solution["content"])
 
+    def test_different_sources_with_the_same_failure_are_not_identical_candidates(self):
+        start = {"stage": "correct", "reason": "repeated_failure", "strategy": "inspect_and_repair",
+                 "attempt": 2, "failure": "PRIVATE_COMPLETION"}
+        self.finish("engineering", result=self.engineering(), recovery_events=[("run.stage", start)])
+        solution, = self.entries("solution")
+        self.assertIn("same check failing on different candidates", solution["content"])
+        self.assertNotIn("repeated candidate", solution["content"])
+        self.assertNotIn("PRIVATE_COMPLETION", solution["content"])
+
     def test_blocked_recovery_keeps_only_allowlisted_progress(self):
         start = {"stage": "correct", "reason": "repeated_candidate", "strategy": "inspect_and_repair", "attempt": 3}
         malformed = {"status": "exhausted", "strategy": "rework_behavior", "checked_candidates": -1,

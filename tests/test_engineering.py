@@ -3003,6 +3003,30 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         raw["browser"]["actions"][0][2] = "Blue"
         self.assertEqual(results("Count words. Display only the number."), ["1", "2", "1"])
 
+    def test_compact_measurement_preserves_qualified_results_and_submission_order(self):
+        cases = (
+            ("Convert Fahrenheit to Celsius, always round down to whole degrees.", (("35", "1"), ("39", "3"))),
+            ("Convert meters to centimeters then add a two centimeter margin to each length.",
+             (("1", "102"), ("2", "202"))),
+            ("Show 102 for 1 and 202 for 2. Convert meters to centimeters.", (("1", "102"), ("2", "202"))),
+            ("Count words longer than three letters. Display only the number.",
+             (("a b tree", "1"), ("earth mars an", "2"))),
+            ("Count letters. Display only the number of uppercase letters.", (("Hey", "1"), ("My Boat", "2"))),
+            ("Show the uppercase letter count as a number.", (("Hey", "1"), ("My Boat", "2"))),
+            ("הצג את מספר המילים הארוכות משלוש אותיות כמספר בלבד.", (("יום יפה מאוד", "1"), ("מילה ארוכה", "2"))),
+        )
+        for goal, samples in cases:
+            with self.subTest(goal=goal):
+                actions = [action for value, expected in samples for action in (
+                    ["fill", "#source", value], ["click_expect_change", "#apply", "#result", expected],
+                )]
+                raw = Design.model_validate({"design": "Measure", "browser": dict(BROWSER, actions=actions)}).model_dump()
+                checked = EngineeringRun._check_delivery_design(
+                    raw, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+                )
+                self.assertEqual([(a["type"], a["text"]) for a in checked["browser"]["actions"]],
+                                 [(a[0], a[-1]) for a in actions])
+
     def test_syntax_repair_uses_node_diagnostic_for_trailing_html_only(self):
         from orchestration.engineering import _strip_appended_html
 

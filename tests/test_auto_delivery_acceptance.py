@@ -87,6 +87,104 @@ class CliSandbox:
 
 
 class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_independent_build_in_same_conversation_does_not_inherit_the_previous_product(self):
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        workspaces, bodies, scopes = [], [], []
+
+        def browser(sandbox, files, check, **kwargs):
+            bodies.append(files["index.html"])
+            return {"passed": True, "viewports": []}, None
+
+        class ScopedBroker(Broker):
+            def __init__(self, root, sandbox, delivery):
+                super().__init__(root, sandbox, delivery, browser=browser)
+
+            def dispatch(self, project, operation, args, **options):
+                if operation == "engineering.inspect":
+                    workspaces.append((args.get("fresh"), args.get("revision")))
+                return super().dispatch(project, operation, args, **options)
+
+        def respond(payload):
+            message = json.loads(payload["messages"][-1]["content"])
+            if payload["messages"][0]["content"].startswith("Software delivery intent"):
+                if message["request"] == CHECK:
+                    answer = {"intent": "test", "target": "current"}
+                else:
+                    answer = {"intent": "build", "target": "source"}
+            else:
+                scopes.append(message)
+                labels = ("Choir", "Day") if "rehearsals" in message["requirements"] else ("אולם", "תאריך")
+                answer = {"scope": "complete", "fields": [
+                    {"type": kind, "label": label} for label, kind in zip(labels, ("text", "date"))
+                ]}
+            return httpx.Response(200, json=native(payload["model"], json.dumps(answer)))
+
+        gateway = make_gateway(respond, pinned_model=LIGHT)
+        sandbox = SimpleNamespace(run=lambda *a, **kw: SimpleNamespace(
+            exit_code=0, duration_ms=1, stdout="", stderr="", artifacts={}))
+        with TemporaryDirectory(dir="/tmp") as root, patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with services(Path(root), sandbox, broker_factory=ScopedBroker, client_role="OPERATOR") as (api, _):
+                prompt = "I'd like a website for tracking rehearsals."
+                chat, response = await self.submit(api, prompt)
+                products = []
+                for goal in (None, "אשמח לקבל אתר לניהול אולמות", CHECK):
+                    if goal:
+                        response = await api.post(chat + "/messages", json={"mode": "auto", "prompt": goal})
+                    self.assertEqual(response.status_code, 202, response.text)
+                    run, _ = await observe_run(api, chat + "/runs/" + response.json()["id"], timeout=10)
+                    self.assertEqual(run["status"], "completed", run.get("error"))
+                    if goal == CHECK:
+                        self.assertNotIn("delivery", run["result"])
+                        self.assertEqual(run["result"]["engineering"]["revision"], products[-1])
+                    else:
+                        info = run["result"]["engineering"]
+                        self.assertTrue(run["delivery_route"]["standalone"])
+                        products.append(info["revision"])
+                        self.assertEqual((info["build_path"], info["source_method"]), ("compiled", "record_form_compiler"))
+                        self.assertIsNone(run["result"]["delivery"]["parent_revision"])
+        self.assertEqual(workspaces, [(True, None), (True, None), (None, products[-1])])
+        self.assertEqual(len(set(products)), 2)
+        self.assertEqual(len(scopes), 2)
+        self.assertNotIn("rehearsals", str(scopes[1]))
+        self.assertIn(b"Choir", bodies[0])
+        self.assertNotIn(b"Choir", bodies[-1])
+        self.assertIn("אולם".encode(), bodies[-1])
+
+    async def test_new_source_based_on_a_discussion_can_retain_the_requested_specification(self):
+        from execution.protocol import ExecutionError
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        contexts = []
+
+        async def capture(self, step, **kwargs):
+            contexts.append([item["content"] for item in kwargs["context"] if item["role"] == "user"])
+            raise ExecutionError("sandbox_unavailable", "Synthetic preflight stop")
+
+        def respond(payload):
+            data = json.loads(payload["messages"][-1]["content"])
+            self.assertTrue(data["recent_user_turns"])
+            self.assertIn("source_context", payload["format"]["properties"]["target"]["enum"])
+            choice = {"intent": "build", "target": target}
+            return httpx.Response(200, json=native(payload["model"], json.dumps(choice)))
+
+        gateway = make_gateway(respond, pinned_model=LIGHT)
+        with TemporaryDirectory(dir="/tmp") as root, patch("backend.app.Gateway.from_env", return_value=gateway), \
+                patch("orchestration.engineering.EngineeringRun.execute_step", capture):
+            async with services(Path(root), SimpleNamespace(), client_role="OPERATOR") as (api, _):
+                previous = "47 * 29"
+                chat, initial = await self.submit(api, previous)
+                await observe_run(api, chat + "/runs/" + initial.json()["id"], timeout=10)
+                for target, prompt in (("source_context", "Build a website showing that calculation."),
+                                       ("source", "Make a website to display a calendar.")):
+                    response = await api.post(chat + "/messages", json={"mode": "auto", "prompt": prompt})
+                    self.assertEqual(response.status_code, 202, response.text)
+                    run, _ = await observe_run(api, chat + "/runs/" + response.json()["id"], timeout=10)
+                    self.assertEqual(run["error"]["code"], "sandbox_unavailable")
+                    self.assertIsNone(run["delivery_route"]["base"])
+                    self.assertEqual(run["delivery_route"]["standalone"], target == "source")
+        self.assertEqual(contexts, [[previous], []])
+
     def test_protected_test_constraints_do_not_cancel_a_separate_repository_edit(self):
         from orchestration.delivery_intent import delivery_intent, explicitly_read_only_check
 
@@ -299,6 +397,14 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             ("engineering", "I need to run the tests on this", "test", "current", ("engineering", "test", None)),
             ("engineering", "I need to run the tests on this", "test", "source", ("auto", None, "intent_unavailable")),
             ("application", "I need a tool to import licensed fonts", "build", "source", ("engineering", "build", None)),
+            ("engineering", "Make the website responsive. Keep all of its sections.", "edit", "current",
+             ("engineering", "edit", None)),
+            ("engineering", "Build the existing React app and repair its layout.", "repair", "current",
+             ("engineering", "repair", None)),
+            ("engineering", "Build a new React app for encoding maps.", "build", "source",
+             ("engineering", "build", None)),
+            ("engineering", "Make the website responsive. Keep its links.", "unclear", "none",
+             ("auto", "unclear", "intent_unclear")),
         ):
             with self.subTest(prior=prior, target=target):
                 context = {"artifact": {"mode": prior}, "recent": []}
@@ -308,7 +414,7 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(chosen.model_usage["calls"], 1)
                 self.assertIn(intent, formats[-1]["properties"]["intent"]["enum"])
                 self.assertIn(target, formats[-1]["properties"]["target"]["enum"])
-        self.assertEqual(len(formats), 3)
+        self.assertEqual(len(formats), 7)
 
     async def test_auto_scope_cannot_supply_a_missing_project_workspace(self):
         from execution.client import BrokerClient

@@ -105,6 +105,8 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             {"action": "submit"}, workspace=workspace, read_fits=lambda row, _: len(row["content"]) <= 500)
         self.assertEqual(revised[0]["content"], content[:-4] + "updated")
         self.assertEqual(len(self.calls), 5)
+        self.assertEqual([(row["offset"], row["end_offset"]) for row in self.records[-1]["history"]
+                          if row["action"] == "read"], [(0, 500), (500, 1000), (1000, 1446), (1446, len(content))])
 
     async def test_new_read_evidence_allows_recovery_without_repeating_identical_dispatches(self):
         source = "export const label = 'start';"
@@ -491,7 +493,72 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         data = json.loads(runner._generate.await_args_list[1].args[2])
         self.assertEqual(data["observation"]["content"], content)
         self.assertNotIn("current_source", data)
+        self.assertNotIn("draft_continuation", data)
         self.assertEqual([row["action"].get("offset") for row in self.calls], [0, 1000, None])
+
+    async def _read_private_draft(self, source, *, context=16384, stale=False, **window):
+        self.calls.clear()
+        self.records.clear()
+        path = "measure.py"
+        check = {"entry": path, "runtime": "python", "stdout_contains": "3"}
+
+        async def observe(project, op, args):
+            result = await self.probe(project, op, args)
+            read = args["action"]
+            if read["name"] == "read":
+                text = source + "stale" if stale else source
+                result.update(source_excerpt(path, text, read["offset"], read["limit"]))
+            return result
+
+        self.broker.call.side_effect = observe
+        choices = iter([{"action": "write", "path": path, "content": source},
+                        {"action": "read", "path": path, **window},
+                        {"action": "patch", "path": path, "old": "print(2)", "new": "print(3)"},
+                        {"action": "submit"}])
+        requests = []
+
+        def respond(body):
+            data = json.loads(body["messages"][-1]["content"])
+            requests.append(data)
+            if "draft_continuation" in data:
+                self.assertEqual(body["options"]["num_predict"], 3600)
+            return httpx.Response(200, json=native(body["model"], json.dumps(next(choices))))
+
+        gateway = make_gateway(respond, env={"MODEL_CONTEXT_TOKENS": str(context)})
+        gateway.resources.context_limit = context
+        runner = EngineeringRun(self.broker, gateway, AgentRegistry.load())
+        result = await runner._work(EngineeringPlan().nodes[1], "Print the measurement", {"base": BASE, "files": []},
+                                    SCOPE, "home", "run", RunBudget(24000), lambda *args: None,
+                                    context=[], replies=None, memory=None, state=None,
+                                    persist=lambda row: self.records.append(deepcopy(row)), contract={"cli": check})
+        self.assertEqual(result["edits"][0]["content"], source.replace("print(2)", "print(3)"))
+        self.assertEqual([row["action"]["name"] for row in self.calls], ["inspect", "read", "inspect"])
+        self.assertEqual(len(requests), 4)
+        self.assertTrue(all(not row["read"] and not row["partial"] for row in self.records))
+        self.assertTrue(all(row["frozen_checks"] == check for row in requests))
+        self.assertNotIn("draft_continuation", requests[-1])
+        return requests[2]
+
+    async def test_default_draft_preview_keeps_the_actual_read_and_offers_the_remaining_source_once(self):
+        source = "# מדידה\n" * 320 + "print(2)"
+        data = await self._read_private_draft(source)
+        self.assertEqual(data["observation"]["content"], source[:1000])
+        self.assertEqual(data["observation"]["next_offset"], 1000)
+        self.assertEqual(data["draft_continuation"], {"path": "measure.py", "offset": 1000, "content": source[1000:]})
+        self.assertEqual(data["history"][-1], {"action": "read", "path": "measure.py", "ok": True,
+                                              "offset": 0, "end_offset": 1000})
+        self.assertTrue(all("draft_continuation" not in row for row in self.records))
+
+    async def test_draft_preview_respects_windows_context_and_source_identity(self):
+        source = "# note\n" * 350 + "print(2)"
+        for options in ({"limit": 1000}, {"limit": 16}, {"offset": 1000}, {"context": 4096}, {"stale": True}):
+            with self.subTest(options=options):
+                data = await self._read_private_draft(source, **options)
+                self.assertNotIn("draft_continuation", data)
+                start = options.get("offset", 0)
+                self.assertEqual(data["observation"]["content"], source[start:start + options.get("limit", 1000)])
+        for body in ("print(2)", "# long\n" * 700 + "print(2)"):
+            self.assertNotIn("draft_continuation", await self._read_private_draft(body))
 
     async def test_post_draft_cli_verifier_uses_a_bound_object_and_checks_its_own_fixtures(self):
         for path, runtime, goal, malformed in (

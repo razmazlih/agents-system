@@ -536,13 +536,14 @@ class ConversationRuns:
                 persist=lambda cursor: self.store.save_engineering_progress(run_id, "repository", cursor, budget.snapshot()))
         engineering = record.get("strategy") == "engineering"
         read_only = engineering and delivery.get("intent") == "test"
+        standalone = engineering and delivery.get("intent") == "build" and delivery.get("standalone") is True
         # A complete literal expression does not depend on any saved context or model.
         saved_plan = record["plan"]
         exact = (arithmetic_result(goal) if not engineering and record["mode"] == "auto" and not replies
                  and (saved_plan is None or (saved_plan["mode"] == "direct" and
                       [criterion["id"] for criterion in saved_plan["acceptance_criteria"]] == ["arithmetic"]))
                  else None)
-        context = self.store.context(conversation, run_id) if exact is None and not read_only else []
+        context = self.store.context(conversation, run_id) if exact is None and not (read_only or standalone) else []
         runner = self.engineering if engineering else self.orchestrator
         if runner is None:
             raise ExecutionError("broker_unavailable", "Software engineering requires the local execution broker")
@@ -580,7 +581,7 @@ class ConversationRuns:
         memory = None
         compaction = None
         if self.memory and exact is None and not read_only:
-            compaction = compact(self.database, conversation, run_id)
+            compaction = None if standalone else compact(self.database, conversation, run_id)
             if compaction:
                 context.insert(0, {"role": "compacted", "content": packed(compaction, 8192)})
                 emit("context.compacted", {"before_message": compaction["before_message"],

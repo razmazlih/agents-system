@@ -17,6 +17,25 @@ def failed(passing):
     ]}]}}
 
 
+def failed_browser(index, reason, *, widths=(390, 1280), text="private DOM"):
+    actions = ["fill", "click_expect_change", "click", "fill", "click", "expect_text_exact"]
+    views = []
+    for width in widths:
+        checks = [{"type": "http_status", "passed": True}]
+        for i, action in enumerate(actions):
+            row = {"type": action, "passed": i < index}
+            if i == index:
+                row["failure_reason"] = reason
+                if reason in {"text_mismatch", "text_unchanged"}:
+                    row["observed_text"] = text
+            elif i > index:
+                row["skipped"] = True
+            checks.append(row)
+        checks.append({"type": "responsive", "passed": True})
+        views.append({"width": width, "document_width": width, "checks": checks})
+    return {"ok": False, "browser": {"viewports": views}}
+
+
 class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
     async def test_rolled_back_alternative_reaches_next_worker_without_changing_the_best_source(self):
         from orchestration.engineering import _describe_setback
@@ -43,6 +62,140 @@ class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
             failure_text=lambda result: str(result["browser"]), emit=lambda *_: None,
             node_id="verification", state=state, persist=lambda saved: checkpoints.append(copy.deepcopy(saved)),
         )
+
+    async def observed_loop(self, results, repair, recover, *, state=None, blocker=lambda _: None):
+        self.events, self.saved = [], []
+        self.verify = AsyncMock(side_effect=results)
+        return await verify_candidates(
+            candidate("original"), base="base", verify=self.verify, repair=repair, recover=recover,
+            blocker=blocker, failure_text=json.dumps, state=state,
+            emit=lambda kind, detail: self.events.append((kind, detail)), node_id="verification",
+            persist=lambda cursor: self.saved.append(copy.deepcopy(cursor)),
+        )
+
+    async def test_losing_a_control_switches_before_the_final_check_from_the_best_source(self):
+        first = failed_browser(0, "selector_missing")
+        reached = failed_browser(1, "text_mismatch")
+        best = failed_browser(5, "text_mismatch")
+        lost = failed_browser(1, "selector_missing")
+        repair = AsyncMock(side_effect=[candidate("fields"), candidate("working"), candidate("regressed")])
+        recover = AsyncMock(return_value=candidate("fixed"))
+        result = await self.observed_loop([first, reached, best, lost, {"ok": True}], repair, recover)
+        self.assertEqual(result["edits"], candidate("fixed"))
+        self.assertEqual(self.verify.await_count, 5)
+        self.assertEqual(recover.await_args.args[:3], (candidate("working"), json.dumps(best), 3))
+        evidence = recover.await_args.args[-1]
+        self.assertEqual(evidence["reason"], "verification_regression")
+        self.assertEqual(evidence["repeated"], [])
+        self.assertEqual([row["progress"] for row in evidence["checked"]],
+                         [[2, 4, 0], [2, 6, 4], [2, 14, 2], [2, 6, 0]])
+        self.assertEqual([(detail["reason"], detail["attempt"]) for kind, detail in self.events
+                          if kind == "run.stage" and "strategy" in detail], [("verification_regression", 4)])
+        self.assertNotIn("private", json.dumps([evidence, self.events]))
+
+    async def test_distinct_source_same_failure_resumes_one_recovery_after_serialization(self):
+        first = failed_browser(1, "text_mismatch", text="private wrong a")
+        second = failed_browser(1, "text_mismatch", text="private wrong b")
+        repair, interrupted = AsyncMock(return_value=candidate("different")), AsyncMock(side_effect=TimeoutError)
+        with self.assertRaises(TimeoutError):
+            await self.observed_loop([first, second], repair, interrupted)
+        args = interrupted.await_args.args
+        self.assertEqual(args[:3], (candidate("original"), json.dumps(first), 1))
+        self.assertEqual(args[-1]["reason"], "repeated_failure")
+        self.assertEqual(args[-1]["strategy"], "inspect_and_repair")
+        cursor = json.loads(json.dumps(self.saved[-1]))
+        fixed = candidate("verified")
+        resumed = AsyncMock(return_value=fixed)
+        await self.observed_loop([{"ok": True}], repair, resumed, state=cursor)
+        resumed.assert_awaited_once_with(*args)
+        self.verify.assert_awaited_once_with(fixed)
+        self.assertEqual(repair.await_count, 1)
+        self.assertEqual(self.events[-1][1]["strategy_switches"], 1)
+        with self.assertRaises(ExecutionError) as blocked:
+            await self.observed_loop([], repair, resumed, state=dict(cursor, switch_reason="private text"))
+        self.assertEqual(blocked.exception.code, "conflict")
+        self.assertEqual(self.events, [])
+
+    async def test_repeated_checks_consume_the_original_stall_budget_without_leaking_outputs(self):
+        retained = failed_browser(0, "selector_missing")["browser"]
+        command = {"argv": ["node", "--check", "private.js"], "exit_code": 1, "stderr": "private failure"}
+        for result in (
+            {"ok": False, "error": "retained_browser_replay_failed", "browser_replays": [retained]},
+            {"ok": False, "browser": {"api_results": [{"passed": False, "status": 404}]}},
+            {"ok": False, "commands": [command]},
+            {"ok": False, "cli": {"files": {"private.txt": False}, "stdout": True}},
+            {"ok": False, "cli": {"stdout": False},
+             "commands": [{"exit_code": 0, "stdout": "private result"}]},
+        ):
+            with self.subTest(outcome=list(result)):
+                repair, recover = AsyncMock(return_value=candidate("new")), AsyncMock(return_value=candidate("third"))
+                with self.assertRaises(CandidateRecoveryExhausted) as stopped:
+                    await self.observed_loop([result] * 3, repair, recover)
+                self.assertEqual(stopped.exception.reason, "no_progress")
+                self.assertEqual(stopped.exception.strategy_switches, 1)
+                self.assertEqual((self.verify.await_count, repair.await_count, recover.await_count), (3, 1, 1))
+                info = recover.await_args.args[-1]
+                self.assertEqual(info["reason"], "repeated_failure")
+                self.assertNotIn("private", json.dumps([info, self.events]))
+
+    async def test_different_failure_locations_and_symptoms_do_not_count_as_a_repeated_failure(self):
+        def replay(index):
+            return {"ok": False, "error": "retained_browser_replay_failed",
+                    "browser_replays": [{"passed": True}] * index + [failed_browser(1, "selector_missing")["browser"]]}
+
+        for first, other in (
+            (failed_browser(1, "selector_missing"), failed_browser(1, "control_disabled")),
+            (failed_browser(1, "selector_missing", widths=[390]), failed_browser(1, "selector_missing", widths=[1280])),
+            (replay(0), replay(1)),
+            ({"ok": False, "cli": {"files": {"a": False}}}, {"ok": False, "cli": {"files": {"b": False}}}),
+            ({"ok": False, "cli": {"stdout": False}, "commands": [{"exit_code": 0, "stdout": "12"}]},
+             {"ok": False, "cli": {"stdout": False}, "commands": [{"exit_code": 0, "stdout": "13"}]}),
+        ):
+            with self.subTest(outcome=list(first)):
+                repair = AsyncMock(side_effect=[candidate("other"), candidate("fixed")])
+                recover = AsyncMock()
+                await self.observed_loop([first, other, {"ok": True}], repair, recover)
+                recover.assert_not_awaited()
+
+    async def test_closing_the_layout_gap_is_real_progress_with_the_same_number_of_passes(self):
+        def overflow(width):
+            return {"ok": False, "browser": {"viewports": [
+                {"width": 390, "document_width": width, "checks": [
+                    {"type": "http_status", "passed": True}, {"type": "responsive", "passed": False}]}
+            ]}}
+
+        repair = AsyncMock(side_effect=[candidate("closer"), candidate("near"), candidate("fixed")])
+        recover = AsyncMock()
+        await self.observed_loop([overflow(425), overflow(405), overflow(401), {"ok": True}], repair, recover)
+        self.assertEqual(repair.await_args_list[2].args[:2], (candidate("near"), json.dumps(overflow(401))))
+        recover.assert_not_awaited()
+
+    async def test_equal_pass_counts_do_not_trade_a_working_control_for_a_layout_pass(self):
+        missing = failed_browser(0, "selector_missing", widths=[390])
+        usable = failed_browser(1, "selector_missing", widths=[390])
+        view = usable["browser"]["viewports"][0]
+        view["checks"][-1]["passed"] = False
+        view["document_width"] = 410
+        recover = AsyncMock(return_value=candidate("fixed"))
+        await self.observed_loop([usable, missing, {"ok": True}], AsyncMock(return_value=candidate("narrow")), recover)
+        self.assertEqual(recover.await_args.args[:2], (candidate("original"), json.dumps(usable)))
+        self.assertEqual(recover.await_args.args[-1]["reason"], "verification_regression")
+
+        repair = AsyncMock(side_effect=[candidate("usable"), candidate("fixed")])
+        await self.observed_loop([missing, usable, {"ok": True}], repair, recover)
+        self.assertEqual(repair.await_args_list[1].args[:2], (candidate("usable"), json.dumps(usable)))
+        self.assertEqual(recover.await_count, 1)
+
+    async def test_blocker_wins_over_a_repeated_failure(self):
+        blocked = ExecutionError("broker_unavailable", "stop")
+        outcomes = iter([None, blocked])
+        repair, recover = AsyncMock(return_value=candidate("next")), AsyncMock()
+        with self.assertRaises(ExecutionError) as stopped:
+            await self.observed_loop([failed_browser(1, "selector_missing")] * 2, repair, recover,
+                                     blocker=lambda _: next(outcomes))
+        self.assertIs(stopped.exception, blocked)
+        recover.assert_not_awaited()
+        self.assertEqual(self.saved[-1]["strategy_switches"], 0)
 
     async def test_improving_candidates_get_another_check(self):
         passed = {"ok": True, "source_sha256": "a" * 64}
@@ -93,6 +246,7 @@ class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
         source, evidence, round_index, attempt = recover.await_args.args
         self.assertEqual((source, evidence, round_index), (original, str(best["browser"]), 2))
         self.assertEqual(attempt["strategy"], "inspect_and_repair")
+        self.assertEqual(attempt["reason"], "repeated_candidate")
         self.assertEqual(attempt["repeated"], [{"id": candidate_digest(rejected)[:12], "repair_attempt": 2}])
         self.assertEqual(len(attempt["checked"]), 2)
 

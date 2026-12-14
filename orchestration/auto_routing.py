@@ -58,6 +58,13 @@ def warrants_deliberation(goal: str) -> bool:
                 or opening.count("?") >= 2 or len(opening.split()) >= 32)
 
 
+def has_task_structure(goal: str) -> bool:
+    """Check the whole input for additional work before choosing a lightweight reply."""
+    text = " ".join(goal.split())
+    return bool(LIST_ITEM.search(goal) or _ORDER.search(text) or _PARALLEL.search(text)
+                or _COORDINATE.search(text) or ("\n" in goal and warrants_deliberation(text)))
+
+
 @lru_cache(maxsize=1024)
 def _keyword_pattern(keyword: str) -> re.Pattern:
     # Hebrew articles, conjunctions and prepositions attach to the following word.

@@ -183,12 +183,18 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
                     return routing_error(503, error.code, str(error))
                 return routing_error(503, "broker_unavailable", "Could not verify the execution broker.")
         artifact = context["artifact"]
-        base = artifact if artifact and artifact["mode"] == mode else None
+        # A new source delivery gets its own empty, scoped broker draft even
+        # when an earlier product exists in this conversation. Keep the parent
+        # for edits, checks and explicit modes without a build decision.
+        independent = mode == "engineering" and selected.intent == "build" and not message.replies
+        base = artifact if not independent and artifact and artifact["mode"] == mode else None
         if base is not None and mode == "engineering" and not base["revision"]:
             return routing_error(422, "prior_delivery_unavailable",
                                  "This older delivery has no retained source. Import its downloaded source into the project to continue.")
         route = {"head": context["head"], "mode": mode, "intent": selected.intent, "base": base,
                  "explicit": message.mode != "auto", "semantic": selected.model_usage is not None}
+        if independent:
+            route["standalone"] = selected.target != "source_context"
     return await supervisor.submit(
         project, conversation, message.prompt, mode=mode, strength=message.strength, actor=request.state.role,
         editable_paths=message.editable_paths, replies=[reply.model_dump() for reply in message.replies],

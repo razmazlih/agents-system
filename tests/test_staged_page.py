@@ -1,15 +1,265 @@
 """A fresh browser build uses full files without granting additional tools."""
 import json
+from copy import deepcopy
 from types import SimpleNamespace
-from unittest import IsolatedAsyncioTestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
 
 from agents import AgentRegistry
+from execution.browser import BrowserCheck
 from models import RunBudget
+from orchestration.browser_list import normalize_indexed_submissions
 from orchestration.engineering import EngineeringRun, EngineeringPlan
 from orchestration.reports import EngineeringProposalRejected
 
 
+class IndexedSubmissionTests(TestCase):
+    def setUp(self):
+        from orchestration.engineering import _design_actions
+
+        compact = [
+            ["fill", "#mineral", "Quartz"],
+            ["click_expect_change", "#record", "#tray li:nth-child(1)", "Quartz"],
+            ["click", "#record"],
+            ["fill", "#mineral", "Opal"],
+            ["click", "#record"],
+            ["expect_text_exact", "#tray li:nth-child(2)", "Opal"],
+            ["click", "#record"],
+            ["fill", "#mineral", "Garnet"],
+            ["click", "#record"],
+            ["expect_text_exact", "#tray li:nth-child(3)", "Garnet"],
+        ]
+        self.plan = BrowserCheck.model_validate({"actions": _design_actions(compact)}).model_dump()
+
+    def test_only_unchecked_clicks_between_consecutive_echoes_are_removed(self):
+        before = deepcopy(self.plan)
+        corrected = normalize_indexed_submissions(self.plan)
+        self.assertEqual(self.plan, before)
+        kept = [action for index, action in enumerate(before["actions"]) if index not in (2, 6)]
+        self.assertEqual(corrected, dict(before, actions=kept))
+        self.assertEqual(BrowserCheck.model_validate(corrected).model_dump(), corrected)
+        self.assertIs(normalize_indexed_submissions(corrected), corrected)
+
+    def test_only_before_freeze_and_never_for_requested_repeats(self):
+        from orchestration.engineering import Design
+
+        design = Design.model_validate({"design": "Add minerals", "browser": self.plan}).model_dump()
+        recorded = []
+        for goal, notify, count in (("Record entries", recorded.append, 8),
+                                    ("Record entries", None, 10),
+                                    ("Record entries. Click the button twice.", recorded.append, 10)):
+            plan = EngineeringRun._check_design(design, goal, generated_plan=notify)
+            self.assertEqual(len(plan["browser"]["actions"]), count)
+        self.assertEqual(recorded, [2])
+        self.assertEqual(len(design["browser"]["actions"]), 10)
+
+    def test_checked_submissions_are_preserved(self):
+        actions = self.plan["actions"]
+        actions[4:] = [dict(actions[1], result_selector="#tray li:nth-child(2)", text="Opal")]
+        self.assertEqual(normalize_indexed_submissions(self.plan)["actions"], actions[:2] + actions[3:])
+
+    def test_ambiguous_or_conflicting_suffix_preserves_the_entire_plan(self):
+        def unchanged(plan):
+            before = deepcopy(plan)
+            self.assertIs(normalize_indexed_submissions(plan), plan)
+            self.assertEqual(plan, before)
+
+        for index, change in (
+            (1, {"text_parts": ["Qu", "rtz"]}), (1, {"result_selector": "#tray li:first-child"}),
+            (2, {"type": "click_expect_change", "result_selector": "#tray", "text": "Quartz"}),
+            (6, {"selector": "#clear"}),
+            (7, {"selector": "#other"}), (7, {"type": "type_text"}), (8, {"selector": "#undo"}),
+            (9, {"selector": "#tray li:nth-child(4)"}), (9, {"selector": "#shelf li:nth-child(3)"}),
+            (9, {"type": "expect_text"}), (9, {"text": "garnet"}),
+        ):
+            with self.subTest(index=index, change=change):
+                plan = deepcopy(self.plan)
+                plan["actions"][index].update(change)
+                unchanged(plan)
+        actions = self.plan["actions"]
+        for steps in (
+            actions + [actions[8]], actions[:6] + [actions[6]] + actions[6:],
+            actions[:7] + [actions[5]] + actions[7:],
+            actions[:7] + [dict(actions[7], text="Opal"), actions[8], dict(actions[9], text="Opal")],
+        ):
+            unchanged(dict(self.plan, actions=steps))
+        for server in ("node", "python"):
+            unchanged(dict(self.plan, server=server))
+
+
+class NumericReviewTests(IsolatedAsyncioTestCase):
+    goal = "Add #west and #east. Clicking #combine updates #cities with the exact integer total."
+
+    def contract(self, results):
+        from orchestration.engineering import Design
+
+        actions = []
+        for (left, right), result in zip(((8, 2), (11, 5), (17, 7)), results, strict=True):
+            actions.extend([["fill", "#west", str(left)], ["fill", "#east", str(right)],
+                            ["click_expect_change", "#combine", "#cities", str(result)]])
+        value = Design.model_validate({"design": "Combine", "browser": {"actions": actions}}).model_dump()
+        return self.check(value)
+
+    def check(self, value):
+        return EngineeringRun._check_delivery_design(value, self.goal, manifest=(), entry=None,
+                                                     require_state=False, compact_browser=True)
+
+    async def review(self, plan, decision):
+        async def generate(**kwargs):
+            self.requests.append(json.loads(kwargs["prompt"]))
+            self.assertEqual(kwargs["requirements"].action, "review")
+            return SimpleNamespace(text=json.dumps({"operation": decision}), truncated=False, model="fixture",
+                                   provider="local", simulated=False, input_tokens=5, output_tokens=10,
+                                   cost_usd=0, latency_ms=1)
+
+        self.events, self.requests = [], []
+        engine = EngineeringRun(None, SimpleNamespace(uses_ollama=True, generate=generate), AgentRegistry.load())
+        return await engine._review_samples(EngineeringPlan().nodes[0], self.goal, plan, self.check,
+                                            RunBudget(), lambda k, v: self.events.append((k, v)))
+
+    async def test_independent_interpretation_can_correct_one_generated_value_before_freezing(self):
+        plan = self.contract((10, 601, 24))
+        before = deepcopy(plan)
+        result = await self.review(plan, "sum")
+        self.assertEqual(self.requests, [{"requirements": self.goal, "a": "#west", "b": "#east"}])
+        self.assertEqual(plan, before)
+        self.assertEqual(result, self.contract((10, 16, 24)))
+        event, = [d for k, d in self.events if k == "engineering.adapting"]
+        self.assertEqual(event["action_number"], 6)
+        self.assertNotEqual(event["original_digest"], event["revised_digest"])
+        self.assertNotIn("601", str(self.requests))
+
+    async def test_ambiguous_review_has_no_power_to_replace_an_assertion(self):
+        plan = self.contract((10, 601, 24))
+        self.assertIs(await self.review(plan, "other"), plan)
+        with self.assertRaises(EngineeringProposalRejected):
+            await self.review(plan, "product")
+        self.assertEqual(plan["browser"]["actions"][5]["text"], "601")
+
+    async def test_no_review_of_consistent_explicit_or_unbound_samples(self):
+        from orchestration.browser_quantities import inconsistent_samples
+
+        complete = self.contract((10, 16, 24))
+        self.assertIs(await self.review(complete, "product"), complete)
+        self.assertFalse(self.requests)
+        browser = self.contract((10, 601, 24))["browser"]
+        for goal in (self.goal + " With these switches always show 601.", self.goal.replace("#west", "#western")):
+            self.assertIsNone(inconsistent_samples(goal, browser))
+        self.assertIsNone(inconsistent_samples(self.goal, dict(browser, server="python")))
+        self.assertIsNone(inconsistent_samples(self.goal, dict(browser, actions=browser["actions"][:6])))
+        self.assertIsNone(inconsistent_samples(self.goal, dict(browser, actions=browser["actions"][:3]*3)))
+
+
 class StagedPageTests(IsolatedAsyncioTestCase):
+    def test_fill_checks_distinguish_the_bounded_model_view_from_complete_source(self):
+        from orchestration.engineering import _file_interface, _unknown_fill
+
+        actions = [{"type": "fill", "selector": "#late", "text": "Dawn"}]
+        control = '<input id="late">'
+        many = "".join(f'<input id="field{i}">' for i in range(50))
+        files = {"index.html": many + control, "app.js": ""}
+        self.assertFalse(_unknown_fill("Test entry", actions, files))
+        decorative = '<div class="space"></div>' * 50
+        view = _file_interface({"content": decorative + control, "path": "index.html"})
+        self.assertEqual(len(view["bindings"]), 32)
+        self.assertIn("late", [b.get("id") for b in view["bindings"]])
+        files["index.html"] = many
+        self.assertTrue(_unknown_fill("Test #later", actions, files))
+        self.assertFalse(_unknown_fill("Test #late", actions, files))
+        files["app.js"] = "const element=document.createElement('input');element.id='late';"
+        self.assertFalse(_unknown_fill("Test entry", actions, files))
+        files["app.js"] = "document.getElementById('field4').id='late';"
+        self.assertFalse(_unknown_fill("Test entry", actions, files))
+
+    async def test_indirect_collection_requires_both_a_routed_build_and_complete_scope(self):
+        from unittest.mock import AsyncMock
+
+        from execution.protocol import ExecutionError
+        from orchestration.browser_records import parse_record_brief
+
+        plan = EngineeringPlan("medium", adaptive=True)
+        workspace = {"base": "a" * 64, "files": [], "wheels": [], "engineering_explore": 1}
+        for goal, labels in (("I'd like a website for tracking rehearsals.", ("Ensemble", "Day")),
+                             ("אשמח לקבל אתר לניהול השאלות", ("משאיל", "תאריך"))):
+            with self.subTest(goal=goal):
+                self.assertIsNone(parse_record_brief(goal))
+                fields = [{"label": labels[0], "type": "text"}, {"label": labels[1], "type": "date"}]
+                generate = AsyncMock(side_effect=[SimpleNamespace(
+                    text=json.dumps(body), model="fixture", provider="local", simulated=False, input_tokens=10,
+                    output_tokens=30, cost_usd=0, latency_ms=1) for body in (
+                        {"scope": "complete", "fields": fields}, {"scope": "custom", "fields": []})])
+                broker = SimpleNamespace(call=AsyncMock(return_value=workspace))
+                runner = EngineeringRun(broker, SimpleNamespace(uses_ollama=True, generate=generate), AgentRegistry.load())
+                args = dict(plan=plan, goal=goal, context=[],
+                            budget=RunBudget(), conversation="1"*32, intent="build",
+                            project="home", run_id="test", emit=lambda *_: None)
+                saved = await runner.execute_step(plan.nodes[0], prior={}, **args)
+                self.assertEqual(saved["collection_scope"], "complete")
+                self.assertTrue(broker.call.await_args.args[-1]["fresh"])
+                self.assertEqual(json.loads(generate.await_args.kwargs["prompt"]), {"requirements": goal})
+                build = await runner.execute_step(plan.nodes[1], prior={"design": saved}, **args)
+                self.assertEqual(build["source_method"], "record_form_compiler")
+                for change in ({"intent": "edit"}, {"revision": "f"*32}, {"memory": {"items": ["old"]}}):
+                    with self.assertRaises(ExecutionError):
+                        await runner.execute_step(plan.nodes[1], prior={"design": saved}, **{**args, **change})
+                rejected = await runner.execute_step(plan.nodes[0], prior={}, **args)
+                self.assertTrue(rejected["adaptive"])
+                self.assertNotIn("source_method", rejected)
+                self.assertEqual(generate.await_count, 2)
+        for additional in ("A shared website to track sessions", "A website for tracking live flights",
+                           "אשמח לקבל אתר לניהול סיסמאות", "אשמח לקבל אתר לניהול השאלות עם תזכורות",
+                           "A website to track customers. Also sync contacts", "React: website to manage parcels"):
+            self.assertIsNone(parse_record_brief(additional, assess_scope=True))
+
+    async def test_staged_script_can_reopen_missing_controls_once_before_the_verifier(self):
+        from orchestration.engineering import _unbound_fields
+
+        initial = ('<html><link href="app.css"><button id="log">Log</button><ul id="list"></ul>'
+                   '<script src="app.js" defer></script></html>')
+        corrected = initial.replace("<button", '<input id="note"><button')
+        script = ("document.getElementById('log').onclick = () => {"
+                  "const li=document.createElement('li'); li.textContent=document.getElementById('note').value;"
+                  "document.getElementById('list').append(li); }")
+        files = {"index.html": initial, "app.js": script}
+        self.assertEqual(_unbound_fields(files), ("note",))
+        for source in ("// " + script, "/* " + script + " */", "const f = document.createElement('input');" + script,
+                       "const s = \"document.getElementById('note').value\";",
+                       "const v=document.querySelector('#note')?.value;"):
+            self.assertFalse(_unbound_fields({**files, "app.js": source}))
+        calls, events, writes = [], [], []
+        browser = {"design": "Log notes", "browser": {"actions": [
+            ["fill", "#note", "Alpha"], ["click_expect_change", "#log", "#list li:nth-child(1)", "Alpha"],
+            ["click", "#log"], ["fill", "#note", "Beta"], ["click", "#log"],
+            ["expect_text_exact", "#list li:nth-child(2)", "Beta"],
+        ]}}
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            calls.append(data)
+            answers = [initial, script, corrected, "body {margin:0}", json.dumps(browser)]
+            return SimpleNamespace(text=answers[len(calls)-1], truncated=False, model="fixture",
+                                   provider="local", simulated=False, input_tokens=5, output_tokens=10,
+                                   cost_usd=0, latency_ms=1)
+
+        async def dispatch(project, operation, args):
+            self.assertEqual((operation, args["action"]["name"]), ("engineering.explore", "inspect"))
+            writes.append(args["edits"])
+            return {"base": "b"*64, "action": "inspect", "ok": True, "candidate_revision": "a"*64}
+
+        runner = EngineeringRun(SimpleNamespace(call=dispatch), SimpleNamespace(uses_ollama=True, generate=generate),
+                                AgentRegistry.load())
+        result = await runner._work(EngineeringPlan().nodes[1], "Build a website for logging field observations.",
+                                    {"base": "b"*64, "files": []}, {"conversation": "a"*32, "fresh": True},
+                                    "local", "run", RunBudget(), lambda k, v: events.append((k, v)),
+                                    context=[], replies=[], memory=None, state=None, persist=None)
+        self.assertEqual([c.get("target_file") for c in calls],
+                         ["index.html", "app.js", "index.html", "app.css", None])
+        self.assertEqual(calls[2]["missing_field_ids"], ["note"])
+        self.assertEqual(calls[3]["markup"], corrected + "\n")
+        self.assertNotIn("append(li)", str(calls[-1]))
+        self.assertEqual([len(batch) for batch in writes], [1, 2, 2, 3])
+        self.assertEqual(len(result["contract"]["browser"]["actions"]), 5)
+        self.assertEqual([row.get("reason") for k, row in events if k == "engineering.adapting"],
+                         ["missing_entry_fields", "duplicate_submission"])
     async def build(self, cutoffs, *, goal="Build a website for storing a phrase.", verification=None):
         self.saved, self.calls, self.events = [], [], []
         self.checkpoints = []

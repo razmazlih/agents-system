@@ -1,4 +1,4 @@
-"""Compile checks for a simple form that appends items and displays their count."""
+"""Compile and validate browser checks for simple append forms."""
 
 import re
 
@@ -16,6 +16,53 @@ _SIMPLE_APPEND_REQUEST = re.compile(
     r"(?:and\s+)?(?:show|display)\s+(?:the\s+)?(?:item count|number of items)[.!]?\s*",
     re.I,
 )
+
+
+def normalize_indexed_submissions(browser):
+    """Remove unchecked resubmissions only from a complete generated append sequence.
+
+    The first checked click anchors the control. Every distinct fill must have
+    its own submission and verbatim check at the next index of that same list.
+    An extra click between those rows has no corresponding input or index.
+    """
+    actions = browser["actions"]
+    if (browser.get("server") != "static" or len(actions) < 5
+            or actions[0]["type"] != "fill" or actions[1]["type"] != "click_expect_change"):
+        return browser
+    field, button = actions[0]["selector"], actions[1]["selector"]
+    simple_id = r"#[A-Za-z][\w-]*"
+    row = re.fullmatch(rf"(?P<prefix>(?P<container>{simple_id}) (?:> )?li:nth-(?:child|of-type))\(1\)",
+                       actions[1]["result_selector"])
+    if (not row or len({field, button, row["container"]}) != 3
+            or not all(re.fullmatch(simple_id, selector) for selector in (field, button))):
+        return browser
+
+    plain = {"type": "click", "selector": button}
+    redundant, values = set(), set()
+    position = 0
+    while position < len(actions):
+        if position and actions[position] == plain:
+            redundant.add(position)
+            position += 1
+        if position + 1 >= len(actions):
+            return browser
+        fill, submit = actions[position:position + 2]
+        value = fill.get("text", "")
+        if (not value or value != value.strip() or value.casefold() in values
+                or fill != {"type": "fill", "selector": field, "text": value}):
+            return browser
+        values.add(value.casefold())
+        target = f"{row['prefix']}({len(values)})"
+        exact = {"type": "expect_text_exact", "selector": target, "text": value}
+        if submit == {"type": "click_expect_change", "selector": button, "result_selector": target, "text": value}:
+            position += 2
+        elif actions[position + 1:position + 3] == [plain, exact]:
+            position += 3
+        else:
+            return browser
+    if not redundant:
+        return browser
+    return dict(browser, actions=[action for i, action in enumerate(actions) if i not in redundant])
 
 
 def simple_append_plan(goal):

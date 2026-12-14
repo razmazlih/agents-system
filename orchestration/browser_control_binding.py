@@ -1,4 +1,4 @@
-"""Reconcile an unambiguous generated button ID before sibling source is written."""
+"""Cross-check controls on newly staged pages before the browser contract is frozen."""
 
 from collections import Counter, defaultdict
 from html import unescape
@@ -14,6 +14,28 @@ _ATTRIBUTE = re.compile(r"""\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s
 _IDREFS = {"for", "aria-activedescendant", "aria-controls", "aria-describedby", "aria-details",
            "aria-errormessage", "aria-flowto", "aria-labelledby", "aria-owns"}
 _CLICK = {"click", "click_expect_change", "fill_click_read_number"}
+
+# This is a conservative hint for construction, never proof that JavaScript
+# works. Restrict it to literal, directly dereferenced field lookups. Optional
+# chaining, aliases and dynamically created inputs belong to the browser.
+_DYNAMIC_FIELDS = re.compile(
+    r"""<\s*(?:input|textarea|select)\b|\bcreateElement\s*\(\s*(?!['"\x60])"""
+    r"""|\bcreateElement\s*\(\s*['"\x60](?:input|textarea|select)\b"""
+    r"""|\b(?:createElementNS|cloneNode|write|insertAdjacentElement)\s*\(""", re.I,
+)
+_READ_FIELD = re.compile(
+    r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\x60(?:\\.|[^\x60\\])*\x60"""
+    rf"""|\bdocument\s*\.\s*(?:getElementById\s*\(\s*['"]({_ID})|querySelector\s*\(\s*['"]#({_ID}))"""
+    r"""['"]\s*\)\s*\.\s*(?:value|valueAsNumber|checked)\b""", re.S,
+)
+
+
+def static_field_reads(script):
+    """Return a bounded set of literal IDs or None for potentially dynamic input fields."""
+    if _DYNAMIC_FIELDS.search(script):
+        return None
+    names = {match[1] or match[2] for match in _READ_FIELD.finditer(script) if match[1] or match[2]}
+    return tuple(sorted(names)) if len(names) <= 8 else None
 
 
 class _ButtonMarkup(HTMLParser):
