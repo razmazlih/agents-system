@@ -14,7 +14,7 @@ import httpx
 from execution.broker import Broker
 from models import Gateway
 from models.settings import Settings
-from scripts.accept_repository_model import action, repository_api, wait_finished
+from scripts.accept_repository_model import action, repository_api, run_events, wait_finished
 from tests.browser.application_fixture import SPEC
 
 
@@ -59,6 +59,9 @@ class ApplicationWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(row["result"]["simulated"])
             self.assertEqual(len(proposal["provenance"]), 2)
             self.assertTrue(all(p["simulated"] for p in proposal["provenance"]))
+            events = await run_events(client, chat + "/runs/" + row["id"])
+            calls = [e["detail"] for e in events if e["kind"] == "model.call"]
+            self.assertEqual([(c["transport"], c["simulated"]) for c in calls], [("injected", True)] * 2)
             self.assertEqual(observed[1]["validation_error"], "invalid_spec")
             args = {k: proposal[k] for k in ("base_revision", "candidate_revision")}
             body = {"operation": "application.adopt", "arguments": args}

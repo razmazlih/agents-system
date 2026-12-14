@@ -2498,6 +2498,25 @@ def _unknown_fill(goal, actions, files):
     return bool(targets - page.ids) and not changes_ids and static_field_reads(script) is not None
 
 
+def _draft_source_windows(files, history, web, contract):
+    """Prefer the full draft. Never promote partial reads to editable source."""
+    yield files
+    editable = {name: text for name, text in files.items() if not web or web.editable(name)}
+    if editable and len(editable) < len(files):
+        yield editable
+    if len(editable) < 2:
+        return
+    # A repeated read has no new receipt. Use the latest confirmed draft
+    # target. Do not substitute an unrelated small file if that one won't fit.
+    target = next((row["path"] for row in reversed(history)
+                   if row["action"] == "read" and row.get("ok") and row.get("path") in editable), None)
+    if target is None:
+        target = (next((name for name in web.required if name in editable), None) if web else
+                  ((contract or {}).get("cli") or {}).get("entry"))
+    if target in editable:
+        yield {target: editable[target]}
+
+
 def _file_interface(edit):
     path, content = edit["path"], edit["content"]
     result = {"path": path}
@@ -4960,17 +4979,28 @@ class EngineeringRun:
                 # coverage. Prefer a complete source window and one patch.
                 focused = {k: v for k, v in data.items() if k not in (
                     "history", "project_evidence", "advice", "draft_interfaces", "observation")}
-                focused["current_source"] = current["files"]
-                patch = "\nInspection repeated without progress. The complete changed files are in current_source. "
-                patch += ("Use the failed action and frozen checks to make one precise patch on those files. "
-                          "Never substitute test data for real behavior." if failure else
-                          "Do not reread them. Check against the request. Submit if complete, otherwise "
-                          "make a precise edit or inspect a different required file.")
-                if self._fits(step, instructions + patch, focused, maximum, 512, budget):
+                for sources in _draft_source_windows(current["files"], current["history"], web, contract):
+                    focused["current_source"] = sources
+                    patch = "\nInspection repeated without progress. "
+                    if len(sources) < len(current["files"]):
+                        focused["omitted_draft_files"] = [name for name in current["files"] if name not in sources]
+                        if web and "inspected_source" in focused:
+                            focused["inspected_source"] = {p: t for p, t in inspected.items() if web.editable(p)}
+                        patch += ("current_source shows complete files for a subset of the draft. "
+                                  "The omitted_draft_files remain in the draft. Do not assume their contents. ")
+                    else:
+                        patch += "The complete changed files are in current_source. "
+                    patch += ("Use the failed action and frozen checks to make one precise patch on those files. "
+                              "Never substitute test data for real behavior." if failure else
+                              "Do not reread them. Check against the request. Submit if complete, otherwise "
+                              "make a precise edit or inspect a different required file.")
+                    if not self._fits(step, instructions + patch, focused, maximum, 512, budget):
+                        continue
                     data = focused
                     instructions += patch
                     emit("engineering.adapting", {"node_id": step.id, "reason": "repeated_action",
                                                  "strategy": "focused_patch", "attempt": journal["decisions"]})
+                    break
             if journal["feedback"] == "output_truncated_use_shorter_edit":
                 # The partial action was discarded. Keep the source, failure
                 # evidence and frozen checks in the normal authorization path.

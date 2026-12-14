@@ -69,6 +69,11 @@ For other evaluator-owned tasks use [fresh_evaluation.py](../scripts/fresh_evalu
 
 Inspect a task with `record(ledger, task_id)`. Diagnostic IDs combine the first 16 plan hash characters, a dot and the input ID. Protected IDs combine the round and case IDs. Record subsequent disclosure with `mark_development(ledger, task_id, used_for_change=False)` and set the flag to true when the result informs a code change. These flags are permanent and preserve the original verdict. Keep private evidence outside Git. Opaque identifiers, model names and fixed codes must contain no private text or credentials.
 
+Managed application design and correction calls record their transport on the
+terminal event. An injected HTTP response remains simulated. A returned model
+name and inventory digest alone cannot confirm a local response when the
+transport field is absent. Do not backfill older receipts.
+
 ## Readiness and local recall
 
 `python -m scripts.check_server` and `./scripts/start status` check readiness without submitting a task. The former `--inference` probe would write a published task to a running operator server. It now reports `fresh_prompt_required`. For the isolated native diagnostic use a clean, committed Apple Silicon checkout with running Ollama, an installed model and the [existing evaluator ledger](#custody-and-history).

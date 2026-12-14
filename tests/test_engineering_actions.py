@@ -887,6 +887,7 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             previous=[{"path": "units.py", "content": "print(2)"}],
             failure=json.dumps({"error": "cli_assertion_failed"}), contract={"cli": checks})
         self.assertEqual(calls[-1]["current_source"], {"units.py": "print(2)"})
+        self.assertNotIn("omitted_draft_files", calls[-1])
         self.assertEqual(calls[-1]["frozen_checks"], checks)
         self.assertTrue(any(d.get("strategy") == "focused_patch" for _, d in events))
         self.assertEqual(result["edits"][0]["content"], "print(3)")
@@ -907,6 +908,95 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("failure_evidence", calls[2])
         self.assertTrue(any(d.get("strategy") == "focused_patch" for _, d in events))
         self.assertEqual(result["edits"][0]["content"], "print(3)")
+
+    async def _repeat_draft_read(self, *, react=False, oversized=False, blocked=False):
+        from execution.web_builds import REACT
+
+        path = "src/App.tsx" if react else "total.py"
+        draft = ("export default function App(){return <output id=\"sum\">{5+1}</output>;}"
+                 if react else "print(5+1)")
+        draft += "\n" + ("//" if react else "#") + "x" * (22000 if oversized else 2500)
+        files = ({name: body.decode() for name, body in REACT.starter().items()} if react
+                 else {"data.py": "#" + "y" * 22000})
+        files[path] = draft
+        workspace = {"base": BASE, "files": []}
+        if react:
+            workspace["selected_web_build"] = REACT.profile
+            contract = {"browser": {"entry": "dist", "server": "static", "actions": [
+                {"type": "expect_text_exact", "selector": "#sum", "text": "7"}]}, "build_outputs": list(REACT.outputs)}
+        else:
+            workspace["files"] = [{"path": path, "sha256": digest(b"print(0)")}]
+            contract = {"cli": {"entry": path, "runtime": "python", "stdout_contains": "7"}}
+        failure = {"error": "browser_assertion_failed" if react else "cli_assertion_failed"}
+        if react:
+            failure["candidate_recovery"] = {"strategy": "inspect_and_repair", "reason": "repeated_failure"}
+        requests = []
+
+        def respond(body):
+            self.assertEqual(body["options"]["num_ctx"], 16384)
+            data = json.loads(body["messages"][-1]["content"])
+            requests.append(data)
+            choice = {"action": "read", "path": path, "limit": 96}
+            if data.get("feedback") == "repeated_action" and data.get("current_source", {}).get(path) == draft:
+                choice = ({"action": "write", "path": REACT.lockfile, "content": "replacement"} if blocked else
+                          {"action": "patch", "path": path, "old": "5+1", "new": "5+2"})
+            return httpx.Response(200, json=native(body["model"], json.dumps(choice)))
+
+        async def observe(project, op, args):
+            row = await self.probe(project, op, args)
+            if row["action"] == "read":
+                row.update(source_excerpt(path, draft, 0, args["action"]["limit"]))
+            return row
+
+        self.broker.call.side_effect = observe
+        gateway = make_gateway(respond, env={"MODEL_CONTEXT_TOKENS": "16384"})
+        gateway.resources.context_limit = 16384
+        runner = EngineeringRun(self.broker, gateway, AgentRegistry.load())
+        budget = RunBudget(36000)
+        work = runner._work(EngineeringPlan(adaptive=True).nodes[2], "Show the sum of five and two", workspace,
+                            SCOPE, "home", "run", budget, lambda *a: self.events.append(a), context=[], replies=None,
+                            memory=None, state=None, persist=lambda state: self.records.append(deepcopy(state)),
+                            initial={"action": "inspect"} if react else None, contract=contract,
+                            previous=[{"path": name, "content": text} for name, text in files.items()],
+                            failure=json.dumps(failure))
+        if oversized or blocked:
+            with self.assertRaises(ExecutionError) as stopped:
+                await work
+            self.assertEqual(stopped.exception.code, "stalled")
+            self.assertEqual(self.records[-1]["files"], files)
+            self.assertFalse(self.records[-1]["submitted"])
+        else:
+            edits = (await work)["edits"]
+            self.assertEqual({e["path"]: e["content"] for e in edits}, {**files, path: draft.replace("5+1", "5+2")})
+            self.assertEqual(edits[-1]["expected_sha256"], None if react else digest(b"print(0)"))
+        self.assertEqual([a["action"]["name"] for a in self.calls],
+                         (["inspect"] if react else []) + ["read"] + ([] if oversized or blocked else ["inspect"]))
+        self.assertEqual(budget.calls, 4 if blocked else 3)
+        self.assertTrue(all(not cursor["read"] and not cursor["partial"] for cursor in self.records))
+        focus = requests[2]
+        self.assertEqual(focus["frozen_checks"], contract["browser" if react else "cli"])
+        self.assertEqual(json.loads(focus["failure_evidence"]), failure)
+        self.assertEqual(any(d.get("strategy") == "focused_patch" for _, d in self.events), not oversized)
+        if oversized:
+            self.assertNotIn("omitted_draft_files", focus)
+            self.assertEqual(focus["observation"]["content"], draft[:96])
+        else:
+            shown = {name: text for name, text in files.items() if (REACT.editable(name) if react else name == path)}
+            self.assertEqual(focus["current_source"], shown)
+            self.assertEqual(set(focus["omitted_draft_files"]), files.keys() - shown.keys())
+            self.assertEqual(set(focus["draft"]), files.keys())
+
+    async def test_repeated_read_refocuses_without_locked_react_boilerplate(self):
+        await self._repeat_draft_read(react=True)
+
+    async def test_repeated_read_keeps_one_whole_draft_file_with_its_original_hash(self):
+        await self._repeat_draft_read()
+
+    async def test_unfittable_read_keeps_its_actual_window_and_stalls(self):
+        await self._repeat_draft_read(react=True, oversized=True)
+
+    async def test_repeated_read_does_not_grant_a_write_to_the_omitted_lock(self):
+        await self._repeat_draft_read(react=True, blocked=True)
 
     async def test_empty_draft_read_recovery_constrains_only_the_first_write(self):
         gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"})

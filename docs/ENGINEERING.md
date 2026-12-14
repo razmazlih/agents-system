@@ -58,6 +58,14 @@ and its matching evidence. Ties prefer interaction coverage and then smaller
 overflow across the same failed widths. Strategy changes survive restart and
 never replenish the limits.
 
+After a repeated inspection Relay tries the whole draft, then the editable
+files of the selected build profile, then a complete relevant draft file.
+Each option must fit the same context and output budget with the failure
+and frozen checks. A partial view names the omitted files. A read fragment
+never becomes proof of a complete read. The original stall and edit limits
+still apply. In particular, a large immutable lockfile cannot authorize a
+write or require spending another action to reread it.
+
 A short standalone request to manage or track one collection can use
 `record_form_compiler` on Ollama. The model selects two to five fields. Relay
 checks labels and types, builds a local CRUD page and requests exact browser

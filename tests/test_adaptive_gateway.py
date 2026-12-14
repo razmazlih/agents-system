@@ -1429,6 +1429,30 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(self.calls), {"fixture:small"})
         self.assertFalse(app.state.engine.gateway.uses_injected_transport)
 
+    async def test_managed_application_preserves_transport_on_rejected_design_and_repair(self):
+        from scripts.accept_repository_model import observe_run, repository_api
+        from scripts.execution_observations import inference_trace
+
+        # The loopback endpoint returns a summary, never a valid app descriptor.
+        # Its failed run still needs a complete, attributable call history.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        async with repository_api(root, None, self.env, pinned_model="fixture:small") as client:
+            base = "/api/projects/default/conversations"
+            chat = (await client.post(base, json={"title": "Managed"})).raise_for_status().json()
+            url = base + "/" + chat["id"]
+            job = (await client.post(url + "/messages", json={
+                "mode": "application", "prompt": "Create a managed inventory."
+            })).raise_for_status().json()
+            row, events = await observe_run(client, url + "/runs/" + job["id"], timeout=15)
+        self.assertEqual((row["strategy"], row["status"]), ("application", "failed"))
+        trace = inference_trace(events, row["usage"], {"fixture:small": "1" * 64})
+        self.assertEqual([call["action"] for call in trace["calls"]], ["plan", "repair"])
+        self.assertEqual(self.calls, ["fixture:small", "fixture:small"])
+        self.assertTrue(trace["accounted"] and trace["models_confirmed"])
+        terminal = [e["detail"] for e in events if e["kind"] == "model.call"]
+        self.assertEqual([e.pop("transport") for e in terminal], ["local", "local"])
+        self.assertFalse(inference_trace(events, row["usage"], {"fixture:small": "1" * 64})["models_confirmed"])
+
     async def study_client(self, settings=None, *, pinned_model=None):
         from backend.local_learning import LocalLearning
 
