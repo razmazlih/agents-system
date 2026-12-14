@@ -4,20 +4,33 @@
 
 ## Software execution
 
+- [x] Measure Desktop headroom through the opt-in private broker and check
+  resident digests and context before dispatch. [Admission rules](docs/ADAPTIVE_HARDWARE.md#desktop-admission)
+- [x] Trace the [two original website outcomes](docs/validation/adaptive-investigation-2026-12-14.md).
+  Exercise an actual strategy switch on a repeated failed check across
+  different drafts. Retain the original [diagnostic failures](docs/validation/adaptive-probes-2026-12-14.md).
+- [x] Reserve prompts across sessions before local trials. Block historical
+  fixed inputs, guard unindexed legacy rounds and keep [grades and ledger](docs/FRESH_EVALUATION.md) outside Git.
+- [x] Complete and preserve the [seven frozen trials](docs/validation/adaptive-generalization-2026-12-14.md).
+  Record the managed transport and cover repeated reads of an oversized draft.
+- [ ] Obtain independent approval for a fresh alternative to the historical
+  paired tests. Keep compiler controls outside the free construction score.
+
 - [x] Retain a constrained post-draft check where it fits and distinguish bad input,
   output and conflicting selectors in [recovery tests](docs/validation/design-recovery-2026-12-14.md).
   Keep resource denials terminal and verify the saved layout before rendering.
 
 - [ ] Close the [Auto/Medium execution gate](docs/validation/execution-stability-2026-12-13.md).
-  Preserve the failed browser contracts and the incomplete observer receipt
-  when evaluating a new revision.
+  Reach four verified deliveries in five fresh development tasks without
+  incorrect completions on an approved protocol. Preserve the failed browser
+  contracts and the incomplete observer receipt.
 
 - [x] Preserve complete source units across output cutoffs, use bounded corrective edits, and exercise both the normal and interrupted draft paths. [Adaptive drafts](docs/ENGINEERING.md#adaptive-drafts)
 
 - [x] Keep proposal recovery available after a local context reduction, classify terminal rejection safely and verify both failure and first-pass delivery. [Incident and checks](docs/validation/proposal-recovery-2026-12-13.md)
 
 - [x] Switch repair method on repeated rejected source, retain evidence through resume and surface terminal recovery counts. [Candidate recovery checks](docs/validation/candidate-recovery-2026-12-13.md)
-- [ ] Qualify recovery on new unscripted Auto jobs with installed models and curate reviewed failure patterns into existing learning cases.
+- [ ] Demonstrate verified recovery to delivery after a behavior-driven strategy switch on unseen work. Curate only operator-approved synthetic patterns into existing learning cases.
 
 - [x] Connect the React/Vite TypeScript profile to Auto, draft probes, browser checks, preview and retained edits.
 - [x] Pass [enforcing OCI](https://github.com/razmazlih/agents-system/actions/runs/49101597648/job/151043732693) on the React/Vite feature revision `ac303dfd`.

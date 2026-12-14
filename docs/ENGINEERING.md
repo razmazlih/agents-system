@@ -258,13 +258,13 @@ The installed command profiles include Python scripts, unittest, compileall, Jav
 
 ## Acceptance
 
-With the execution image and Ollama already available, run the actual HTTP to broker to Chromium path. Each command creates isolated synthetic data and saves evidence under the ignored output directory.
+The static and SQLite prompts in `scripts.accept_engineering` are historical.
+Live reuse is blocked. Use the [fresh evaluation procedure](FRESH_EVALUATION.md)
+with an installed image, authenticated HTTP, the Unix broker and independent
+Chromium checks. Keep the original criteria for a successor study.
 
-```sh
-.venv/bin/python -m scripts.accept_engineering --image "$relay_image" \
-  --model qwen2.5:7b --sample static --output output/engineering/static-checked
-.venv/bin/python -m scripts.accept_engineering --image "$relay_image" \
-  --model qwen2.5:7b --sample sqlite --output output/engineering/sqlite-verified
-```
-
-The static scenario requires a real offline npm build, runs Chromium at mobile and desktop widths, and loads the published preview and ZIP. The SQLite scenario runs a Python server as a separate UID from Chromium, adds a record through the UI and checks for it after navigating back. The harness independently repeats browser checks against the bytes it downloaded. The runner uses the preinstalled model through a private endpoint, defaulting to loopback port 21583. [Acceptance results](../STATUS.md)
+The static scenario requires a real offline npm build, Chromium at mobile
+and desktop widths, and checks of both preview and download. The SQLite
+scenario runs a Python server as a separate UID from Chromium, adds a record
+through the UI and checks for it after navigating back. The evaluator must
+repeat the behavioral checks on the downloaded bytes. [Results](../STATUS.md)

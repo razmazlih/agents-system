@@ -8,6 +8,8 @@ Relay היא סביבת עבודה עם AI בעברית ובאנגלית. לכל
 
 ב־Docker Desktop על Mac ברירת המחדל היא תקציב של 8GiB וחלון של עד 4,096 טוקנים. אפשר להפעיל [מדידת משאבים דרך הברוקר המקומי](docs/LOCAL_COMPOSE.md) בשני הצדדים. כך Relay יכולה להתחשב בזיכרון הפנוי במק, בהקשר שהפעולה דורשת ובמודלים שכבר טעונים. מדידה חסרה או מיושנת מחזירה את המסלול לתקרות השמרניות. [ניתוח התקלות](docs/validation/adaptive-investigation-2026-12-14.md) · [השוואת מודלים בפועל](docs/validation/adaptive-diagnostic-2026-12-14.md)
 
+בהערכה עם מודלים מקומיים אומתה מסירה אחת מתוך חמש משימות פיתוח חדשות. שתי משימות הביקורת נכשלו. היעד של ארבע מתוך חמש עדיין פתוח. [סיכום ותוצאות](docs/validation/adaptive-decision-2026-12-14.md) · [מדיניות בקשות חדשות](docs/FRESH_EVALUATION.md)
+
 ![מסך השיחה של Relay בעברית, עם בורר פרויקט ותיבת הודעה](docs/screenshots/relay-workbench-he.png)
 
 <a id="run-locally"></a><a id="server"></a><a id="install-on-a-private-server"></a>
@@ -105,6 +107,8 @@ cd agents-system
 | ממשק, שיחה ומקורות | [ממשק השיחה](frontend/conversations.js) · [תצוגת המקורות](frontend/chat-sources.js) · [API לשיחות](backend/conversations.py) · [אחסון שיחות](memory/conversations.py) |
 | סביבת פיתוח ותוצרים | [ניווט וכלי הפרויקט](docs/UNIFIED_FRONTEND.md) · [פעולות בסביבת הפיתוח](frontend/development.js) · [פרופיל React/Vite](execution/web_builds.py) · [מצב אימות](frontend/delivery-state.js) · [תצוגה והורדה](frontend/engineering.js) |
 | בחירת מסלול, מודלים ואימות | [ניתוב תוכנה](backend/strategy_routing.py) · [תכנון אדפטיבי](orchestration/adaptive.py) · [שער המודלים](models/gateway.py) |
+| התאמת מודל לפעולה | [צורכי הפעולה](orchestration/model_requirements.py) · [דירוג](models/routing.py) · [מדידת המק](models/desktop.py) · [תקציב וזמינות](models/resources.py) |
+| הערכות עם מודלים אמיתיים | [נוהל משימות חדשות](docs/FRESH_EVALUATION.md) · [יומן חד־פעמי](scripts/fresh_evaluation.py) · [איסוף ראיות בשיחה](scripts/fresh_engineering.py) |
 | ביצוע תוכנה ומסירה | [מתזמן השיחות](backend/conversation_runs.py) · [מנוע הפעולות](orchestration/action_engine.py) · [פעולות בניית מקור](orchestration/source_actions.py) · [גרסאות מאומתות](execution/engineering_revisions.py) |
 | חקירה ותיקון של טיוטה | [בחירת פעולה ושמירת התקדמות](orchestration/engineering_actions.py) · [תצפיות בסביבה מבודדת](execution/engineering_explore.py) · [אימות חוזר](orchestration/candidate_loop.py) |
 | כלים, מחקר ופיתוח | [רישום כלים](tools/registry.py) · [כניסה למחקר מתוך שיחה](backend/chat_research.py) · [איסוף וייחוס מקורות](integrations/research.py) · [סביבת ביצוע](execution/) |

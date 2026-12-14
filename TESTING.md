@@ -11,6 +11,7 @@ For focused adaptive coverage run
 These tests use synthetic inputs and transports. Run the Linux offline lanes
 with temporary PostgreSQL, then the affected browser and OCI lanes. Keep
 actual local inference and independent artifact checks separate.
+See the [seven-task receipt and subsequent checks](docs/validation/adaptive-generalization-2026-12-14.md).
 
 For [design recovery](docs/validation/design-recovery-2026-12-14.md), run
 `python -m unittest tests.test_staged_page tests.test_engineering_actions.WorkTests tests.test_engineering_actions.AdaptiveChatTests`.
@@ -20,7 +21,7 @@ to check actual rendering and the deliberately broken controls. Use a new
 conversation per real-model request and compare the downloaded ZIP and preview
 against independent user actions. A completed row alone does not qualify.
 
-For adaptive execution, run `python -m unittest tests.test_engineering_actions tests.test_engineering_explore tests.test_engineering_learning` and the gateway, repository and application tests. The authenticated Auto replay uses an injected transport. The enforcing Chromium probe lives in `tests.test_execution_delivery.PreviewBrowserOCITests`. Run the pinned public comparison separately from the evaluator-controlled paired round. Keep private inputs, judge packets, browser credentials and raw traces out of Git. [Run record](docs/validation/adaptive-execution-2026-12-12.md)
+For adaptive execution, run `python -m unittest tests.test_engineering_actions tests.test_engineering_explore tests.test_engineering_learning` and the gateway, repository and application tests. The authenticated Auto replay uses an injected transport. The enforcing Chromium probe lives in `tests.test_execution_delivery.PreviewBrowserOCITests`. Retain the historical public comparison separately from evaluator-controlled rounds. Keep private inputs, judge packets, browser credentials and raw traces out of Git. [Run record](docs/validation/adaptive-execution-2026-12-12.md)
 
 Qualify Relay on an Apple Silicon MacBook with the [Mac checklist](docs/MAC_ACCEPTANCE.md). The native shell launcher requires macOS ARM64. Linux CI runs the full offline suite and qualifies enforcing OCI separately. Scripted provider, browser and real native-model results provide different evidence.
 
@@ -62,6 +63,10 @@ Install the locked JavaScript dependencies with `npm ci --prefix tests/browser`.
   --output output/website-delivery-replay
 ```
 
+The [latest local replay](docs/validation/adaptive-generalization-2026-12-14.md#delivery-checks-on-the-runtime-commit)
+passed two cases. The shift repair fixture failed on both the reference and
+candidate via HTTP. Keep this failure visible when interpreting the suite.
+
 The test types each request into the authenticated chat UI. It exercises automatic engineering routing, the production broker protocol and browser driver, file-by-file generation, truncation fallback, correction after a failed total check, and delivery links. It independently checks the preview and unedited ZIP contents at 390 and 1280 px. The fixture uses Codex-authored synthetic site bytes and scripted local HTTP responses. Its browser runs on the host against allowlisted fixture bytes. The installed-model gate uses an enforcing OCI engine and evaluates the model's own output. [Installed-model setup and commands](docs/ENGINEERING.md#acceptance)
 
 ## Software delivery and follow-up through Auto
@@ -74,7 +79,7 @@ RELAY_TEST_PRIVATE_SERVICE_IMAGE="$(docker image inspect --format '{{.Id}}' rela
   .venv/bin/python -m unittest tests.test_private_service
 ```
 
-The Relay Next cohort exercises 20 public bilingual tasks through authenticated Auto. It pins a local model digest and an already installed execution image, then grades the exact browser artifact or reviewed repository revision. Each case uses a disposable project and records independent checks, resource blockers and unverified completions. [Commands and matched baseline protocol](docs/validation/relay-next-acceptance.md)
+The historical Relay Next cohort used 20 published bilingual tasks through authenticated Auto. Live reuse is blocked. It pins a local model digest and an already installed execution image, then grades the exact browser artifact or reviewed repository revision. Each case uses a disposable project and records independent checks, resource blockers and unverified completions. [Commands and matched baseline protocol](docs/validation/relay-next-acceptance.md)
 
 Run the authenticated routing regression and the two-turn scripted expense app. The second command uses an installed Chromium and Node. It sends two Hebrew messages through the normal HTTP endpoint, verifies a calculation failure and its repair through the Unix broker, and independently grades add, edit, delete, totals, reload and search over the downloaded versions at two widths. The host browser runs reviewed fixture bytes only.
 
@@ -85,15 +90,12 @@ The authenticated routing regression also reads the original engineering submiss
 .venv/bin/python -m tests.expenses_delivery_replay --output output/expenses-delivery-replay.json
 ```
 
-On a Mac with Ollama running and the [execution image already installed](docs/ENGINEERING.md#start-the-private-runtime), run this from a clean checkout while the workbench is stopped. It detects the native Relay model selection or first available local chat model. Supply `--model` for a specific installed tag and `--expected-digest` to repeat a run with the same weights.
-
-```sh
-.venv/bin/python -m scripts.accept_local_execution --software --development --run-local-model \
-  --image "$(docker image inspect --format '{{.Id}}' relay-execution:phase2)" \
-  --output output/execution-first.json
-```
-
-This runs one short chat, one repair on a disposable repository, one static website and two turns on one expense app. The real app bytes are tested only with an enforcing local OCI engine. The JSON records readiness, exact model digest, strategies, accounting, elapsed times, verification results and delivered digests. Choose a fresh output path for each run.
+The original four-part local execution acceptance used a chat, repository repair,
+static website and two-turn expense application. The published inputs are
+reserved for regression. For a new capability trial use the [fresh engineering
+observer](docs/FRESH_EVALUATION.md#running-a-fresh-diagnostic), an installed
+immutable execution image and independent checks for the exact downloaded
+and previewed result. Keep prompts and grades in evaluator custody.
 
 ## Safari check for the delivered shift site
 
@@ -106,43 +108,32 @@ In the ordinary Relay chat on the Mac, open the completed turn for **המשמר�
 
 ## Single Machine real chat
 
-The opt-in real gate starts the native launcher against disposable SQLite
-and opens the authenticated workbench in Chromium. The launcher routes each
-operation automatically. The supplied tag is the direct Ollama comparison.
-The gate checks response attribution, text quality, cancellation, history,
-automatic routing after restart, persistence of the first post-restart answer
-across reload, and paired timing. Install the locked browser dependencies with
-`npm ci --prefix tests/browser`, then run:
-
-```sh
-node tests/browser/accept-local-chat.cjs --model YOUR_INSTALLED_MODEL
-```
-
-On macOS, the gate starts Chrome in a visible window with a temporary profile.
-The recorded foreground run reached cancellation after headless Chrome disconnected.
-Add `--headless` to compare using the same installed executable. The receipt includes
-the browser version, launch mode and last checkpoint at disconnect. A disconnect
-fails the run.
+The original paired browser gate measured cancellation, text quality, restart,
+persistence and timing against direct Ollama. The fixed prompt sequence in
+`tests/browser/accept-local-chat.cjs` is blocked for live use. Preserve earlier
+receipts, including the headless disconnect. Use the [scripted browser
+suite](#repeatable-chrome-e2e) for deterministic coverage.
 
 [Runtime configuration and alternate Chromium executable](docs/SINGLE_MACHINE.md#verify-a-release) ·
 [Measured results](docs/validation/single-machine-2026-12-06.md)
 
-For the native Hebrew verification regression, run `.venv/bin/python -m unittest tests.test_adaptive_gateway.AdaptiveGatewayTests`. The scripted Ollama transport covers a valid first answer, recovery from a mixed-language draft with the selected model, and rejection when the retry still mixes languages. For an installed-model spot check, submit `תבנה מחשבון` in a fresh Hebrew chat and check the saved answer and model receipt. If the answer contains code, check that it performs the requested calculation. A completed run alone does not establish that the calculator works.
+For the native Hebrew verification regression, run `.venv/bin/python -m unittest tests.test_adaptive_gateway.AdaptiveGatewayTests`. The scripted Ollama transport covers a valid first answer, recovery from a mixed-language draft with the selected model, and rejection when the retry still mixes languages. For a local capability check use a fresh request and independently verify the result.
 
 ### Short installed-model check with optional software delivery
 
-From a clean Relay checkout with the Python environment already configured, run one short authenticated chat against an explicitly installed Ollama model. A bare preflight omits `--run-local-model`. Add `--development --image sha256:<full-installed-image-id>` to the same command to include one small repository repair and one three-file website.
+A local preflight can check installed weights, operator state, residency,
+memory, power and thermal headroom. Reserve the endpoint for the preflight
+and keep the workbench stopped. Use an installed tag and a new output file.
 
 ```sh
-.venv/bin/python -m scripts.accept_local_execution --model qwen2.5:7b \
-  --context 8192 --run-local-model --output output/local-execution-smoke.json
+.venv/bin/python -m scripts.accept_local_execution --model "$installed_tag" \
+  --context 8192 --output "$private/preflight.json"
 ```
 
-Use an idle Ollama instance on the same machine. The check reads model identity and capabilities, rejects other resident models and checks host memory, power and thermal headroom. For another checkout, a relocated workbench or Compose, pass `--operator-state` with that workbench's actual state directory while its scheduler is stopped. The check uses the existing lock when present. Ollama does not expose a reliable queue for another client using the same model. Reserve the selected endpoint for the duration of this check. `--expected-digest` can bind a second run to the digest in the first receipt.
-
-The optional development lane runs only with the immutable preinstalled image and an enforcing local OCI engine. The native Docker socket is used by default. Set `--socket` for another local Unix socket or use `--engine podman` on supported Linux installations. The session uses a fresh SQLite file, temporary projects, one active job, a per-turn model call limit and fixed token and time budgets. The repository's independent evaluator checks the adopted synthetic revision. The website evaluator checks the exact delivered ZIP at both widths and verifies the delivered document's preview policy in the sandbox.
-
-The private JSON receipt records Git and model identity, effective context, limits, attempts, usage, exit reasons and artifact digests when available. It links the artifact and the first observed failure to the run. Only requested lanes affect the exit code. `READY` is preflight, `VERIFIED` means the requested checks passed, `FAILED` exits 1, and missing prerequisites report `BLOCKED` and exit 2. The tool removes its temporary state at exit. Results are a development smoke for this installed model and host.
+The old `--run-local-model` path is blocked for published inputs. A `READY`
+result is a preflight only. Use a [new plan](docs/FRESH_EVALUATION.md)
+for live work. Keep the original digest, role, isolation, accounting and
+independent behavioral requirements when defining a replacement protocol.
 
 ## Visual Intelligence
 
@@ -304,12 +295,14 @@ The eighth browser flow takes an equipment inventory through two scripted design
 .venv/bin/python tests/browser/run.py --flow application --application-screenshot "$results/equipment.png"
 ```
 
-The autonomous CRM gate separately submits the original Hebrew request and a follow-up to Relay. Its supervisor checks the provider identity and calls, exercises live application records and role denials, checks browser behavior at 390 and 1280 pixels, and tests the exported release against fresh storage and a prior installation. The opt-in command permits up to two actual attempts against the specified local model. Keep all outcomes in the receipt. A connection refusal records the attempted model path and its blocker. The preflight command checks the local inventory without submitting a goal. [Managed application criteria](docs/MANAGED_APPLICATIONS.md)
+The historic autonomous CRM gate required both an initial request and a
+follow-up, local model identity, role denials, record operations, 390 and
+1280 px browser checks and export tests on new and existing storage. Preserve
+[the criteria](docs/MANAGED_APPLICATIONS.md). Only the inventory preflight
+is available for those published tasks.
 
 ```sh
 .venv/bin/python -m scripts.accept_managed_crm --output "$results/crm-preflight.json"
-# Run with the approved local model on the selected Cloud host.
-.venv/bin/python -m scripts.accept_managed_crm --run-local-model --attempts 2 --output "$results/crm.json"
 ```
 
 Keep each run's sibling artifact directory private. To check an already running, operator-authorized project, supply its Relay administrator token through the `ADMIN_TOKEN` environment variable and select a fresh private output directory. The preview check obtains project-bound access, signs in as a reader and captures desktop and mobile screenshots of actual project data.
@@ -342,8 +335,7 @@ Run the existing offline, browser, app-container and OCI tiers, then collect the
 results=$(mktemp -d)
 .venv/bin/python -m scripts.validation_evidence repository-fixture --output "$results/workflow.json"
 .venv/bin/python -m scripts.accept_repository_model --image "$image" --output "$results/model-preflight.json"
-# With approved local weights and an enforcing Cloud broker, use a fresh filename.
-.venv/bin/python -m scripts.accept_repository_model --image "$image" --run-local-model --output "$results/model.json"
+# Fixed-input live acceptance is blocked pending an approved fresh protocol.
 ```
 
 Set `image` to the immutable execution image ID from the OCI build below. The live gate requires original tests, independently graded invoice repair, a subsequent coordinated discount feature and the historical report-fence regression. It requires actual local provider provenance, a stable model digest and zero external spend. Its default invocation only checks prerequisites. [Acceptance criteria and historical source](docs/REPOSITORY_ENGINEERING.md)
@@ -381,13 +373,16 @@ docker --host=unix:///var/run/docker.sock build \
 
 # Read-only check for an already installed local qwen2.5:7b. No download.
 .venv/bin/python -m scripts.validation_evidence real-model --output output/validation/model-preflight.json
-# On an authorized Cloud loopback server with the matching local weights, run the four-case task gate.
-.venv/bin/python -m scripts.validation_evidence real-model --run-local-model --output output/validation/model.json
+# The former four-case live gate now reports fresh_prompt_required.
 ```
 
 The receipt command returns 0 for VERIFIED, 1 for FAILED and 2 for BLOCKED. Preserve a failed or blocked receipt under its own run directory before retrying. The real-model gate requires all four task answers to match, actual local calls and zero external spend. This workload measures exact answers on public fixtures. Other autonomy claims have their own end-to-end criteria. [Contract](docs/NEXT_ITERATION_CONTRACT.md) · [Latest receipts](docs/NEXT_ITERATION_STATUS.md) · [Capability-specific gates](docs/VALIDATION_BACKLOG.md)
 
 ## Phase 7 platform acceptance
+
+> For phases 3–7, the following commands preserve the historical protocols.
+> Run fixture lanes and non-inference checks only. Any path that would expose
+> published inputs to a real model remains blocked. [Current live procedure](docs/FRESH_EVALUATION.md)
 
 The [acceptance matrix](docs/PLATFORM_ACCEPTANCE.md) records the status, evidence boundary and test receipts for scenarios A through H. Reproduce with a verified full local Git baseline, an already built immutable execution image and the selected installed loopback model. Use disposable output and state. The public research scenario sends fixed approved requests. Model, browser, OCI and Mock evidence are distinct.
 
@@ -550,7 +545,7 @@ The runner starts a disposable loopback server with Mock inference, creates ephe
 
 ## Phase 1 model comparison
 
-Use only a trusted private endpoint with the selected weights already installed. The evaluator runs the same six bundled Hebrew/English cases in direct and multi-agent modes. Review its per-case anchors, worker text, usage and verification verdicts separately from operational completion. Mock runs exercise the plumbing and leave quality scores empty. [Measurements and commands](BENCHMARK_GUIDE.md)
+The original direct and multi-agent comparison used six shared bilingual cases. Its fixed-input Live comparison is blocked. Review its per-case anchors, worker text, usage and verification verdicts separately from operational completion. Mock runs exercise the plumbing and leave quality scores empty. [Measurements and commands](BENCHMARK_GUIDE.md)
 
 A separate native HTTP check used existing Qwen 2.5 7B weights against disposable SQLite. It tested the capability catalog's memory filter, literal arithmetic, typed shared-note retrieval beside a same-title private note, and transcript storage. The crash and storage upgrade rehearsals used Mock and local subprocesses. [Observed results](STATUS.md)
 

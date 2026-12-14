@@ -1,5 +1,11 @@
 # Relay Next Auto public regression
 
+> Historical protocol. The following fixed-input commands document previous
+> measurements and criteria. Live submissions of published cases and
+> identical-input paired reruns are blocked. Keep the offline tests and
+> evidence review. Use a [fresh private round](../FRESH_EVALUATION.md)
+> for new evidence. A protocol change requires independent approval.
+
 For acceptance on unseen tasks, use the [rotating private package protocol](../CODEX_COMPARISON.md#rotating-relay-acceptance-for-each-iteration).
 
 The public cohort contains 20 synthetic tasks in Hebrew and English. Every prompt goes through the authenticated Auto conversation endpoint. Repo tasks seed a temporary project through the approved import route. Only the evaluator reviews and adopts candidates in that project. No shared database, user project, paid provider, external dependency acquisition or public deployment participates.

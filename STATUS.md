@@ -1,5 +1,24 @@
 # Status
 
+## Adaptive execution and seven new tasks · 2026-12-14
+
+The [frozen Auto/Medium trial](docs/validation/adaptive-generalization-2026-12-14.md)
+verified one of five development tasks and neither control. A free-source site
+passed 148 browser checks. The earlier four-of-five target remains open.
+The sample recorded 40 dispatches, 52,351 charged tokens and two incorrect
+completions. Three calls lacked full terminal attribution. The real
+strategy switch on a repeated failure did not produce a delivery.
+Neither [follow-up](docs/validation/adaptive-followup-2026-12-14.json)
+delivered. All 1,826 offline tests and 35 enforcing OCI checks passed.
+A separate scripted website replay passed 2/3. The same repair-evidence
+mismatch appeared on both reference and candidate via HTTP.
+
+The branch adds optional [Mac telemetry](docs/LOCAL_COMPOSE.md) and
+[single-use evaluation](docs/FRESH_EVALUATION.md). Existing installations
+retain the conservative fallback. The hosted validation suite covers software
+regressions. It cannot certify autonomous performance or replace protected
+evaluation.
+
 ## Design recovery · 2026-12-14
 
 The [incident and isolated checks](docs/validation/design-recovery-2026-12-14.md)

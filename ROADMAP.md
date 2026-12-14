@@ -2,13 +2,22 @@
 
 ## Adaptive execution
 
+Use the [fresh evaluation policy](docs/FRESH_EVALUATION.md) for subsequent
+real-model trials. Require evaluator custody, precommitted allocations, new
+logic and held-out behavioral checks. Keep costs and failures in each arm.
+Where an original gate needs identical inputs, retain its status and obtain
+approval for a replacement protocol before changing the criterion.
+
 Track [short collection builds and post-draft recovery](docs/validation/design-recovery-2026-12-14.md)
 separately from open-ended development. Measure field relevance and delivery
 behavior with additional unseen requests and more than one eligible local model.
 
 The [five-task evaluation](docs/validation/execution-stability-2026-12-13.md) blocks
-the merge. Prioritize separating invalid browser plans from broken
-implementations before spending the correction budget on source edits.
+the merge. Keep invalid verification plans separate from implementation
+defects and [measurement failures](docs/validation/adaptive-probes-2026-12-14.md).
+The [new seven-task trial](docs/validation/adaptive-generalization-2026-12-14.md)
+also verified only one development task. Prioritize observable, valid checks
+and the distinction between a blocked edit and a completed answer.
 
 Measure fresh browser builds and incremental edits separately. Track incomplete writes, repeated reads, verification failures and independent browser results on new workloads before generalizing the development results.
 

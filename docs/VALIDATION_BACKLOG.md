@@ -1,10 +1,27 @@
 # Validation backlog for phases 8–14
 
+## Scope of fresh evidence
+
+The [local Auto investigation](validation/adaptive-investigation-2026-12-14.md)
+and [comparison](validation/adaptive-diagnostic-2026-12-14.md) exercise
+per-action local model choice. An observed strategy switch in the
+[diagnostic series](validation/adaptive-probes-2026-12-14.md) did not produce
+a verified delivery. Keep the original protected gates and their historical
+thresholds. A future trial needs [fresh input commitments](FRESH_EVALUATION.md)
+and an independent operator-approved successor where paired inputs were mandatory.
+
+The [seven-task sample](validation/adaptive-generalization-2026-12-14.md)
+verified 1/5 development assignments, 0/2 controls. A real handoff from
+lightweight intent to stronger implementation was observed. Managed repair
+changed the selected tag but lacked complete transport evidence. Keep
+handoff quality, correct plans, existing edits and blocked-scope reporting
+open until a fresh evaluation establishes them.
+
 ## Relay Next execution recovery
 
-The [proposal recovery check](validation/proposal-recovery-2026-12-13.md) covers a single pinned local model on the scoped compatibility path. An actual switch across local models and generalization to unseen work remain open.
+The [proposal recovery check](validation/proposal-recovery-2026-12-13.md) covers a single pinned local model on the scoped compatibility path. Successful repair after switching models on that path remains open.
 
-Qualify the feature revision with the pinned Gemma profile and unchanged external evaluator. Keep separate evidence for the final fixed cohort, the independent holdout, the browser workflow and the OCI policy checks. [Current evidence and inputs](validation/relay-execution-recovery-2026-12-10.md)
+Preserve prior pinned Gemma and external evaluator receipts. Keep separate evidence for the historical fixed cohort, the independent holdout, the browser workflow and the OCI policy checks. [Current evidence and inputs](validation/relay-execution-recovery-2026-12-10.md)
 
 The [focused local page regression](validation/local-page-auto-2026-12-11.md) provides two target bindings and a false-success control. Independent acceptance still uses its own inputs and evaluator.
 

@@ -1,0 +1,284 @@
+{
+  "gates": {
+    "browser-chat": {
+      "failures": [],
+      "log_sha256": "81289093300375983699085527e167fbefef8628d9f91b78f8137953223878bd",
+      "pass_messages": 3,
+      "started_scenarios": [
+        "chat-shell.js",
+        "chat-history.js",
+        "chat-plan.js",
+        "chat-markdown.js"
+      ],
+      "status": "passed"
+    },
+    "browser-development": {
+      "failures": [],
+      "log_sha256": "8d55bc07558aa94fdf9b3c4132792b2b2915b2f306ed1d4f1faf8d88af2c0312",
+      "pass_messages": 1,
+      "started_scenarios": [
+        "development.js"
+      ],
+      "status": "passed"
+    },
+    "browser-repository": {
+      "failures": [],
+      "log_sha256": "28bda7a62f9863f506e2f6141765c47241f4371cf9892d6753143b9dee603f0b",
+      "pass_messages": 1,
+      "started_scenarios": [
+        "repository.js"
+      ],
+      "status": "passed"
+    },
+    "oci": {
+      "log_sha256": "608d79d977e4452bc96fe1c30e0f67091e1313a0829c2c366ad3c504967da2cb",
+      "seconds": 263.979,
+      "tests": 35
+    },
+    "replay": {
+      "cases": [
+        {
+          "case": "shifts",
+          "reason": "private_browser_check_failed",
+          "status": "FAILED"
+        },
+        {
+          "case": "journal",
+          "checks": 32,
+          "preview_archive_match": true,
+          "status": "VERIFIED",
+          "zip_sha256": "0cc2b786cf2290ad14ed32fda2c19d2fca366e5d9daef2c3760f45eb9e6136b0"
+        },
+        {
+          "case": "converter",
+          "checks": 32,
+          "preview_archive_match": true,
+          "status": "VERIFIED",
+          "zip_sha256": "115a44184b86fa68fea2f0b4f9a6b1db1fbc8accd830e605e91533219b087ef0"
+        }
+      ],
+      "commit": "0ed5656609552b09b978b39f52fd1e0a8773ee47",
+      "log_sha256": "d0dc6f2085429a63dfec177b65ccbeb175062aedb9a7971265f5d53ef4c8bc40",
+      "receipt_sha256": "d163a4911aa3f47bfcc2e0d9339d604cbaee59c2c989498fe0109e420736a0e9",
+      "status": "FAILED"
+    },
+    "replay-api": {
+      "cases": [
+        {
+          "case": "shifts",
+          "failed_checks": [
+            [
+              390,
+              "click_expect_change",
+              "text_unchanged",
+              "0"
+            ],
+            [
+              1280,
+              "click_expect_change",
+              "text_unchanged",
+              "0"
+            ]
+          ],
+          "fixture_errors": 2,
+          "reason": "wrong_runtime_repair_evidence",
+          "status": "FAILED"
+        }
+      ],
+      "commit": "0ed5656609552b09b978b39f52fd1e0a8773ee47",
+      "log_sha256": "6c850bebb26c8d8d81b2ad30a21844126abbddd89420931f394712d61a60d8c8",
+      "receipt_sha256": "67076e4dff3c616706b941d5cc52b350b27645c59dc9e3fe3290b31ce0665cd4",
+      "status": "FAILED"
+    },
+    "replay-reference": {
+      "cases": [
+        {
+          "case": "shifts",
+          "failed_checks": [
+            [
+              390,
+              "click_expect_change",
+              "text_unchanged",
+              "0"
+            ],
+            [
+              1280,
+              "click_expect_change",
+              "text_unchanged",
+              "0"
+            ]
+          ],
+          "fixture_errors": 2,
+          "reason": "wrong_runtime_repair_evidence",
+          "status": "FAILED"
+        }
+      ],
+      "commit": "7e9b682bbd62e1aa3c3dd55cad344c83d070a069",
+      "log_sha256": "9635dd928ff87fb320eff6c9b13abff8bd52702ef40ff6a4b05398ae5a673f68",
+      "receipt_sha256": "c27daf8dd4bc6284d25378c3036b2c60e1475e21bafdef5a503bdab443d2b90e",
+      "status": "FAILED"
+    }
+  },
+  "h1_before_development_sha256": "35fb28f7b0865921936d2ca9a6ae076fd011387dab870bc4406f23bfd19a8b6d",
+  "offline": [
+    {
+      "commit": "9f50dd82415b74664c15699a80596442b1d7ac31",
+      "log_sha256": "26f9bc42d55d8590ef7719b8eae1b12049e467c1f45061069a216515ab52dd15",
+      "seconds": 124.207,
+      "tests": 1746,
+      "tree": "e0240ace7948dee48060029aff15787929a421db"
+    },
+    {
+      "commit": "130a811118ee685a726d1b3d51bcc009b867f42f",
+      "log_sha256": "153f2b3461f6296cfbd39eb32e52aa79f0b77c3248e8f2f2f2f1c18a342d618f",
+      "seconds": 122.497,
+      "tests": 1750,
+      "tree": "f250b9b9a19658ccf7f9d0bbf8d61b9584fff7c5"
+    },
+    {
+      "commit": "48b61729502c7a2853d53a3df91228466b70544f",
+      "log_sha256": "577617fd7bc99147ba305a771d7c43547affd37356b0c88f7c06676e582be378",
+      "seconds": 129.458,
+      "tests": 1781,
+      "tree": "21ab9b8ed7094e4dd794a6ee1069ce32a6fdd6fd"
+    },
+    {
+      "commit": "038ac0f415f22a95ea598e0986a054d584911d13",
+      "log_sha256": "5891250195ec4137187bc31d2015000ee2a0f69eaea0fcbd0f2125f1632cbf85",
+      "seconds": 129.598,
+      "tests": 1788,
+      "tree": "c101b9ca6dc28df172dde883052453da202da226"
+    },
+    {
+      "commit": "c8a2e8f15575e08d8f5a32cdd1312cf178105865",
+      "log_sha256": "306e3481842d0991e9445a8cfb05a3f1a87f5f5aa2648fc05374f7f2a70e5d92",
+      "seconds": 129.731,
+      "tests": 1790,
+      "tree": "c8c13bfd58acc9bef5b6e2fe581d704e7e7c593e"
+    },
+    {
+      "commit": "579cddc87192ae4e2353f04cf0843de02bdc2ecb",
+      "log_sha256": "52fc1c6368e11e588c11f9ce07dc2267ba6cdf5e7e39e610a88b9a3dd1d7d71e",
+      "seconds": 132.164,
+      "tests": 1816,
+      "tree": "a28f6d096a23ad2852d8a41dbdd132bc0f044f7b"
+    },
+    {
+      "commit": "4548517e880c9fe8b32db487841ded07d9c9768c",
+      "log_sha256": "84ba84e5d06654e243c68ba9261c0785309ba946c7892e3c4d50c9a7dd9c5ee3",
+      "seconds": 132.552,
+      "tests": 1820,
+      "tree": "03627e6a5d75b7afdc1f503e86b4627256a24c7c"
+    },
+    {
+      "commit": "6ca48605937bb1f439e409c5343f5d72b5f0c7dc",
+      "log_sha256": "dbbf6c5b2f391a67bcaf0bf29699e2814a18ddce2f124b8225961187270b13be",
+      "seconds": 133.176,
+      "tests": 1821,
+      "tree": "63b6347e03863dba80e21249cb865ae0c41b6f82"
+    },
+    {
+      "commit": "0ed5656609552b09b978b39f52fd1e0a8773ee47",
+      "log_sha256": "7763bf1f3dfa5b1722bce6e6698da7a7f67089dd435ebba89781cc3d5100c76d",
+      "seconds": 128.336,
+      "tests": 1826,
+      "tree": "8eff51e5c13e82e8fbdf99e24ed5373701489fed"
+    }
+  ],
+  "offline_command": "python -m scripts.test_offline all --with-postgres",
+  "reference": "7e9b682bbd62e1aa3c3dd55cad344c83d070a069",
+  "repeated_inspection_events": {
+    "h1-03": [
+      {
+        "event": "repeated_action",
+        "event_id": 70
+      },
+      {
+        "attempt": 4,
+        "event": "focused_patch",
+        "event_id": 71
+      },
+      {
+        "event": "inspect_and_repair",
+        "event_id": 82,
+        "reason": "repeated_failure"
+      },
+      {
+        "event": "repeated_action",
+        "event_id": 97
+      },
+      {
+        "event": "repeated_action",
+        "event_id": 102
+      }
+    ],
+    "h1-04": [
+      {
+        "event": "repeated_action",
+        "event_id": 62
+      },
+      {
+        "event": "repeated_action",
+        "event_id": 67
+      }
+    ],
+    "h2-02": [
+      {
+        "event": "repeated_action",
+        "event_id": 40
+      },
+      {
+        "attempt": 5,
+        "event": "focused_patch",
+        "event_id": 41
+      },
+      {
+        "event": "repeated_action",
+        "event_id": 46
+      }
+    ]
+  },
+  "reservations": {
+    "diag": {
+      "assigned": 6,
+      "attempts": 36,
+      "developer_exposed": 6,
+      "first_exposure": "2026-12-14T08:37:24.169761+00:00",
+      "last_sealed": "2026-12-14T08:46:10.466039+00:00",
+      "n_signatures": 157,
+      "reserved_at": "2026-12-14T08:37:12.846176+00:00",
+      "used_for_change": 4
+    },
+    "holdout1": {
+      "assigned": 7,
+      "attempts": 40,
+      "developer_exposed": 3,
+      "first_exposure": "2026-12-14T09:18:52.577674+00:00",
+      "last_sealed": "2026-12-14T09:31:51.285539+00:00",
+      "n_signatures": 208,
+      "reserved_at": "2026-12-14T09:18:40.509004+00:00",
+      "used_for_change": 3
+    },
+    "holdout2": {
+      "assigned": 2,
+      "attempts": 8,
+      "developer_exposed": 0,
+      "first_exposure": "2026-12-14T09:38:13.464027+00:00",
+      "last_sealed": "2026-12-14T09:43:27.618802+00:00",
+      "n_signatures": 66,
+      "reserved_at": "2026-12-14T09:38:04.511972+00:00",
+      "used_for_change": 0
+    },
+    "probes": {
+      "assigned": 3,
+      "attempts": 11,
+      "developer_exposed": 3,
+      "first_exposure": "2026-12-14T09:08:08.643115+00:00",
+      "last_sealed": "2026-12-14T09:10:52.031961+00:00",
+      "n_signatures": 64,
+      "reserved_at": "2026-12-14T09:07:54.608015+00:00",
+      "used_for_change": 2
+    }
+  },
+  "runtime": "0ed5656609552b09b978b39f52fd1e0a8773ee47"
+}
