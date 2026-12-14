@@ -174,7 +174,10 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
                     "Which repository should Relay use? Attach it or import source files into this project.",
                 )
         artifact = context["artifact"]
-        base = artifact if artifact and artifact["mode"] == mode else None
+        # The chat head still protects submission from concurrent changes.
+        # Only a continuation should inherit the previous source and checks.
+        new_source = mode == "engineering" and selected.intent == "build"
+        base = artifact if artifact and artifact["mode"] == mode and not new_source else None
         if base is not None and mode == "engineering" and not base["revision"]:
             return routing_error(422, "prior_delivery_unavailable",
                                  "This older delivery has no retained source. Import its downloaded source into the project to continue.")

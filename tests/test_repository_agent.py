@@ -77,6 +77,56 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
                                 budget=RunBudget(16000, timeout_seconds=timeout_seconds), persist=self.copies.append,
                                 emit=lambda *event: self.events.append(event), state=state, user_context=user_context)
 
+    async def test_empty_scope_distinguishes_read_only_files_from_missing_checks(self):
+        self.broker.paths = []
+        with self.assertRaises(ExecutionError) as denied:
+            await self.run_agent([], scope={})
+        self.assertEqual((denied.exception.code, denied.exception.category), ("scope_denied", "source_profile"))
+        self.assertFalse(self.model.calls)
+        inspect = self.broker.call
+
+        async def empty(project, op, args):
+            return dict(await inspect(project, op, args), files=[], checks={"files": 0})
+
+        with patch.object(self.broker, "call", empty):
+            with self.assertRaises(ExecutionError) as no_files:
+                await self.run_agent([], scope={})
+            self.assertEqual(no_files.exception.category, "edit_scope")
+            with self.assertRaises(ExecutionError) as no_checks:
+                await self.run_agent([], scope={"test_only": True})
+            self.assertEqual(no_checks.exception.code, "checks_unavailable")
+            self.assertFalse(self.model.calls)
+
+    async def test_denied_read_changes_next_choices_and_survives_resume_and_repagination(self):
+        original = self.broker.call
+        denied = []
+
+        async def restricted(project, op, args):
+            if args.get("path") == "outside.txt":
+                denied.append(op)
+                raise ExecutionError("scope_denied", "PRIVATE_REASON", category="read_scope")
+            return await original(project, op, args)
+
+        first = ['{"plan":["Inspect requirements"]}', '{"action":"read","path":"outside.txt"}']
+        with patch.object(self.broker, "call", restricted), patch.object(Decisions, "uses_ollama", True, create=True):
+            with self.assertRaises(asyncio.CancelledError):
+                await self.run_agent([*first, asyncio.CancelledError()])
+            retry = self.model.calls[-1]
+            self.assertEqual(retry["response_schema"]["properties"]["path"]["enum"], ["a.py"])
+            self.assertNotIn("PRIVATE_REASON", retry["prompt"])
+            self.assertNotIn("outside.txt", retry["prompt"])
+            self.assertIn("stop", json.loads(retry["prompt"])["correction"]["repair"])
+            resume = next(s for s in reversed(self.copies) if s["stage"] == "act" and s["repairs"] == 1)
+            with self.assertRaises(ExecutionError) as repeated:
+                await self.run_agent(['{"action":"read","path":"outside.txt","offset":5}'], state=resume)
+            self.assertEqual((repeated.exception.code, repeated.exception.category), ("scope_denied", "read_scope"))
+            self.assertEqual(denied, ["repository.explore"])
+            self.assertNotIn("outside.txt", str(self.events))
+            with self.assertRaisesRegex(ExecutionError, "Model stopped"):
+                await self.run_agent(['{"action":"read","path":"a.py"}', '{"action":"stop"}'],
+                                     state=copy.deepcopy(resume))
+            self.assertIn("return 1", self.model.calls[-1]["prompt"])
+
     async def test_literal_scope_can_only_narrow_existing_broker_paths(self):
         async def run(target, scope):
             runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
@@ -422,6 +472,33 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         options = self.model.calls[-1]["response_schema"]["properties"]["action"]["enum"]
         self.assertNotIn("verify", options)
         self.assertTrue({"read", "search", "patch", "stop"} <= set(options))
+        self.assertIsNone(self.copies[-1]["adoption"])
+
+    async def test_automatic_failed_check_consumes_the_verify_action_for_that_revision(self):
+        inspect = self.broker.call
+        checks = []
+        source, revision = "c" * 64, "d" * 64
+
+        async def broker(project, operation, args):
+            if operation == "repository.explore" and args.get("kind") == "diff":
+                return dict(source_sha256=source, candidate_revision=revision,
+                            changes=[dict(path="a.py", diff="-return 1\n+return 3", truncated=False)])
+            if operation == "repository.verify":
+                checks.append(args)
+                return dict(ok=False, source_sha256=source, base=BASE, exit_code=1, diagnostic="tests_failed",
+                            tests=dict(run=1, failures=1, errors=0, skipped=0, expected_failures=0, unexpected_successes=0))
+            return await inspect(project, operation, args)
+
+        with patch.object(self.broker, "call", broker), patch.object(Decisions, "uses_ollama", True, create=True):
+            with self.assertRaisesRegex(ExecutionError, "Model stopped"):
+                await self.run_agent(['{"action":"read","path":"a.py"}',
+                                      '{"action":"patch","edits":[{"path":"a.py","search":"return 1","replacement":"return 3"}]}',
+                                      '{"action":"verify"}', '{"action":"stop"}'])
+        self.assertEqual(len(checks), 1)
+        self.assertEqual(self.copies[-1]["repairs"], 1)
+        retry = self.model.calls[-1]
+        self.assertNotIn("verify", retry["response_schema"]["properties"]["action"]["enum"])
+        self.assertEqual(json.loads(retry["prompt"])["verification"]["source_sha256"], source)
         self.assertIsNone(self.copies[-1]["adoption"])
 
     async def test_rejected_anchor_reuses_only_the_matching_candidate_read(self):
@@ -1144,8 +1221,12 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             schema = self.model.calls[-1]["response_schema"]
             self.assertEqual(schema["required"], ["accept", "reason"])
             self.assertEqual(schema["properties"]["accept"], {"type": "boolean"})
+            self.assertIn("360 characters", self.model.calls[-1]["system"])
             self.assertNotIn("response_schema", self.model.calls[2])
             self.assertNotIn("PRIVATE_REVIEW", str(self.model.calls[-1]["system"]))
+            overlong = json.dumps({"accept": True, "reason": "a" * 361})
+            with self.assertRaisesRegex(InvalidReport, "Invalid repository review"):
+                await self.run_agent([*actions, overlong, overlong], user_context=context)
             with self.assertRaisesRegex(InvalidReport, "Invalid repository review"):
                 await self.run_agent([*actions, malformed, malformed], user_context=context)
             rejection = '{"accept":false,"reason":"Correct the candidate body."}'

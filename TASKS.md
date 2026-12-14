@@ -10,7 +10,8 @@
 ## Software execution
 
 - [x] Isolate [Desktop resource admission, model selection and context limits](docs/validation/isolated-routing-2026-12-14.md) and check both real model identities.
-- [ ] Keep the broader execution changes separate pending fresh regression evidence.
+- [x] Compare the [Auto execution candidate](docs/validation/general-execution-2026-12-14.md) with refreshed main using an isolated local engine, frozen assessment and independent delivery checks.
+- [ ] Qualify new builds, repository repairs and continuations under the existing sandbox and resource policy on a new cohort. Keep operator adoption and release qualification separate.
 
 - [x] Switch repair method on repeated rejected source, retain evidence through resume and surface terminal recovery counts. [Candidate recovery checks](docs/validation/candidate-recovery-2026-12-13.md)
 - [ ] Qualify recovery on new unscripted Auto jobs with installed models and curate reviewed failure patterns into existing learning cases.

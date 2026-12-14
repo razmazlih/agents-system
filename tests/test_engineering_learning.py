@@ -121,6 +121,15 @@ class EngineeringLearningTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("candidates checked", lesson["content"])
         self.assertFalse(self.entries("solution"))
 
+    def test_changed_draft_with_same_failure_does_not_teach_a_duplicate_source_lesson(self):
+        start = {"stage": "correct", "reason": "repeated_failure", "strategy": "inspect_and_repair", "attempt": 2}
+        events = [("run.stage", start), ("run.stage", dict(start, reason="PRIVATE_EVIDENCE", attempt=3))]
+        self.finish("engineering", error={"code": "broker_unavailable", "retryable": True}, recovery_events=events)
+        lesson, = self.entries("lesson")
+        self.assertIn("failed the same check", lesson["content"])
+        self.assertIn("repair attempt 2", lesson["content"])
+        self.assertNotIn("reproduced", lesson["content"])
+
     async def test_pending_is_not_delivery_and_reopening_requires_the_exact_archive(self):
         pending = self.engineering(pending=True)
         run = self.finish("engineering", result=pending)

@@ -477,6 +477,11 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repaired["path"], "app.css")
         self.assertTrue(repaired["content"].startswith(files["app.css"]))
         self.assertIn("box-sizing: border-box", repaired["content"])
+        self.assertIn("max-inline-size: 100%", repaired["content"])
+        self.assertIsNone(_repair_generated_layout(json.dumps(evidence), files, "Preserve content-box."))
+        self.assertIsNone(_repair_generated_layout(json.dumps(evidence), {**files, "extra.css": "h1 {}"}, "Build"))
+        self.assertIsNone(_repair_generated_layout(json.dumps(evidence), {**files, "app.css": " " + "a" * 31990}, "Build"))
+        self.assertIsNone(_repair_generated_layout(json.dumps(evidence), {**files, "app.css": repaired["content"]}, "Build"))
         evidence["browser"]["viewports"][0]["failed_checks"].append("expect_direction")
         evidence["failed_actions"] = [{"action": {"type": "expect_direction", "selector": "body", "direction": "rtl"},
                                        "failure_reason": "direction_mismatch"}]
@@ -992,6 +997,9 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                          (paths, "."))
         self.assertEqual(standalone_manifest("Provide an archive containing index.html and other files."), ((), None))
         self.assertEqual(standalone_manifest("Provide an archive with only index.html + lib.js."), ((), None))
+        self.assertEqual(standalone_manifest("Provide a preview with index.html and other files."), ((), None))
+        self.assertEqual(standalone_manifest("Serve a preview using index.html, theme.css and app/main.mjs."),
+                         (paths, "."))
         self.assertEqual(standalone_manifest(
             "Create a checklist. Provide a description of an archive containing exactly index.html and app.js."),
             ((), None))
@@ -1489,6 +1497,27 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         observed = [data["action"] for kind, data in events
                     if kind == "execution.action" and data["status"] == "observed"]
         self.assertEqual(observed, ["write", "read", "write", "submit"])
+
+    async def test_source_tool_fallback_reuses_the_working_protocol_within_the_draft_only(self):
+        from orchestration.engineering import EngineeringPlan
+
+        tools = []
+
+        async def generate(**kwargs):
+            tools.append(bool(kwargs.get("native_tools")))
+            path = json.loads(kwargs["prompt"])["target_file"]
+            text = {"index.html": '<h1 id="result">Verified</h1>', "style.css": "h1 { color: black; }"}[path]
+            return SimpleNamespace(text=text, provider="local", model="fixture", simulated=False, truncated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1,
+                                   routing=("native_tool_fallback", "invalid_tool_call") if tools[-1] else ())
+
+        runner = EngineeringRun(None, SimpleNamespace(generate=generate, supports_native_tools=True), AgentRegistry.load())
+        design = {"browser": BROWSER, "single_file": False, "source_files": ["style.css", "index.html"]}
+        for _ in range(2):
+            edits = await runner._implementation(EngineeringPlan().nodes[1], "Build a site", design,
+                                                 {"files": [], "wheels": []}, RunBudget(), lambda *_: None)
+            self.assertEqual([e["path"] for e in edits], ["index.html", "style.css"])
+        self.assertEqual(tools, [True, False, True, False])
 
     async def test_incremental_source_resume_preserves_completed_files_and_design_binding(self):
         from copy import deepcopy

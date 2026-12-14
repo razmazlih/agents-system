@@ -2,7 +2,7 @@
 
 import re
 
-from orchestration.delivery_intent import _directive, delivery_intent
+from orchestration.delivery_intent import _directive, delivery_intent, likely_delivery_request, requested_source_inventory
 
 
 _REF = r"""(?:the\s+)?(`?#[A-Za-z_][A-Za-z0-9_-]{0,79}`?|"[^"\r\n]{1,120}"|“[^”\r\n]{1,120}”|'[^'\r\n]{1,120}'|‘[^’\r\n]{1,120}’)(?![\w-])"""
@@ -86,8 +86,15 @@ def local_page_intent(prompt):
     if (_DISCUSS.match(directive) or _NO_ACTION.search(text)
             or not _CLICK_REQUEST.search(text)):
         return None
-    if scope is None and delivery_intent(text).mode == "engineering":
-        return None
+    if scope is None and not _FILL.match(directive):
+        intent = delivery_intent(text)
+        # A click can describe requested behavior. A filename later in a
+        # software brief does not identify a page to operate on.
+        leading = re.split(r"[.!?;](?=\s|$)|\n", text, maxsplit=1)[0]
+        if (intent.mode in {"engineering", "repository"} or intent.discussion or
+                likely_delivery_request(text, current_artifact=False) and
+                (not _PAGE.search(leading) or requested_source_inventory(text))):
+            return None
     has_page = bool(_PAGE.search(text))
     if len(text) > 4096:
         return {} if has_page else None

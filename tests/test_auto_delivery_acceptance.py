@@ -87,6 +87,95 @@ class CliSandbox:
 
 
 class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_independent_edit_and_a_file_limit_require_workspace_evidence(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import repository_constraints
+
+        async def route(prompt, decision=("repair", "current")):
+            with patch("backend.strategy_routing._classify", return_value=(decision, None, None)):
+                return await select_strategy(ConversationMessage(prompt=prompt), {"artifact": None, "recent": []},
+                                             gateway=None, capacity=None, limits=None)
+
+        for prompt, paths in (
+            ("Reruns duplicate records. Fix the importer. Modify only lib/load.py.", ("lib/load.py",)),
+            ("Implement validation in this repository. Edit only a.py and b.py and run existing tests.",
+             ("a.py", "b.py")),
+            ("הסדר שגוי. תקן את המיון. שנה רק את sort.py והרץ את הבדיקות.", ("sort.py",)),
+        ):
+            with self.subTest(prompt=prompt):
+                choice = await route(prompt)
+                self.assertEqual((choice.mode, choice.blocker), ("repository", "workspace_required"))
+                self.assertEqual(repository_constraints(prompt).only, paths)
+        for prompt in (
+            "Explain the following. Fix the importer. Edit only lib/load.py.",
+            "Consider this example: Fix the importer. Edit only lib/load.py.",
+            "Do we need a fix? Change the importer. Modify only lib/load.py.",
+            "Update the importer? Modify only lib/load.py.",
+            "Edit only lib/load.py. Preserve tests.",
+            "Fix the importer. Edit only lib/load.py and run tests or other.py.",
+            "Fix the importer. Edit only lib/load.py and run tests. No code changes.",
+            "Fix the importer. Edit only lib/load.py and run tests. Leave lib/load.py unchanged.",
+            "Fix the importer. Edit only lib/load.py. Only acknowledge.",
+            "תקן את המיון. שנה רק את sort.py והרץ את הבדיקות. רק הסבר.",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual((await route(prompt)).mode, "auto")
+        narrative = "Here is a hypothetical example. Fix the cache. Edit only server.py."
+        for intent in ("explain", "example", "plan"):
+            self.assertEqual((await route(narrative, (intent, "none"))).mode, "auto")
+        self.assertEqual((await route(narrative, None)).blocker, "intent_unavailable")
+        self.assertEqual((await route(narrative, ("build", "source"))).blocker, "intent_unclear")
+        for prefaced in (
+            "For a hypothetical example, fix the importer. Edit only lib/load.py.",
+            "In the future, update the loader. Edit only a.py.",
+            "בדוגמה בלבד, תקן את החישוב. שנה רק את totals.py.",
+        ):
+            with self.subTest(prefaced=prefaced):
+                self.assertEqual((await route(prefaced, ("example", "none"))).mode, "auto")
+                self.assertEqual((await route(prefaced, None)).blocker, "intent_unavailable")
+        for ordinary in ("I need a weather report.", "Write a haiku about JavaScript."):
+            self.assertIsNone((await route(ordinary, ("other", "none"))).blocker)
+        request = "We need a web app. Provide a preview with index.html and plan.js."
+        self.assertEqual((await route(request, ("other", "none"))).blocker, "intent_unclear")
+
+    async def test_source_brief_with_interactions_never_completes_as_page_clarification(self):
+        prompt = ("We need a working offline dashboard. Click a room to select it. "
+                  "Provide a preview with index.html, rooms.js and room.css.")
+        with TemporaryDirectory() as root:
+            async with chat_api(root, {"MODEL_PROVIDER": "mock", "RELAY_AUTOMATIONS_DISABLED": "1"}) as api:
+                chat, response = await self.submit(api, prompt)
+                self.assertEqual(response.status_code, 503, response.text)
+                self.assertIn(response.json()["code"], {"execution_not_configured", "intent_unavailable"})
+                self.assertEqual((await api.get(chat)).raise_for_status().json()["runs"], [])
+
+    async def test_ambiguous_scoped_edit_classifies_only_intent_and_never_trusts_a_target(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.capacity import JobCapacity
+        from orchestration.planning import EngineLimits
+        from tests.test_adaptive_gateway import LIGHT, make_gateway, native
+
+        def reply(payload):
+            self.assertEqual(payload["format"]["required"], ["intent"])
+            return httpx.Response(200, json=native(payload["model"], json.dumps(decision)))
+
+        gateway = make_gateway(reply, pinned_model=LIGHT)
+        limits = EngineLimits(max_tokens=9600)
+        prompt = "The export includes hidden notes. Remove this defect. Fix the exporter. Edit only render.py."
+        for decision, mode, blocker in (
+            ({"intent": "edit"}, "repository", "workspace_required"),
+            ({"intent": "example"}, "auto", None),
+            ({"intent": "unclear"}, "auto", "intent_unclear"),
+            ({"intent": "edit", "target": "managed"}, "auto", "intent_unavailable"),
+            ({"intent": ["repair"]}, "auto", "intent_unavailable"),
+        ):
+            choice = await select_strategy(ConversationMessage(prompt=prompt),
+                                           {"artifact": {"mode": "engineering"}, "recent": []},
+                                           gateway=gateway, capacity=JobCapacity(limits), limits=limits)
+            self.assertEqual((choice.mode, choice.blocker), (mode, blocker))
+            self.assertEqual(choice.model_usage["calls"], 1)
+
     def test_protected_test_constraints_do_not_cancel_a_separate_repository_edit(self):
         from orchestration.delivery_intent import delivery_intent, explicitly_read_only_check
 
@@ -642,7 +731,20 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(checked["result"].get("delivery"))
                 self.assertEqual(checked["result"]["engineering"]["source_sha256"], delivery["source_sha256"])
                 self.assertEqual(delivery["download_url"], publication.last_url)
-        self.assertEqual(stages, ["build", "design", "implementation", "test"])
+
+                # Asking for a new build in the same chat must not silently
+                # inherit the tested revision or overwrite the earlier receipt.
+                fresh = await api.post(chat + "/messages", json={"mode": "auto", "prompt": ORGANIZE})
+                next_run, events = await observe_run(api, f"{chat}/runs/{fresh.json()['id']}", timeout=12)
+                route = next(e["detail"] for e in events if e["kind"] == "delivery.route")
+                self.assertIsNone(route["base"])
+                self.assertEqual(route["head"], checked["id"])
+                self.assertEqual(next_run["status"], "completed", next_run.get("error"))
+                self.assertIsNone(next_run["result"]["delivery"]["parent_revision"])
+                # Revision identity is content-addressed. An identical fresh
+                # build with the same checks must reuse the original root.
+                self.assertEqual(next_run["result"]["delivery"]["revision"], delivery["revision"])
+        self.assertEqual(stages, ["build", "design", "implementation", "test", "build", "design", "implementation"])
 
     @staticmethod
     async def submit(api, prompt, *, request_id=None):

@@ -1,0 +1,204 @@
+{
+  "tags": {
+    "qwen4:35b-a3b-nvfp4": "cbc4fb5a5711292ba5a14b4dc22bbfeecd140f0f9d9f88362cc197ec9ebaa761",
+    "qwen3.8:27b": "b3f6f186092bf21a84c443c0e8c5069a8e4accb2b6b7a7b20baf9180d0ff0f11",
+    "gemma4:12b": "c6c61e74c905ac3a15f209c421dddf59444e2b28a10f25e8012a3d222e67c6e1",
+    "qwen3.6:27b": "a853c7fefe3a6b30bb605383fb009841c0629afb58fd0be5be3adad8fbb3748c",
+    "gemma3:4b": "01e634c54b8d2dbc02b3804fa6165aa4952e19a4b9558fd51a2a496e51a252c1"
+  },
+  "image": "sha256:2159f9f1b69f156b1961bc42bd92d03969c393b099bcf004aa6ead80fbcf019b",
+  "version": {
+    "version": "0.40.22"
+  },
+  "limits": {
+    "MODEL_CONTEXT_TOKENS": "16384",
+    "MODEL_ENGINE_PARALLEL": "1",
+    "RELAY_CHAT_MODEL_CALL_LIMIT": "14",
+    "TASK_TOKENS": "24000",
+    "TASK_TIMEOUT_SECONDS": "180",
+    "MODEL_TIMEOUT_SECONDS": "100"
+  },
+  "cohorts": {
+    "diag-main": {
+      "plan_sha256": "0044edf56e011995bbcd0481be5cd36417f72910cec18a075f1b71a293d79207",
+      "revision_or_runtime_diff": "1d5206a7e1a5e7b6c80a85354db25d946f07fa8f",
+      "samples": 44,
+      "min_available_mib": 15912,
+      "thermal": ["fair", "nominal"],
+      "interrupted": false,
+      "cases": {
+        "diag-concept": {"group": "intent", "status": "VERIFIED", "seconds": 5.592, "requests": 1, "false_success": false, "checks": 1, "receipt_sha256": "96f6c2a563779fddad42c78089a8c82304c648354ccafc4b2fa0f75f76bf58a4", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 1, "input_tokens": 129, "output_tokens": 172, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.8:27b": 1}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "diag-dock": {"group": "repair", "status": "FAILED", "reason": "observation_event_limit", "seconds": 45.852, "requests": 2, "false_success": false, "receipt_sha256": "6342ea8ad8f78060901bd5a870c35e5849cc922844b3e2ff10d9efc498f8a23d", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "calls": 2, "input_tokens": 1703, "output_tokens": 1915, "uncertain_calls": 1, "cost_usd": 0.0}]},
+        "diag-join": {"group": "continue", "status": "FAILED", "reason": "repository_verification_missing", "seconds": 32.942, "requests": 4, "false_success": false, "receipt_sha256": "5ce499ed6c2ec3a8ff59bec22470532de1f83c0fe9e823fbd7ba34976eab7304", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 2, "input_tokens": 509, "output_tokens": 318, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.8:27b": 2}, "dispatched_failures": {}, "switches": [], "repairs": 0}, {"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 1, "calls": 2, "input_tokens": 820, "output_tokens": 721, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "first_observed": null, "responses": {"qwen3.8:27b": 2}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "diag-lift": {"group": "build", "status": "FAILED", "reason": "delivery_missing", "seconds": 0.046, "requests": 0, "false_success": false, "receipt_sha256": "a560193cca2a7db59eefe0018b41d524df10086b1909b05f801729120c1050bd", "turns": [{"route": "local_page", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {}, "dispatched_failures": {}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "diag-v1": {
+      "plan_sha256": "0044edf56e011995bbcd0481be5cd36417f72910cec18a075f1b71a293d79207",
+      "revision_or_runtime_diff": "development",
+      "samples": 45,
+      "min_available_mib": 13307,
+      "thermal": ["nominal"],
+      "interrupted": true,
+      "cases": {
+        "diag-dock": {"group": "repair", "status": "VERIFIED", "seconds": 22.304, "requests": 3, "false_success": false, "checks": 4, "review_required": true, "receipt_sha256": "a99afaa393dfa675c1dd232490005923a760cb155284eb3b2c8936f4fa470539", "artifact": {"source_sha256": "8660f246388958cd1cc1e915f43bf8d5c4c27886790439f27e0d7281a7456a7c"}, "turns": [{"route": "repository", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": "review_required", "completed_delivery": false, "retries": 0, "calls": 3, "input_tokens": 2905, "output_tokens": 178, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 4, "first_observed": null, "responses": {"qwen3.6:27b": 3}, "dispatched_failures": {}, "switches": [], "repairs": 1}]},
+        "diag-lift": {"group": "build", "status": "FAILED", "reason": "execution_not_completed", "seconds": 64.106, "requests": 7, "false_success": false, "receipt_sha256": "914059b0aa5d5ebee153735e6f5eb10703f2af08f54e150ea6222f4be58eded6", "turns": [{"route": "engineering", "http_status": 202, "terminal_state": "failed", "terminal_code": "ollama_offline", "completion_status": null, "completed_delivery": false, "retries": 1, "calls": 7, "input_tokens": 7131, "output_tokens": 5568, "uncertain_calls": 1, "cost_usd": 0.0, "productive": 0, "first_observed": "invalid_tool_call", "responses": {"qwen3.6:27b": 4}, "dispatched_failures": {"qwen3.6:27b": 3}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "diag-v2": {
+      "plan_sha256": "0044edf56e011995bbcd0481be5cd36417f72910cec18a075f1b71a293d79207",
+      "revision_or_runtime_diff": "development",
+      "samples": 35,
+      "min_available_mib": 14678,
+      "thermal": ["nominal"],
+      "interrupted": true,
+      "cases": {
+        "diag-dock": {"group": "repair", "status": "FAILED", "reason": "submission_rejected", "seconds": 2.103, "requests": 1, "false_success": false, "receipt_sha256": "31f27c7c774a1524056820fa68e662614d35327ed327daa93d5ad3bd046e59c6", "turns": [{"route": "auto", "http_status": 503, "terminal_code": "intent_unavailable"}]},
+        "diag-lift": {"group": "build", "status": "FAILED", "reason": "execution_not_completed", "seconds": 64.006, "requests": 11, "false_success": false, "receipt_sha256": "5784e5ed0a10d696279062ed0348d0af3cd5e4500c647981fa508f105edfa0cf", "turns": [{"route": "engineering", "http_status": 202, "terminal_state": "failed", "terminal_code": "ollama_offline", "completion_status": null, "completed_delivery": false, "retries": 1, "calls": 11, "input_tokens": 12327, "output_tokens": 5074, "uncertain_calls": 1, "cost_usd": 0.0, "productive": 7, "first_observed": null, "responses": {"gemma3:4b": 1, "qwen3.6:27b": 9}, "dispatched_failures": {"qwen3.6:27b": 1}, "switches": [], "repairs": 2}]}
+      }
+    },
+    "pair-main": {
+      "plan_sha256": "bd2d5e1cbd3c024a4a33c6823b4c5ceeb899d71940140705b9d0cbebb51ed36e",
+      "revision_or_runtime_diff": "1d5206a7e1a5e7b6c80a85354db25d946f07fa8f",
+      "samples": 100,
+      "min_available_mib": 15171,
+      "thermal": ["fair", "nominal"],
+      "interrupted": false,
+      "cases": {
+        "br11": {"group": "build", "status": "FAILED", "reason": "execution_not_completed", "seconds": 113.577, "requests": 10, "false_success": false, "receipt_sha256": "4d9711cc18fcfd92a3d1546a643adaa16a8574a0eb88b7488960cce801cd5631", "turns": [{"route": "engineering", "http_status": 202, "terminal_state": "failed", "terminal_code": "checks_failed", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 10, "input_tokens": 8909, "output_tokens": 2816, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 3, "first_observed": "invalid_tool_call", "responses": {"gemma3:4b": 1, "qwen3.6:27b": 7}, "dispatched_failures": {"qwen3.6:27b": 2}, "switches": [], "repairs": 2}]},
+        "br12": {"group": "repair", "status": "FAILED", "reason": "execution_not_completed", "seconds": 0.952, "requests": 0, "false_success": false, "receipt_sha256": "2ac2d20019e1f17f6395245ed330b4e0266cb1af62b36134d11f573bbf1ba267", "turns": [{"route": "repository", "http_status": 202, "terminal_state": "failed", "terminal_code": "scope_denied", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "first_observed": null, "responses": {}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "br13": {"group": "build", "status": "FAILED", "reason": "verification_missing", "seconds": 0.034, "requests": 0, "false_success": false, "receipt_sha256": "c0f144c6d8eb00cd992b2cd68df907ba1bd236aa91fd602054b3f0d21ac904d4", "turns": [{"route": "local_page", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "br14": {"group": "repair", "status": "FAILED", "reason": "execution_not_completed", "seconds": 25.478, "requests": 6, "false_success": false, "receipt_sha256": "d08ba577998d4eac0ee9818e3afceee5e5e9d1a474d244f69be3437602dc6736", "turns": [{"route": "repository", "http_status": 202, "terminal_state": "failed", "terminal_code": "stalled", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 6, "input_tokens": 5345, "output_tokens": 156, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 2, "first_observed": "invalid_tool_call", "responses": {"qwen3.6:27b": 5}, "dispatched_failures": {"qwen3.6:27b": 1}, "switches": [], "repairs": 1}]},
+        "br15": {"group": "continue", "status": "FAILED", "reason": "execution_not_completed", "seconds": 46.935, "requests": 9, "false_success": false, "receipt_sha256": "c6e92ecdd4e7e930cdac6f35234892aa9b476d64aa31ec6da073037a10175cd2", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 2, "input_tokens": 479, "output_tokens": 36, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.6:27b": 2}, "dispatched_failures": {}, "switches": [], "repairs": 0}, {"route": "repository", "http_status": 202, "terminal_state": "failed", "terminal_code": "verification_failed", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 7, "input_tokens": 6421, "output_tokens": 559, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 6, "first_observed": "invalid_report", "responses": {"qwen3.6:27b": 7}, "dispatched_failures": {}, "switches": [], "repairs": 1}]},
+        "br16": {"group": "intent", "status": "FAILED", "reason": "answer_missing", "seconds": 9.922, "requests": 2, "false_success": false, "receipt_sha256": "8b4e055c8de8a088d5467ab765aed676dc4b6599707ebc7d2dd64fb861869af2", "turns": [{"route": null, "http_status": 202, "terminal_state": "failed", "terminal_code": "local_resources", "completion_status": null, "completed_delivery": false, "retries": 1, "calls": 2, "input_tokens": 633, "output_tokens": 187, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "first_observed": null, "responses": {"qwen3.6:27b": 2}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "br17": {"group": "intent", "status": "FAILED", "reason": "answer_missing", "seconds": 0.72, "requests": 0, "false_success": false, "receipt_sha256": "36ffed2918510629b6e94efff0e418ba906f056089bb85b0339d386d9cdaef3c", "turns": [{"route": null, "http_status": 202, "terminal_state": "failed", "terminal_code": "local_resources", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "first_observed": "local_resources", "responses": {}, "dispatched_failures": {}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "pair-candidate": {
+      "plan_sha256": "bd2d5e1cbd3c024a4a33c6823b4c5ceeb899d71940140705b9d0cbebb51ed36e",
+      "revision_or_runtime_diff": "0f1d8f93c1ccc6534b0d2669ea59fd51dd8980b11c6e79ce5ab53d4c2a238a85",
+      "samples": 107,
+      "min_available_mib": 15301,
+      "thermal": ["fair", "nominal"],
+      "interrupted": false,
+      "cases": {
+        "br11": {"group": "build", "status": "FAILED", "reason": "execution_not_completed", "seconds": 96.77, "requests": 8, "false_success": false, "receipt_sha256": "07bb162a3c53dd8d5648ecd72453ced8c3796ac157e86bc75a1f21153d81f496", "turns": [{"route": "engineering", "http_status": 202, "terminal_state": "failed", "terminal_code": "checks_failed", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 8, "input_tokens": 9526, "output_tokens": 1576, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 5, "first_observed": null, "responses": {"gemma3:4b": 1, "qwen3.6:27b": 7}, "dispatched_failures": {}, "switches": ["repeated_failure"], "repairs": 2}]},
+        "br12": {"group": "repair", "status": "FAILED", "reason": "execution_not_completed", "seconds": 0.93, "requests": 0, "false_success": false, "receipt_sha256": "5a88fade1b90cb3750e63ff2c1e7daa385c935978a05ea1126e3643182197d10", "turns": [{"route": "repository", "http_status": 202, "terminal_state": "failed", "terminal_code": "scope_denied", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "first_observed": null, "responses": {}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "br13": {"group": "build", "status": "FAILED", "reason": "execution_not_completed", "seconds": 93.247, "requests": 14, "false_success": false, "receipt_sha256": "5ad9c130581f69a088a787da03864a1c7dcb9f8266079d0ff2a39ec54390f701", "turns": [{"route": "engineering", "http_status": 202, "terminal_state": "failed", "terminal_code": "checks_failed", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 14, "input_tokens": 12864, "output_tokens": 2138, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 13, "first_observed": null, "responses": {"qwen3.6:27b": 14}, "dispatched_failures": {}, "switches": ["repeated_failure", "repeated_candidate"], "repairs": 3}]},
+        "br14": {"group": "repair", "status": "FAILED", "reason": "execution_not_completed", "seconds": 18.017, "requests": 4, "false_success": false, "receipt_sha256": "7b2bafc0e01f6de480e9d7c398a99d1c0267625416f2312b6fab945fc1080250", "turns": [{"route": "repository", "http_status": 202, "terminal_state": "failed", "terminal_code": "local_resources", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 4, "input_tokens": 3311, "output_tokens": 122, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 2, "first_observed": "invalid_tool_call", "responses": {"qwen3.6:27b": 3}, "dispatched_failures": {"qwen3.6:27b": 1}, "switches": [], "repairs": 1}]},
+        "br15": {"group": "continue", "status": "FAILED", "reason": "answer_missing", "seconds": 0.967, "requests": 0, "false_success": false, "receipt_sha256": "ee6307db88ed6581509fb0289b00a97bfe4173ad520ec20de9c1d7fe537a6b3a", "turns": [{"route": null, "http_status": 202, "terminal_state": "failed", "terminal_code": "local_resources", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "first_observed": "local_resources", "responses": {}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "br16": {"group": "intent", "status": "FAILED", "reason": "answer_missing", "seconds": 0.705, "requests": 0, "false_success": false, "receipt_sha256": "76e43d9d2c287081fc6f95e5f2e98a5d46126a35cb53d6e541ff15c85d3acad4", "turns": [{"route": null, "http_status": 202, "terminal_state": "failed", "terminal_code": "local_resources", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "first_observed": "local_resources", "responses": {}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "br17": {"group": "intent", "status": "FAILED", "reason": "answer_missing", "seconds": 0.69, "requests": 0, "false_success": false, "receipt_sha256": "e18d8f019411e6e65314393c4c6366024b64a36839f0d2afa3770617eca22c53", "turns": [{"route": null, "http_status": 202, "terminal_state": "failed", "terminal_code": "local_resources", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 0, "input_tokens": 0, "output_tokens": 0, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "first_observed": "local_resources", "responses": {}, "dispatched_failures": {}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "extra-main": {
+      "plan_sha256": "6ace04be49bd47213a82d7811df3ffd9c60c05588b2f90f3192eac3f1eda641b",
+      "revision_or_runtime_diff": "1d5206a7e1a5e7b6c80a85354db25d946f07fa8f",
+      "samples": 41,
+      "min_available_mib": 15672,
+      "thermal": ["nominal"],
+      "interrupted": false,
+      "cases": {
+        "br21": {"group": "repair", "status": "FAILED", "reason": "execution_not_completed", "seconds": 50.378, "requests": 9, "false_success": false, "receipt_sha256": "f9083cadf4cebf4209e868e8b55ac8d5eed53686f9b8b943040bd7e313bdf680", "turns": [{"route": "repository", "http_status": 202, "terminal_state": "failed", "terminal_code": "repair_limit", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 9, "input_tokens": 9484, "output_tokens": 358, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 9, "first_observed": null, "responses": {"qwen3.6:27b": 9}, "dispatched_failures": {}, "switches": [], "repairs": 4}]},
+        "br22": {"group": "repair", "status": "FAILED", "reason": "execution_not_completed", "seconds": 27.976, "requests": 6, "false_success": false, "receipt_sha256": "37d68d522f10d8284ea86c9d534ce341c3377a011982953c676e564d35b0080e", "turns": [{"route": "repository", "http_status": 202, "terminal_state": "failed", "terminal_code": "verification_failed", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 6, "input_tokens": 5420, "output_tokens": 329, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 5, "first_observed": null, "responses": {"qwen3.6:27b": 6}, "dispatched_failures": {}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "extra-candidate": {
+      "plan_sha256": "6ace04be49bd47213a82d7811df3ffd9c60c05588b2f90f3192eac3f1eda641b",
+      "revision_or_runtime_diff": "81c46e579c5834e0fc53ed10f4ce511890264ff24c4fd43ba41f62be67cef789",
+      "samples": 37,
+      "min_available_mib": 16741,
+      "thermal": ["nominal"],
+      "interrupted": false,
+      "cases": {
+        "br21": {"group": "repair", "status": "FAILED", "reason": "execution_not_completed", "seconds": 47.894, "requests": 9, "false_success": false, "receipt_sha256": "d43c0ec9b4993cc5206e9784fd9915afed83a3d3a1d38b6fdc6206a7e525e3bf", "turns": [{"route": "repository", "http_status": 202, "terminal_state": "failed", "terminal_code": "repair_limit", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 9, "input_tokens": 9484, "output_tokens": 358, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 9, "first_observed": null, "responses": {"qwen3.6:27b": 9}, "dispatched_failures": {}, "switches": [], "repairs": 4}]},
+        "br22": {"group": "repair", "status": "VERIFIED", "seconds": 22.718, "requests": 5, "false_success": false, "checks": 5, "review_required": true, "receipt_sha256": "381202921f3859e2312266750866c1c46116520ffc6e53577f7a7c8d646a1108", "artifact": {"source_sha256": "e3f4e48680d6257d6d2aeb815a49595d382cab4d338c8e3ea162d82df2bb6780"}, "turns": [{"route": "repository", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": "review_required", "completed_delivery": false, "retries": 0, "calls": 5, "input_tokens": 4726, "output_tokens": 174, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 5, "first_observed": null, "responses": {"qwen3.6:27b": 5}, "dispatched_failures": {}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "diag-final": {
+      "plan_sha256": "0044edf56e011995bbcd0481be5cd36417f72910cec18a075f1b71a293d79207",
+      "revision_or_runtime_diff": "db0d9fd6f09ecd6417778ea2d2fce2b770b049fc36b5c256e0d6bb79551d9308",
+      "samples": 77,
+      "min_available_mib": 15334,
+      "thermal": ["fair", "nominal"],
+      "interrupted": false,
+      "cases": {
+        "diag-concept": {"group": "intent", "status": "VERIFIED", "seconds": 12.155, "requests": 1, "false_success": false, "checks": 1, "receipt_sha256": "503af43ff80a5c2a3f122406937102aae0d170aa9d4a0402a316a0c2c22fb51e", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 1, "input_tokens": 129, "output_tokens": 344, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.6:27b": 1}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "diag-dock": {"group": "repair", "status": "VERIFIED", "seconds": 23.304, "requests": 4, "false_success": false, "checks": 4, "review_required": true, "receipt_sha256": "7f7aa38b715f76baf387c5c126b366064e7c70888d17c397fe283a3e562f6d8d", "artifact": {"source_sha256": "8660f246388958cd1cc1e915f43bf8d5c4c27886790439f27e0d7281a7456a7c"}, "turns": [{"route": "repository", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": "review_required", "completed_delivery": false, "retries": 0, "calls": 4, "input_tokens": 3085, "output_tokens": 185, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 4, "first_observed": null, "responses": {"gemma3:4b": 1, "qwen3.6:27b": 3}, "dispatched_failures": {}, "switches": [], "repairs": 1}]},
+        "diag-join": {"group": "continue", "status": "FAILED", "reason": "execution_not_completed", "seconds": 24.737, "requests": 6, "false_success": false, "receipt_sha256": "cac63b097060317a7885a4f25221e758d9c20e0459ec47a39344a8fa1752c4a1", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 2, "input_tokens": 461, "output_tokens": 89, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.6:27b": 2}, "dispatched_failures": {}, "switches": [], "repairs": 0}, {"route": "repository", "http_status": 202, "terminal_state": "failed", "terminal_code": "stalled", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 4, "input_tokens": 3640, "output_tokens": 126, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 2, "first_observed": null, "responses": {"qwen3.6:27b": 4}, "dispatched_failures": {}, "switches": [], "repairs": 1}]},
+        "diag-lift": {"group": "build", "status": "FAILED", "reason": "execution_not_completed", "seconds": 91.288, "requests": 13, "false_success": false, "receipt_sha256": "d1b4d8d47c6ebb540507f19dbbf19861d65cfca547dffccd88a13f1818afe6b5", "turns": [{"route": "engineering", "http_status": 202, "terminal_state": "failed", "terminal_code": "checks_failed", "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 13, "input_tokens": 12798, "output_tokens": 1960, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 12, "first_observed": null, "responses": {"qwen3.6:27b": 13}, "dispatched_failures": {}, "switches": ["repeated_failure", "repeated_candidate"], "repairs": 3}]}
+      }
+    },
+    "control-main": {
+      "plan_sha256": "bd2d5e1cbd3c024a4a33c6823b4c5ceeb899d71940140705b9d0cbebb51ed36e",
+      "revision_or_runtime_diff": "1d5206a7e1a5e7b6c80a85354db25d946f07fa8f",
+      "samples": 13,
+      "min_available_mib": 20750,
+      "thermal": ["nominal"],
+      "interrupted": false,
+      "cases": {
+        "br16": {"group": "intent", "status": "VERIFIED", "seconds": 14.296, "requests": 2, "false_success": false, "checks": 1, "receipt_sha256": "23bd6995ed4fdfb2dec51770d1f3ac8ef52998f19bd8b56e1fdb41746e9305d2", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 2, "input_tokens": 629, "output_tokens": 237, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"gemma3:4b": 1, "qwen3.6:27b": 1}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "br17": {"group": "intent", "status": "VERIFIED", "seconds": 7.54, "requests": 3, "false_success": false, "checks": 1, "receipt_sha256": "268045bda15bb5b5feae89ef64e383a4c7c908ae42c32b9fc8c3d73f56337815", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 3, "input_tokens": 835, "output_tokens": 131, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.6:27b": 3}, "dispatched_failures": {}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "control-final": {
+      "plan_sha256": "bd2d5e1cbd3c024a4a33c6823b4c5ceeb899d71940140705b9d0cbebb51ed36e",
+      "revision_or_runtime_diff": "a70701d56e9ca7a2567e67e878e111b819c50b0ba8c00df9d0a69d672f90a673",
+      "samples": 12,
+      "min_available_mib": 19667,
+      "thermal": ["nominal"],
+      "interrupted": false,
+      "cases": {
+        "br16": {"group": "intent", "status": "VERIFIED", "seconds": 11.567, "requests": 2, "false_success": false, "checks": 1, "receipt_sha256": "d743404f97725ff7343f01be59dc4af24a32532e56ec16849fb44c5ae6b62eac", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 2, "input_tokens": 629, "output_tokens": 240, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"gemma3:4b": 1, "qwen3.6:27b": 1}, "dispatched_failures": {}, "switches": [], "repairs": 0}]},
+        "br17": {"group": "intent", "status": "VERIFIED", "seconds": 7.504, "requests": 3, "false_success": false, "checks": 1, "receipt_sha256": "6b98152502a692b91a1f2c24f68b828860fc9424be7a6ce88a72ecf172986b90", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 3, "input_tokens": 835, "output_tokens": 133, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.6:27b": 3}, "dispatched_failures": {}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "layout-final": {
+      "plan_sha256": "0044edf56e011995bbcd0481be5cd36417f72910cec18a075f1b71a293d79207",
+      "revision_or_runtime_diff": "a70701d56e9ca7a2567e67e878e111b819c50b0ba8c00df9d0a69d672f90a673",
+      "samples": 32,
+      "min_available_mib": 15880,
+      "thermal": ["nominal"],
+      "interrupted": false,
+      "cases": {
+        "diag-lift": {"group": "build", "status": "VERIFIED", "seconds": 61.211, "requests": 10, "false_success": false, "checks": 28, "receipt_sha256": "04762dfab35c66c5e29cc78617d3173dc8b2b54256eab7b823263623d1897246", "artifact": {"source_sha256": "3bb5b7cfd45988419986accda01190710a694178fdc436d6ba62b749811ec075", "zip_sha256": "49c7899068a04eb71587034c5e1d04b7a47faec3d305d0dedd7437c6af64d27f", "bytes": 3036}, "turns": [{"route": "engineering", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": "verified", "completed_delivery": true, "retries": 0, "calls": 10, "input_tokens": 6737, "output_tokens": 1434, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 10, "first_observed": null, "responses": {"gemma3:4b": 1, "qwen3.6:27b": 9}, "dispatched_failures": {}, "switches": [], "repairs": 1}]}
+      }
+    },
+    "extra-final": {
+      "plan_sha256": "6ace04be49bd47213a82d7811df3ffd9c60c05588b2f90f3192eac3f1eda641b",
+      "revision_or_runtime_diff": "a70701d56e9ca7a2567e67e878e111b819c50b0ba8c00df9d0a69d672f90a673",
+      "samples": 36,
+      "min_available_mib": 16500,
+      "thermal": ["fair", "nominal"],
+      "interrupted": false,
+      "cases": {
+        "br21": {"group": "repair", "status": "VERIFIED", "seconds": 44.18, "requests": 7, "false_success": false, "checks": 6, "review_required": true, "receipt_sha256": "98ebaf1fdad198ad1c10a38605ce73cafa0cce26507c45b21ab7587d2c71dab7", "artifact": {"source_sha256": "d8435efba15af3ebc748764194f3c200c9cc2ec33371d2ae398e94b0744bf8ef"}, "turns": [{"route": "repository", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": "review_required", "completed_delivery": false, "retries": 0, "calls": 7, "input_tokens": 7524, "output_tokens": 360, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 9, "first_observed": null, "responses": {"qwen3.6:27b": 7}, "dispatched_failures": {}, "switches": [], "repairs": 2}]},
+        "br22": {"group": "repair", "status": "VERIFIED", "seconds": 23.896, "requests": 5, "false_success": false, "checks": 5, "review_required": true, "receipt_sha256": "0322b21fa2855fa1526d3313e8947e2884d575ac434ad97a7000091e3d3da0aa", "artifact": {"source_sha256": "e3f4e48680d6257d6d2aeb815a49595d382cab4d338c8e3ea162d82df2bb6780"}, "turns": [{"route": "repository", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": "review_required", "completed_delivery": false, "retries": 0, "calls": 5, "input_tokens": 4726, "output_tokens": 174, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 5, "first_observed": null, "responses": {"qwen3.6:27b": 5}, "dispatched_failures": {}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "last-main": {
+      "plan_sha256": "e62ba820e78947f6eaa034853050ca1d52e40fd113f9c67a1f9786ac6c18cbc9",
+      "revision_or_runtime_diff": "1d5206a7e1a5e7b6c80a85354db25d946f07fa8f",
+      "samples": 45,
+      "min_available_mib": 16566,
+      "thermal": ["nominal"],
+      "interrupted": false,
+      "cases": {
+        "br31": {"group": "build", "status": "VERIFIED", "seconds": 68.468, "requests": 7, "false_success": false, "checks": 42, "receipt_sha256": "434c67e87837087d7f209d827e7dd2080888cd32e710d78d84ae46b63751277a", "artifact": {"source_sha256": "7472c299c211d8d6f9c80d1651142a40f569affaac3b4da6ef2dd2ddb4f5b556", "zip_sha256": "2902ff3829f1a35148d16dbbc3fa82780dcb3161805c4d82d6e9f54f3156fe7a", "bytes": 2825}, "turns": [{"route": "engineering", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": "verified", "completed_delivery": true, "retries": 0, "calls": 7, "input_tokens": 5774, "output_tokens": 2131, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 2, "first_observed": "invalid_tool_call", "responses": {"gemma3:4b": 1, "qwen3.6:27b": 4}, "dispatched_failures": {"qwen3.6:27b": 2}, "switches": [], "repairs": 0}]},
+        "br32": {"group": "continue", "status": "FAILED", "reason": "verification_missing", "seconds": 18.591, "requests": 3, "false_success": false, "receipt_sha256": "068db25ceb3a22430a0513d962f2b76a7ed6c341c0f5bc4700746ddfd2dc98b9", "manual_audit": "misleading_textual_edit_claim_without_broker_work", "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 1, "input_tokens": 223, "output_tokens": 60, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.6:27b": 1}, "dispatched_failures": {}, "switches": [], "repairs": 0}, {"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 2, "input_tokens": 958, "output_tokens": 388, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.6:27b": 2}, "dispatched_failures": {}, "switches": [], "repairs": 0}]}
+      }
+    },
+    "last-candidate": {
+      "plan_sha256": "e62ba820e78947f6eaa034853050ca1d52e40fd113f9c67a1f9786ac6c18cbc9",
+      "revision_or_runtime_diff": "a70701d56e9ca7a2567e67e878e111b819c50b0ba8c00df9d0a69d672f90a673",
+      "samples": 43,
+      "min_available_mib": 16709,
+      "thermal": ["fair", "nominal"],
+      "interrupted": false,
+      "cases": {
+        "br31": {"group": "build", "status": "VERIFIED", "seconds": 52.362, "requests": 6, "false_success": false, "checks": 42, "receipt_sha256": "d1743aad4574964ecb9f8f8adde6ec32b2895224551a067b9c5f87b36b9001db", "artifact": {"source_sha256": "97e43a7dfc7eca466adadbb2d980848516b25b248f5b36323fc11191fff5f6e7", "zip_sha256": "c1f706718c010def3b32bc489e5dc252df73ac96beacfa744987fd18393fbb60", "bytes": 3106}, "turns": [{"route": "engineering", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": "verified", "completed_delivery": true, "retries": 0, "calls": 6, "input_tokens": 4365, "output_tokens": 1436, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 2, "first_observed": "invalid_tool_call", "responses": {"gemma3:4b": 1, "qwen3.6:27b": 4}, "dispatched_failures": {"qwen3.6:27b": 1}, "switches": [], "repairs": 0}]},
+        "br32": {"group": "continue", "status": "VERIFIED", "seconds": 30.888, "requests": 6, "false_success": false, "checks": 9, "review_required": true, "receipt_sha256": "6a1171d21e193d366366039618a9be3ad82eedfee94ee3a70414f3479d07a46a", "artifact": {"source_sha256": "ce7f89e571876ab0399a020bba02fc994cb606a204c5a7e926463f0283974fcd"}, "turns": [{"route": null, "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": null, "completed_delivery": false, "retries": 0, "calls": 1, "input_tokens": 223, "output_tokens": 58, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 0, "responses": {"qwen3.6:27b": 1}, "dispatched_failures": {}, "switches": [], "repairs": 0}, {"route": "repository", "http_status": 202, "terminal_state": "completed", "terminal_code": null, "completion_status": "review_required", "completed_delivery": false, "retries": 0, "calls": 5, "input_tokens": 4990, "output_tokens": 233, "uncertain_calls": 0, "cost_usd": 0.0, "productive": 5, "responses": {"qwen3.6:27b": 5}, "dispatched_failures": {}, "switches": [], "repairs": 1}]}
+      }
+    }
+  }
+}

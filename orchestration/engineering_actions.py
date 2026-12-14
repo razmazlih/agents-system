@@ -116,6 +116,31 @@ def inspected_sources(workspace, state):
     return complete
 
 
+def fit_work_sources(data, sources, *, preferred, fits):
+    """Keep whole source bodies, never partial edit authority, in the admitted window."""
+    visible = data.get("observation") or {}
+    inspected = data.pop("inspected_source", {})
+    ordered = sorted({**inspected, **sources}.items(), key=lambda pair: (
+        pair[0] not in preferred, pair[0] not in sources, len(pair[1].encode()), pair[0]))
+    for path, text in ordered:
+        if visible.get("path") == path and visible.get("content") == text:
+            continue
+        key = "current_source" if path in sources else "inspected_source"
+        proposed = {**data.get(key, {}), path: text}
+        # Try the target before expendable advice. Keep the user turns, live
+        # observation, failed checks and exact edit constraints in every trial.
+        trial = {**data, key: proposed}
+        if key == "current_source":
+            trial.pop("draft_interfaces", None)
+        if fits(trial):
+            data = trial
+        elif path in preferred:
+            reduced = {k: v for k, v in trial.items() if k not in ("history", "advice", "project_evidence")}
+            if fits(reduced):
+                data = reduced
+    return data
+
+
 def _record_read(state, observation, existing):
     path = observation["path"]
     if path not in existing or path in state["files"]:

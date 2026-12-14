@@ -58,7 +58,7 @@ from orchestration.browser_text_transform import explicit_line_deduplication_pla
 from orchestration.browser_seeded_search import parse_seeded_search
 from orchestration.browser_page_content import literal_page_plan, repair_literal_page_content
 from orchestration.browser_disclosure import parse_native_faq
-from orchestration.candidate_loop import verify_candidates
+from orchestration.candidate_loop import RECOVERY_REASONS, verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
 from orchestration.model_requirements import action_route, depth_receipt, project_evidence, refresh_context, route_event
 from orchestration.planning import EngineLimits, InvalidTask
@@ -66,7 +66,7 @@ from orchestration.auto_routing import route_goal, warrants_deliberation
 from strategy_contract import DynamicStrategy
 from orchestration.source_actions import construct_source, source_signature, standalone_manifest
 from execution import web_builds
-from orchestration.engineering_actions import Correction, InspectedEdit, develop, inspected_sources
+from orchestration.engineering_actions import Correction, InspectedEdit, develop, fit_work_sources, inspected_sources
 from orchestration.action_engine import action_key
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS
 from orchestration.repository_agent import development_summary
@@ -2030,6 +2030,13 @@ def _failed_static_reload(failure, path):
                  if (row.get("verified_before_reload") or {}).get("path") == path), None)
 
 
+def _single_static_page(design):
+    browser = design.get("browser") or {}
+    return (browser.get("server") == "static" and not design.get("build_outputs")
+            and browser.get("path", "/") in {"/", "/index.html"}
+            and not any(action["type"] == "navigate" for action in browser.get("actions", ())))
+
+
 def _repair_generated_layout(failure, candidate, goal):
     if not failure:
         return None
@@ -2048,6 +2055,10 @@ def _repair_generated_layout(failure, candidate, goal):
     rules = []
     if "responsive" in failed and not re.search(r"\b(?:content-box|box-sizing)\b", goal, re.I):
         rules.append("*, *::before, *::after { box-sizing: border-box; }")
+        # Intrinsic form and media widths can overflow even with border-box.
+        # Let them shrink in their container without clipping their content.
+        rules.append("body :where(input, select, textarea, fieldset, img, video, canvas) "
+                     "{ min-inline-size: 0; max-inline-size: 100%; }")
     if "expect_direction" in failed:
         direction_failures = [
             item for item in evidence.get("failed_actions", ()) if item["action"]["type"] == "expect_direction"
@@ -2065,7 +2076,10 @@ def _repair_generated_layout(failure, candidate, goal):
     additions = [rule for rule in rules if rule not in content]
     if not additions:
         return None
-    return {"path": path, "content": content.rstrip() + "\n\n" + "\n".join(additions) + "\n"}
+    updated = content.rstrip() + "\n\n" + "\n".join(additions) + "\n"
+    if len(updated) > 32000 or sum(len(v.encode()) for v in {**candidate, path: updated}.values()) > 60000:
+        return None
+    return {"path": path, "content": updated}
 
 
 def _missing_output_after_verified_click(failure):
@@ -2974,7 +2988,8 @@ class EngineeringRun:
                 guidance = ("Use the current source and observed failure to correct the smallest affected component."
                             if recovery["strategy"] == "inspect_and_repair" else
                             "Rework the failing component using a different implementation of the requested behavior.")
-                system += ("\nA repair reproduced rejected source. Use candidate_recovery and rolled_back in "
+                system += ("\n" + RECOVERY_REASONS[recovery.get("reason", "repeated_candidate")] +
+                           " Use candidate_recovery and rolled_back in "
                            "failure_evidence to avoid that approach. " + guidance +
                            " Keep passing behavior and the verification contract intact.")
                 return await self._model(step, system, data, Implementation, 3600, budget, emit,
@@ -3049,9 +3064,7 @@ class EngineeringRun:
             dynamic_output = None
             startup_output = None
             static_path = markup_target = missing_ids = None
-            if (browser and browser["server"] == "static" and not design.get("build_outputs")
-                    and browser.get("path", "/") in {"/", "/index.html"}
-                    and not any(action["type"] == "navigate" for action in browser.get("actions", ()))):
+            if _single_static_page(design):
                 if not existing and (layout_repair := _repair_generated_layout(failure, candidate, goal)):
                     emit("run.stage", {"stage": "correct", "node_id": step.id,
                                        "reason": "Repair the observed layout or text direction in the stylesheet"})
@@ -3448,6 +3461,7 @@ class EngineeringRun:
         retained = {row["path"]: row["content"] for row in sources or ()}
 
         async def generate_file(remaining, staged, observation, feedback):
+            nonlocal tools_enabled
             await refresh_context(self.gateway, budget)
             path = remaining[0]
             if basic_static and path == "app.js" and (preview := choice_preview_script(goal, browser["actions"])):
@@ -3601,9 +3615,11 @@ class EngineeringRun:
 
             if tools_enabled and not (choice_markup or checklist_markup) and not feedback and self._fits(
                     step, file_system, file_data, 3600, minimum, budget, structured=False):
-                action = await self._model_source_action(step, file_data, remaining, tuple(staged) + tuple(retained),
-                                                         observation, budget, emit,
-                                                         system=file_system, minimum=minimum)
+                # When the gateway already retried without native tools, use
+                # that protocol directly for the remaining files of this draft.
+                action, tools_enabled = await self._model_source_action(
+                    step, file_data, remaining, tuple(staged) + tuple(retained), observation, budget, emit,
+                    system=file_system, minimum=minimum)
                 if action is not None:
                     return bind_page(action)
 
@@ -3666,18 +3682,19 @@ class EngineeringRun:
         except (_ProposalTruncated, ProviderUnavailable) as error:
             if isinstance(error, ProviderUnavailable) and error.reason not in {"local_context", "invalid_output"}:
                 raise
-            return None
+            return None, True
         call = getattr(reply, "tool_call", None)
         if call is not None:
             action = {"read_source": "read", "write_source": "write"}.get(call.name)
             if action is None or "action" in call.arguments:
                 raise InvalidReport("The model returned an unsupported source tool")
-            return {"action": action, **call.arguments}
+            return {"action": action, **call.arguments}, True
+        keep_tools = "native_tool_fallback" not in getattr(reply, "routing", ())
         try:
             proposal = _one_source_proposal(reply.text, file_data["target_file"])
         except (InvalidReport, ValidationError):
-            return None
-        return {"action": "write", **proposal["edits"][0]}
+            return None, keep_tools
+        return {"action": "write", **proposal["edits"][0]}, keep_tools
 
     def _fits(self, step, system, data, maximum, minimum, budget, *, structured=True):
         notes = self._system_notes(data) + self._depth_notes(step)
@@ -4073,7 +4090,8 @@ class EngineeringRun:
                            'Use the failed steps to try a different correction or inspect the cause first.')
             recovery = diagnostics.get("candidate_recovery")
             if recovery:
-                system += ('\nA repair reproduced already rejected source. Preserve passing behavior and all checks. '
+                system += ('\n' + RECOVERY_REASONS[recovery.get("reason", "repeated_candidate")] +
+                           ' Preserve passing behavior and all checks. '
                            'Use candidate_recovery and rolled_back to avoid repeating rejected changes. ')
                 if recovery["strategy"] == "inspect_and_repair":
                     system += ('Use the broker inspection to locate the failing implementation. Read or search if needed, '
@@ -4157,24 +4175,13 @@ class EngineeringRun:
                 data["project_evidence"] = memory_items
             if failure:
                 data["failure_evidence"] = failure
-            if (failure and (observation is None or recovery)) or (known and (current["files"] or current["read"])):
-                excerpts = {}
-                sources = {**current["read"], **current["files"]}
-                for name, text in sorted(sources.items(), key=lambda pair: (pair[0] not in current["files"], len(pair[1]))):
-                    if (observation or {}).get("path") == name and observation.get("content") == text:
-                        continue
-                    if sum(len(value.encode()) for value in excerpts.values()) + len(text.encode()) > 2200:
-                        continue
-                    excerpts[name] = text
-                if excerpts:
-                    data["current_source"] = excerpts
-                    data.pop("draft_interfaces", None)
             if contract:
                 data["frozen_checks"] = contract.get("browser") or contract.get("cli")
             if current.get("advice"):
                 data["advice"] = current["advice"]
             instructions = system
             response_schema = None
+            focused_source = False
             if inspected := inspected_sources(workspace, current):
                 data["inspected_source"] = inspected
             if known:
@@ -4202,6 +4209,7 @@ class EngineeringRun:
                 replacement["inspected_source" if path in inspected else "current_source"] = {path: full}
                 if full and self._fits(step, instructions, replacement, 3600, 256, budget):
                     data = replacement
+                    focused_source = True
                     if isinstance(self.gateway, Gateway) and self.gateway.uses_ollama:
                         schema = {"type": "object", "required": ["action", "path", "content"],
                                   "additionalProperties": False, "properties": {
@@ -4212,10 +4220,24 @@ class EngineeringRun:
                                 self.registry[step.agent].model, self._route(step, True), size, 3600, budget,
                                 minimum=max(384, len(full.encode())), response_schema=schema):
                             response_schema = schema
-            if not self._fits(step, instructions, data, 3600, 256, budget):
-                for optional in ("history", "project_evidence", "advice", "draft_interfaces", "earlier_user_turns",
-                                 "inspected_source", "current_source"):
-                    data.pop(optional, None)
+            def fits(payload):
+                return self._fits(step, instructions, payload, 3600, 256, budget)
+
+            # A failed patch may already have selected a single exact source
+            # and a matching schema. Never attach competing bodies to it.
+            if not focused_source:
+                sources = {}
+                if (failure and (observation is None or recovery)) or known:
+                    sources = {**current["read"], **current["files"]}
+                preferred = {name for name in (*sources, *inspected) if name in goal}
+                if failure:
+                    preferred.update(change["path"] for change in diagnostics.get("rolled_back", {}).get("changes", []))
+                data = fit_work_sources(data, sources, preferred=preferred, fits=fits)
+            for optional in ("history", "project_evidence", "advice", "draft_interfaces"):
+                if fits(data):
+                    break
+                data.pop(optional, None)
+            if not fits(data):
                 data["existing"] = known[:12]
                 if contract:
                     compact = self._compact_payload({"previous_verification": contract})["previous_verification"]
@@ -4773,7 +4795,15 @@ class EngineeringRun:
 
             async def repair(edits, failure, repair_round):
                 if adaptive:
-                    return await repair_with_actions(edits, failure, repair_round)
+                    initial = None
+                    if (repair_round == 0 and not workspace["files"] and not expected_replays
+                            and _single_static_page(design)):
+                        candidate = {row["path"]: row["content"] for row in edits}
+                        if update := _repair_generated_layout(failure, candidate, goal):
+                            # Reuse the draft journal, broker inspection and
+                            # existing verification budget for the CSS write.
+                            initial = {"action": "write", **update}
+                    return await repair_with_actions(edits, failure, repair_round, initial=initial)
                 sources = await self._sources(project, scope, workspace, design)
                 return await self._implementation(step, goal, design, workspace, budget, emit,
                                                   previous=edits, failure=failure, replies=replies,

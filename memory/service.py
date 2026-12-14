@@ -7,7 +7,7 @@ import re
 import sqlite3
 
 from execution.protocol import ExecutionError
-from orchestration.candidate_loop import MAX_CHECKS, MAX_REPAIR_ATTEMPTS, RECOVERY_STRATEGIES
+from orchestration.candidate_loop import MAX_CHECKS, MAX_REPAIR_ATTEMPTS, RECOVERY_REASONS, RECOVERY_STRATEGIES
 from .hybrid import Hybrid
 from .knowledge import Knowledge
 from .passages import PassageQuery
@@ -217,7 +217,7 @@ class MemoryService:
         if len(rows) > 256:
             return None
         action = recovery = cause = None
-        candidate_strategy = candidate_counts = candidate_profile = None
+        candidate_strategy = candidate_counts = candidate_profile = candidate_reason = None
         candidate_attempt = 0
         for row in rows:
             if row["simulated"] == "true" or row["provider"] == "mock" or row["transport"] == "injected":
@@ -237,8 +237,9 @@ class MemoryService:
                 cause, recovery = "invalid action", "action correction"
             elif kind == "run.stage" and row["stage"] == "correct":
                 recovery = recovery or "targeted correction"
-                if (row["reason"] == "repeated_candidate" and row["strategy"] in _CANDIDATE_RECOVERY
+                if (row["reason"] in RECOVERY_REASONS and row["strategy"] in _CANDIDATE_RECOVERY
                         and 1 <= (row["attempt"] or 0) <= MAX_REPAIR_ATTEMPTS):
+                    candidate_reason = RECOVERY_REASONS[row["reason"]]
                     candidate_strategy = _CANDIDATE_RECOVERY[row["strategy"]]
                     candidate_attempt = max(candidate_attempt, row["attempt"])
             elif kind == "engineering.recovery":
@@ -260,7 +261,9 @@ class MemoryService:
         if candidate_strategy:
             if candidate_profile:
                 facts.append(f"The first failed check was in {candidate_profile}.")
-            facts.append(f"A repeated candidate prompted {candidate_strategy}.")
+            if candidate_reason:
+                facts.append(candidate_reason)
+            facts.append(f"Recovery used {candidate_strategy}.")
             if candidate_counts:
                 checks, attempts, switches = candidate_counts
                 facts.append(f"{checks} {'candidate' if checks == 1 else 'candidates'} checked, "

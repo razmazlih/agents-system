@@ -16,7 +16,7 @@ from models import BudgetExceeded, ModelError, ProviderUnavailable, ToolSpec
 from orchestration.auto_routing import warrants_deliberation
 from orchestration.delivery_intent import repository_constraints
 from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
-from orchestration.action_engine import stage_action
+from orchestration.action_engine import action_key, stage_action
 from orchestration.model_requirements import action_route, depth_receipt, project_evidence, route_event
 from orchestration.reports import InvalidReport
 from orchestration.strength import DEPTH_GUIDANCE
@@ -89,7 +89,8 @@ REVIEW = POLICY + (
     'Independently review the candidate diff against the operator task and frozen test receipt. '
     'Check the new behavior against the current request and relevant earlier context. '
     'The original suite may only cover behavior that existed before this request. '
-    'Return {"accept":true,"reason":"..."} if supported, otherwise {"accept":false,"reason":"one required repair"}.'
+    'Return {"accept":true,"reason":"..."} if supported, otherwise {"accept":false,"reason":"one required repair"}. '
+    'Use one short sentence for reason (1 to 360 characters).'
 )
 
 
@@ -605,8 +606,12 @@ class _Iteration:
                 self.request_dependencies("inspection")
             if development and development["status"] == "supported":
                 self.s["remaining_tasks"] = ["Use Development environment to run the supported project build and tests"]
-            if not paths:
-                raise ExecutionError("scope_denied", "No eligible repository files available to edit")
+            if not paths and not self.scope.get("test_only"):
+                if existing:
+                    raise ExecutionError("scope_denied", "Source is readable but no files meet the repository edit profile.",
+                                         category="source_profile")
+                raise ExecutionError("scope_denied", "No source files are visible in this repository scope.",
+                                     category="edit_scope")
             raise ExecutionError("checks_unavailable", "Existing supported project tests are required")
         # Use the standard journal and broker receipt. A failing baseline
         # supplies evidence for repair and never authorizes adoption.
@@ -1059,7 +1064,8 @@ class _Iteration:
                 s["stage"] = "execute"
         elif stage == "review":
             correction = s.get("review_format", False)
-            system = REVIEW + (" Previous output was malformed. Return exactly the required fields." if correction else "")
+            system = REVIEW + (" Previous output was malformed. Return just the boolean verdict and a brief reason. "
+                               "Omit the walkthrough from the JSON." if correction else "")
             if s.get("baseline_without_pass"):
                 system += (" No original check passed before the edit. Trace the diff for an ordinary input and "
                            "a contrasting boundary input from the request. Reject a fix that only satisfies "
@@ -1087,12 +1093,18 @@ class _Iteration:
             try:
                 # The existing format retry uses the same closed action schema as
                 # native proposals, without asking Ollama to dispatch a tool.
-                retry = s.get("action_format") or s["observation"].get("warning")
+                denied_read = s["observation"].get("read_denied")
+                retry = s.get("action_format") or s["observation"].get("warning") or denied_read
                 schema = (action_tool(s).parameters if retry and getattr(self.runner.gateway, "uses_ollama", False) is True
                           else None)
-                if schema and s["verification"] and not s["edits"]:
-                    # The original checks already ran. A patch will rerun them
-                    # automatically. Do not sample the identical baseline again.
+                if (schema and denied_read and not s["edits"] and not s.get("checkout") and s["inventory"]
+                        and len(s["inventory"]) == s["inventory_count"] and len(packed(s["inventory"]).encode()) <= 512):
+                    # The complete read inventory is a hint for this recovery
+                    # only. Patch destinations have their own, narrower scope.
+                    schema["properties"]["path"] = {"type": "string", "enum": list(s["inventory"])}
+                if schema and s["verification"]:
+                    # Both explicit baselines and automatic candidate checks
+                    # are already measured. A patch triggers fresh evidence.
                     schema["properties"]["action"]["enum"].remove("verify")
                 if schema and s["editable_paths"] and len(packed(s["editable_paths"]).encode()) <= 512:
                     # Limit only patch targets. Reads and searches can still
@@ -1143,6 +1155,12 @@ class _Iteration:
             s.pop("action_format", None)
             if plan is not None:
                 s["remaining_tasks"] = s["plan"] = plan
+            if ((action["action"] == "read" and key([s["candidate_revision"], action["path"]])
+                 in s.get("denied_reads", ())) or (action["action"] == "stop" and denied_read)):
+                raise ExecutionError("scope_denied",
+                                     "The requested source is outside the readable inventory. "
+                                     "Supply the missing requirement or a permitted source excerpt.",
+                                     category="read_scope")
             if action["action"] == "stop":
                 raise ExecutionError("stalled", "Model stopped before a verified candidate was available")
             if not stage_action(s, s["candidate"], action):
@@ -1202,8 +1220,12 @@ class _Iteration:
         except ExecutionError as error:
             if kind == "read" and error.code == "scope_denied" and error.category == "read_scope":
                 s["inflight_at"] = None
+                # A different offset cannot change file visibility. Bind the
+                # refusal to this revision without retaining the rejected name.
+                s.setdefault("denied_reads", []).append(key([s["candidate_revision"], action["path"]]))
                 self.setback("Choose a file from the visible source inventory or use a completed source read. "
-                             "The broker runs the original tests without exposing their source.")
+                             "The broker runs the original tests without exposing their source. "
+                             "If essential information is inaccessible, stop instead of guessing.", read_denied=True)
                 return
             if kind == "patch" and error.code == "policy_denied" and error.category in PATCH_POLICY_GUIDANCE:
                 self.setback(patch_policy_guidance(error))
@@ -1310,10 +1332,17 @@ class _Iteration:
                 )
             s["stage"] = "act"
         elif not verified["ok"]:
+            # A patch goes straight to verify without staging a second
+            # action. Journal that measurement under the same identity as
+            # an explicit verify, including across a checkpoint resume.
+            checked = action_key(s["candidate"], {"action": "verify"})
+            if checked not in s["seen"]:
+                s["seen"].append(checked)
             self.progress(candidate=True)
             diagnostic = verified["diagnostic"] or "The required frozen checks failed"
             self.setback(f"{diagnostic}. Revise the current candidate using the failed checks. "
-                         "Use the candidate diff to anchor the edit, or read the affected source if needed.")
+                         "Use the candidate diff to anchor the edit, or read the affected source if needed. "
+                         "The checks already ran on these bytes. Patch to verify a new candidate.")
         elif s["strategy"] == "reviewed" or self.user_context:
             s.update(stage="review", remaining_tasks=["Review the verified diff against the requested behavior"])
         else:

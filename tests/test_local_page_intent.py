@@ -63,6 +63,14 @@ class LocalPageIntentTests(unittest.TestCase):
         self.assertIsNone(local_page_intent('"' + self.request + '"'))
 
     def test_build_instructions_are_distinct_from_page_actions(self):
+        self.assertEqual(local_page_intent(self.request.removeprefix("On index.html, ").replace("set", "Change")),
+                         {"target_required": True})
+        for prompt in (
+            "Fix index.html in this repository. Click every button.",
+            "We need a working dashboard in index.html. Click to select. Provide a preview with index.html and a.js.",
+            "I want an offline browser game. On a click, move the player in index.html.",
+        ):
+            self.assertIsNone(local_page_intent(prompt))
         for prompt in (
             "Build an interactive temperature converter. Convert Fahrenheit to Celsius. "
             "Read #temp, click #apply, and show only the number with two decimal places in #answer. "

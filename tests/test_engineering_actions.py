@@ -234,6 +234,34 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         runner._generate.assert_awaited_once()
         self.assertTrue(all(c.args[1] == "engineering.inspect" for c in broker.call.await_args_list))
 
+    async def test_adaptive_layout_only_failure_uses_checked_write_and_replays_same_contract(self):
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        runner._generate = AsyncMock(side_effect=AssertionError("layout correction should reuse the existing helper"))
+        plan = EngineeringPlan(adaptive=True)
+        workspace = {"base": BASE, "files": [], "wheels": [], "engineering_explore": 1}
+        contract = {"browser": {"server": "static", "entry": ".", "actions": [
+            {"type": "expect_text", "selector": "h1", "text": "Atlas"}]}, "build_outputs": [], "single_file": False}
+        edits = [{"path": path, "content": content, "expected_sha256": None} for path, content in (
+            ("index.html", "<h1>Atlas</h1>"), ("theme.css", "main { width:100%; padding:1rem; }"))]
+        prior = {"design": {"design": contract, "workspace": workspace},
+                 "implementation": {"edits": edits, "contract": contract}}
+        failure = {"ok": False, "browser": {"passed": False, "error": "browser_assertion_failed",
+                   "viewports": [{"width": 360, "status": 200, "document_width": 392, "checks": [
+                       {"type": "http_status", "passed": True}, {"type": "expect_text", "passed": True},
+                       {"type": "responsive", "passed": False}]}]}}
+        runner._verify = AsyncMock(side_effect=[failure, {"ok": True}])
+        result = await runner.execute_step(
+            plan.nodes[2], plan=plan, goal="Build a page.", context=[], prior=prior, budget=RunBudget(24000),
+            project="home", run_id="run", emit=lambda *args: self.events.append(args),
+            conversation=SCOPE["conversation"], intent="build")
+        self.assertEqual(result["edits"][0], edits[0])
+        self.assertIn("box-sizing: border-box", result["edits"][1]["content"])
+        self.assertNotIn("overflow: hidden", result["edits"][1]["content"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([call.args[4] for call in runner._verify.await_args_list], [contract, contract])
+        self.assertEqual(runner._verify.await_args.args[3], result["edits"])
+        runner._generate.assert_not_awaited()
+
     async def test_static_interaction_can_replan_missing_effect_without_extra_attempts(self):
         plan = EngineeringPlan(adaptive=True)
         broker = SimpleNamespace(call=AsyncMock(return_value={
@@ -367,6 +395,33 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(correction.count(original), 1)
         self.assertNotIn(other, correction)
         self.assertEqual([call["action"]["name"] for call in self.calls], ["inspect"])
+
+    async def test_constrained_repair_keeps_user_requirements_and_one_complete_relevant_file(self):
+        target = "def display(x):\n    return str(x)\n" + "# notes\n" * 310
+        previous = [{"path": path, "content": content, "expected_sha256": None}
+                    for path, content in (("helper.py", "tag = 1"), ("run.py", target))]
+        diagnosis = {"rolled_back": {"changes": [{"path": "run.py"}]},
+                     "candidate_recovery": {"strategy": "inspect_and_repair", "reason": "repeated_failure"}}
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        runner._fits = lambda step, system, data, *args: len(data.get("current_source", {})) <= 1
+        edit = {"action": "patch", "path": "run.py", "old": "str(x)", "new": "str(x).upper()"}
+        runner._generate = AsyncMock(return_value=SimpleNamespace(text=json.dumps(edit), model="fixture"))
+        goal = "Fix the output"
+        contract = {"cli": {"entry": "run.py", "runtime": "python", "stdout_contains": "ABC"}}
+        result = await runner._work(EngineeringPlan().nodes[2], goal, {"base": BASE, "files": []},
+                                    SCOPE, "home", "run", RunBudget(24000), lambda *args: None,
+                                    context=[{"role": "user", "content": "Keep the spaces."}],
+                                    replies=None, memory=None, state=None, persist=None, contract=contract,
+                                    previous=previous, failure=json.dumps(diagnosis))
+        _, system, payload = runner._generate.await_args.args[:3]
+        self.assertIn("failed the same check", system)
+        data = json.loads(payload)
+        self.assertEqual(data["requirements"], goal)
+        self.assertEqual(data["earlier_user_turns"], ["Keep the spaces."])
+        self.assertEqual(data["current_source"], {"run.py": target})
+        self.assertEqual(data["frozen_checks"], contract["cli"])
+        self.assertEqual(result["edits"][0], previous[0])
+        self.assertEqual(result["edits"][1]["content"], target.replace("str(x)", "str(x).upper()"))
 
     async def test_rejected_inspection_edit_leaves_no_coverage_for_a_different_decision(self):
         original = "export const size = 12;"

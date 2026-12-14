@@ -9,6 +9,11 @@ from execution.protocol import ExecutionError, digest
 MAX_CHECKS = 5
 MAX_NON_IMPROVING_CHECKS = 2
 RECOVERY_STRATEGIES = ("inspect_and_repair", "rework_behavior")
+RECOVERY_REASONS = {
+    "repeated_candidate": "A repair reproduced already rejected source.",
+    "repeated_failure": "Different drafts failed the same check without progress.",
+    "verification_regression": "The last change lost verification progress. The best draft was restored.",
+}
 MAX_REPAIR_ATTEMPTS = MAX_CHECKS - 1 + len(RECOVERY_STRATEGIES)
 
 
@@ -74,6 +79,88 @@ def _observation(result, progress):
     return {"profile": profile, "progress": progress}
 
 
+def _failure_marker(result, profile):
+    """Identify a failed check independently of the candidate's source bytes.
+
+    This marker stays in the cursor. It adds no diagnostic text or output
+    hashes to events or to the worker's existing bounded failure evidence.
+    """
+    def marker(*identity, interactions=0, overflow=()):
+        key = digest(json.dumps([profile, *identity], separators=(",", ":")).encode())
+        return {"key": key, "interactions": interactions, "overflow": list(overflow)}
+
+    if profile in {"browser", "retained_browser"}:
+        replays = result.get("browser_replays", ())
+        pages = replays if profile == "retained_browser" else [*replays, result["browser"]]
+        if not pages:
+            return None
+        page = pages[-1]
+        failed, gaps = [], []
+        for view in page.get("viewports", ()):
+            width, document = view.get("width"), view.get("document_width")
+            for position, check in enumerate(view.get("checks", ())):
+                if check.get("passed") is not False or check.get("skipped") or not check.get("type"):
+                    continue
+                # The frozen action sequence includes the initial HTTP check.
+                status = view.get("status") if check["type"] == "http_status" else None
+                failed.append((width, position, check["type"], status, check.get("failure_reason"),
+                               check.get("expected_in_control_value", False)))
+                if (check["type"] == "responsive" and type(width) is int and type(document) is int
+                        and 0 < width < document <= 2**31 - 1):
+                    gaps.append(document - width)
+        for index, check in enumerate(page.get("api_results", ())):
+            if check.get("passed") is False:
+                failed.append(("api", index, check.get("status")))
+        if failed:
+            interactions = sum(
+                check.get("passed") is True and not check.get("skipped")
+                for row in pages for view in row.get("viewports", ()) for check in view.get("checks", ())
+                if check.get("type") not in {None, "http_status", "responsive"}
+            ) + sum(check.get("passed") is True for row in pages for check in row.get("api_results", ()))
+            return marker(len(replays), failed, interactions=interactions,
+                          overflow=gaps if len(gaps) == len(failed) else ())
+        return None
+
+    commands = result.get("commands", ())
+    if commands and commands[-1].get("exit_code"):
+        command = commands[-1]
+        # The same command may exit at two unrelated errors. Use the broker's
+        # bounded diagnostic, excluding volatile receipt IDs and elapsed time.
+        diagnostic = command.get("stderr") or command.get("error_excerpt") or command.get("stdout")
+        return marker("exit", len(commands), command.get("argv"), command["exit_code"], diagnostic)
+    if profile == "cli":
+        cli = result["cli"]
+        mismatches = sorted(path for path, match in cli.get("files", {}).items() if match is False)
+        if mismatches or cli.get("stdout") is False:
+            # Two distinct, wrong CLI answers are different observations.
+            # Include only mismatching file digests and bounded stdout in the hash.
+            stdout = commands[-1].get("stdout") if commands and cli.get("stdout") is False else None
+            outputs = commands[-1].get("outputs", {}) if commands else {}
+            return marker("cli", [(path, outputs.get(path)) for path in mismatches], cli.get("stdout"), stdout)
+    if result.get("error") in {"cli_outputs_missing_or_unsafe", "cli_entry_missing", "cli_fixture_conflict",
+                                "missing_build_outputs", "test_count_unverified"}:
+        return marker(result["error"])
+    return None
+
+
+def _progress_change(best, progress, previous, current):
+    if progress != best:
+        return 1 if progress > best else -1
+    if not (previous and current):
+        return 0
+    # On a tie, do not trade away an interaction for a layout pass. For
+    # layout-only failures require monotone improvement at the same widths.
+    if previous["interactions"] != current["interactions"]:
+        return current["interactions"] - previous["interactions"]
+    before, after = previous["overflow"], current["overflow"]
+    if previous["key"] == current["key"] and len(before) == len(after) and before != after:
+        if all(new <= old for new, old in zip(after, before)):
+            return 1
+        if all(new >= old for new, old in zip(after, before)):
+            return -1
+    return 0
+
+
 async def verify_candidates(edits, *, base, verify, repair, recover, blocker, failure_text, emit, node_id,
                             state=None, persist=None, describe_setback=None):
     """Keep the staged source and failure evidence across a transient interruption."""
@@ -81,6 +168,7 @@ async def verify_candidates(edits, *, base, verify, repair, recover, blocker, fa
         state = {"version": 2, "base": base, "edits": edits, "checked": [], "best": [-1, -1, 0],
                  "non_improving": 0, "failure": None}
     elif (state.get("version") not in {1, 2} or state.get("base") != base
+          or state.get("switch_reason", "repeated_candidate") not in RECOVERY_REASONS
           or not all(isinstance(item, str) and re.fullmatch(r"[a-f0-9]{64}", item)
                      for item in state.get("checked", ()))):
         raise ExecutionError("conflict", "The saved candidate does not match the current source base")
@@ -122,6 +210,10 @@ async def verify_candidates(edits, *, base, verify, repair, recover, blocker, fa
         report("exhausted", reason=reason)
         return CandidateRecoveryExhausted(reason, state)
 
+    def switch(reason):
+        state["strategy_switches"] += 1
+        state["switch_reason"] = reason
+
     while True:
         staged = False
         if state["failure"] is not None:
@@ -140,15 +232,20 @@ async def verify_candidates(edits, *, base, verify, repair, recover, blocker, fa
             strategy = state["strategy_switches"]
             detail = {"stage": "correct", "node_id": node_id, "attempt": attempt, "progress": state["best"][1]}
             if strategy:
-                detail.update(strategy=RECOVERY_STRATEGIES[strategy - 1], reason="repeated_candidate")
+                detail.update(strategy=RECOVERY_STRATEGIES[strategy - 1],
+                              reason=state.get("switch_reason", "repeated_candidate"))
             emit("run.stage", detail)
             # A regression can discard passing behavior. Resume from the best
             # observed source and its matching evidence, even after restart.
             args = state["edits"], state["failure"], attempt - 1
             if strategy:
                 observations = dict(state["observations"])
+                # The action cursor binds the exact diagnostic. A legacy
+                # recovery resumed mid-inspection predates the reason field.
                 repaired = await recover(*args, {
-                    "strategy": detail["strategy"], "repeated": state["repeats"],
+                    "strategy": detail["strategy"],
+                    **({"reason": detail["reason"]} if "switch_reason" in state else {}),
+                    "repeated": state["repeats"],
                     "checked": [{"id": fp[:12], **observations.get(fp, {})}
                                 for fp in state["checked"]],
                 })
@@ -172,7 +269,7 @@ async def verify_candidates(edits, *, base, verify, repair, recover, blocker, fa
             if state["strategy_switches"] == len(RECOVERY_STRATEGIES):
                 state["recovery_exhausted"] = True
             else:
-                state["strategy_switches"] += 1
+                switch("repeated_candidate")
             save()
             continue
         if staged:
@@ -187,17 +284,30 @@ async def verify_candidates(edits, *, base, verify, repair, recover, blocker, fa
         if error := blocker(result):
             raise error
         progress = list(check_progress(result))
+        observation = _observation(result, progress)
+        marker = _failure_marker(result, observation["profile"])
+        best_marker = state.get("best_marker")
         failure = failure_text(result)
         anchor = state.pop("repair_anchor", None)
-        if progress > state["best"]:
-            state.update(best=progress, non_improving=0, failure=failure)
+        change = _progress_change(state["best"], progress, best_marker, marker)
+        if change > 0:
+            state.update(best=progress, best_marker=marker, non_improving=0, failure=failure)
         else:
             state["non_improving"] += 1
+            # Spend the next existing repair differently, before the second
+            # setback exhausts the budget. Never count a switch we cannot use.
+            if (anchor and marker and best_marker and state["strategy_switches"] < len(RECOVERY_STRATEGIES)
+                    and len(state["checked"]) + 1 < MAX_CHECKS and state["repair_attempts"] < MAX_REPAIR_ATTEMPTS
+                    and state["non_improving"] < MAX_NON_IMPROVING_CHECKS):
+                if change < 0:
+                    switch("verification_regression")
+                elif marker["key"] == best_marker["key"]:
+                    switch("repeated_failure")
             if anchor and describe_setback:
                 # Roll back the source, but do not ask for the same repair
                 # again without telling the worker which alternative failed.
                 anchor = dict(anchor, failure=describe_setback(anchor, state["edits"], failure))
             state.update(anchor or {"failure": failure})
         state["checked"].append(fingerprint)
-        state["observations"].append((fingerprint, _observation(result, progress)))
+        state["observations"].append((fingerprint, observation))
         save()

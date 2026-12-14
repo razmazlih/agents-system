@@ -10,7 +10,7 @@ from orchestration.reports import InvalidReport
 
 _MANIFEST_REQUEST = re.compile(
     r"(?:^|(?<=[.!?;\n]))\s*(?:(?:please\s+)?(?:use (?:exactly|only)|"
-    r"(?:deliver|serve|provide)\s+[^.!?;\n]{0,80}\bpreview\s+from|"
+    r"(?:deliver|serve|provide)\s+[^.!?;\n]{0,80}\bpreview\s+(?:from|(?P<preview>using|with))|"
     r"(?:deliver|provide)\s+(?:[^.!?;\n]{1,80}\band )?(?:(?:a|an|the) )?(?:downloadable )?"
     r"(?P<archive>archive|zip|bundle)\s+(?:containing|with) (?:exactly|only))\s+|"
     r"(?:השתמש|השתמשי|תשתמש|תשתמשי) (?:בדיוק|רק) ב[-־]?|"
@@ -38,7 +38,7 @@ def standalone_manifest(goal):
             if join is None:
                 break
             start = join.end()
-        if ((request["archive"] or request["archive_he"]) and
+        if ((request["archive"] or request["archive_he"] or request["preview"]) and
                 (match is None or not re.match(r"[ \t]*(?:$|\n|[.!?;](?:\s|$))", goal[match.end():]))):
             continue
         if any(path.rsplit("/", 1)[-1] == "index.html" for path in paths):

@@ -127,7 +127,9 @@ _PRESERVE = re.compile(
     rf"(?:(?P<default>את [\w -]{{1,80}} כברירת מחדל) ו)?(?P<keep>{_OBJECT}) {_UNCHANGED}){_END}", re.I,
 )
 _ONLY = r"(?:(?:edit|change|modify|update) only |(?:שנה|עדכן|ערוך) רק (?:את )?)"
-_FILE_LIMIT = re.compile(rf"\b{_ONLY}(?P<paths>{_FILE_LIST}){_END}", re.I)
+# A second, complete check instruction can terminate the list. An arbitrary
+# conjunction might name another file, so keep it unresolved.
+_FILE_LIMIT = re.compile(rf"\b{_ONLY}(?P<paths>{_FILE_LIST})(?:{_END}|(?=,? (?:and )?{_RUN_TESTS}{_END}))", re.I)
 _UNRESOLVED = re.compile(
     rf"\b{_ONLY}|\b{_KEEP} (?=[^!?;\n]{{1,200}} {_UNCHANGED}\b)"
     rf"(?:…|{_LITERAL_FILE}|(?:the |all |any ){{0,2}}(?:them|it|אותן|אותם|files?|code|project|repo(?:sitory)?|tests?|everything(?! else))\b)"
@@ -238,7 +240,7 @@ _CODE_DELIVERY_SCOPE = re.compile(
 # These hints affect the error shown when semantic routing is unavailable.
 _SOFTWARE_SURFACE = re.compile(
     r"\b(?:app(?:s?|lications?)|web\w*|code\w*|script\w*|software|program\w*|system\w*|"
-    r"game\w*|tool\w*|automat\w*|files?|folder\w*|repo\w*|test\w*|bug\w*|"
+    r"game\w*|tool\w*|automat\w*|files?|folder\w*|repo(?:s|sitory|sitories)?|test\w*|bug\w*|"
     r"dashboard\w*|forms?|button\w*|interface\w*|feature\w*|tracker\w*|interactive|browser|"
     r"python|javascript|html|sql|cli|api|crm|inventory)\b|"
     r"(?<!\w)[ובכלמשה]{0,4}(?:אתר|אפליקצי[הת]|יישום|מערכ[תו]|תוכנ[הת]|קוד|סקריפט|משחק|"
@@ -298,6 +300,7 @@ class DeliveryIntent:
     explicit_managed_edit: bool = False
     reference_only: bool = False
     artifact_scope_needed: bool = False
+    confirm_scoped_edit: bool = False
 
 
 def _directive(prompt):
@@ -309,7 +312,15 @@ def _directive(prompt):
     return text, False
 
 
-def delivery_intent(prompt, *, mode="auto"):
+def requested_source_inventory(text):
+    """A valid closed list is strong evidence of a source deliverable."""
+    try:
+        return bool(standalone_manifest(text)[0])
+    except (ExecutionError, InvalidReport):
+        return False
+
+
+def delivery_intent(prompt, *, mode="auto", check_workspace=False):
     text = prompt.lstrip().replace("’", "'")
     directive, repository = _directive(text)
     unquoted = _QUOTES.sub(lambda match: " " * len(match[0]), text)
@@ -332,7 +343,18 @@ def delivery_intent(prompt, *, mode="auto"):
     # The task may start with a repository, symptoms and expected behavior.
     # Only a separate imperative can authorize editing. Stop at a different
     # request, a question or an example instead of mining it for commands.
-    if not repository_edit and (repository or _REPO.search(sentences[0])):
+    constraints = repository_constraints(text)
+    # Only a caller that separately checks the project can resolve a missing
+    # repository noun. A file limit alone is never an instruction to edit.
+    scoped_target = (check_workspace and mode == "auto" and bool(constraints.only) and not constraints.blocked
+                     and not (repository or _REPO.search(sentences[0])) and "?" not in instruction)
+    confirm_edit = False
+    if scoped_target and edit_directive and not re.match(_ONLY, sentences[0], re.I):
+        repository_edit = True
+        # A preface may qualify the apparent imperative as hypothetical
+        # or future work. Classify the complete request in that case.
+        confirm_edit = directive != _REQUEST.sub("", text)
+    if not repository_edit and (scoped_target or repository or _REPO.search(sentences[0])):
         for index, sentence in enumerate(sentences):
             clause = _REQUEST.sub("", sentence.strip())
             if (not clause or _DISCUSSION.match(clause) or _TEXT_ONLY.match(clause)
@@ -341,15 +363,20 @@ def delivery_intent(prompt, *, mode="auto"):
                 break
             if index and _REPOSITORY_EDIT.match(clause) and not re.match(_ONLY, clause, re.I):
                 repository_edit = True
+                confirm_edit = scoped_target
                 break
             if ":" in clause:
                 break
-    constraints = repository_constraints(text)
     if constraints.scoped:
         if (constraints.blocked or mode not in {"auto", "repository"}
                 or not (repository_edit or mode == "repository" and edit_directive)
-                or _MANAGED_EDIT.match(directive) or _BUILD_DIRECTIVE.match(directive)):
+                or _MANAGED_EDIT.match(directive)
+                or _BUILD_DIRECTIVE.match(directive) and not (repository_edit and constraints.only)):
             return DeliveryIntent(discussion=True)
+        if confirm_edit:
+            # A later imperative in an unscoped narrative could be an
+            # illustration. Require the semantic decision as well.
+            return DeliveryIntent(confirm_scoped_edit=True)
         return DeliveryIntent(mode="repository")
     if constraints.blocked:
         return DeliveryIntent(discussion=True)
@@ -358,13 +385,8 @@ def delivery_intent(prompt, *, mode="auto"):
     if _MANAGED_EDIT.match(directive):
         return DeliveryIntent(mode="application", follows_project_work=True,
                               explicit_managed_edit=bool(_EXPLICIT_MANAGED_EDIT.search(directive)))
-    if _BUILD_DIRECTIVE.match(directive):
-        try:
-            manifest, _ = standalone_manifest(directive)
-        except (ExecutionError, InvalidReport):
-            manifest = ()
-        if manifest:
-            return DeliveryIntent(mode="engineering")
+    if _BUILD_DIRECTIVE.match(directive) and requested_source_inventory(directive):
+        return DeliveryIntent(mode="engineering")
     if _MANAGED.match(directive):
         return DeliveryIntent(mode="application")
     if (_WEBSITE.match(directive) or _SOURCE.match(directive) or _ENTRY_REQUEST.match(directive)
