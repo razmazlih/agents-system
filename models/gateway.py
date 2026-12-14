@@ -634,6 +634,7 @@ class Gateway:
             return 0 if rate is None else 1 - 2 * rate
 
         costs, priorities = {}, {}
+        best_output = max((tool_outputs.get(p) or limit for p, limit in eligible.items()), default=0)
         failed_digest = self._inventory_keys.get(strengthen_after, (None,))[0]
         for profile, output in eligible.items():
             tool_output = tool_outputs.get(profile, 0)
@@ -653,11 +654,14 @@ class Gateway:
             # A valid proposal cannot override a failed behavioral check.
             priorities[profile] = (
                 verified_preference(self._evidence.quality(key)), not relevant, lacks_specialty, failed,
-                -output if prefer_quality else 0,
+                # A major shortfall can prevent completion. Small differences
+                # in optional capacity only break ties between comparable peers.
+                prefer_quality and 4 * output < 3 * best_output,
                 (requested == "none") != (applied in {None, "none"}),
                 bool(tool_outputs) and not tool_output,
                 verified_preference(self._evidence.acceptance(key)),
                 -(catalog or profile.priority + 4 * language) if prefer_quality else 0,
+                -output if prefer_quality else 0,
             )
 
         def startup_key(profile):
@@ -1006,7 +1010,7 @@ class Gateway:
         input_estimate = self._input_estimate(provider, input_bytes)
         estimate = Usage(input_estimate, max_output, Decimal(0))
         budget.reserve(estimate)
-        actual = provider_ms = reply = None
+        actual = provider_ms = reply = response_model = None
         measured = published = False
         failure = None
 
@@ -1043,6 +1047,7 @@ class Gateway:
             actual = Usage(reply.input_tokens, reply.output_tokens, Decimal(0))
             measured = provider == "local" and not reply.estimated
             provider_ms = reply.provider_ms
+            response_model = reply.response_model
             if reply.input_tokens > input_estimate or reply.output_tokens > max_output:
                 raise BudgetExceeded("Model usage exceeded the reserved allowance")
             if (reply.truncated and reply.reasoning_observed and ollama_think not in {None, False}
@@ -1076,6 +1081,7 @@ class Gateway:
                               max_output, response_model=reply.response_model)
         except ProviderUnavailable as error:
             failure = error.reason
+            response_model = response_model or error.response_model
             if error.usage is not None:
                 actual = Usage(*error.usage, Decimal(0))
                 measured = provider == "local"
@@ -1111,4 +1117,4 @@ class Gateway:
                 on_failure(failure_reason=failure, dispatched=True, estimated=not measured,
                            input_tokens=charged.input_tokens, output_tokens=charged.output_tokens,
                            latency_ms=round((time.monotonic() - started) * 1_000), provider_ms=provider_ms,
-                           **({"response_model": reply.response_model} if reply and reply.response_model else {}))
+                           **({"response_model": response_model} if response_model else {}))

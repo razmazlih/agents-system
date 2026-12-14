@@ -99,6 +99,12 @@ class DesktopProbe:
     def stale(self):
         return self._valid_until is not None and time.monotonic() >= self._valid_until
 
+    @property
+    def needs_sample(self):
+        # Leave time for synchronous prompt shaping. Dispatch still obtains
+        # a separate, fresh observation under the resource lease.
+        return self._valid_until is None or time.monotonic() + 1 >= self._valid_until
+
     def _unavailable(self, reason):
         self.state = reason
         self._valid_until = None

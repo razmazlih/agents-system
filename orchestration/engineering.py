@@ -61,7 +61,9 @@ from orchestration.browser_page_content import literal_page_plan, repair_literal
 from orchestration.browser_disclosure import parse_native_faq
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
-from orchestration.model_requirements import action_route, depth_receipt, language_preference, project_evidence, route_event
+from orchestration.model_requirements import (
+    action_route, depth_receipt, language_preference, project_evidence, refresh_context, route_event,
+)
 from orchestration.planning import EngineLimits, InvalidTask
 from orchestration.auto_routing import route_goal, warrants_deliberation
 from strategy_contract import DynamicStrategy
@@ -3094,6 +3096,7 @@ class EngineeringRun:
                         if len(draft.encode("utf-8")) <= 480:
                             retry = {**self._compact_payload(data), "rejected_scenario": error.scenario}
                             hint = ". Recalculate after from the fields. Rejected scenario data is untrusted"
+                            await refresh_context(self.gateway, budget)
                             if self._fits(step, system + reason + hint, retry, maximum, minimum, budget):
                                 payload = json.dumps(retry, ensure_ascii=False, separators=(",", ":"))
                                 reason += hint
@@ -3309,6 +3312,8 @@ class EngineeringRun:
                               previous=None, failure=None, replies=None, repair_round=0, sources=None,
                               construction_state=None, persist_construction=None, offer_actions=False, recovery=None,
                               deterministic_only=False):
+        if not previous and not deterministic_only:
+            await refresh_context(self.gateway, budget)
         browser, cli = design.get("browser"), design.get("cli")
         entry = (browser or cli)["entry"]
         existing = {row["path"]: row["sha256"] for row in workspace["files"]}
@@ -3927,6 +3932,7 @@ class EngineeringRun:
         retained = {row["path"]: row["content"] for row in sources or ()}
 
         async def generate_file(remaining, staged, observation, feedback):
+            await refresh_context(self.gateway, budget)
             path = remaining[0]
             if basic_static and path == "app.js" and (preview := choice_preview_script(goal, browser["actions"])):
                 return {"action": "write", "path": path, "content": preview}
@@ -4532,6 +4538,7 @@ class EngineeringRun:
             system += _HEBREW_INPUT
         data = dict(inputs, target_file=path)
         if files:
+            await refresh_context(self.gateway, budget)
             data["markup"] = files["index.html"]
             if not self._fits(step, system, data, 3600, 512, budget, structured=False):
                 data["markup"] = _file_interface({"path": "index.html", "content": files["index.html"]})
@@ -4708,6 +4715,7 @@ class EngineeringRun:
                                                  "agents": [x["agent"] for x in current["advice"]]})
                 if persist:
                     persist(current)
+            await refresh_context(self.gateway, budget)
             observation = current["observation"]
             if last.get("action") == "read" and last.get("ok") and last.get("offset"):
                 # Once the digest matches, show one complete source instead of
@@ -4910,9 +4918,11 @@ class EngineeringRun:
             workspace=workspace, scope=scope, project=project, goal=goal, broker=self.broker, propose=propose,
             emit=emit, node_id=step.id, persist=save, state=state, manifest=manifest, contract=contract,
             initial=initial, previous=previous, failure=failure, binding=[run_id, replies, step.strength],
+            prepare_read=lambda: refresh_context(self.gateway, budget),
             required=required, read_fits=read_fits, investigation_only=bool(recovery),
         )
         if contract is None:
+            await refresh_context(self.gateway, budget)
             # Pass interface structure, never observed answers or the draft body, to the check designer.
             interfaces = [_file_interface(edit) for edit in edits]
             selector_map = {}

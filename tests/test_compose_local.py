@@ -201,6 +201,21 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
 
                     self.assertEqual(await available(), ({large, small}, 16384))
                     await generate(large)
+                    # A slow preceding generation expires the sample. Prompt
+                    # shaping must see fresh headroom *before* discarding source.
+                    from agents import AgentRegistry
+                    from orchestration.engineering import EngineeringRun, EngineeringPlan
+
+                    gateway.resources._desktop._valid_until = time.monotonic() - 1
+                    build = EngineeringRun(None, gateway, AgentRegistry.load())
+                    files = {"index.html": "<body><p>source</p></body>", "app.js": "let color = 1;"}
+                    with patch.object(build, "_model", new_callable=AsyncMock) as proposal:
+                        await build._page_source(EngineeringPlan().nodes[1], {"requirements": "Make a webpage"},
+                                                 "app.css", files, RunBudget(), lambda *a: None)
+                        data = proposal.await_args.args[2]
+                        self.assertEqual(data.get("markup"), files["index.html"])
+                        self.assertEqual(data.get("script"), files["app.js"])
+                        self.assertEqual(len(sent), 1)
                     # 768 MiB for KV at 128 MiB per 1024 tokens. The smaller
                     # model still fits the entire configured window.
                     hardware["available_mib"] = 8192 + 19400 + 256 + 768

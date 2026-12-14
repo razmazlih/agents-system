@@ -1132,6 +1132,7 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                                                   "input_tokens": 10, "output_tokens": 903,
                                                   "duration_calls": 0, "elapsed_ms": 0})
         failed, = [event for event in events if event["phase"] == "failed"]
+        self.assertEqual(failed.get("response_model"), STRONG)
         self.assertEqual((failed["model"], failed["failure_reason"], failed["dispatched"], failed["estimated"],
                           failed["input_tokens"], failed["output_tokens"], failed["reasoning_applied"]),
                          (STRONG, "thinking_exhausted", True, False, 5, 900, "on"))

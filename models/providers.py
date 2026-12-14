@@ -14,11 +14,12 @@ from .tool_calls import ToolCall, parse_call
 class ProviderUnavailable(ModelError):
     """The local inference provider failed."""
 
-    def __init__(self, message, *, reason="provider", usage=None, provider_ms=None):
+    def __init__(self, message, *, reason="provider", usage=None, provider_ms=None, response_model=None):
         super().__init__(message)
         self.reason = reason
         self.usage = usage
         self.provider_ms = provider_ms
+        self.response_model = response_model
 
 
 class ProviderIdentityError(ModelError):
@@ -197,6 +198,7 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
             counts = None
             if "prompt_eval_count" in frame and "eval_count" in frame:
                 counts = (_token_value(frame["prompt_eval_count"]), _token_value(frame["eval_count"]))
+            final = {"usage": counts, "provider_ms": times, "response_model": frame["model"]}
             if tools:
                 end = object()
                 if await anext(frames, end) is not end:
@@ -210,13 +212,13 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
                     proposal = parse_call(tool_calls, tools, 128 * max_output)
                 except (ValueError, RecursionError):
                     raise ProviderUnavailable("Ollama returned an invalid action proposal",
-                                              reason="invalid_tool_call", usage=counts, provider_ms=times) from None
+                                              reason="invalid_tool_call", **final) from None
             if finish == "length" and not text.strip() and saw_thinking:
                 raise ProviderUnavailable("The model used its allowance on thinking before answering",
-                                          reason="thinking_exhausted", usage=counts, provider_ms=times)
+                                          reason="thinking_exhausted", **final)
             if finish not in {"stop", "length"} or not (text.strip() or proposal):
                 raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output",
-                                          usage=counts, provider_ms=times)
+                                          **final)
             return Reply(text, *(counts or (input_estimate, max_output)), estimated=counts is None,
                          truncated=finish == "length", provider_ms=times, tool_call=proposal,
                          reasoning_observed=saw_thinking, response_model=frame["model"])

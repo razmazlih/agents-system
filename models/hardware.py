@@ -432,6 +432,13 @@ def _context_tokens(value):
     return value if type(value) is int and 512 <= value <= 2_000_000 else None
 
 
+def _manifest_digest(row):
+    value = row.get("digest")
+    if isinstance(value, str) and re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", value):
+        return value.removeprefix("sha256:")
+    return None
+
+
 class OllamaInventory:
     """Uses the administrator-validated engine URL. Never starts or fetches a model."""
 
@@ -492,11 +499,21 @@ class OllamaInventory:
                                      transport=self.transport) as client:
             installed = await self._rows(client, "tags")
             loaded = await self._rows(client, "ps")
+        if loaded and installed:
+            # An alias can move while its old runner still consumes RAM.
+            # Never credit or dispatch a tag whose observed manifests conflict.
+            tags = dict(installed)
+            conflicts = {name for name, row in loaded if name in tags and "digest" in row
+                         and (not _manifest_digest(row) or "digest" in tags[name]
+                              and _manifest_digest(row) != _manifest_digest(tags[name]))}
+            if conflicts:
+                loaded = None
+                installed = [(name, row) for name, row in installed if name not in conflicts]
         return Inventory(
             None if installed is None else tuple(dict(installed)),
             None if loaded is None else tuple(
                 ResidentModel(name, _mib(row["size"]), _mib(row.get("size_vram"), accept_zero=True),
-                              _positive(row.get("context_length")),
+                              _context_tokens(row.get("context_length")),
                               "mlx" if row.get("runner") == "mlx" else None)
                 for name, row in loaded
             ),
@@ -511,7 +528,5 @@ class OllamaInventory:
             tuple((name, length) for name, row in installed or ()
                   if isinstance(row.get("details"), dict)
                   and (length := _context_tokens(row["details"].get("context_length"))) is not None),
-            tuple((name, digest) for name, row in installed or ()
-                  if isinstance(digest := row.get("digest"), str)
-                  and re.fullmatch(r"(?:sha256:)?[a-f0-9]{64}", digest)),
+            tuple((name, digest) for name, row in installed or () if (digest := _manifest_digest(row))),
         )

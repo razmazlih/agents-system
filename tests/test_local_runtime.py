@@ -113,6 +113,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 "DATA_DIR=previous-workbench\nRELAY_PROFILE=mock\nMODEL_PROVIDER=mock\n"
                 "MODEL_FALLBACK=external\nMODEL_ROUTES={\"manager\":\"external\"}\n"
                 "MODEL_TIMEOUT_SECONDS=60\nTASK_TIMEOUT_SECONDS=90\n"
+                "RELAY_DESKTOP_TELEMETRY=1\n"
                 "DATABASE_URL=postgresql://example.invalid/project\n"
             )
             config.chmod(0o600)
@@ -121,6 +122,7 @@ class RuntimeConfigurationTests(unittest.TestCase):
             env, mac_path = runtime_environment(environ=shell)
 
             self.assertEqual(env["MODEL_PROVIDER"], "local")
+            self.assertNotIn("RELAY_DESKTOP_TELEMETRY", env)
             self.assertEqual(env["MODEL_FALLBACK"], "")
             self.assertEqual(env["MODEL_ROUTES"], "{}")
             self.assertTrue(Settings.from_env(env).require_local_response_model)

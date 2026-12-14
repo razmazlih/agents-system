@@ -98,6 +98,37 @@ class DesktopTelemetryTests(unittest.IsolatedAsyncioTestCase):
             manager.bind_desktop_telemetry(self.fetch)
         return manager
 
+    async def test_fallback_must_not_expand_the_last_measured_tight_headroom(self):
+        manager = self.manager()
+        self.sample.update(available_mib=10240)
+        await manager.refresh()
+        for value in (self.sample, None, None):
+            self.fetch.return_value = value
+            await manager.refresh()
+            self.assertEqual(manager.describe()["current_headroom_mib"], 2048)
+            self.assertFalse(manager.fits("small", 3200, 512))
+        self.fetch.return_value = dict(self.sample, available_mib=38000)
+        await manager.refresh()
+        self.assertTrue(manager.fits("small", 3200, 512))
+
+    async def test_engine_preallocation_is_not_the_number_of_client_requests(self):
+        from models.settings import Settings
+
+        settings = Settings.from_env({
+            "RELAY_COMPOSE": "1", "MODEL_LOCAL_SERVICE": "docker-desktop",
+            "MODEL_LOCAL_URL": "http://host.docker.internal:11434/v1", "RELAY_DESKTOP_TELEMETRY": "1",
+            "MODEL_ENGINE_PARALLEL": "4", "MODEL_LOCAL_MAX_PARALLEL": "2",
+        })
+        policy = settings.hardware_policy
+        self.sample["available_mib"] = 32000
+        manager = self.manager(engine_parallel=policy.engine_parallel, parallel_limit=policy.parallel_limit)
+        await manager.refresh()
+        self.assertEqual(manager.parallelism, 1)
+        self.assertFalse(manager.fits("large", 21500, 4096, 192))
+        self.assertEqual(manager.context_window("large", 21500, 16384, 192), 2736)
+        self.assertTrue(manager.fits("large", 21500, 2736, 192))
+        self.assertEqual(policy.engine_parallel, 4)
+
     async def test_missing_broker_unknown_residency_and_invalid_readings_cannot_raise_limits(self):
         absent = self.manager(30720, bind=False)
         await absent.refresh()
@@ -447,6 +478,31 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EngineInventoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_resident_stale_tag_cannot_supply_warm_credit_or_identity(self):
+        tag = {"name": "example:large", "size": 17900 * MIB, "digest": "a" * 64}
+        resident = dict(tag, digest="sha256:" + "b" * 64)
+
+        def dispatch(request):
+            return httpx.Response(200, json={"models": [tag if request.url.path == "/api/tags" else resident]})
+
+        inventory = OllamaInventory("http://127.0.0.1:11434/v1", transport=httpx.MockTransport(dispatch))
+        manager = ResourceManager(probe=inference_probe("desktop_host", None, "gpu", desktop_telemetry=True),
+                                  inventory=inventory, context_limit=4096)
+        manager.bind_desktop_telemetry(AsyncMock(return_value=dict(
+            version="mac_unified_v1", sampled_at_ms=time.time_ns() // 1_000_000,
+            total_mib=65536, available_mib=16000, cores=16, power="ac",
+            pressure="normal", thermal="nominal", swapout_mib=0)))
+        for reported in ("sha256:" + "b" * 64, "short", "sha256:" + "a" * 64, "a" * 64):
+            with self.subTest(digest=reported[:8]):
+                resident["digest"] = reported
+                await manager.refresh()
+                matches = reported.endswith(tag["digest"])
+                self.assertEqual(manager.loaded(tag["name"]), matches)
+                self.assertEqual(manager.fits(tag["name"], 21500, 4096), matches)
+        for unsupported in (True, "1", 1, -1):
+            resident["context_length"] = unsupported
+            self.assertIsNone((await inventory()).loaded[0].context_tokens)
+
     async def test_ambiguous_runners_do_not_look_like_safe_desktop_capacity(self):
         runner = {"name": "light:1b", "size": 1000 * MIB}
         rows = []

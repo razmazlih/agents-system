@@ -137,9 +137,13 @@ class Settings:
                         inference_memory = FALLBACK_MIB
                     if inference_memory is not None and inference_memory <= FALLBACK_MIB:
                         env["MODEL_CONTEXT_TOKENS"] = str(min(int(env["MODEL_CONTEXT_TOKENS"]), FALLBACK_CONTEXT))
-                # One desktop request at a time, including with live telemetry.
-                engine_parallel = int(env.get("OLLAMA_NUM_PARALLEL") or 1) if sidecar else 1
-                env["MODEL_ENGINE_PARALLEL"] = str(min(engine_parallel, int(env.get("MODEL_ENGINE_PARALLEL") or engine_parallel)))
+                # Engine KV preallocation can exceed the number of calls this
+                # client submits. A client-side limit cannot reclaim those bytes.
+                slots = _integer(int(env.get("OLLAMA_NUM_PARALLEL") or 1), 1, 64) if sidecar else 1
+                reserved = _integer(int(env.get("MODEL_ENGINE_PARALLEL") or slots), 1, 64)
+                client = _integer(int(env.get("MODEL_LOCAL_MAX_PARALLEL") or slots), 1, 64)
+                env["MODEL_ENGINE_PARALLEL"] = str(max(slots, reserved))
+                env["MODEL_LOCAL_MAX_PARALLEL"] = str(min(slots, reserved, client))
                 loaded = int(env.get("OLLAMA_MAX_LOADED_MODELS") or 1) if sidecar else 1
                 env["MODEL_LOCAL_MAX_DISTINCT_MODELS"] = str(min(loaded, int(env.get("MODEL_LOCAL_MAX_DISTINCT_MODELS") or loaded)))
         name = None if managed_ollama else env.get("MODEL_LOCAL_NAME")

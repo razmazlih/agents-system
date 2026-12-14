@@ -1,8 +1,10 @@
 """Derive model requirements from workflow actions and operator context."""
 
+import asyncio
 import re
+import time
 
-from models import Generation
+from models import BudgetExceeded, Gateway, Generation
 from models.routing import RouteRequest
 from orchestration.auto_routing import task_affinity, warrants_deliberation
 from orchestration.delivery_intent import delivery_intent
@@ -26,6 +28,16 @@ _CREDENTIAL = re.compile(
     r"|\b(?:gh[pousr]_|github_pat_|sk-)[a-z0-9_-]{12,}"
     r"|\bbearer\s+\S+|-----BEGIN [^-]*PRIVATE KEY-----|://[^/\s:]+:[^/\s]+@", re.I,
 )
+
+
+async def refresh_context(gateway, budget):
+    """Refresh a stale Desktop observation before choosing how much evidence to retain."""
+    if isinstance(gateway, Gateway) and gateway.resources and gateway.resources.planning_refresh_due:
+        try:
+            async with asyncio.timeout(budget.deadline - time.monotonic()):
+                await gateway.refresh_local_models()
+        except TimeoutError:
+            raise BudgetExceeded("Task deadline reached before context selection") from None
 
 
 def project_evidence(memory):

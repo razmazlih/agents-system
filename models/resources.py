@@ -142,6 +142,7 @@ class ResourceManager:
         self.engine_parallel = engine_parallel
         self._probe = probe or NativeHardwareProbe()
         self._desktop = probe if isinstance(probe, DesktopProbe) else None
+        self._last_measured_headroom = None
         self._inventory = inventory
         if inventory is None and endpoint and engine == "ollama":
             self._inventory = OllamaInventory(endpoint)
@@ -161,6 +162,10 @@ class ResourceManager:
         if self._desktop is None or self._hardware is not None or self._desktop.fetch is not None:
             raise ValueError("Desktop telemetry must be enabled and bound once at startup")
         self._desktop.fetch = fetch
+
+    @property
+    def planning_refresh_due(self):
+        return self._desktop is not None and self._desktop.needs_sample
 
     @property
     def context_limit(self):
@@ -209,6 +214,9 @@ class ResourceManager:
             # Publish a complete pair. A partial refresh must never pair a new
             # capacity with stale residency while another coroutine is routing.
             self._hardware = await self._desktop.read() if self._desktop else await asyncio.to_thread(self._probe)
+            if self._desktop and self._hardware.pressure_source == MEASURED:
+                physical_reserve = max(GIB_MIB, self._hardware.ram_total_mib // 8)
+                self._last_measured_headroom = max(0, self._hardware.ram_available_mib - physical_reserve)
             self._models = models
             now = time.monotonic()
             self._refreshed_at = now
@@ -306,10 +314,11 @@ class ResourceManager:
             cap = min(cap, PROFILES[next_tier].reference_mib * ratio // 100)
         if self._health == "constrained":
             cap = min(cap, total // 2)
-        # A small operator cap must not shrink the physical host's safety reserve.
-        if self._hardware.pressure_source == MEASURED:
-            reserve = max(reserve, self._hardware.ram_total_mib // 8)
         headroom = max(0, available - reserve)
+        # Neither a small operator cap nor losing telemetry may erase a
+        # tighter physical headroom observation. Only a fresh sample clears it.
+        if self._last_measured_headroom is not None:
+            headroom = min(headroom, self._last_measured_headroom)
         if pool == "gpu" and self._hardware.ram_available_mib is not None:
             # GPU serving still has a host process, so avoid new starts with no
             # host workspace even if the card is mostly empty.

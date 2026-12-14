@@ -148,7 +148,7 @@ def _record_read(state, observation, existing):
 
 async def develop(*, workspace, scope, project, goal, broker, propose, emit, node_id, persist, state,
                   manifest=(), contract=None, initial=None, previous=(), failure=None, binding=None, required=(),
-                  read_fits=None, investigation_only=False):
+                  read_fits=None, prepare_read=None, investigation_only=False):
     """Collect model-selected actions until a draft is submitted. No verification authority here."""
     base = workspace["base"]
     existing = {row["path"]: row["sha256"] for row in workspace["files"]}
@@ -223,6 +223,8 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
                 raise ExecutionError("invalid_evidence", "The read returned a different source window")
             # Limit the window before recording coverage. Never authorize a
             # replacement with text which was removed to fit model context.
+            if prepare_read is not None:
+                await prepare_read()
             while read_fits and len(result["content"]) > 1 and not read_fits(result, current):
                 content = result["content"][:len(result["content"]) // 2]
                 end = result["offset"] + len(content)

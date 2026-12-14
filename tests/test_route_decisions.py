@@ -77,6 +77,13 @@ class ActionRoutingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((pinned.model, pinned.output_limit), (short["name"], 283))
         self.assertEqual(self.calls[0]["messages"], self.calls[1]["messages"])
 
+    async def test_near_full_output_does_not_displace_a_better_specialist(self):
+        expert = dict(self.specialist, context_tokens=3264, quality=99, evidence="operator")
+        weak = dict(self.small, quality=1, evidence="operator")
+        gateway = self.serve(weak, expert, warm=weak["name"])
+        answer = await self.ask(gateway)
+        self.assertEqual((answer.model, answer.output_limit), (expert["name"], 1499))
+
     async def test_recovery_rotates_among_peers_without_dropping_software_fit(self):
         plain = dict(self.small, capabilities=["conversation", "structured"])
         failed = self.specialist["name"]
