@@ -1,6 +1,9 @@
 """Unit controls for the public CI smoke gate; these do not run inference."""
 
 from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +13,19 @@ from scripts import ci_real_model_smoke as smoke
 
 
 class ReceiptGrading(unittest.TestCase):
+    def test_historical_smoke_stops_ci_before_provisioning(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/real-model-smoke.yml").read_text()
+        self.assertLess(workflow.index("--preflight-only"), workflow.index("docker pull"))
+        with TemporaryDirectory() as root, patch.object(smoke, "revision", return_value=("a" * 40, False)), \
+                patch.object(smoke, "measure") as measure:
+            receipt = Path(root) / "receipt.json"
+            with patch("sys.argv", ["smoke", "--preflight-only", "--output", str(receipt)]):
+                self.assertEqual(smoke.main(), 2)
+            measure.assert_not_called()
+            value = json.loads(receipt.read_text())
+            self.assertEqual((value["status"], value["reason"], value["cases"]),
+                             ("blocked", "fresh_prompt_required", []))
+
     def test_exact_single_object_extraction(self):
         target = {"status": "awaiting payment"}
         self.assertTrue(smoke.grade('{"status":"awaiting payment"}', target))

@@ -41,7 +41,10 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install --disable-pip-version-check -r infrastructure/pip-bootstrap.txt -r requirements.txt
           .venv/bin/python -m pip check
+      - name: Check protocol eligibility before provisioning
+        run: .venv/bin/python -m scripts.ci_real_model_smoke --preflight-only --output "$RECEIPT"
       - name: Verify the pinned local engine and provision one public model
+        id: provision
         run: |
           docker pull --platform linux/amd64 "$OLLAMA_IMAGE"
           docker run --pull=never -d --name relay-ci-ollama --platform linux/amd64 \
@@ -60,7 +63,7 @@ jobs:
       - name: Exercise Relay with the real loopback model
         run: timeout --kill-after=10s 155s .venv/bin/python -m scripts.ci_real_model_smoke --output "$RECEIPT"
       - name: Remove the disposable engine
-        if: always()
+        if: always() && steps.provision.outcome != 'skipped'
         run: docker rm --force --volumes relay-ci-ollama >/dev/null 2>&1 || true
       - name: Record sanitized setup blocker when inference could not start
         if: always()

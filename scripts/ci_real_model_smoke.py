@@ -165,13 +165,17 @@ async def exercise_structured(gateway, receipt):
             break
 
 
-async def measure(receipt):
+def require_fresh_protocol():
     from scripts.fresh_evaluation import HISTORICAL_BLOCKER, published
 
     # The original public fixture is pinned by this CI protocol. Substituting
     # another task would change the meaning of its receipt.
     if published(historical_prompts()):
         raise Blocked(HISTORICAL_BLOCKER)
+
+
+async def measure(receipt):
+    require_fresh_protocol()
     async with httpx.AsyncClient(timeout=5, trust_env=False, follow_redirects=False) as provider:
         try:
             await identity(provider)
@@ -224,6 +228,8 @@ async def measure(receipt):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True, help="Fresh path for the sanitized receipt")
+    parser.add_argument("--preflight-only", action="store_true",
+                        help="Report a blocked protocol before provisioning the engine or weights")
     args = parser.parse_args()
     receipt = {
         "schema": 1, "suite": "small-model-smoke", "quality_qualified": False,
@@ -235,6 +241,9 @@ def main():
         receipt["revision"], dirty = revision()
         if dirty or not re.fullmatch("[0-9a-f]{40}", receipt["revision"]):
             raise Blocked("clean_revision_required")
+        if args.preflight_only:
+            require_fresh_protocol()
+            return 0  # No grade or passing receipt until the actual smoke test runs.
         asyncio.run(measure(receipt))
     except Blocked as error:
         receipt["reason"] = str(error)

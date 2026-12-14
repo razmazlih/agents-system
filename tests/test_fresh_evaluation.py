@@ -360,6 +360,40 @@ except RoundError as error:
             with self.assertRaisesRegex(RoundError, "prompt"):
                 reserve(self.path, task("next", CASES[0].prompts[0]), plan="later")
 
+    def test_private_accounting_never_turns_missing_usage_into_zero_or_a_partial_sum(self):
+        from scripts import accept_relay_next as gate
+
+        measured = {"http_status": 202, "accounting": {"calls": 2}, "models": {"test:1b": 2}}
+        cases = (
+            (0, [], "BLOCKED", 0),
+            (1, [], "FAILED", None),
+            (1, [{"http_status": 202}], "FAILED", None),
+            (1, [{"http_status": 503}], "VERIFIED", None),
+            (1, [{"accounting": {"calls": 0}}], "VERIFIED", 0),
+            (2, [measured, {"http_status": 202}], "FAILED", None),
+            (2, [measured, {"accounting": {"calls": 1}}], "VERIFIED", 3),
+        )
+        for index, (submitted, turns, grade, attempts) in enumerate(cases):
+            with self.subTest(submitted=submitted, turns=turns):
+                path = self.path.with_name(f"synthetic-{index}.db")
+                initialize_ledger(path)
+                prompts = (task().prompts[0], "Which journal contains the resulting entry?")[:max(submitted, 1)]
+                ticket, = reserve(path, replace(task(), prompts=prompts), exposed=False)
+                if submitted:
+                    ticket.expose(prompts=prompts)
+                row = {"turns": turns, "status": grade}
+                original = gate.receipt_sha256(row)
+                gate.finish_exposure(ticket, row, submitted=submitted)
+                saved = fresh.record(path, ticket.task_id)
+                self.assertEqual(saved["attempts"], attempts)
+                self.assertEqual(saved["status"], "unverified" if attempts is None else grade.lower())
+                self.assertEqual(saved["receipt_sha256"], original)
+                self.assertEqual(gate.receipt_sha256(row), original)
+                if attempts is None:
+                    self.assertEqual(saved["failure"], "missing_accounting")
+                if measured in turns:
+                    self.assertEqual(saved["models"], ["test:1b"])
+
     def test_private_interrupt_distinguishes_exposed_and_unreached_tasks(self):
         from scripts import accept_relay_next as gate
         from tests.test_relay_next_acceptance import _dummy_package

@@ -55,8 +55,11 @@ async def measure(client, prompt, strength, mode, inventory):
     response = await client.post(path + "/messages", json={"mode": mode, "prompt": prompt, "strength": strength})
     job = response.json()
     if response.status_code != 202:
+        # An Auto request can reach the intent classifier before admission fails.
+        usage = job.get("usage") or {}
         return {"strength_requested": strength, "mode_requested": mode,
                 "status": "rejected", "http_status": response.status_code, "error_code": job.get("code"),
+                "usage": {"calls": usage.get("calls")},
                 "strategy": job.get("execution_route"), "independent_check_passed": False,
                 "elapsed_s": round(monotonic() - started, 3)}
     run = f"{path}/runs/{job['id']}"
@@ -83,7 +86,7 @@ async def measure(client, prompt, strength, mode, inventory):
         "error_code": (row.get("error") or {}).get("code"),
         "answer": answer,
         "elapsed_s": elapsed, "usage": row.get("usage"),
-        "inference": inference_trace(events, row["usage"], inventory),
+        "inference": inference_trace(events, row.get("usage") or {}, inventory),
         "simulated": result.get("simulated"),
         "intent_inference": [
             {k: v for k, v in event["detail"].items() if k in {
@@ -139,8 +142,11 @@ async def worker(prompt, strength, mode, memory):
 def compare(checkout, memory, cases, mode):
     from scripts import fresh_evaluation as fresh
     from scripts.accept_research_questions import runtime_digest
-    from scripts.intelligence_eval import score
+    from scripts.intelligence_eval import score, validate_cases
 
+    validate_cases(cases)
+    if any(case.get("strength") not in DEPTHS or len(case["prompts"]) != 1 or "notes" in case for case in cases):
+        raise ValueError("Assign one strength and one new prompt per routing case")
     checkout = checkout.resolve(strict=True)
     revision = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
     config = {"runtime": runtime_digest(checkout), "memory_mib": memory, "mode": mode,
@@ -162,21 +168,26 @@ def compare(checkout, memory, cases, mode):
             )
             proof = row.get("inference") or {}
             usage = row.get("usage") or {}
+            calls = usage.get("calls")
+            if type(calls) is not int or calls < 0:
+                calls = None
             local = (proof.get("accounted") is True and proof.get("models_confirmed") is True
                      and row.get("simulated") is False and usage.get("cost_usd") == 0
-                     and usage.get("uncertain_calls") == 0 and usage.get("calls") == len(proof.get("calls", []))
+                     and usage.get("uncertain_calls") == 0 and calls == len(proof.get("calls", []))
                      and bool(proof.get("calls")))
+            missing = "missing_accounting" if calls is None else (
+                "missing_provenance" if correct and not local else None)
+            verdict = "unverified" if missing else "verified" if correct else "failed"
             row.update(case=case["id"], evaluation_kind="diagnostic", developer_exposed=True,
                        plan_sha256=ticket.plan_sha256, revision=revision, config_sha256=fresh.commitment(config),
-                       independent_check_passed=correct, local_inference_confirmed=local,
+                       independent_check_passed=correct, local_inference_confirmed=local, evaluation_status=verdict,
                        incorrect_completion=row["status"] == "completed" and not correct)
-            calls = 0 if row["status"] == "rejected" else row["usage"]["calls"]
         except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError, AttributeError):
             ticket.finish(status="unverified", attempts=None, failure="worker_incomplete")
             raise RuntimeError("Routing trial stopped. Keep the incomplete task in the denominator.") from None
-        ticket.finish(status="failed" if not correct else "verified" if local else "unverified", attempts=calls,
+        ticket.finish(status=verdict, attempts=calls,
                       models=[c["confirmed_model"] for c in proof.get("calls", []) if c.get("confirmed_model")],
-                      failure="grade_failed" if not correct else None if local else "missing_provenance",
+                      failure=missing or (None if correct else "grade_failed"),
                       receipt_sha256=fresh.commitment(row))
         print(json.dumps(row), flush=True)
     if runtime_digest(checkout) != config["runtime"]:
@@ -201,10 +212,10 @@ def main():
         parser.error("Invalid local memory ceiling")
     if args.fresh_plan.resolve().is_relative_to(args.checkout.resolve()):
         parser.error("Keep diagnostic tasks outside the candidate checkout")
-    cases = load_cases(args.fresh_plan)
-    if any(case.get("strength") not in DEPTHS or len(case["prompts"]) != 1 or "notes" in case for case in cases):
-        parser.error("Assign one strength and one new prompt per routing case")
-    compare(args.checkout, args.memory, cases, args.mode)
+    try:
+        compare(args.checkout, args.memory, load_cases(args.fresh_plan), args.mode)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
 
 
 if __name__ == "__main__":

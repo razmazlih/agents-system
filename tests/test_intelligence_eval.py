@@ -4,18 +4,93 @@ from io import StringIO
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import httpx
 
-from scripts.intelligence_eval import CASES, aggregate, cohort_paths, load_cases, main, score, summarize
+from scripts.intelligence_eval import CASES, aggregate, cohort_paths, load_cases, main, run_arm, score, summarize
 from scripts.intelligence_trial import direct_turn, host_gate, inventory, prepare_inputs, relay_turn
 from scripts.intelligence_latency import seeded_transport
 from models.hardware import Hardware
 
 
 class IntelligenceEvaluationTests(unittest.TestCase):
+    def test_invalid_grades_never_score_or_reserve_any_case_in_the_batch(self):
+        from scripts import fresh_evaluation as fresh, measure_model_routing as routing
+
+        valid = {"id": "first", "family": "text", "prompts": ["A synthetic request"], "strength": "medium",
+                 "grade": {"exact": "value"}}
+        invalid = (
+            ("v", {"one_of": "violet"}), ("v", {"one_of": []}), ("v", {"one_of": ["v", " "]}),
+            ("v", {"one_of": ["v", True]}), ("", {"exact": ""}), (" ", {"exact": "  "}),
+            ("1", {"exact": 1}), ("1", {"number": True}), ("0", {"number": False}),
+            ("0", {"number": "1/0"}), ("1", {"number": "NaN"}), ("2", {"number": []}),
+            ("7 = 0", {"calculation": {"expression": "(7)", "value": "7"}}),
+            ("7", {"calculation": {"expression": "(", "value": 7}}),
+            ("7", {"calculation": {"expression": "", "value": 7}}),
+            ("7", {"calculation": {"value": 7}}),
+            ("1", {"calculation": {"expression": "one", "value": True}}),
+            ("yes", {"exact": "yes", "one_of": ["yes"]}), ("yes", {"unknown": "yes"}),
+        )
+        with (TemporaryDirectory() as directory, patch.object(fresh, "reserve_diagnostics") as reserve,
+              patch("scripts.intelligence_eval.subprocess.run") as dispatch):
+            path = Path(directory) / "cases.json"
+            for answer, grade in invalid:
+                with self.subTest(grade=grade):
+                    rows = [valid, dict(valid, id="second", grade=grade)]
+                    path.write_text(json.dumps(rows))
+                    self.assertFalse(score(answer, grade))
+                    with self.assertRaisesRegex(ValueError, "grade"):
+                        load_cases(path)
+                    with self.assertRaisesRegex(ValueError, "grade"):
+                        list(run_arm(directory, "relay", "test:5b", rows, revision="1"*40,
+                                     plan_sha256="2"*64, config={}))
+                    with self.assertRaisesRegex(ValueError, "grade"):
+                        routing.compare(Path(directory), None, rows, "auto")
+            reserve.assert_not_called()
+            dispatch.assert_not_called()
+
+    def test_duplicate_keys_and_nonfinite_numbers_stop_both_commands_before_dispatch(self):
+        from scripts import measure_model_routing as routing
+
+        with (TemporaryDirectory() as directory, patch("scripts.intelligence_eval.run_arm") as run,
+              patch.object(routing, "compare") as compare):
+            path = Path(directory) / "private.json"
+            output = path.with_name("unused.json")
+            for part in ('"grade":{"exact":"x","exact":"y"}', '"grade":{"json":{"x":1,"x":2}}',
+                         '"grade":{"number":1},"grade":{"number":2}', '"grade":{"number":NaN}',
+                         '"grade":{"number":Infinity}', '"grade":{"json":[-Infinity]}', '"grade":{"number":1e9999}',
+                         '"grade":{"number":1e-9999}', '"grade":{"number":1.400000000000000000001}'):
+                path.write_text('[{"id":"a","family":"b","prompts":["private-canary"],"strength":"medium",'
+                                + part + '}]')
+                for entry, argv in ((main, ["--holdout", str(path), "--output", str(output)]),
+                                    (routing.main, ["--fresh-plan", str(path)])):
+                    with (self.subTest(fragment=part, entry=entry), patch.object(sys, "argv", ["tool", *argv]),
+                          redirect_stderr(StringIO()) as error, self.assertRaises(SystemExit) as exc):
+                        entry()
+                    self.assertEqual(exc.exception.code, 2)
+                    self.assertIn("Invalid evaluation JSON", error.getvalue())
+                    self.assertNotIn("private-canary", error.getvalue())
+            run.assert_not_called()
+            compare.assert_not_called()
+            self.assertFalse(output.exists())
+
+    def test_decimal_and_fraction_grades_preserve_typed_equivalence(self):
+        self.assertTrue(score("1.4", {"number": 1.4}))
+        self.assertTrue(score("7/5", {"number": 1.4}))
+        self.assertTrue(score("7 ÷ 5 = 1.4", {"calculation": {"expression": r"7\s*(?:÷|/)\s*5", "value": 1.4}}))
+        self.assertTrue(score("VIOLET", {"one_of": ["violet", "purple"]}))
+        self.assertTrue(score("0", {"number": 0}))
+        self.assertFalse(score("1.40001", {"number": 1.4}))
+        self.assertFalse(score("", {"one_of": ["violet"]}))
+        self.assertFalse(score(None, {"exact": "violet"}))
+        self.assertFalse(score("NaN", {"json": float("nan")}))
+        self.assertFalse(score('{"count":1e999}', {"json": {"count": float("inf")}}))
+        self.assertFalse(score('{"count":1e-999}', {"json": {"count": 0.0}}))
+        self.assertFalse(score('{"count":1.000000000000000001}', {"json": {"count": 1.0}}))
+
     def test_grades_accept_equivalent_numbers_and_reject_distractors_and_wrong_types(self):
         calculation = load_cases(CASES)[0]["grade"]
         for answer in ("391", "17 × 23 = 391", "The answer is 391."):
@@ -128,6 +203,60 @@ class IntelligenceEvaluationTests(unittest.TestCase):
 
 
 class TrialObservationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_unaccounted_auto_rejection_is_unknown_even_after_a_valid_post(self):
+        from scripts import fresh_evaluation as fresh, measure_model_routing as routing
+        from scripts.relay_next_rounds import initialize_ledger
+
+        for status, count in ((422, None), (503, None), (503, 0)):
+            def handle(request):
+                if request.url.path.endswith("/conversations"):
+                    return httpx.Response(201, json={"id": "c"})
+                self.assertEqual(request.method, "POST")
+                self.assertTrue(request.url.path.endswith("/messages"))
+                return httpx.Response(status, json={} if count is None else {"usage": {"calls": count}})
+
+            with self.subTest(status=status, count=count), TemporaryDirectory() as directory:
+                async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handle)) as client:
+                    row = await routing.measure(client, "A synthetic request", "medium", "auto", {})
+                self.assertEqual(row["usage"]["calls"], count)
+                path = Path(directory) / "registry"
+                initialize_ledger(path)
+                cases = [{"id": "first", "family": "text", "prompts": ["A synthetic request"], "strength": "medium",
+                          "grade": {"exact": "answer"}}]
+                with (patch.object(fresh, "DEFAULT_LEDGER", path), redirect_stdout(StringIO()) as output,
+                      patch.object(routing.subprocess, "check_output", return_value="a"*40),
+                      patch("scripts.accept_research_questions.runtime_digest", return_value="b"*64),
+                      patch.object(routing.subprocess, "run", return_value=SimpleNamespace(stdout=json.dumps(row)))):
+                    routing.compare(path.parent, None, cases, "auto")
+                audit = fresh.record(path, fresh.commitment(cases)[:16] + ".first")
+                self.assertEqual(audit["attempts"], count)
+                self.assertEqual(audit["status"], "unverified" if count is None else "failed")
+                self.assertEqual(json.loads(output.getvalue())["evaluation_status"], audit["status"])
+
+    async def test_missing_usage_stays_unknown_through_multiturn_summary(self):
+        from scripts import fresh_evaluation as fresh
+
+        def handle(request):
+            return httpx.Response(202, json={"id": "r", "status": "completed", "result": {"answer": "ok"}})
+
+        async with httpx.AsyncClient(base_url="http://test", transport=httpx.MockTransport(handle)) as client:
+            turn = await relay_turn(client, "c", "question")
+        case = {"id": "one", "family": "text", "prompts": ["first", "second"], "grade": {"exact": "ok"}}
+        measured = dict(turn, calls=2, input_tokens=30, output_tokens=15)
+        trial = {"turns": [measured, turn], "residency": "warm", "digest": "a"*64}
+        summary = summarize([aggregate(case, trial)])
+        for field in ("input_tokens", "output_tokens", "calls", "accounted_tokens_per_strict_success"):
+            self.assertIsNone(summary[field])
+        with (patch.object(fresh, "reserve_diagnostics") as reserve,
+              patch("scripts.intelligence_eval.subprocess.run", return_value=SimpleNamespace(stdout=json.dumps(trial)))):
+            ticket = reserve.return_value
+            reserve.return_value = (ticket,)
+            row, = run_arm(Path.cwd(), "relay", "test:5b", [case], revision="1"*40, plan_sha256="2"*64, config={})
+        self.assertFalse(row["correct"])
+        self.assertEqual(row["error"], "missing_accounting")
+        self.assertEqual(ticket.finish.call_args.kwargs["status"], "unverified")
+        self.assertIsNone(ticket.finish.call_args.kwargs["attempts"])
+
     async def test_note_evidence_is_project_scoped_and_raw_context_excludes_private_rows(self):
         task = {"prompts": ["return code"], "notes": [
             {"title": "public", "content": "eligible", "eligible": True},

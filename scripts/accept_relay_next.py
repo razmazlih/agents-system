@@ -376,14 +376,21 @@ def model_settings(profile, context):
     }
 
 
-def finish_exposure(ticket, row):
-    """Preserve the original independently graded status and available call evidence."""
+def finish_exposure(ticket, row, *, submitted):
+    """Seal accounting separately from the independently graded report."""
     turns = row["turns"]
-    calls = sum(turn.get("accounting", {}).get("calls", 0) for turn in turns)
+    # A submission can fail before the grader adds a turn or receives usage.
+    # Even a rejection can follow Auto classification. Only sum measured counts.
+    counts = [turn["accounting"].get("calls") for turn in turns[:submitted]
+              if isinstance(turn.get("accounting"), dict)]
+    complete = len(counts) == submitted and all(type(n) is int and n >= 0 for n in counts)
+    calls = sum(counts) if complete else None
     models = tuple(model for turn in turns for model in turn.get("models", {}))
     status = "unverified" if row["status"] == "PENDING_JUDGMENT" else row["status"].lower()
     reason = row.get("reason")
-    if reason and not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason):
+    if not complete:
+        status, reason = "unverified", "missing_accounting"
+    elif reason and not re.fullmatch(r"[a-z][a-z0-9_]{0,79}", reason):
         reason = "evaluation_error"
     ticket.finish(status=status, attempts=calls, models=models, failure=reason,
                   receipt_sha256=receipt_sha256(row))
@@ -407,7 +414,7 @@ async def measure(args, cases, profile, report, checkpoint):
         for row in report["cases"]:
             row.update(reason=reason, false_success=False)
             if ticket := tickets.get(row["id"]):
-                finish_exposure(ticket, row)
+                finish_exposure(ticket, row, submitted=0)
         return
 
     settings = model_settings(profile, args.context)
@@ -418,10 +425,11 @@ async def measure(args, cases, profile, report, checkpoint):
         if case.needs_broker and sandbox is None:
             row["reason"] = "enforcing_execution_image_unavailable"
             if ticket:
-                finish_exposure(ticket, row)
+                finish_exposure(ticket, row, submitted=0)
             print(f"{case.id}: BLOCKED (enforcing_execution_image_unavailable)", flush=True)
             checkpoint()
             continue
+        guard = None
         started = monotonic()
         try:
             with TemporaryDirectory(prefix="relay-next-", dir="/tmp") as directory:
@@ -485,7 +493,7 @@ async def measure(args, cases, profile, report, checkpoint):
         finally:
             row["seconds"] = round(monotonic() - started, 3)
         if ticket:
-            finish_exposure(ticket, row)
+            finish_exposure(ticket, row, submitted=guard.sent if guard is not None else 0)
         print(f"{case.id}: {row['status']} ({row['seconds']} s)", flush=True)
         checkpoint()
 

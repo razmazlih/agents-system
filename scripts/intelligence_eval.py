@@ -16,6 +16,7 @@ import tempfile
 from collections import Counter
 from contextlib import nullcontext
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 from statistics import median
@@ -26,36 +27,106 @@ if not __package__ and __name__ == "__main__":
 CASES = ROOT / "scripts/fixtures/intelligence-dev.json"
 TRIAL = ROOT / "scripts/intelligence_trial.py"
 BASE = "902ca67f5ea4dc973df95e6f7cd3074372d3959c"
+NUMBER = r"[+-]?\d{1,32}(?:[./]\d{1,32})?"
+
+
+def _strict_json(data):
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("Duplicate JSON key")
+        return dict(pairs)
+
+    def finite(token):
+        value = float(token)
+        try:
+            if math.isfinite(value) and Decimal(token) == Decimal(str(value)):
+                return value
+        except InvalidOperation:
+            pass
+        # A rounded or underflowed oracle could give the wrong answer credit.
+        raise ValueError("Non-finite or imprecise JSON number")
+
+    return json.loads(data, object_pairs_hook=unique, parse_constant=finite, parse_float=finite)
+
+
+def _number(value):
+    # Treat a JSON decimal as written, not as its binary floating-point ratio.
+    if type(value) is float and math.isfinite(value):
+        return Fraction(str(value))
+    if type(value) in (int, str) and re.fullmatch(NUMBER, str(value)):
+        try:
+            return Fraction(value)
+        except (ValueError, ZeroDivisionError):
+            pass
+    raise ValueError("Invalid numeric grade. Supply a finite number or a fraction with nonzero denominator.")
+
+
+def _equation(expression):
+    try:
+        if isinstance(expression, str) and expression.strip():
+            compiled = re.compile(expression, re.I)
+            if not compiled.groups and not compiled.fullmatch(""):
+                return re.compile(rf"(?:{expression})\s*(?:=|equals|is)\s*({NUMBER})[.!]?", re.I)
+    except (re.error, ValueError, OverflowError, RecursionError):
+        pass
+    raise ValueError("Invalid calculation grade. Use a nonempty expression without capture groups.")
+
+
+def _validate_grade(grade):
+    if not isinstance(grade, dict) or len(grade) != 1:
+        raise ValueError("Expected exactly one evaluation grade")
+    kind, expected = next(iter(grade.items()))
+    if kind in ("exact", "one_of"):
+        choices = [expected] if kind == "exact" else expected
+        if not isinstance(choices, list) or not choices or not all(
+            isinstance(item, str) and item.strip() for item in choices
+        ):
+            raise ValueError("Invalid text grade. Use one nonblank string for exact or a list of strings for one_of.")
+    elif kind == "number":
+        _number(expected)
+    elif kind == "calculation":
+        if not isinstance(expected, dict) or set(expected) != {"expression", "value"}:
+            raise ValueError("A calculation grade needs an expression and a numeric value")
+        _number(expected["value"])
+        _equation(expected["expression"])
+    elif kind == "json":
+        try:
+            if json.loads(json.dumps(expected, allow_nan=False)) != expected:
+                raise ValueError("Invalid JSON type")
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError("Invalid JSON grade") from None
+    else:
+        raise ValueError("Unknown evaluation grade")
 
 
 def score(answer, grade):
+    if not isinstance(answer, str) or not answer.strip():
+        return False
+    try:
+        _validate_grade(grade)
+    except ValueError:
+        return False
     text = answer.strip()
     kind, expected = next(iter(grade.items()))
     if kind == "json":
-        def unique(pairs):
-            if len(dict(pairs)) != len(pairs):
-                raise ValueError("Duplicate key")
-            return dict(pairs)
         try:
-            value = json.loads(text, object_pairs_hook=unique)
-        except ValueError:
+            value = _strict_json(text)
+        except (ValueError, RecursionError):
             return False
         # Python equates JSON true and 1. Preserve JSON types when comparing.
         return json.dumps(value, sort_keys=True) == json.dumps(expected, sort_keys=True)
     if kind == "number":
-        if not re.fullmatch(r"[+-]?\d{1,32}(?:[./]\d{1,32})?", text):
-            return False
         try:
-            return Fraction(text) == Fraction(expected)
-        except (ValueError, ZeroDivisionError):
+            return _number(text) == _number(expected)
+        except ValueError:
             return False
     if kind == "calculation":
         # No single-value format requested. Accept the answer alone or a single
         # correct equation / short declarative conclusion (no alternate result).
-        numeric = r"[+-]?\d+(?:[./]\d+)?"
-        for pattern in (rf"({numeric})[.!]?", rf"(?:the (?:answer|result) is|התוצאה היא|התשובה היא)\s+({numeric})[.!]?",
-                        rf"{expected['expression']}\s*(?:=|equals|is)\s*({numeric})[.!]?"):
-            match = re.fullmatch(pattern, text, re.I)
+        for pattern in (re.compile(rf"({NUMBER})[.!]?"),
+                        re.compile(rf"(?:the (?:answer|result) is|התוצאה היא|התשובה היא)\s+({NUMBER})[.!]?", re.I),
+                        _equation(expected["expression"])):
+            match = pattern.fullmatch(text)
             if match:
                 return score(match.group(1), {"number": expected["value"]})
         return False
@@ -64,19 +135,27 @@ def score(answer, grade):
 
 
 def load_cases(path):
-    rows = json.loads(path.read_bytes())
+    try:
+        rows = _strict_json(path.read_bytes())
+    except (ValueError, RecursionError):
+        raise ValueError("Invalid evaluation JSON. Use unique keys and finite, losslessly represented numbers.") from None
+    validate_cases(rows)
+    return rows
+
+
+def validate_cases(rows):
+    """Check the complete cohort before any task can be reserved or sent."""
     if not isinstance(rows, list) or not 1 <= len(rows) <= 100:
         raise ValueError("Choose between one and 100 tasks in each cohort")
     keys = set()
     for row in rows:
-        if (not isinstance(row["id"], str) or row["id"] in keys or not isinstance(row["family"], str)
-                or not isinstance(row["prompts"], list) or not 1 <= len(row["prompts"]) <= 3
-                or not all(isinstance(p, str) and 0 < len(p) <= 4000 for p in row["prompts"])
-                or not isinstance(row["grade"], dict) or len(row["grade"]) != 1
-                or not set(row["grade"]) <= {"exact", "number", "calculation", "one_of", "json"}):
+        if (not isinstance(row, dict) or not isinstance(row.get("id"), str) or row["id"] in keys
+                or not isinstance(row.get("family"), str) or not isinstance(row.get("prompts"), list)
+                or not 1 <= len(row["prompts"]) <= 3
+                or not all(isinstance(p, str) and p.strip() and len(p) <= 4000 for p in row["prompts"])):
             raise ValueError("Invalid or duplicate evaluation task")
+        _validate_grade(row.get("grade"))
         keys.add(row["id"])
-    for row in rows:
         notes = row.get("notes", [])
         if not isinstance(notes, list) or len(notes) > 6 or not all(
             isinstance(n, dict) and set(n) == {"title", "content", "eligible"} and type(n["eligible"]) is bool
@@ -84,7 +163,6 @@ def load_cases(path):
             and isinstance(n["content"], str) and 0 < len(n["content"]) <= 2000 for n in notes
         ):
             raise ValueError("Invalid synthetic note fixture")
-    return rows
 
 
 def cohort_paths(holdout, regression, selected=None):
@@ -107,11 +185,16 @@ def cohort_paths(holdout, regression, selected=None):
     return {name: paths[name] for name in selected}
 
 
+def _count(rows, field):
+    counts = [row.get(field) for row in rows]
+    return sum(counts) if all(type(n) is int and n >= 0 for n in counts) else None
+
+
 def describe(rows):
     timed = [row for row in rows if row["seconds"] is not None]
     first = [row["ttft_seconds"] for row in timed if row["ttft_seconds"] is not None]
     correct = sum(row["correct"] for row in rows)
-    totals = {field: sum(row[field] for row in rows) if all(row[field] is not None for row in rows) else None
+    totals = {field: _count(rows, field)
               for field in ("input_tokens", "output_tokens", "calls", "uncertain_calls", "tool_calls")}
     tokens = (totals["input_tokens"], totals["output_tokens"])
     return {"total": len(rows), "correct": correct,
@@ -147,8 +230,7 @@ def aggregate(case, trial):
             "seconds": round(sum(t["seconds"] for t in turns), 4),
             "ttft_seconds": round(last["ttft"], 4) if last["ttft"] is not None else None,
             "ttft_source": last["ttft_source"], "uncertain_calls": sum(t.get("uncertain_calls", 0) for t in turns),
-            **{field: sum(t[field] for t in turns) if all(t[field] is not None for t in turns) else None
-               for field in ("input_tokens", "output_tokens", "calls", "tool_calls")}}
+            **{field: _count(turns, field) for field in ("input_tokens", "output_tokens", "calls", "tool_calls")}}
 
 
 def git(*args):
@@ -197,6 +279,7 @@ def candidate_snapshot(destination, revision):
 def run_arm(checkout, mode, model, cases, *, revision, plan_sha256, config, public_answers=False):
     from scripts import fresh_evaluation as fresh
 
+    validate_cases(cases)
     tickets = fresh.reserve_diagnostics(cases, revision=revision, model=model, config=config,
                                         plan_sha256=plan_sha256)
     # One isolated worker per case. Never send criteria, sibling prompts or ledger details.
@@ -213,15 +296,19 @@ def run_arm(checkout, mode, model, cases, *, revision, plan_sha256, config, publ
         except (subprocess.SubprocessError, OSError, ValueError, TypeError, KeyError, IndexError):
             ticket.finish(status="unverified", attempts=None, failure="worker_incomplete")
             raise RuntimeError("Trial stopped. Inspect the last recorded case and host preflight.") from None
-        local = (type(row["calls"]) is int and row["calls"] > 0 and not row["uncertain_calls"]
-                 and row["observed_models"] == [model] * row["calls"] and not row["estimated"])
+        local = (row["calls"] == len(row["observed_models"]) and bool(row["observed_models"])
+                 and all(name == model for name in row["observed_models"])
+                 and not row["uncertain_calls"] and not row["estimated"])
         row["local_inference_confirmed"] = local
-        if row["correct"] and not local:
+        if row["calls"] is None:
+            row.update(correct=False, error=row["error"] or "missing_accounting")
+        elif row["correct"] and not local:
             row.update(correct=False, error="missing_provenance")
-        unknown = row["calls"] is None or row["error"] == "missing_provenance"
-        ticket.finish(status="unverified" if unknown else "verified" if row["correct"] else "failed",
+        missing = "missing_accounting" if row["calls"] is None else (
+            "missing_provenance" if row["error"] == "missing_provenance" else None)
+        ticket.finish(status="unverified" if missing else "verified" if row["correct"] else "failed",
                       attempts=row["calls"], models=row["observed_models"],
-                      failure="missing_provenance" if unknown else None if row["correct"] else "grade_failed",
+                      failure=missing or (None if row["correct"] else "grade_failed"),
                       receipt_sha256=fresh.commitment(row))
         if public_answers:
             row["observed_answer"] = trial["turns"][-1]["answer"]
@@ -264,9 +351,9 @@ def main():
         parser.error(fresh.HISTORICAL_CONFLICT)
     try:
         cohorts = cohort_paths(args.holdout, args.regression_holdout, ["private"])
+        definitions = {name: load_cases(path) for name, path in cohorts.items()}
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
-    definitions = {name: load_cases(path) for name, path in cohorts.items()}
     base = (git("rev-parse", "--verify", "--end-of-options", args.baseline_ref + "^{commit}")
             if "after" not in args.arms else None)
     report = {"schema": 1, "started_utc": datetime.now(timezone.utc).isoformat(), "platform": platform.platform(),
