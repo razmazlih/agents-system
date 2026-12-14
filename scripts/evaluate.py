@@ -16,7 +16,8 @@ from memory.conversations import ACTIVE
 from models import ModelError, RunBudget
 from orchestration.adaptive import AdaptiveRun
 from monitoring.report import measure_host, resources
-from scripts.benchmark import make_gateway, measured_task, task_engine
+from scripts.benchmark import fixture_transport, make_gateway, measured_task, task_engine
+from scripts.fresh_evaluation import HISTORICAL_CONFLICT
 
 
 FIXTURES = Path(__file__).with_name("fixtures") / "bilingual_tasks.json"
@@ -116,6 +117,8 @@ async def evaluate(gateway, cases, mode, timeout, gpu=False):
 
 
 async def compare(gateways, modes, timeout, gpu):
+    if not all(fixture_transport(gateway) for gateway in gateways):
+        raise ValueError(HISTORICAL_CONFLICT)
     fixtures = FIXTURES.read_bytes()
     cases = json.loads(fixtures)
     return {
@@ -138,9 +141,7 @@ def main():
     parser.add_argument("--gpu", action="store_true")
     args = parser.parse_args()
     if args.provider == "local":
-        from scripts import fresh_evaluation as fresh
-
-        fresh.guard_published(parser, (case["prompt"] for case in json.loads(FIXTURES.read_bytes())))
+        parser.error(HISTORICAL_CONFLICT)
     models = args.model or [os.environ.get("MODEL_LOCAL_NAME", "qwen2.5:7b")]
     if len(models) > 4 or len(set(models)) != len(models) or (args.provider == "mock" and len(models) > 1):
         parser.error("Choose up to four distinct local models or one simulated model")

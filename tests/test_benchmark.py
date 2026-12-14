@@ -4,6 +4,7 @@ import json
 import plistlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import patch
@@ -28,7 +29,7 @@ class BenchmarkTest(unittest.IsolatedAsyncioTestCase):
             with (
                 self.subTest(row=row, flags=flags),
                 patch("sys.argv", ["benchmark", "--provider", "local", *flags]),
-                patch("scripts.benchmark.benchmark", return_value={"levels": [row]}),
+                patch("scripts.benchmark._cli_report", return_value={"levels": [row]}),
                 redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(main(), expected)
@@ -39,6 +40,36 @@ class BenchmarkTest(unittest.IsolatedAsyncioTestCase):
         ):
             main()
         self.assertEqual(error.exception.code, 2)
+
+    def test_packaged_public_suites_block_before_provider_or_evaluator_imports(self):
+        from scripts import evaluate, fresh_evaluation
+
+        output, error = io.StringIO(), io.StringIO()
+        with (patch.object(fresh_evaluation, "_public_signatures", side_effect=AssertionError("evaluator files")),
+              patch("scripts.benchmark.make_gateway", side_effect=AssertionError("benchmark provider")),
+              patch.object(evaluate, "make_gateway", side_effect=AssertionError("evaluation provider"))):
+            with (patch("sys.argv", ["benchmark", "--provider", "local", "--require-exact"]),
+                  redirect_stdout(output)):
+                self.assertEqual(main(), 2)
+            self.assertEqual(json.loads(output.getvalue()), {"status": "BLOCKED", "reason": "fresh_prompt_required"})
+            with (patch("sys.argv", ["evaluate", "--provider", "local", "--mode", "auto"]),
+                  redirect_stderr(error), self.assertRaises(SystemExit) as blocked):
+                evaluate.main()
+            self.assertEqual(blocked.exception.code, 2)
+            self.assertIn(fresh_evaluation.HISTORICAL_CONFLICT, error.getvalue())
+
+    async def test_an_injected_transport_must_be_a_fixture_for_public_runs(self):
+        from scripts import evaluate
+
+        gateway = SimpleNamespace(settings=SimpleNamespace(provider="local"),
+                                  uses_injected_transport=True, _transport=object())
+        simulated = Gateway.from_env({"MODEL_PROVIDER": "mock"})
+        with (patch("scripts.benchmark.workload") as work, patch.object(evaluate, "evaluate") as run):
+            self.assertEqual((await benchmark(gateway, "model", (1,), 1, 2))["status"], "BLOCKED")
+            with self.assertRaisesRegex(ValueError, "Fresh evaluation"):
+                await evaluate.compare([simulated, gateway], ("model",), 2, False)
+            work.assert_not_awaited()
+            run.assert_not_awaited()
 
     def test_gpu_sample_keeps_reported_index_when_another_device_has_no_reading(self):
         samples = [

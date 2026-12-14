@@ -2,11 +2,13 @@
 
 For the primary Apple Silicon deployment, measure native Ollama with Metal and unified memory. Keep CPU/container and optional NVIDIA results scoped to their own runtimes. [Mac acceptance](docs/MAC_ACCEPTANCE.md)
 
-Run these commands from a prepared checkout on the model host. The benchmark uses built-in synthetic prompts, a temporary workspace and the normal gateway. The task modes use the regular scheduler and profile catalog. Each tool defaults to Mock. Local mode accepts a trusted loopback endpoint or the existing explicitly configured Ollama/vLLM Compose service. Neither runner downloads models, reads the live workspace, calls a paid provider or sends operator documents. The JSON includes generated answers, timings and local hardware information.
+Use a prepared checkout for host measurements and deterministic regression checks. `scripts.benchmark` and `scripts.evaluate` use public fixtures, a temporary workspace and the normal gateway. Both default to Mock. Their `--provider local` protocols reuse prompts and are blocked for live inference. Keep their original rubrics and recorded results for historical review.
+
+For new local-model evidence, follow [evaluator setup and task reservation](docs/FRESH_EVALUATION.md). Use [one-arm chat evaluation](docs/INTELLIGENCE_EVALUATION.md) for a named installed model or [routing diagnostics](docs/FRESH_EVALUATION.md#running-a-fresh-diagnostic) for Direct or Auto. Use distinct, preassigned tasks for every model, mode, strength and trial. Both paths run serially. They leave the original same-input comparison, bilingual human review and concurrent load gates open.
 
 ## On the managed Ubuntu server
 
-Use a trusted root shell in /opt/relay. Select the installed project's name. Measure physical sensors on the host. Run the inference client **inside the app container**, which can reach the model's private network. These commands use the container's configured model name and endpoint and do not publish an inference port. Select the local profile and stage the weights first.
+Use a trusted root shell in `/opt/relay`. Select the installed project's name. Measure physical sensors on the host and check authenticated readiness inside the app container. These commands submit no model tasks.
 
 ```sh
 set -eu
@@ -15,11 +17,10 @@ project=relay-workbench
 out=/var/tmp/relay-bench-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -m 0700 "$out"
 /opt/relay-admin-venv/bin/python -B -m monitoring --seconds 5 --gpu --storage-path /var/lib/docker > "$out/host.json"
-docker compose -p "$project" exec -T app sh -ec 'python -m scripts.benchmark --provider local --model "$MODEL_LOCAL_NAME" --url "$MODEL_LOCAL_URL" --mode tasks --parallel 1,2' > "$out/load.json"
-docker compose -p "$project" exec -T app sh -ec 'python -m scripts.evaluate --provider local --model "$MODEL_LOCAL_NAME" --url "$MODEL_LOCAL_URL" --mode both --timeout 120' > "$out/quality.json"
+docker compose -p "$project" exec -T app python -m scripts.check_server > "$out/readiness.json"
 ```
 
-Keep the JSON if the quality run exits with a failure. For simultaneous utilization measurements, sample the host in a second terminal during the workload. The app container's own GPU/temperature probes can return empty. Repeat after switching the model with the same inputs and load settings.
+For [target-host qualification](docs/SERVER_ACCEPTANCE.md#inference-and-capacity), keep the model endpoint private. Measure host utilization in a second terminal during an isolated workload. The app container's GPU and temperature probes can return empty. Preserve failed receipts. Readiness and idle samples cannot establish loaded performance.
 
 ## Measure the host and request load
 
@@ -27,15 +28,16 @@ Keep the JSON if the quality run exits with a failure. For simultaneous utilizat
 mkdir -p output/benchmarks
 .venv/bin/python -m monitoring --seconds 5 --gpu --storage-path . > output/benchmarks/host.json
 .venv/bin/python -m scripts.benchmark --mode tasks --parallel 1,2,4 --provider mock
-.venv/bin/python -m scripts.benchmark --provider local --model qwen2.5:7b --mode model --parallel 1,2,4 --repeat 3 --gpu > output/benchmarks/direct-load.json
-.venv/bin/python -m scripts.benchmark --provider local --model qwen2.5:7b --mode tasks --parallel 1,2,4 --repeat 3 --gpu > output/benchmarks/task-load.json
+.venv/bin/python -m scripts.benchmark --mode model --parallel 1,2,4 --provider mock
 ```
 
 Select a mount by passing its directory to `--storage-path` in the standalone diagnostic. Run the host collector natively for physical measurements. Inside a container, the filesystem is its mount, CPU and RAM counters follow the visible kernel, and devices or sensors may be hidden. The Operations screen reads inexpensive counters from the running API process.
 
 Schema 3 in tasks mode scores the entire accepted manager summary after trimming and case folding. A retry can replace a malformed report. Each parallel task keeps its own observation. The diagnostic answer preview is limited to 140 characters and carries an ellipsis if shortened. The standalone bilingual evaluator continues to score the manager’s full displayed report, including findings and limitations. Historical schema 2 tasks-mode scores used the first displayed line and require a fresh run for current qualification. [Qualification and replay](docs/audits/2026-12-01-model-evidence/REPORT.md)
 
-Each load level submits four short fixtures per repetition, at most four jobs in flight. Per-case latency starts on admission to a concurrency slot. Batch wall time includes the whole stream of jobs. Compare completed requests/s, median and nearest-rank p95 latency, total tokens, completed output tokens per wall second, errors, exact correctness and resource peaks. The token rate includes operational overhead and every model call in a completed graph. These fixtures score answers by case-insensitive equality after trimming surrounding whitespace. Add `--require-exact` for a nonzero exit if any real answer misses that gate. Without it, a nonzero exit indicates at least one operational failure. Quality is unscored for Mock.
+Each load level submits four short fixtures per repetition, at most four jobs in flight. Per-case latency starts on admission to a concurrency slot. Batch wall time includes the whole stream of jobs. Mock checks the harness and leaves quality unscored. Its timings cannot establish inference capacity.
+
+When reviewing historical real-model reports, compare completed requests/s, median and nearest-rank p95 latency, total tokens, completed output tokens per wall second, errors, exact correctness and resource peaks. The token rate includes operational overhead and every model call in a completed graph. Exact scoring uses case-insensitive equality after trimming surrounding whitespace. The original `--require-exact` gate failed any missed answer in addition to operational failures. A blocked dispatch produces no score.
 
 | Measurement | Source and interpretation |
 | --- | --- |
@@ -52,10 +54,9 @@ The sampler takes initial and final readings and waits about 0.5 seconds between
 
 ```sh
 .venv/bin/python -m scripts.evaluate --provider mock --mode both
-.venv/bin/python -m scripts.evaluate --provider local --model qwen2.5:7b --model qwen2.5:14b --mode both --timeout 120 --gpu > output/benchmarks/bilingual.json
 ```
 
-Use installed model names and an optional `--url http://127.0.0.1:PORT/v1`. The same six cases run in a fixed order for each candidate. Each of three scenarios has an English and Hebrew prompt. Dispatch analysis requires a calculation and a decision caveat. Release handoff requires reconciling source precedence and a missing approval. Duplicate movement triage requires a persistence rule and two observable acceptance tests.
+The command above exercises the bilingual harness with Mock. The historical comparison used the same six cases in a fixed order for each candidate. Each of three scenarios has an English and Hebrew prompt. Dispatch analysis requires a calculation and a decision caveat. Release handoff requires reconciling source precedence and a missing approval. Duplicate movement triage requires a persistence rule and two observable acceptance tests.
 
 Direct mode requests a concise answer with a 256-output-token limit. Task mode chooses the same fixture-specific worker for every candidate, applies its normal delegation, retries and per-role output limits, and scores the manager’s final answer. Each report records its fixture SHA-256, per-case response, reference, timing, all billed or reserved tokens, errors, per-check results and blank human scores. An unavailable receipt increments `uncertain_calls`; reserved tokens for failed jobs are excluded from completed-token throughput.
 
@@ -74,7 +75,7 @@ Give a bilingual reviewer the prompt, operator-facing answer and reference for e
 
 Use separate English and Hebrew averages out of 8 per answer, report the number actually reviewed against all submitted, and keep individual criterion failures visible. Record reviewer, date and concrete error examples. Choose the acceptable quality, latency and resource limits for the intended tasks before comparing costs. Repeat with a larger held-out set for consequential decisions.
 
-For reproducibility, save the raw JSON, Git revision, model digest and quantization, runtime version, CPU/GPU models, physical RAM and VRAM, driver, available disk, context size, parallelism and warm/cold state. Use a tagged installation or digest to revisit a result. A second run in reverse order helps distinguish candidate differences from initial load time and machine activity. Sampling and model generation can vary across runs.
+For reproducibility, save the raw JSON privately with the Git revision, model digest and quantization, runtime version, CPU/GPU models, physical RAM and VRAM, driver, available disk, context size, parallelism and warm/cold state. Use a tagged installation or digest to revisit a result. Preassign distinct, matched tasks for any reverse-order trial. Sampling and model generation can vary across runs.
 
 ## Observed development-host run, 30 November 2026
 
@@ -89,22 +90,9 @@ Native macOS 27.2.1 on Apple M3 Max with 64 GiB unified memory, Ollama 0.4.0 and
 
 The 7B direct answers included correct route percentages in Hebrew alongside an unrelated Chinese sentence. Its Hebrew manager handoff invented the year 2023 and lost the decision ID. The 14B English duplicate-movement manager used the words “four” and “two”, which missed the digit anchors. Two direct 14B calls reported 257 completion tokens against a 256-token reservation and the gateway rejected them. Among the 14B manager runs, two failed report validation and two failed usage bounds. The combined evaluation exited 1 and preserved all 24 outcomes. The temperature collectors produced no readings on this Mac. Independent human scores and physical-server results are pending.
 
-Raw bilingual output is retained in the generating checkout at `output/benchmarks/bilingual-qwen.json`. To reproduce with an installed Ollama binary and both weight sets, start a second server on an unused port in a terminal and stop that instance with Ctrl-C after the measurements. The historical runtime and model manifests above identify the measured configuration.
+The historical setup used a separate loopback Ollama server on port 21583 with cloud disabled. The evaluator used both modes, a 120-second timeout and GPU sampling. The generating checkout recorded `bilingual-qwen.json`, `qwen7-direct-load.json` and `qwen7-task-load.json` under `output/benchmarks/`. Review the saved evidence without submitting the published fixtures again.
 
-```sh
-env OLLAMA_HOST=127.0.0.1:21583 OLLAMA_NO_CLOUD=1 OLLAMA_MAX_LOADED_MODELS=1 OLLAMA_NUM_PARALLEL=2 OLLAMA_CONTEXT_LENGTH=4096 ollama serve
-```
-
-In the checkout terminal run the following commands.
-
-```sh
-mkdir -p output/benchmarks
-.venv/bin/python -m scripts.evaluate --provider local --model qwen2.5:7b --model qwen2.5:14b --url http://127.0.0.1:21583/v1 --mode both --timeout 120 --gpu > output/benchmarks/bilingual-qwen.json
-.venv/bin/python -m scripts.benchmark --provider local --model qwen2.5:7b --url http://127.0.0.1:21583/v1 --mode model --parallel 1,2,4 --gpu > output/benchmarks/qwen7-direct-load.json
-.venv/bin/python -m scripts.benchmark --provider local --model qwen2.5:7b --url http://127.0.0.1:21583/v1 --mode tasks --parallel 1,2,4 --gpu > output/benchmarks/qwen7-task-load.json
-```
-
-The subsequent Qwen 7B load test ran four short requests at each level. The first direct level includes model replacement after 14B. These small batches illustrate the workflow. Repeat larger batches on the destination host to estimate its capacity.
+The subsequent Qwen 7B load test ran four short requests at each level. The first direct level includes model replacement after 14B. Estimating destination-host capacity still requires larger batches of new tasks on that host.
 
 | Qwen 7B path | Parallel | Completed | Exact | Wall (s) | p95 (s) | Jobs/s | Completed output tokens/s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -146,11 +134,10 @@ Both forced multi-agent runs failed the English duplicate-movement case when the
 
 The recorded run measured the adaptive orchestration core before the SQLite evaluator and final deterministic arithmetic checks landed. `output/benchmarks/phase1-adaptive-qwen-core.json` in the generating checkout contains per-case output, references, verification, fallback status, errors and timings. The fixture digest is `d0344eeb5cce278cd6e7eb0b49b6fbf1225a4e6de0d3421ff79ff13228a0f5ad`. These six synthetic cases leave held-out cases, reversed run order and independent human scores open under H3.
 
-The current evaluator exercises the conversation scheduler with disposable SQLite storage. Use the same loopback setup above with installed models. Choose `--mode adaptive` for the paired direct and forced multi-agent paths, or `--mode auto` to inspect automatic selection. The Mock run checks scheduling, checkpoint and result behavior without scoring answer quality.
+The simulated evaluator exercises the conversation scheduler with disposable SQLite storage. Choose `--mode adaptive` for the paired direct and forced multi-agent paths, or `--mode auto` to inspect automatic selection. The Mock run checks scheduling, checkpoint and result behavior without scoring answer quality.
 
 ```sh
 .venv/bin/python -m scripts.evaluate --provider mock --mode adaptive
-.venv/bin/python -m scripts.evaluate --provider local --model qwen2.5:7b --model qwen2.5:14b --url http://127.0.0.1:21583/v1 --mode adaptive --timeout 120 > output/benchmarks/phase1-adaptive-qwen.json
 ```
 
 ### Durable scheduler confirmation
@@ -172,28 +159,45 @@ the candidate checkout. Its `cases` array contains an `id`, a natural-language `
 and evaluator-owned fields. Each fresh worker receives one rendered question. The model never
 receives the case ID, rubric, reference passages or solution links via the evaluator.
 
-Each invocation creates a new owner-only output directory. These examples assume the final cohorts
-and their receipts are in `/workspace/research-evaluator/final-eval` (or your extracted evaluator directory). To run the full
-cohort, omit `--id`. Substitute the transfer cohort path to evaluate the six later questions.
-Use the same timestamp, settings and limits for both candidate revisions and recheck live
-evidence that could have changed between samples.
+Set `private` to the evaluator's absolute directory outside the checkout. Each invocation creates a
+new owner-only output directory. Use `--id` to select a case or omit it for all cases.
+The web mode and inference provider are independent. For a repeatable offline check,
+select Mock explicitly for **both**. Use an owner-only `model.env` with approved model
+settings, a loopback URL and no fallback or route overrides. Environment variables take precedence.
 
 ```sh
-evaluator=/workspace/research-evaluator/final-eval
 as_of=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
-.venv/bin/python -m scripts.accept_research_questions --mode MOCK --id C01 \
-  --cases "$evaluator/core.json" --model-config .env --as-of "$as_of" \
-  --output "$evaluator/smoke-mock"
-.venv/bin/python -m scripts.accept_research_questions --mode LIVE --allow-public-reads --record \
-  --cases "$evaluator/core.json" --model-config .env --as-of "$as_of" \
-  --output "$evaluator/core-live"
-.venv/bin/python -m scripts.accept_research_questions --mode REPLAY \
-  --cases "$evaluator/core.json" --model-config .env --as-of "$as_of" \
-  --cassette "$evaluator/core-live/cassette.json" --output "$evaluator/core-replay"
+MODEL_PROVIDER=mock .venv/bin/python -m scripts.accept_research_questions --mode MOCK \
+  --cases "$private/regression.json" --model-config "$private/model.env" --as-of "$as_of" \
+  --output "$private/source-mock"
 ```
 
-For a paired run, add `--candidate /absolute/path/to/other/worktree` to the same command
-and choose a fresh output directory. The runner uses the program in that worktree and the
+For local inference, use an installed model and provision the [evaluator ledger](docs/FRESH_EVALUATION.md#custody-and-history)
+once. Review all questions for novelty, including in MOCK or REPLAY mode. LIVE also needs
+explicit authorization for the public questions and external reads. The following LIVE
+example assumes permission to retain response bodies privately. Omit `--record` when
+recording is outside scope. Use the same reference timestamp for the recording and its replay.
+
+```sh
+as_of=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
+MODEL_PROVIDER=local .venv/bin/python -m scripts.accept_research_questions --mode LIVE \
+  --allow-public-reads --record --as-of "$as_of" --model-config "$private/model.env" \
+  --cases "$private/research-new.json" --output "$private/source-live"
+```
+
+For offline transport regression on that recording, keep the model simulated.
+
+```sh
+MODEL_PROVIDER=mock .venv/bin/python -m scripts.accept_research_questions --mode REPLAY \
+  --cases "$private/research-new.json" --model-config "$private/model.env" --as-of "$as_of" \
+  --cassette "$private/source-live/cassette.json" --output "$private/source-replay"
+```
+
+For another revision, add `--candidate /absolute/path/to/other/worktree`, use a new output
+directory and assign different questions of matched difficulty for any real inference.
+Keep the reference time, settings and limits comparable. Recheck changing evidence.
+The original [same-question comparison](docs/VALIDATION_BACKLOG.md) remains open.
+The runner uses the program in that worktree and the
 operator-selected model configuration. It rejects paid inference and permits a loopback local
 endpoint. It uses disposable authentication and an empty SQLite project for each question.
 The project enables approved built-in search, expanded discovery and linked reads for

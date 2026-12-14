@@ -79,23 +79,17 @@ A separate optional allowlist, `RELAY_SHARED_LEARNING_PROJECTS`, enables adminis
 
 ## Verify a release
 
-With Ollama running and a chat model already installed, run `./scripts/start verify` from the checkout. The command uses an isolated workbench and pins one installed model for two short authenticated verification turns. Keep the installed model name and the resulting attribution alongside the result. An unavailable engine or missing model leaves inference unverified.
-
-The opt-in browser gate starts, stops and restarts a disposable workbench using
-the native launcher. It checks real Ollama attribution and grades short
-synthetic prompts in Chrome. No configured shared database is used.
+Use `./scripts/start status` to inspect readiness without inference. For a two-turn recall diagnostic, start with a clean, committed checkout, running Ollama and an installed chat model. Follow [evaluator setup and the recall plan format](FRESH_EVALUATION.md#readiness-and-local-recall). Set `private` to the evaluator's absolute directory outside the checkout.
 
 ```sh
-npm ci --prefix tests/browser
-node tests/browser/accept-local-chat.cjs --model YOUR_INSTALLED_MODEL
+RELAY_VERIFY_PLAN="$private/recall.json" ./scripts/start verify
 ```
 
-Use `--python` for a prepared Python environment, `--chrome` for a
-nonstandard Chrome executable, or `--context` for a measured context window.
-The receipt reports first answer fragment, completed time, model calls and
-case-level grades. The browser and direct comparisons use the same model and
-context. Live shared database access has a separate authenticated check via
-`./scripts/start status`. [Offline tests](../TESTING.md)
+The launcher pins one model for two authenticated Direct turns in an isolated workbench. Keep the task ID and model attribution. A missing plan, unavailable engine or missing model leaves inference unverified. Each attempt needs new prompts and the same persistent evaluator ledger.
+
+The historical Chrome comparison in `tests/browser/accept-local-chat.cjs` used the same published prompts for Relay and direct Ollama. Live execution now stops with `fresh_prompt_required`. The browser release gate stays open. It requires native startup, stop and restart on disposable data without the shared database, visible first fragment and completion times, model-call attribution and case-level grades at matching model and context settings. Keep the original same-input comparison separate from any fresh trial.
+
+Check the configured database reader separately with `./scripts/start status`. The isolated recall diagnostic covers neither Chrome nor shared database access. [Offline tests](../TESTING.md)
 
 ## File map
 

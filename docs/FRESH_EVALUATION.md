@@ -2,6 +2,8 @@
 
 Use a different task for every real-model capability trial, including diagnostics, model comparisons and later sessions. Keep the original graders, fixtures, simulated transports and saved evidence for deterministic regression checks. A fixed or identical-input protocol that reports `fresh_prompt_required` has no live result. A new diagnostic cannot close that historical gate.
 
+Run evaluator commands from a full checkout with its prepared Python environment. In the examples, set `private` to an existing, owner-only directory at an absolute path outside all candidate checkouts. Use `umask 077` and new output paths. Keep the evaluator files and ledger out of deployed app containers.
+
 ## Custody and history
 
 The evaluator owns a persistent SQLite file outside both Git and the candidate. All internal diagnostic runners use `~/.relay-evaluator/fresh.sqlite3`. Provision it **once** under the evaluator account on first installation.
@@ -31,14 +33,18 @@ A transaction serializes writers to **one file**. Different accounts, machines a
 
 ## Running a fresh diagnostic
 
-Use a reviewed private JSON array outside the checkout. Each chat task has a unique opaque `id`, a short `family`, an ordered `prompts` list and one `grade`. The chat scorer supports `exact`, `number`, `calculation`, `one_of` and `json`. A designated memory task can include synthetic `notes` with explicit eligibility. Routing tasks require one prompt, no notes and one preassigned `strength` per task. Routing `exact` grades retain case-sensitive equality after trimming. Use different inputs for each command, arm and depth.
+For chat and routing, use a reviewed JSON array of 1–100 tasks. Each task has a unique opaque `id` (up to 83 characters), a short `family`, a `prompts` array of 1–3 nonblank strings of up to 4,000 characters each, and one `grade`. Use ASCII letters, digits, dots, underscores and hyphens for IDs and families, starting with a letter or digit. The [chat guide](INTELLIGENCE_EVALUATION.md) describes grades, synthetic memory notes and how to choose one arm.
+
+Both commands require loopback Ollama with locally installed chat weights. For routing, use exactly one prompt, omit `notes` and assign one `strength` per task from `instant`, `weak`, `medium`, `deep` or `strong`. Routing uses adaptive local model selection and compares `exact` answers case-sensitively after trimming. Select `--mode auto` to exercise Auto or `--mode direct` for Direct. Assign different tasks to each command, arm, mode and depth.
 
 ```sh
 .venv/bin/python -m scripts.intelligence_eval --arms after --holdout "$private/chat.json" --output "$private/chat-results.json"
 .venv/bin/python -m scripts.measure_model_routing --mode auto --fresh-plan "$private/routing.json" > "$private/routing-results.jsonl"
 ```
 
-For research use `scripts.accept_research_questions` with the [external question format](../BENCHMARK_GUIDE.md). Its MOCK and REPLAY options describe web sources. Real inference still consumes fresh prompts. Set `MODEL_PROVIDER=mock` for a reusable simulated check. LIVE requires separately authorized public questions and reads. Research results remain unverified pending independent evidence review.
+Check task verdicts, provenance and the complete planned denominator even when the command exits successfully. A correct string alone cannot establish local inference. A submitted task with missing call accounting stays unverified with unknown attempts. Reserve zero for a known pre-dispatch block or a measured zero. The older fixed `scripts.intelligence_latency` sweep, public benchmark and bilingual live comparisons remain blocked. See [host sampling and simulated regressions](../BENCHMARK_GUIDE.md).
+
+For research use `scripts.accept_research_questions` with the [external question format](../BENCHMARK_GUIDE.md#compare-public-source-questions-through-chat). Its MOCK and REPLAY options describe web sources. Real inference still consumes fresh prompts. Set `MODEL_PROVIDER=mock` for a reusable simulated check. LIVE requires separately authorized public questions and reads. Research results remain unverified pending independent evidence review.
 
 For other evaluator-owned tasks use [fresh_evaluation.py](../scripts/fresh_evaluation.py) and [fresh_engineering.py](../scripts/fresh_engineering.py). Call `reserve_batch` with a task list, revision, evaluation kind, plan SHA-256 and truthful developer exposure. Bind the complete private plan with `commitment`. Use a stable behavior fingerprint in `scenario_sha256` for generalization. Register the same scenario across equivalent formulations. Bind the actual request sequence with `SubmissionGuard` or call `ticket.expose(prompts=...)` immediately before passing one frozen task to its worker. Seal its original outcome with `ticket.finish`, measured call count, observed models, fixed failure code and sanitized receipt digest. Use `unverified` and a null count for missing evidence. Counts include retries. Preflight blockers have zero dispatches.
 
@@ -46,10 +52,10 @@ Inspect a task with `record(ledger, task_id)`. Diagnostic IDs combine the first 
 
 ## Readiness and local recall
 
-`python -m scripts.check_server` and `./scripts/start status` check readiness without submitting a task. The former `--inference` probe would write a published task to a running operator server. It now reports `fresh_prompt_required`. Run the isolated native diagnostic from a clean committed checkout with the same persistent evaluator ledger.
+`python -m scripts.check_server` and `./scripts/start status` check readiness without submitting a task. The former `--inference` probe would write a published task to a running operator server. It now reports `fresh_prompt_required`. For the isolated native diagnostic use a clean, committed Apple Silicon checkout with running Ollama, an installed model and the [existing evaluator ledger](#custody-and-history).
 
 ```sh
 RELAY_VERIFY_PLAN="$private/recall.json" ./scripts/start verify
 ```
 
-Use an absolute path to an owner-only file outside the checkout. Supply a one-element JSON array with exactly `id`, `family`, `prompts` and `grade`. Write two genuinely new prompts. The first introduces a synthetic reference and requests that reference alone. The second asks for it without providing it. Put the exact reference under `grade.exact`. Both replies must match it after trimming and have one attributable local call each. Relay receives only the prompts in a disposable conversation. The evaluator retains the grade and seals this internal diagnostic under the printed task ID.
+Use an absolute path to an owner-only regular file outside the checkout without links. Supply a one-element JSON array with exactly `id`, `family`, `prompts` and `grade`. Write two genuinely new prompts. The first introduces a synthetic reference and requests that reference alone. The second asks for it without providing it. Put the exact reference under `grade.exact` (1–120 printable characters without surrounding whitespace). Both replies must match it after trimming and have one attributable local call each. Relay receives only the prompts in a disposable Direct conversation. The evaluator retains the grade and seals this internal diagnostic under the printed task ID. A pass says nothing about the installed server, browser rendering, Auto selection or concurrent capacity.

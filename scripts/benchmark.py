@@ -17,13 +17,15 @@ from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
 
+import httpx
+
 from agents import AgentRegistry
 from memory.store import Store
 from models import Gateway, ModelError, RunBudget
 from monitoring.report import measure_host, resources
 from orchestration import Engine, EngineLimits
 from orchestration.reports import Report
-from scripts import fresh_evaluation as fresh
+from scripts.fresh_evaluation import HISTORICAL_BLOCKER, HISTORICAL_CONFLICT
 from tools.registry import ToolRegistry
 
 
@@ -128,8 +130,16 @@ async def one_case(case, gateway, engine, timeout):
     }
 
 
+def fixture_transport(gateway):
+    """The packaged benchmarks contain only published regression cases."""
+    # An arbitrary injected HTTP transport can still issue real requests.
+    return gateway.settings.provider == "mock" or isinstance(getattr(gateway, "_transport", None), httpx.MockTransport)
+
+
 @asynccontextmanager
 async def task_engine(gateway, mode, level, timeout):
+    if not fixture_transport(gateway):
+        raise ValueError(HISTORICAL_CONFLICT)
     if mode == "model":
         yield None
         return
@@ -191,9 +201,8 @@ def levels(value):
 
 
 async def benchmark(gateway, mode, parallel, repeat, timeout, gpu=False):
-    if (gateway.settings.provider == "local" and not gateway.uses_injected_transport
-            and fresh.published(prompt for _, prompt, _ in CASES)):
-        return {"status": "BLOCKED", "reason": fresh.HISTORICAL_BLOCKER}
+    if not fixture_transport(gateway):
+        return {"status": "BLOCKED", "reason": HISTORICAL_BLOCKER}
     measurements = [await workload(gateway, mode, level, repeat, timeout, gpu) for level in parallel]
     cfg = gateway.describe()
     if cfg["provider"] == "mock":
@@ -212,6 +221,14 @@ async def benchmark(gateway, mode, parallel, repeat, timeout, gpu=False):
     }
 
 
+def _cli_report(args):
+    # A production image deliberately excludes the evaluator's full fixture index.
+    if args.provider == "local":
+        return {"status": "BLOCKED", "reason": HISTORICAL_BLOCKER}
+    gateway = make_gateway(args.provider, args.model, args.url, args.timeout)
+    return asyncio.run(benchmark(gateway, args.mode, args.parallel, args.repeat, args.timeout, args.gpu))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=("mock", "local"), default="mock")
@@ -228,10 +245,9 @@ def main():
     if args.require_exact and args.provider != "local":
         parser.error("--require-exact requires --provider local")
     try:
-        gateway = make_gateway(args.provider, args.model, args.url, args.timeout)
+        report = _cli_report(args)
     except ValueError as exc:
         parser.error(str(exc))
-    report = asyncio.run(benchmark(gateway, args.mode, args.parallel, args.repeat, args.timeout, args.gpu))
     print(json.dumps(report, indent=2, ensure_ascii=False))
     if report.get("status") == "BLOCKED":
         return 2

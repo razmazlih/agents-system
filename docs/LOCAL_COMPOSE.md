@@ -55,9 +55,13 @@ reports the available model count.
 The authenticated `/api/readiness?components=true` endpoint also probes the
 configured broker. A broker marked available answered the capability probe.
 Listed models and advertised broker capabilities still need runtime checks.
-If no local model can serve the call, Relay reports the blocker. To check
-real local inference explicitly, run
-`docker compose exec -T app python -m scripts.check_server --inference`.
+For authenticated readiness without submitting work, run
+`docker compose exec -T app python -m scripts.check_server`.
+The former `--inference` probe is blocked because it reused a published
+prompt on the operator server. Keep the Compose inference gate open until a
+fresh, attributable trial runs through an isolated deployment of that profile.
+The [native recall diagnostic](FRESH_EVALUATION.md#readiness-and-local-recall)
+can check the host model separately. It cannot establish container connectivity.
 
 ### Native Ollama headroom
 
