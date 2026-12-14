@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .desktop import FALLBACK_CONTEXT, FALLBACK_MIB
 from .hardware_policy import HardwarePolicy
 from .routing import LocalModelProfile, _integer, load_profiles
 
@@ -87,6 +88,7 @@ class Settings:
     inference_memory_mib: int | None = None
     inference_execution: str = "auto"
     fixed_engine: bool = False
+    desktop_telemetry: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, *, workbench=False):
@@ -106,6 +108,10 @@ class Settings:
         )
         managed_ollama = provider == "local" and (compose_ollama or adaptive_ollama)
         fixed = not managed_ollama and provider == "local" and (endpoint.hostname == "vllm" or local_engine == "vllm")
+        telemetry = env.get("RELAY_DESKTOP_TELEMETRY") or "0"
+        if telemetry not in {"0", "1"} or telemetry == "1" and (
+                not managed_ollama or endpoint.hostname != "host.docker.internal"):
+            raise ValueError("Desktop telemetry requires native Ollama over Docker Desktop")
         scope, inference_memory, execution = "process_host", None, "auto"
         if managed_ollama:
             env = {**env, "MODEL_LOCAL_ENGINE": "ollama",
@@ -120,12 +126,18 @@ class Settings:
                 execution = (env.get("COMPOSE_OLLAMA_EXECUTION") or default_execution) if sidecar else "gpu"
                 if execution not in {"cpu", "gpu"}:
                     raise ValueError("Invalid Ollama execution form")
-                inference_memory = (_compose_memory_mib(env.get("OLLAMA_MEMORY_LIMIT") or "8g") if sidecar else
-                                    _integer(int(env.get("COMPOSE_OLLAMA_HOST_MEMORY_MIB") or 8192), 1024, 1_000_000))
-                context = env.get("OLLAMA_CONTEXT_LENGTH") or "4096"
-                env["MODEL_CONTEXT_TOKENS"] = str(min(int(env["MODEL_CONTEXT_TOKENS"]), int(context))) if sidecar else (
-                    env["MODEL_CONTEXT_TOKENS"] if inference_memory > 8192 else str(min(int(env["MODEL_CONTEXT_TOKENS"]), 4096)))
-                # One desktop request at a time because no host load probe is exposed.
+                if sidecar:
+                    inference_memory = _compose_memory_mib(env.get("OLLAMA_MEMORY_LIMIT") or "8g")
+                    context = int(env.get("OLLAMA_CONTEXT_LENGTH") or "4096")
+                    env["MODEL_CONTEXT_TOKENS"] = str(min(int(env["MODEL_CONTEXT_TOKENS"]), context))
+                else:
+                    if configured := env.get("COMPOSE_OLLAMA_HOST_MEMORY_MIB"):
+                        inference_memory = _integer(int(configured), 1024, 1_000_000)
+                    elif telemetry == "0":
+                        inference_memory = FALLBACK_MIB
+                    if inference_memory is not None and inference_memory <= FALLBACK_MIB:
+                        env["MODEL_CONTEXT_TOKENS"] = str(min(int(env["MODEL_CONTEXT_TOKENS"]), FALLBACK_CONTEXT))
+                # One desktop request at a time, including with live telemetry.
                 engine_parallel = int(env.get("OLLAMA_NUM_PARALLEL") or 1) if sidecar else 1
                 env["MODEL_ENGINE_PARALLEL"] = str(min(engine_parallel, int(env.get("MODEL_ENGINE_PARALLEL") or engine_parallel)))
                 loaded = int(env.get("OLLAMA_MAX_LOADED_MODELS") or 1) if sidecar else 1
@@ -148,4 +160,4 @@ class Settings:
         return cls(provider, local_url, local_model, timeout, delay, local_models=local_models,
                    local_catalog=catalog, local_memory_mib=memory, require_local_response_model=strict_identity == "1",
                    hardware_policy=hardware_policy, inference_scope=scope, inference_memory_mib=inference_memory,
-                   inference_execution=execution, fixed_engine=fixed)
+                   inference_execution=execution, fixed_engine=fixed, desktop_telemetry=telemetry == "1")

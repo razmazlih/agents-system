@@ -42,6 +42,7 @@ class Reply:
     provider_ms: dict[str, int] | None = None
     tool_call: ToolCall | None = None
     reasoning_observed: bool | None = None
+    response_model: str | None = None
 
 
 def _trim_utf8(text: str, size: int):
@@ -216,10 +217,9 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
             if finish not in {"stop", "length"} or not (text.strip() or proposal):
                 raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output",
                                           usage=counts, provider_ms=times)
-            if counts is None:
-                return Reply(text, input_estimate, max_output, True, finish == "length", times, proposal, saw_thinking)
-            return Reply(text, *counts, truncated=finish == "length", provider_ms=times, tool_call=proposal,
-                         reasoning_observed=saw_thinking)
+            return Reply(text, *(counts or (input_estimate, max_output)), estimated=counts is None,
+                         truncated=finish == "length", provider_ms=times, tool_call=proposal,
+                         reasoning_observed=saw_thinking, response_model=frame["model"])
     raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output")
 
 
@@ -258,10 +258,11 @@ async def _stream_reply(response, model, require_response_model, max_output, inp
     text = "".join(parts)
     if finish not in ("stop", "length") or not text.strip():
         raise ProviderUnavailable("Model answer was interrupted")
+    confirmed = frame["model"] if require_response_model else None
     if usage is None:
-        return Reply(text, input_estimate, max_output, True, finish == "length")
+        return Reply(text, input_estimate, max_output, True, finish == "length", response_model=confirmed)
     return Reply(text, _token_value(usage["prompt_tokens"]), _token_value(usage["completion_tokens"]),
-                 truncated=finish == "length")
+                 truncated=finish == "length", response_model=confirmed)
 
 
 async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
@@ -352,10 +353,12 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
         if on_delta is not None:
             await on_delta(text)
         usage = data.get("usage")
+        confirmed = data["model"] if require_response_model else None
         if usage is None:
             # Charge the entire reservation if a compatible server omits usage.
-            return Reply(text, input_estimate, max_output, True, truncated)
-        return Reply(text, _token_value(usage["prompt_tokens"]), _token_value(usage["completion_tokens"]), truncated=truncated)
+            return Reply(text, input_estimate, max_output, True, truncated, response_model=confirmed)
+        return Reply(text, _token_value(usage["prompt_tokens"]), _token_value(usage["completion_tokens"]),
+                     truncated=truncated, response_model=confirmed)
     except httpx.TimeoutException:
         raise ProviderUnavailable("Model provider timed out", reason="timeout") from None
     except httpx.ConnectError:

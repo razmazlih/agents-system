@@ -328,6 +328,19 @@ def _pressure(total, available, limit=None):
     return "normal"
 
 
+def _mac_pressure(total, available, *, require_kernel=False):
+    # Reclaimable pages alone cannot detect active compression or swapping.
+    kernel = {1: "normal", 2: "constrained", 4: "critical"}.get(
+        _sysctl("kern.memorystatus_vm_pressure_level", numeric=True))
+    estimate = _pressure(total, available)
+    if kernel is None:
+        if require_kernel or estimate is None:
+            return None, None
+        return estimate, "vm_stat_headroom_estimate"
+    severity = ("normal", "constrained", "critical")
+    return max(kernel, estimate or kernel, key=severity.index), "mac_pressure_and_headroom"
+
+
 def _linux_pressure(total, available, limit):
     headroom = _pressure(total, available, limit)
     source = "memory_headroom_estimate" if headroom is not None else None
@@ -363,10 +376,10 @@ class NativeHardwareProbe:
                 self._mac_displays = _mac_gpus(unified)
             available = _mac_available(_command("/usr/bin/vm_stat"))
             power, battery = _mac_power(_command("/usr/bin/pmset", "-g", "batt"))
+            pressure, source = _mac_pressure(total, available)
             return Hardware(**common, cpu=cpu, physical_cores=_sysctl("hw.physicalcpu", numeric=True),
                             ram_total_mib=total, ram_available_mib=available, unified_memory=unified,
-                            gpus=self._mac_displays, pressure=_pressure(total, available),
-                            pressure_source="vm_stat_headroom_estimate" if total and available is not None else None,
+                            gpus=self._mac_displays, pressure=pressure, pressure_source=source,
                             thermal=_mac_thermal(), power=power, battery_percent=battery)
         if system == "Linux":
             total, available = _linux_meminfo(_read("/proc/meminfo"))

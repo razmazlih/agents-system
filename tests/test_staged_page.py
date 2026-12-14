@@ -222,6 +222,10 @@ class StagedPageTests(IsolatedAsyncioTestCase):
                     emit=lambda k, d: events.append((k, d)))
         saved = await runner.execute_step(plan.nodes[0], prior={}, **args)
         self.assertEqual(saved["fields"], layout)
+        extraction = generate.await_args_list[0].kwargs["requirements"]
+        self.assertEqual((extraction.action, extraction.complexity, extraction.requested_effort("auto")),
+                         ("extraction", "routine", "none"))
+        self.assertTrue(extraction.requires_structured)
         self.assertNotIn("private", str(events))
         self.assertIn("record_labels", str(events))
         self.assertEqual(generate.await_count, 2)

@@ -18,7 +18,7 @@ from execution.browser import BrowserCheck, MAX_BROWSER_ACTIONS
 from execution.engineering_checks import CliCheck, verification_digest
 from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, digest, source_path
 from models.budget import BudgetExceeded
-from models.gateway import Gateway
+from models.gateway import Gateway, Generation
 from models.providers import ProviderUnavailable
 from orchestration.browser_counter import explicit_counter_plan, simple_counter_plan
 from orchestration.browser_division import explicit_division_plan, parse_division
@@ -1998,6 +1998,7 @@ class EngineeringStep:
     capabilities: tuple
     strength: str | None = None
     route_goal: str = ""
+    route_action: str | None = None
 
     def data(self):
         return {"id": self.id, "agent": self.agent, "objective": self.objective, "kind": "engineering",
@@ -2774,6 +2775,9 @@ class EngineeringRun:
 
     @staticmethod
     def _route(step, structured):
+        if step.route_action == "extraction":
+            return action_route("structured", step.route_goal, strength=step.strength, action="extraction",
+                                domain="software", complexity="routine", structured=True, reasoning=False)
         action = {"design": "plan", "implementation": "implementation", "verification": "repair"}.get(step.id, "review")
         return action_route("structured" if structured else "coding", step.route_goal, strength=step.strength,
                             action=action, domain="software", structured=structured,
@@ -3050,9 +3054,12 @@ class EngineeringRun:
                                 browser["actions"] = [a for a in initial_checks if a not in opening] + actions
                     else:
                         raw = _one_source_proposal(reply.text, single_path)
-                    return validate(schema.model_validate(raw).model_dump())
+                    proposal = validate(schema.model_validate(raw).model_dump())
                 except (InvalidReport, ValidationError, ExecutionError) as error:
                     category, diagnostic = _rejection(error, schema, malformed_json=single_path is None and raw is None)
+                    if (single_path is None and isinstance(self.gateway, Gateway) and isinstance(reply, Generation)
+                            and category in {"invalid_json", "proposal_schema", "browser_schema"}):
+                        self.gateway.record_proposal_validation(reply, accepted=False)
                     if schema in (Design, RecordLayout):
                         fingerprint = digest(reply.text.encode("utf-8", "replace"))
                         repeated = fingerprint == previous_digest
@@ -3115,6 +3122,12 @@ class EngineeringRun:
                                       "an ordinary input with a distinct result before testing boundary cases. " + reason)
                             emit("engineering.adapting", {"node_id": step.id, "reason": category,
                                                          "strategy": "replan", "attempt": attempt + 1})
+                else:
+                    # A well-formed proposal has passed the local schema and its
+                    # validator. Only the broker can supply execution evidence.
+                    if single_path is None and isinstance(self.gateway, Gateway) and isinstance(reply, Generation):
+                        self.gateway.record_proposal_validation(reply, accepted=True)
+                    return proposal
             if attempt == attempts:
                 raise EngineeringProposalRejected(step.id, category, attempt, **diagnostic) from None
             syntax = "Return valid JSON." if single_path is None else "Return the complete entry source."
@@ -5146,7 +5159,8 @@ class EngineeringRun:
                         and (records := parse_record_brief(goal))):
                     try:
                         fields = await self._model(
-                            step, FIELD_PROMPT, {"requirements": goal}, RecordLayout, 640, budget, emit,
+                            replace(step, route_action="extraction"), FIELD_PROMPT, {"requirements": goal},
+                            RecordLayout, 640, budget, emit,
                             validate=records.validate, minimum=256, attempts=2,
                             response_schema=RecordLayout.model_json_schema(),
                         )

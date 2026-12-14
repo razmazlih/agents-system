@@ -111,7 +111,9 @@ def route_event(emit, node_id, agent):
 def depth_receipt(reply, route):
     return {"requested_depth": route.strength, "action": route.action,
             **({"provider_ms": provider_ms} if (provider_ms := getattr(reply, "provider_ms", None)) else {}),
-            **{name: value for name in ("reasoning_requested", "reasoning_applied", "reasoning_observed", "output_limit")
+            **{name: value for name in ("reasoning_requested", "reasoning_applied", "reasoning_observed", "output_limit",
+                                         "response_model", "inventory_digest", "context_tokens",
+                                         "resident_before_dispatch", "resource_wait_ms", "profile_evidence")
                if (value := getattr(reply, name, None)) is not None}}
 
 
