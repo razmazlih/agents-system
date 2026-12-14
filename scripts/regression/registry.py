@@ -3,6 +3,7 @@
 import ast
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import pairwise
 import re
 
 from scripts.validation_evidence import ROOT
@@ -91,6 +92,15 @@ def index(files):
                             uncertain.add(path)
                     elif symbol.split(".")[0] not in PURE_IMPORTS:
                         impure.add(path)
+            elif isinstance(node, (ast.List, ast.Tuple)):
+                # Python -m executes a package's __main__, even when the argv
+                # literal lives in a helper imported by the subprocess test.
+                for flag, arg in pairwise(node.elts):
+                    if (isinstance(flag, ast.Constant) and flag.value == "-m"
+                            and isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                        target = modules.get(arg.value + ".__main__") or modules.get(arg.value)
+                        if target:
+                            edges[path].add(target)
             elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
                 if isinstance(node.right, ast.Constant) and isinstance(node.right.value, str):
                     edges[path].update(names.get(node.right.value, ()))

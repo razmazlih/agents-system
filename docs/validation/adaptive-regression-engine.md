@@ -61,15 +61,25 @@ The working-copy checks ran before the recorded commit. The integration measurem
 
 A disposable checkout of the expanded inventory selected and passed one validation input check for a new documentation page in 15.677 s. The explicit audit found 112 groups with overlapping assertions, no identical whole-method bodies, one mock-only watchdog control and zero unassessed cases. Retain that denial control. The candidate adds 12 modules under `scripts/regression`, including the isolated benchmark. Discovery plus graph computation is the main fixed cost. Periodically repeat the catalog experiment and examine first-result latency, memory and comparison misses before widening reuse. No per-test manifest maintenance or new package installation is needed.
 
+## PR 49 review and correction
+
+The measurements above apply to `e4e157bb4f2ad17c5d5002d59f8c95bd24882d0d`. Its [hosted push](https://github.com/razmazlih/agents-system/actions/runs/49277081680) passed all six applicable gates. The first clean hook reported an unidentified integration failure. Both the clean retry and hosted integration passed. Full clean Chromium also passed.
+
+Independent review exposed a local selection gap outside the original fault sample. For a change to `ops/run_inspector/__main__.py`, the plan included three direct tests and missed six tests that invoke the CLI. The graph now resolves literal `-m` targets in list and tuple arguments, including helper functions. The same plan selected all nine relevant tests after the correction. A focused test failed before and passed after for a package, a nested namespace package and a standalone module. Dynamic command construction remains a limitation.
+
+Keep full hosted checks. The optional Mac image does not explicitly install `strace`, now needed by two Inspector checks. Confirm tracing inside the restricted image before enabling its hook. For multi-turn internal diagnostics, verify attribution on the scored turn separately. The task-wide model call total alone cannot establish which turn used a model. These diagnostics have no release authority.
+
 ## Candidate checks and handoff
 
-The implementation is identified by the Git subtree `c6322aeaba9114536943dd2b19511e832fa95470` under `scripts/regression`. Resolve the exact candidate from the revision containing this report and compare its parent with the recorded base before using the commands below. Keep clean-commit, branch push and merge-tree results distinct from the working-copy observations.
+The original implementation has Git subtree `c6322aeaba9114536943dd2b19511e832fa95470` under `scripts/regression`. Resolve the reviewed correction and compare the whole branch against the recorded base. Keep clean-commit, branch push and merge-tree results distinct from the working-copy observations.
 
 ```sh
 sha=$(git log -1 --format=%H -- docs/validation/adaptive-regression-engine.md)
-git rev-parse "$sha^1" "$sha:scripts/regression"
+base=a1916acac766f59102845024fd86215aea6c6d4f
+git rev-parse "$sha" "$sha:scripts/regression"
+git merge-base --is-ancestor "$base" "$sha"
 git status --short
-.venv/bin/python -m scripts.test_offline plan --base "$sha^1" --output output/validation/plan.json
+.venv/bin/python -m scripts.test_offline plan --base "$base" --output output/validation/plan.json
 .venv/bin/python -m scripts.test_offline all --with-postgres
 ```
 

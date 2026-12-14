@@ -64,6 +64,31 @@ class RegressionTests(unittest.TestCase):
                 self.assertEqual(report["excluded"][OCI], "separate_required_oci_gate")
                 self.assertFalse(report["evaluation"]["allow_live_dispatch"])
 
+    def test_module_launch_keeps_subprocess_consumers_alongside_direct_imports(self):
+        unrelated = "tests.test_other.Other.test_unrelated"
+        lanes = {**LANES, unrelated: "unit"}
+        for target, entry, argv in (
+            ("pkg", "pkg/__main__.py", '["python", "-B", "-m", "pkg"]'),
+            ("pkg.nested", "pkg/nested/__main__.py", '("python", "-m", "pkg.nested")'),
+            ("standalone", "standalone.py", '["python", "-m", "standalone"]'),
+        ):
+            with self.subTest(target=target):
+                sources = {**self.sources, entry: "def main(): pass",
+                           "tests/test_widget.py": f"from {registry.module(entry)} import main",
+                           "pkg/widget.py": f"def command(): return {argv}",
+                           "tests/test_extra.py": "import subprocess\nfrom pkg.widget import command\nsubprocess.run(command())",
+                           "tests/test_other.py": ""}
+                for name, content in sources.items():
+                    path = self.root / name
+                    path.parent.mkdir(exist_ok=True, parents=True)
+                    path.write_text(content)
+                with patch.object(registry, "ROOT", self.root):
+                    graph = registry.index(sources)
+                entries = registry.registry(graph, lanes)
+                report = choose([entry], entries, graph, sources)
+                self.assertEqual(set(report["selected"]), {PRIMARY, OTHER})
+                self.assertIn(entry, entries[OTHER]["dependencies"])
+
     def test_opaque_import_and_unmapped_inputs_cannot_narrow(self):
         (self.root / "pkg/helper.py").write_text("value = __import__(target)")
         with patch.object(registry, "ROOT", self.root):
