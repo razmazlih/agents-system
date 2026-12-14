@@ -1209,7 +1209,7 @@ def _deduplicate_generated_clicks(browser, goal):
     return dict(browser, actions=[action for index, action in enumerate(actions) if index not in redundant])
 
 
-def _separate_repeated_results(actions):
+def _separate_repeated_results(actions, *, review_change=False):
     """Replay a contrasting complete form submission between equal change assertions."""
     result, fields, samples = [], [], []
     previous_key = None
@@ -1229,6 +1229,18 @@ def _separate_repeated_results(actions):
                     if prior[-1]["text"] != action["text"] and prior[:-1] != fields:
                         result.extend(prior)
                         break
+                else:
+                    # A different input alone is no evidence that the current
+                    # result changed. Do not freeze an impossible transition
+                    # or silently downgrade it to a weaker assertion.
+                    if review_change and not (action.get("text_parts") or samples[-1][-1].get("text_parts")):
+                        raise _BrowserBehavior(
+                            "Two different submissions require a change to the same exact result. "
+                            "Keep both cases. For a deliberate no-op use a plain click followed by "
+                            "expect_text_exact. If filling changes the result, assert that intermediate "
+                            "state explicitly. Otherwise exercise a contrasting result between them.",
+                            category="browser_unobservable_change",
+                        )
             samples.append(sample)
             previous_key = key
         else:
@@ -3169,6 +3181,11 @@ class EngineeringRun:
                                 payload = json.dumps(retry, ensure_ascii=False, separators=(",", ":"))
                                 reason += hint
                     if schema is Design:
+                        # A compact submission scenario always asserts a
+                        # change. Preserve the full action grammar so a
+                        # verifier can explicitly check a rejected input.
+                        if category == "browser_unobservable_change" and not using_scenarios:
+                            scenario_retry = False
                         if using_scenarios and category == "browser_reload_missing":
                             reason = ("In the first saved entry scenario, copy the exact text from the filled "
                                       "field into after. Relay will add the page reload check.")
@@ -3249,7 +3266,10 @@ class EngineeringRun:
                         generated_plan(len(grounded_browser["actions"]) - len(normalized["actions"]))
                         grounded_browser = normalized
                 if browser.server == "static" and not asks_for_page_replay(goal):
-                    grounded_browser["actions"] = _separate_repeated_results(grounded_browser["actions"])
+                    grounded_browser["actions"] = _separate_repeated_results(
+                        grounded_browser["actions"],
+                        review_change=bool(generated_plan and not browser.api_checks and not _LIVE_TEXT_REQUEST.search(goal)),
+                    )
                 browser = BrowserCheck.model_validate(grounded_browser)
             if (manifest or check_static_plan) and not operator_actions:
                 if check_static_plan and browser.server == "static":

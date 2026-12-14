@@ -86,6 +86,10 @@ when the hash, prefix, offset and context fit. Broker read coverage is unchanged
 Before freezing a new static contract, a generated sequence with distinct
 inputs and consecutive exact list checks can drop an intervening unchecked
 duplicate submission. Explicit sequences and deliberate repeats take priority.
+If a generated form requires two changes to the same exact text on different
+inputs, the verifier must establish a contrasting state. It can use its
+existing correction to check intentional retention with a click and an
+explicit assertion. A change check is never silently converted into a pass.
 For one inconsistent result in a table of at least three distinct positive
 integer input pairs, an optional separate interpretation sees only the request
 and two operator-named input IDs. A correction requires a unique arithmetic

@@ -267,12 +267,15 @@ class StagedPageTests(IsolatedAsyncioTestCase):
         async def generate(**kwargs):
             data = json.loads(kwargs["prompt"])
             self.calls.append(data.get("target_file"))
+            proposal = verification
+            if callable(verification):
+                proposal = verification(kwargs) if self.calls[-1] is None else None
             text = {
                 "index.html": '<html><link href="app.css"><input id="x"><button id="save">Store</button>'
                               '<output id="result"></output><script src="app.js"></script></html>',
                 "app.js": "save.onclick = () => result.textContent = x.value",
                 "app.css": "body {margin:0}",
-                None: json.dumps(verification or {"design": "Store the value", "browser": {"actions": [
+                None: json.dumps(proposal or {"design": "Store the value", "browser": {"actions": [
                     ["fill", "#x", "dawn"], ["click_expect_change", "#save", "#result", "dawn"]]}}),
             }[self.calls[-1]]
             truncated = len(self.calls) <= cutoffs
@@ -301,6 +304,39 @@ class StagedPageTests(IsolatedAsyncioTestCase):
             self.assertTrue(self.checkpoints[0]["staged_page"])
             self.assertNotIn("partial", str(self.saved))
             self.assertEqual(result["contract"]["browser"]["actions"][1]["text"], "dawn")
+
+    async def test_retained_state_requires_an_explicit_check_before_freeze(self):
+        start = [["fill", "#x", "cold"], ["click_expect_change", "#save", "#result", "cold"],
+                 ["fill", "#x", "invalid"]]
+        conflict = start + [["click_expect_change", "#save", "#result", "cold"]]
+        corrected = start + [["click", "#save"], ["expect_text_exact", "#result", "cold"]]
+        goal = "Build a website to store a setting. Refuse invalid values and retain the last valid setting."
+
+        def plan(actions):
+            return {"design": "Preserve stored setting", "browser": {"actions": actions}}
+
+        attempts = []
+
+        def verifier(request):
+            attempts.append(request["system"])
+            return plan(conflict if len(attempts) == 1 else corrected)
+
+        delivery = await self.build(0, goal=goal, verification=verifier)
+        self.assertEqual(len(attempts), 2)
+        self.assertIn("Keep both cases", attempts[1])
+        self.assertEqual(delivery["contract"]["browser"]["actions"], [
+            {"type": "fill", "selector": "#x", "text": "cold"},
+            {"type": "click_expect_change", "selector": "#save", "result_selector": "#result", "text": "cold"},
+            {"type": "fill", "selector": "#x", "text": "invalid"},
+            {"type": "click", "selector": "#save"},
+            {"type": "expect_text_exact", "selector": "#result", "text": "cold"},
+        ])
+        self.assertEqual(self.calls.count("app.js"), 1)
+        with self.assertRaises(EngineeringProposalRejected):
+            await self.build(0, goal=goal, verification=plan(conflict))
+        self.assertEqual(self.calls.count(None), 2)
+        self.assertTrue(any(kind == "engineering.proposal_rejected"
+                            and row["category"] == "browser_unobservable_change" for kind, row in self.events))
 
     async def test_staged_inventory_cannot_disable_independent_verifier_calculations(self):
         # The staged script simply echoes its input. Neither that implementation
