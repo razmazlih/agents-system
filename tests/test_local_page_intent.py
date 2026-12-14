@@ -62,15 +62,11 @@ class LocalPageIntentTests(unittest.TestCase):
         self.assertIsNone(local_page_intent('Summarize this example: "' + self.request + '"'))
         self.assertIsNone(local_page_intent('"' + self.request + '"'))
 
-    def test_new_build_with_click_instructions_is_not_an_existing_page_action(self):
-        prompt = ("Build an interactive temperature converter. Convert Fahrenheit to Celsius. "
-                  "Read #temp, click #apply, and show only the number with two decimal places in #answer. "
-                  "Use exactly index.html, scale.js and view.css.")
-        self.assertIsNone(local_page_intent(prompt))
-        self.assertEqual(delivery_intent(prompt).mode, "engineering")
-
-    def test_explicit_archive_files_are_deliverables_not_interaction_targets(self):
+    def test_build_instructions_are_distinct_from_page_actions(self):
         for prompt in (
+            "Build an interactive temperature converter. Convert Fahrenheit to Celsius. "
+            "Read #temp, click #apply, and show only the number with two decimal places in #answer. "
+            "Use exactly index.html, scale.js and view.css.",
             "Create a map of the hall. Provide an archive with only index.html and hall.js. Click a room to zoom.",
             "בנה לוח שעות למשמרות. מסור ארכיון שמכיל רק את index.html. לחץ על יום כדי להציג אותו.",
         ):
@@ -84,5 +80,6 @@ class LocalPageIntentTests(unittest.TestCase):
             "Make sure to click #apply on the imported page.",
             "פתח את index.html, לחץ על #apply.",
         ):
-            self.assertEqual(local_page_intent(prompt), {})
+            with self.subTest(prompt=prompt):
+                self.assertEqual(local_page_intent(prompt), {})
         self.assertEqual(local_page_intent(self.request), self.action)

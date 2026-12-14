@@ -1,7 +1,7 @@
 """Install and run independent local hooks in one Apple Silicon checkout."""
 
 import fcntl
-import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -15,21 +15,12 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 import mac_receipt
 import mac_snapshot
+from mac_receipt import inputs
 
 
 def publish(name, value):
     subprocess.run(["gh", "variable", "set", "RELAY_MAC_" + name, "--repo", mac_receipt.REPO,
                     "--body", value], check=True, timeout=30)
-
-
-def inputs(sha):
-    # Bind the installed runner and dependency locks to the revision it can test.
-    paths = ["requirements.txt", "requirements-postgres.txt", "infrastructure/pip-bootstrap.txt",
-             "tests/browser/package.json", "tests/browser/package-lock.json",
-             "infrastructure/MacChecks.Dockerfile", "infrastructure/MacChecks.Dockerfile.dockerignore",
-             "scripts/mac_push.py", "scripts/mac_snapshot.py", "scripts/mac_receipt.py"]
-    tree = subprocess.check_output(["git", "--no-replace-objects", "ls-tree", sha, "--", *paths])
-    return hashlib.sha256(tree).hexdigest()
 
 
 def install(image):
@@ -70,8 +61,9 @@ def install(image):
 
 
 def validate(sha):
-    if inputs(sha) != (ROOT / "inputs").read_text():
-        print("Validation inputs changed. Using hosted checks. Rebuild with ./scripts/enable-mac-checks.")
+    policy = inputs(sha)
+    if policy != (ROOT / "inputs").read_text():
+        print("Validation inputs changed. Using hosted checks. Reinstall only from reviewed main.")
         return None
     trust = (ROOT / "trust").read_text()
     image = trust.split()[0]
@@ -80,11 +72,11 @@ def validate(sha):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if cache.is_file():
             receipt = cache.read_text()
-            if mac_receipt.verified(receipt, trust, sha):
+            if mac_receipt.verified(receipt, trust, sha, policy):
                 return receipt
         print(f"Validating {sha} on Docker Desktop", flush=True)
         mac_snapshot.run(sha, image)
-        receipt = mac_receipt.sign(ROOT / "signing", sha, image)
+        receipt = mac_receipt.sign(ROOT / "signing", sha, image, policy)
         cache.write_text(receipt)
         return receipt
 
@@ -99,12 +91,16 @@ def push(remote, lines):
         _, sha, ref, _ = line.split()
         if ref.startswith("refs/heads/") and sha != "0" * 40:
             tips.add(sha)
+    proofs = []
     for sha in sorted(tips):
         receipt = validate(sha)
-        if receipt is None:
-            continue
+        if receipt is not None:
+            proofs.append((sha, receipt))
+    if proofs:
+        # One variable write per push. Beyond the bounded batch, use hosted CI.
+        value = proofs[0][1] if len(proofs) == 1 else json.dumps(proofs[:mac_receipt.MAX_TIPS])
         try:
-            publish("RECEIPT", receipt)
+            publish("RECEIPT", value)
         except (OSError, subprocess.SubprocessError):
             print("Could not publish validation. Hosted checks remain enabled.", file=sys.stderr)
 

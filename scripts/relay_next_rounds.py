@@ -129,9 +129,12 @@ def check_history(path, exclude=""):
         raise RoundError("The original evaluation history is unreadable.") from None
 
 
-def claim_round(path, package, *, mode, arm, revision, evaluator_digest, settings_digest, history=None):
-    """Reserve a run before dispatch. Deliberate evidence replays leave no claim."""
+def claim_round(path, package, *, mode, arm, revision, evaluator_digest, settings_digest, history=None,
+                dispatch_model=None):
+    """Reserve a run before dispatch. Evidence-only paired/replay checks keep the historical rules."""
     _check_commitments(package, mode, arm, revision, evaluator_digest, settings_digest)
+    if dispatch_model is not None and mode != "new":
+        raise RoundError("Fresh evaluation requires distinct prompts for each live arm.")
     path = _existing_ledger(path)
     commitments = (package.digest, evaluator_digest, settings_digest)
     with _transaction(path) as db:
@@ -139,6 +142,10 @@ def claim_round(path, package, *, mode, arm, revision, evaluator_digest, setting
             raise RoundError("The private ledger schema is invalid or incomplete.")
         if history is not None and _history_digest(db, package.round_id) != history:
             raise RoundError("The original evaluation history changed before registration.")
+        if dispatch_model is not None:
+            from scripts.fresh_evaluation import require_protected_history
+
+            require_protected_history(db)
         if mode == "new":
             try:
                 db.execute("INSERT INTO rounds VALUES (?, ?, ?, ?)", (package.round_id, *commitments))
@@ -161,6 +168,11 @@ def claim_round(path, package, *, mode, arm, revision, evaluator_digest, setting
             if len(attempts) != 1 or arm in attempts:
                 raise RoundError("A paired run requires the one unclaimed arm of this round.")
         db.execute("INSERT INTO attempts VALUES (?, ?, ?)", (package.round_id, arm, revision))
+        if dispatch_model is not None:
+            from scripts.fresh_evaluation import reserve_private_round
+
+            return reserve_private_round(db, path, package, revision=revision, model=dispatch_model,
+                                         settings_digest=settings_digest)
 
 
 def commit_judgment_receipt(path, package, *, mode, arm, revision, evaluator_digest, settings_digest,

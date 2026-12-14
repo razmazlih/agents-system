@@ -16,9 +16,9 @@ The evaluator registered 22 bilingual synthetic tasks and their answer keys at 2
 
 The evaluator also measures the previously identified public reasoning, planning and decision families as a six-case group. Its membership derives from the earlier public cohort independently of the candidate output. Private grading and any secondary answer inspection run outside the candidate. No private prompt, note body, answer or answer key is included in the shared receipt.
 
-## Reproduce
+## Historical command
 
-Supply new evaluator-owned fixtures or run the public cohort alone. Each arm receives a separate disposable SQLite store. Every note task has a distinct project seeded through the authenticated project-memory API with explicit model-context eligibility. Raw chat, if requested, receives eligible note text directly, which bypasses retrieval and makes that arm a different information boundary. Measurements use one local Qwen2.5 7B, a 4,096-token context, 50-second turn deadlines, medium Auto chat and serial admission on the same workstation.
+This study used a repeated-input protocol. Its recorded command applies only to the archived evaluator. For a new study, follow [single-use evaluation](validation/adaptive-evaluation.md) and preserve the original acceptance thresholds.
 
 ```sh
 .venv/bin/python -m scripts.intelligence_eval \

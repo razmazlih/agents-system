@@ -1,30 +1,45 @@
 # Local intelligence comparison
 
-Run from a Relay checkout with its installed Python environment, a running loopback Ollama, and an already installed local model. The default invocation uses Qwen2.5 7B, exports the baseline revision from Git and freezes current runtime source, including new Python modules. It runs three serial arms with independent temporary application data.
+Run one internal diagnostic arm at a time from a prepared Relay checkout. Use a running Ollama at `127.0.0.1:11434` and an installed local chat model. First follow [fresh evaluation setup](validation/adaptive-evaluation.md#custody-and-history) and prepare a [new external JSON cohort](validation/adaptive-evaluation.md#running-a-fresh-diagnostic). Set `private` to the evaluator's absolute, owner-only directory outside the checkout. The default model is `qwen2.5:7b`. Select another installed model with `--model`.
 
 ```sh
-.venv/bin/python -m scripts.intelligence_eval
+.venv/bin/python -m scripts.intelligence_eval --arms after \
+  --holdout "$private/chat.json" --output "$private/chat-results.json"
 ```
 
-For a trusted evaluator's private cohort, add `--holdout /absolute/path/outside/checkout/cases.json`. Use `--model` for a different installed model, `--baseline-ref` for a different local revision or `--arms before after` for a Relay-only comparison. The command writes a new receipt under ignored `output/intelligence/`, checkpoints each scored case, and stops if it loses model identity, sufficient memory headroom or the service connection. The tests for scoring, denial paths and transport observations run offline with `.venv/bin/python -m unittest tests.test_intelligence_eval`.
+The command requires `--holdout`. Choose exactly one of `after` (default), `before` or `raw`. The last two need the baseline commit available locally, selected with `--baseline-ref` if necessary. For a comparison, freeze the assignments ahead of time and use disjoint cohorts matched for difficulty with separate receipts. Multiple arms in one invocation, public fixtures and `--regression-holdout` are blocked for live inference. The old identical-input comparison remains historical.
+
+The evaluator reserves the full cohort before dispatch, uses a disposable worker per task and checkpoints each scored case. Without `--output`, receipts go to ignored `output/intelligence/`. Use `--evaluator-answers` with a distinct, new external filename to retain final answers privately for review. Check the planned count and completion flag after an interruption. Preserve incomplete rows and unused reservations in the denominator. Run grading, denial and transport tests offline with `.venv/bin/python -m unittest tests.test_intelligence_eval`.
 
 ## What this measures
 
 | Arm | Entry point and settings |
 | --- | --- |
-| Raw | Native loopback Ollama streaming chat with the exact user messages and actual conversation history. No custom system prompt, 512-token response cap. |
+| Raw | Native loopback Ollama streaming chat with the user messages and actual conversation history. No custom system prompt, 512-token response cap. For synthetic memory tasks the evaluator supplies eligible records directly. |
 | Before | A Git archive of `902ca67f5ea4dc973df95e6f7cd3074372d3959c`. Authenticated Relay chat submission and SSE via the in-process ASGI API, Auto mode, Medium strength. |
 | After | The same application entry points and settings on an isolated snapshot of the candidate runtime. The receipt records the Git revision and a content hash over the supported runtime source/configuration files. |
 
-All arms use a 4,096-token context and 50-second turn deadline. Relay also has a 12,000-token aggregate turn budget and its normal stage-specific response caps. Each task starts a new conversation. Two public tasks have a second turn. The 20 public tasks cover arithmetic, reasoning, source grounding, missing information, dependency planning, code comprehension, JSON extraction, decisions with constraints, conversation continuity and attribution. Code cases ask about program behavior. Grounding cases supply the records in the prompt. Neither involves executing a generated program or browsing for new sources.
+All arms use a 4,096-token context and 50-second turn deadline. Relay also has a 12,000-token aggregate turn budget and its normal stage-specific response caps. Each task starts a new conversation. Memory cases can supply up to six synthetic `notes`, each with `title`, `content` and a Boolean `eligible`. Relay stores these as project notes subject to eligibility. Report raw chat's direct access to eligible records when comparing retrieval.
 
-The evaluator grades complete answers against predeclared whole-answer contracts. It accepts equivalent numeric fractions/decimals, typed JSON with the expected structure, fixed choices and selected arithmetic expressions. Extra prose and Markdown can turn a semantically correct answer into a strict miss. Compare actual public answers in the local receipt before describing a correctness gain. The evaluator gives failed/incomplete cases zero credit and counts them in the denominator. Private prompts and keys stay outside the checkout. Only prompts are sent to the candidate subprocess; private answers are omitted from the receipt. This process separation is designed for the trusted local application and evaluator. An externally administered blind study needs its own protected environment.
+Use one key per `grade` object. The evaluator checks all definitions before reservation. Use unique JSON keys and finite, losslessly represented numbers.
+
+| Key | Required value and final-answer rule |
+| --- | --- |
+| `exact` | One nonblank string. Chat ignores case and surrounding answer whitespace. |
+| `one_of` | A nonempty array of nonblank strings, with the same comparison as `exact`. |
+| `number` | A number or numeric string. Equivalent decimals and fractions with nonzero denominators count. Booleans are invalid. |
+| `calculation` | An object with numeric `value` and a reviewed `expression` regex without capture groups or an empty match. Accepts the result alone, a matching equation or a supported short conclusion. |
+| `json` | A JSON value. Object key order is immaterial. Types and array order must match. |
+
+All turns must complete. The grader checks the whole final answer, so additional prose can fail. A pass also requires attributable local calls on the selected model with reliable accounting. A correct answer from an application-only calculation cannot earn local-model credit. Review missing evidence as unverified. The main receipt omits answers. The worker receives that task's prompts and optional notes, with no rubric or sibling tasks. This developer-visible evaluation requires a trusted local environment. Independent acceptance needs separate evaluator custody.
 
 **Time and usage.** For raw chat, TTFT measures elapsed time to first visible content in Ollama's stream. For Relay it measures submission to the server's first persisted `answer_delta`; if only the final result becomes visible, the receipt labels that separately. This excludes browser paint and network transit. Task wall time and token/call counts include every turn. For multi-turn tasks the displayed TTFT is for the scored final turn. Per-task residency comes from matching the selected name and digest against Ollama's running inventory before the first prompt. Cold means the model was absent then. It does not measure disk-cache state. Model calls and accounted input/output tokens are distinct from registered tool receipts. In-process application calculations can consume zero of both. A missing provider count is recorded as unknown.
 
 **Boundaries.** The runner uses disposable SQLite, synthetic credentials, a denied public integration transport, one active task, one inference at a time and no external provider configuration. It makes no unload calls. Pending operator reviews and turn observation deadlines count as failures. The runner cancels the affected disposable run and preserves its usage. Sampled power, thermal state, pressure and available RAM gate each task, with up to one minute for transient pressure to clear. A cold load needs the on-disk model size plus 4 GiB reported available. A warm task needs 2 GiB. Relay's resource manager independently enforces its normal policy. System load, Ollama sampling and model residency can change between arms.
 
 ## Measured on 7 December 2026
+
+These numbers use the earlier repeated-input protocol and its original scoring rules. The 20 public tasks covered arithmetic, reasoning, source grounding, missing information, dependency planning, code comprehension, JSON extraction, constrained decisions, conversation continuity and attribution. Two included a second turn. Code tasks asked about program behavior and grounding tasks supplied the records. They did not exercise program execution or browsing. Preserve the scores below as measured, including any credit for application calculations.
 
 The single local model was `qwen2.5:7b`, digest `845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e`, on an Apple M3 Max with 64 GiB unified memory, Ollama 0.40.21, macOS 27.2.1 and Python 3.12.12. The final frozen candidate runtime digest was `976e60e3ecc6e91bd29b104fa3675b95cbac51520be402dd0cd34b8d79b4971e`. The evaluator authored the public and six private synthetic cases and kept the private cohort from the runtime implementers. The private cohort is a small internal screen. Both candidate revisions used it, with one trial per revision and case. Generation used the servers' normal sampling defaults. [Sanitized receipts and cohort fingerprints](validation/intelligence-2026-12-07.json)
 

@@ -1,5 +1,28 @@
 # Verification
 
+## Adaptive development checks
+
+Use the ordinary Linux validation setup with PostgreSQL as described in [offline regression](#offline-regression). Run from a trusted development checkout. Discovery imports repository tests in a separate local process. Review untrusted changes in a disposable environment without credentials. No command here starts inference.
+
+```sh
+.venv/bin/python -m scripts.test_offline
+.venv/bin/python -m scripts.test_offline plan --base origin/main --output output/plan.json
+.venv/bin/python -m scripts.test_offline watch --base origin/main
+.venv/bin/python -m scripts.test_offline shadow --base origin/main --output output/shadow.json
+.venv/bin/python -m scripts.test_offline full
+.venv/bin/python -m scripts.regression registry --output output/registry.json
+.venv/bin/python -m scripts.regression audit --output output/overlap.json
+.venv/bin/python -m scripts.regression incident --contract orchestration.exact_checks.arithmetic_result
+```
+
+The default runs a fresh plan against HEAD, including staged, unstaged and nonignored new files. For a branch comparison fetch first and specify the exact base. A clean checkout with no comparison changes takes the full offline path. Use a fresh output filename outside tracked inputs. Treat detailed local plans and test identifiers as private. Press Enter in `watch` to recheck and EOF to exit. The session can reuse eligible unit results for up to 15 minutes. Closing it discards every reusable local result. The Git-local SQLite history only informs estimates, review and retesting.
+
+`shadow` predicts, executes both complete offline lanes and reports missed nonpasses. `full` forces both lanes without reuse. To bypass the planner immediately, run `.venv/bin/python -m scripts.test_offline all --with-postgres`. Retain the full suite before committing, the clean Git hook, and every required hosted check. CI observes the selection alongside the ordinary full lanes. A shadow failure or missing comparison never excuses a test. For the independent gates see [delivery checks](docs/validation/adaptive-delivery.md).
+
+An adaptive run returns 0 for a completed development check, 1 for a test failure or skip, 2 for a blocker and 130 for interruption. Report-only commands produce no execution evidence. A test excluded by impact is different from a unittest skip. Inspect `selected`, `excluded`, `reusable`, `results`, `history` and `delivery` in the report. A failure expands to remaining offline cases once. Fix the failure before resubmission. If a shadow comparison misses a nonpass, use the legacy full command until the mapping is repaired and replayed.
+
+Follow [regression review](docs/validation/adaptive-lifecycle.md) for new incidents and [evaluation custody](docs/validation/adaptive-evaluation.md) for fresh diagnostics. The [validation record](docs/validation/adaptive-regression-engine.md) links the measurements and restart instructions.
+
 For adaptive execution, run `python -m unittest tests.test_engineering_actions tests.test_engineering_explore tests.test_engineering_learning` and the gateway, repository and application tests. The authenticated Auto replay uses an injected transport. The enforcing Chromium probe lives in `tests.test_execution_delivery.PreviewBrowserOCITests`. Run the pinned public comparison separately from the evaluator-controlled paired round. Keep private inputs, judge packets, browser credentials and raw traces out of Git. [Run record](docs/validation/adaptive-execution-2026-12-12.md)
 
 Qualify Relay on an Apple Silicon MacBook with the [Mac checklist](docs/MAC_ACCEPTANCE.md). The native shell launcher requires macOS ARM64. Linux CI runs the full offline suite and qualifies enforcing OCI separately. Scripted provider, browser and real native-model results provide different evidence.
@@ -466,11 +489,11 @@ On the trusted Apple Silicon checkout, start Docker Desktop with at least 4 CPUs
 ./scripts/enable-mac-checks
 ```
 
-This builds the local arm64 test image, pins its ID, creates a local Ed25519 key and registers the public key and image in the repository variable `RELAY_MAC_TRUST`. It replaces only Relay's standard post-commit and post-merge hooks and adds pre-push. Existing custom hooks stop installation. The new hooks belong to this Git repository on this Mac, including linked worktrees. Other clones retain their existing behavior. Reinstall after changing the lockfiles, image recipe or validation helper scripts. The install replaces the previous trusted machine registration.
+This builds the local arm64 test image, pins its ID, creates a local Ed25519 key and registers the public key and image in the repository variable `RELAY_MAC_TRUST`. It replaces only Relay's standard post-commit and post-merge hooks and adds pre-push. Existing custom hooks stop installation. The new hooks belong to this Git repository on this Mac, including linked worktrees. Other clones retain their existing behavior. Reinstall only from reviewed main after a [validation policy change](docs/validation/adaptive-delivery.md). The install replaces the previous trusted machine registration.
 
 - Commit and merge start validation in the background. Inspect `$(git rev-parse --git-common-dir)/relay-mac/checks.log`. A normal branch push to razmazlih/agents-system waits for the exact tip, reuses a signed pass for one hour or runs checks synchronously. Failed local checks block the push. If Docker is unavailable, use `git push --no-verify` only when intentionally relying on hosted CI. This bypasses all pre-push hooks.
 - `scripts/mac_push.py` publishes the signed result before Git sends the update. `scripts/mac_snapshot.py` packs only the committed tree and runs Linux unit, integration with disposable PostgreSQL, Node and scripted Chromium checks. The offline and browser suites run concurrently. No Codex or live model call is required.
-- On a branch push, `scripts/mac_receipt.py` checks the repository, exact SHA, image, time and signature. The three matching jobs retain signed receipts. A missing, expired or invalid receipt falls back to hosted tests. Changed installation inputs also fall back to hosted CI. A single variable, `RELAY_MAC_RECEIPT`, holds the latest result. Concurrent pushes or multiple tips may therefore trigger extra hosted checks. PR merge revisions, manual runs, intermediate commits, host, container and OCI policy checks retain their normal CI coverage.
+- On a non-main branch push, Actions loads `scripts/mac_receipt.py` from main before checking out the candidate. It verifies the repository, exact SHA, image, validation policy, time and signature. The three matching jobs retain individually signed v2 receipts marked `execution=reused`. Missing, expired, mismatched or old receipts trigger hosted checks. `RELAY_MAC_RECEIPT` holds up to 64 tips from one push. Simultaneous pushes can overwrite that variable and cause extra hosted runs. Main, PR merge revisions, manual runs, intermediate commits, host, container and OCI policy checks always use hosted CI.
 - To revoke reuse, delete `RELAY_MAC_TRUST` in the repository Actions variables. To disable local automation, move the three installed hooks out of the hooks directory after checking their contents, then run `.venv/bin/python -m scripts.commit_checks --install` to restore the original Relay hooks. Protect the private key in the Git directory.
 
 ### Per-commit checks

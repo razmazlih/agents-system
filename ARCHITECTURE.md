@@ -1,5 +1,11 @@
 # Architecture
 
+## Adaptive development validation
+
+[Inputs](scripts/regression/inputs.py) resolves the Git base and fingerprints worktree bytes, modes and the filtered Python environment. The [registry](scripts/regression/registry.py) joins runtime discovery with Python imports, package initializers and file references. The [planner](scripts/regression/planner.py) finds affected consumers and asks the [evaluation policy](scripts/regression/evaluation.py) which independent model evidence would be relevant. [Execution](scripts/regression/engine.py) supervises a [child unittest runner](scripts/regression/worker.py), observes every selected ID and expands failures once. [Session evidence and history](scripts/regression/evidence.py) have separate authority. [Hosted shadow](scripts/regression/shadow.py) compares a prediction with full lane results in the existing job.
+
+For a future incident proposer, `planner.plan(changed)` is a what-if analysis and `lifecycle.recommend(registry, contract)` finds potential existing protections. A separate reviewer runs `engine.run("run", base)` in an isolated checkout and owns the base. Execution derives changes itself. The API accepts no user-supplied test list, approval or evidence file. Its strongest positive decision is submission to independent gates. The Laboratory's private baseline, learning proposals, review digests and release installer remain separate. [Usage and limits](TESTING.md#adaptive-development-checks)
+
 ## Adaptive execution in conversation runs
 
 The Desktop app binds the private broker probe at startup. [Mac sampling and sample expiry](models/desktop.py) feed [resource admission](models/resources.py), which reconciles resident runners, active reservations and per-slot cache costs. [Action requirements](orchestration/model_requirements.py) guide [model ranking and dispatch](models/gateway.py). The gateway checks the selected profile again under its lease. Provider response tags and inventory digests remain distinct observations.

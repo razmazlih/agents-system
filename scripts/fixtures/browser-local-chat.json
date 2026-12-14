@@ -1,0 +1,18 @@
+{
+  "evidence_class": "public_regression",
+  "prompts": {
+    "hebrew": "מה עיר הבירה של צרפת? ענה במשפט אחד.",
+    "english": "What is the capital of Japan? Answer in one sentence.",
+    "reasoning": "A notebook costs 8 dollars more than a pen. Together they cost 12 dollars. Return only a JSON object with numeric pen and notebook prices in dollars.",
+    "context_seed": "For this conversation, my imaginary lighthouse is called Alder Beacon. Reply only with its name.",
+    "context_followup_1": "What is the second word of its name? Reply with just that word.",
+    "context_followup_2": "What is the first word instead?",
+    "context_followup_3": "Now give me the entire original name in reverse word order.",
+    "code_and_specialist": "Write a JavaScript function named square that returns the square of a number. Include a code block and explain it in English.",
+    "hebrew_clarification": "בבדיקה מקומית מדומה צריך לתאם פגישה. לא נתתי זמן או תאריך. שאל אותי בעברית שאלה קצרה כדי להשלים את הפרט החסר.",
+    "after_cancel": "Which ocean is the largest on Earth? Answer in one sentence.",
+    "obsolete_model_setting_ignored": "What shape has three sides? Answer in one word.",
+    "long": "List exactly 24 distinct ways to take better notes. Number them from 1 to 24 and give each two English sentences, without any introduction.",
+    "cancellable": "List 80 unrelated household objects. For each object write a complete English sentence about how it is used."
+  }
+}
