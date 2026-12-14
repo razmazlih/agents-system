@@ -4,6 +4,9 @@
 
 ## Software execution
 
+- [x] Isolate [Desktop resource admission, model selection and context limits](docs/validation/isolated-routing-2026-12-14.md) and check both real model identities.
+- [ ] Keep the broader execution changes separate pending fresh regression evidence.
+
 - [x] Switch repair method on repeated rejected source, retain evidence through resume and surface terminal recovery counts. [Candidate recovery checks](docs/validation/candidate-recovery-2026-12-13.md)
 - [ ] Qualify recovery on new unscripted Auto jobs with installed models and curate reviewed failure patterns into existing learning cases.
 

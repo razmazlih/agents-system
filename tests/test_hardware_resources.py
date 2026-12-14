@@ -1,14 +1,17 @@
 """Fixture and transport validation for hardware-adaptive model admission."""
 
 import asyncio
+from dataclasses import replace
 import time
 import unittest
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
 from models.hardware import (GPU, Hardware, Inventory, MIB, OllamaInventory, ResidentModel,
-                             _linux_meminfo, _mac_available, _mac_gpu_backend)
-from models.resources import ResourceManager, ResourceUnavailable, choose_profile
+                             _linux_meminfo, _mac_available, _mac_gpu_backend, _mac_pressure)
+from models.desktop import MacDesktopSampler
+from models.resources import ResourceManager, ResourceUnavailable, choose_profile, inference_probe
 
 
 def mac(total=65536, available=44000, **overrides):
@@ -19,6 +22,34 @@ def mac(total=65536, available=44000, **overrides):
 
 
 class ProfileFixtures(unittest.TestCase):
+    def test_kernel_pressure_can_tighten_but_never_loosen_native_memory_policy(self):
+        for code, available, expected in ((1, 40000, "normal"), (2, 40000, "constrained"),
+                                          (4, 40000, "critical"), (1, 1000, "critical")):
+            with patch("models.hardware._sysctl", return_value=code):
+                self.assertEqual(_mac_pressure(65536, available)[0], expected)
+        with patch("models.hardware._sysctl", return_value=None):
+            self.assertEqual(_mac_pressure(65536, 30000, require_kernel=True), (None, None))
+            self.assertEqual(_mac_pressure(65536, 30000), ("normal", "vm_stat_headroom_estimate"))
+
+    def test_desktop_sampler_reports_bounded_swap_activity_without_raw_host_fields(self):
+        sampler = MacDesktopSampler()
+        stats = ("Statistics: (page size of 16384 bytes)\n"
+                 "Pages free: 1048576.\nPages inactive: 1048576.\nPages speculative: 64.\nSwapouts: {}.\n")
+        with (patch("models.desktop.platform.system", return_value="Darwin"),
+              patch("models.desktop.platform.machine", return_value="arm64"),
+              patch("models.desktop._sysctl", return_value=65536 * MIB),
+              patch("models.hardware._sysctl", return_value=1),
+              patch("models.desktop._mac_thermal", return_value="nominal"),
+              patch("models.desktop._command") as read):
+            read.side_effect = [stats.format(1_000_000), "'AC Power' private-host-name",
+                                stats.format(1_032_769), "'AC Power'", stats.format(0), "'AC Power'"]
+            sample = sampler()
+            self.assertEqual(set(sample), {"version", "sampled_at_ms", "total_mib", "available_mib", "cores",
+                                           "power", "thermal", "pressure", "swapout_mib"})
+            self.assertEqual((sample["swapout_mib"], sample["power"]), (0, "ac"))
+            self.assertEqual(sampler()["swapout_mib"], 513)
+            self.assertIsNone(sampler())
+
     def test_metal_capability_when_profiler_omits_apple_silicon_field(self):
         row = {"spdisplays_vendor": "sppci_vendor_Apple"}
         self.assertEqual(_mac_gpu_backend(row, True), "metal")
@@ -48,6 +79,175 @@ class ProfileFixtures(unittest.TestCase):
         self.assertEqual(_mac_available("unexpected output"), None)
         self.assertEqual(_mac_available("Statistics: (page size of 16384 bytes)\n"
                                         "Pages free: 64.\nPages inactive: 192.\nPages speculative: 64."), 5)
+
+
+class DesktopTelemetryTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.sample = dict(version="mac_unified_v1", sampled_at_ms=time.time_ns() // 1_000_000,
+                           total_mib=65536, available_mib=38000, cores=16, power="ac",
+                           pressure="normal", thermal="nominal", swapout_mib=0)
+        self.residents = ()
+        self.fetch = AsyncMock(return_value=self.sample)
+
+    def manager(self, ceiling=None, *, bind=True, **limits):
+        async def inventory():
+            return Inventory(("small", "large", "idle"), self.residents, (("small", 3000), ("large", 17915)))
+        manager = ResourceManager(probe=inference_probe("desktop_host", ceiling, "gpu", desktop_telemetry=True),
+                                  inventory=inventory, context_limit=16384, recovery_seconds=0, **limits)
+        if bind:
+            manager.bind_desktop_telemetry(self.fetch)
+        return manager
+
+    async def test_fallback_must_not_expand_the_last_measured_tight_headroom(self):
+        manager = self.manager()
+        self.sample.update(available_mib=10240)
+        await manager.refresh()
+        for value in (self.sample, None, None):
+            self.fetch.return_value = value
+            await manager.refresh()
+            self.assertEqual(manager.describe()["current_headroom_mib"], 2048)
+            self.assertFalse(manager.fits("small", 3200, 512))
+        self.fetch.return_value = dict(self.sample, available_mib=38000)
+        await manager.refresh()
+        self.assertTrue(manager.fits("small", 3200, 512))
+
+    async def test_engine_preallocation_is_not_the_number_of_client_requests(self):
+        from models.settings import Settings
+
+        settings = Settings.from_env({
+            "RELAY_COMPOSE": "1", "MODEL_LOCAL_SERVICE": "docker-desktop",
+            "MODEL_LOCAL_URL": "http://host.docker.internal:11434/v1", "RELAY_DESKTOP_TELEMETRY": "1",
+            "MODEL_ENGINE_PARALLEL": "4", "MODEL_LOCAL_MAX_PARALLEL": "2",
+        })
+        policy = settings.hardware_policy
+        self.sample["available_mib"] = 32000
+        manager = self.manager(engine_parallel=policy.engine_parallel, parallel_limit=policy.parallel_limit)
+        await manager.refresh()
+        self.assertEqual(manager.parallelism, 1)
+        self.assertFalse(manager.fits("large", 21500, 4096, 192))
+        self.assertEqual(manager.context_window("large", 21500, 16384, 192), 2736)
+        self.assertTrue(manager.fits("large", 21500, 2736, 192))
+        self.assertEqual(policy.engine_parallel, 4)
+
+    async def test_missing_broker_unknown_residency_and_invalid_readings_cannot_raise_limits(self):
+        absent = self.manager(30720, bind=False)
+        await absent.refresh()
+        self.assertEqual(absent.describe()["desktop_telemetry"], "no_broker")
+        self.assertEqual(absent.context_limit, 4096)
+        for bad, reason in (
+            (None, "unavailable"), (OSError(), "unavailable"), (TimeoutError(), "unavailable"),
+            ({"version": "future"}, "invalid"), ({"pressure": "unknown"}, "invalid"),
+            ({"available_mib": 65537}, "invalid"), ({"available_mib": True}, "invalid"),
+            ({"private": "never-echo-this"}, "invalid"), ({"swapout_mib": -1}, "invalid"),
+            ({"sampled_at_ms": self.sample["sampled_at_ms"] + 30000}, "stale"),
+            ({"sampled_at_ms": self.sample["sampled_at_ms"] - 6000}, "stale"),
+        ):
+            with self.subTest(bad=bad):
+                self.fetch.side_effect = [self.sample, self.sample | bad if isinstance(bad, dict) else bad]
+                manager = self.manager(30720)
+                await manager.refresh()
+                self.assertTrue(manager.fits("large", 21500, 4096, 192))
+                await manager.refresh()
+                self.assertEqual(manager.describe()["desktop_telemetry"], reason)
+                self.assertNotIn("never-echo-this", str(manager.describe()))
+                self.assertEqual(manager.describe()["model_limit_mib"], 6963)
+                self.assertEqual(manager.context_limit, 4096)
+                self.assertTrue(manager.fits("small", 3200, 4096))
+                self.assertFalse(manager.fits("small", 3200, 4097))
+                self.assertFalse(manager.fits("large", 21500, 2048))
+        self.fetch.side_effect = None
+        self.residents = None
+        manager = self.manager()
+        await manager.refresh()
+        self.assertFalse(manager.fits("small", 3200, 1024))
+
+    async def test_hazard_stops_all_new_starts_and_sensor_loss_does_not_reset_it(self):
+        for hazard in ({"pressure": "constrained"}, {"pressure": "critical"},
+                       {"thermal": "serious"}, {"thermal": "critical"}, {"swapout_mib": 513}):
+            with self.subTest(hazard=hazard):
+                manager = self.manager()
+                self.fetch.side_effect = [self.sample | hazard, None, self.sample, self.sample]
+                for _ in range(3):
+                    await manager.refresh()
+                    self.assertEqual(manager.parallelism, 0)
+                    self.assertFalse(manager.fits("small", 3200, 512))
+                await manager.refresh()
+                self.assertEqual(manager.parallelism, 1)
+        self.fetch.side_effect = [self.sample | {"power": "battery"}]
+        await manager.refresh()
+        self.assertEqual(manager.context_limit, 4096)
+        self.assertFalse(manager.fits("large", 21500, 1024))
+
+    async def test_window_tracks_physical_headroom_with_operator_and_resident_floors(self):
+        # 8192 MiB physical reserve + weight + 256 fixed + 768 KV = 4096 tokens.
+        self.sample["available_mib"] = 8192 + 21500 + 256 + 768
+        manager = self.manager(30720)
+        await manager.refresh()
+        self.assertEqual(manager.describe()["current_headroom_mib"], 22524)
+        self.assertEqual(manager.context_window("large", 21500, 16384, 192), 4096)
+        self.assertEqual(manager.context_window("large", 21500, 2048, 192), 2048)
+        self.assertTrue(manager.fits("large", 21500, 4096, 192))
+        self.assertFalse(manager.fits("large", 21500, 4097, 192))
+        self.assertFalse(manager.fits("large", 21500, 2049, 192, context_limit=2048))
+        async with manager.reserve("large", 21500, 3500, 192, deadline=time.monotonic() + 2) as lease:
+            self.assertEqual((lease.context_limit, lease.workspace), (4096, 1024))
+            self.assertTrue(manager.recheck(lease))
+            self.assertFalse(lease.retain)
+        self.assertFalse(manager.recheck(lease))
+        self.sample["available_mib"] -= 17915
+        # MLX reports its maximum context. Unknown and preallocated runners
+        # cannot claim the same reduction if their larger workspace may persist.
+        for runner, tokens, accepted in (("mlx", 262144, True), (None, 16384, False), (None, None, False)):
+            with self.subTest(runner=runner, tokens=tokens):
+                self.residents = (ResidentModel("large", 17915, 17915, tokens, runner),)
+                await manager.refresh()
+                self.assertEqual(manager.fits("large", 21500, 4096, 192), accepted)
+        # Only the model's actual resident bytes can be credited.
+        self.residents = (ResidentModel("large", 2100, 2100, 262144, "mlx"),)
+        await manager.refresh()
+        self.assertFalse(manager.fits("large", 21500, 512, 192))
+
+    async def test_active_lease_rechecks_pressure_queue_and_other_resident_bytes(self):
+        manager = self.manager(30720)
+        deadline = time.monotonic() + 5
+        async with manager.reserve("large", 21500, 7000, 192, deadline=deadline) as lease:
+            self.assertEqual(lease.context_limit, 16384)
+            self.assertTrue(manager.recheck(lease))
+            self.residents = (ResidentModel("idle", 5000, 5000, 4096),)
+            await manager.refresh()
+            self.assertFalse(manager.recheck(lease))
+            self.residents = ()
+            self.sample["available_mib"] -= 1
+            waiting = manager._changed
+            await manager.refresh()
+            self.assertFalse(waiting.is_set())
+            self.assertTrue(manager.recheck(lease))
+            self.sample["thermal"] = "serious"
+            await manager.refresh()
+            self.assertFalse(manager.recheck(lease))
+        self.assertEqual(manager.describe()["active"], 0)
+
+    async def test_queued_request_cannot_reuse_a_disappeared_context(self):
+        manager = self.manager()
+        deadline = time.monotonic() + 5
+        waiting = asyncio.Event()
+        async def sample():
+            if self.fetch.await_count == 2:
+                waiting.set()
+            return self.sample
+        self.fetch.side_effect = sample
+        async def queued():
+            async with manager.reserve("large", 21500, 6500, 192, deadline=deadline):
+                self.fail("Queued operation used an expired measurement")
+
+        async with manager.reserve("small", 3200, 512, deadline=deadline):
+            task = asyncio.create_task(queued())
+            await asyncio.wait_for(waiting.wait(), timeout=2)
+            self.sample["sampled_at_ms"] -= 6000
+        with self.assertRaisesRegex(ResourceUnavailable, "does not fit"):
+            await task
+        self.assertEqual(manager.context_limit, 4096)
+        self.assertEqual(manager.describe()["queued"], 0)
 
 
 class AdmissionTests(unittest.IsolatedAsyncioTestCase):
@@ -154,6 +354,74 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
             async with manager.reserve("small", 4000, 4096, deadline=time.monotonic() - 0.01):
                 self.fail("Expired request entered")
 
+    async def test_desktop_refresh_does_not_wake_waiters_for_unchanged_inventory(self):
+        async def inventory():
+            return Inventory(("first",), ())
+        manager = ResourceManager(probe=inference_probe("desktop_host", 8192, "gpu"), inventory=inventory)
+        await manager.refresh()
+        async with manager.reserve("first", 3200, 512, deadline=time.monotonic()+5):
+            waiting = manager._changed
+            await manager.refresh()
+            self.assertFalse(waiting.is_set())
+        self.assertTrue(waiting.is_set())
+
+    async def test_desktop_envelope_includes_idle_models_between_serial_requests(self):
+        # Unlike native macOS, the container cannot measure real host headroom.
+        loaded = ()
+        async def inventory():
+            return Inventory(("first", "second", "small"), loaded)
+
+        manager = ResourceManager(probe=inference_probe("desktop_host", 30720, "gpu"),
+                                  inventory=inventory, context_limit=16384, engine_parallel=1)
+        await manager.refresh()
+        self.assertTrue(manager.fits("second", 17333, 2048))
+        deadline = time.monotonic() + 10
+        async with manager.reserve("first", 21500, 2048, 192, deadline=deadline) as lease:
+            self.assertFalse(lease.retain)
+            loaded = (ResidentModel("first", 18746, 18746, 16384),)
+        await manager.refresh()
+        self.assertFalse(manager.fits("second", 17333, 2048))
+        self.assertTrue(manager.fits("first", 21500, 2048, 192))
+        self.assertTrue(manager.fits("small", 3100, 2048))
+        with self.assertRaises(ResourceUnavailable):
+            async with manager.reserve("second", 17333, 2048, deadline=deadline):
+                self.fail("The other idle runner still consumes the desktop budget")
+        loaded = ()
+        await manager.refresh()
+        self.assertTrue(manager.fits("second", 17333, 2048))
+        async with manager.reserve("second", 17333, 2048, deadline=deadline) as lease:
+            self.assertTrue(lease.retain)
+            loaded = (ResidentModel("first", 24682, 24682, 16384),)
+        await manager.refresh()
+        self.assertFalse(manager.fits("first", 21500, 2048, 192))
+
+    async def test_desktop_counts_idle_and_inflight_runners_once_across_leases(self):
+        hardware = replace(inference_probe("desktop_host", 30720, "gpu")(), logical_cores=12)
+        loaded = (ResidentModel("idle", 8000, 8000, 2048),)
+
+        async def inventory():
+            return Inventory(("first", "second", "idle"), loaded)
+
+        manager = ResourceManager(mode="performance", probe=lambda: hardware, inventory=inventory,
+                                  context_limit=2048, engine_parallel=2, loaded_limit=2)
+        deadline = time.monotonic() + 5
+        async with manager.reserve("first", 10500, 512, deadline=deadline):
+            # The first call is still loading. Either fits beside the idle
+            # runner, but the combined 30,536 MiB exceeds the 26,880 MiB cap.
+            second = manager._reservation("second", 10500, 512, 128, "auto")
+            self.assertIsNotNone(second)
+            self.assertFalse(manager._has_capacity(second, "auto"))
+            loaded = (ResidentModel("first", 10500, 10500, 2048),)
+            async with manager.reserve("second", 10500, 512, deadline=deadline):
+                self.assertEqual(manager.describe()["active"], 2)
+
+    async def test_desktop_cannot_admit_a_cold_model_with_unknown_residency(self):
+        async def inventory():
+            return Inventory(("model",), None)
+        manager = ResourceManager(probe=inference_probe("desktop_host", 8192, "gpu"), inventory=inventory)
+        await manager.refresh()
+        self.assertFalse(manager.fits("model", 3196, 4096))
+
     async def test_residency_is_not_shared_across_different_models(self):
         async def inventory():
             return Inventory(("loaded", "small"), (ResidentModel("loaded", 14_000, 14_000, 4096),),
@@ -210,6 +478,60 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EngineInventoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_resident_stale_tag_cannot_supply_warm_credit_or_identity(self):
+        tag = {"name": "example:large", "size": 17900 * MIB, "digest": "a" * 64}
+        resident = dict(tag, digest="sha256:" + "b" * 64)
+
+        def dispatch(request):
+            return httpx.Response(200, json={"models": [tag if request.url.path == "/api/tags" else resident]})
+
+        inventory = OllamaInventory("http://127.0.0.1:11434/v1", transport=httpx.MockTransport(dispatch))
+        manager = ResourceManager(probe=inference_probe("desktop_host", None, "gpu", desktop_telemetry=True),
+                                  inventory=inventory, context_limit=4096)
+        manager.bind_desktop_telemetry(AsyncMock(return_value=dict(
+            version="mac_unified_v1", sampled_at_ms=time.time_ns() // 1_000_000,
+            total_mib=65536, available_mib=16000, cores=16, power="ac",
+            pressure="normal", thermal="nominal", swapout_mib=0)))
+        for reported in ("sha256:" + "b" * 64, "short", "sha256:" + "a" * 64, "a" * 64):
+            with self.subTest(digest=reported[:8]):
+                resident["digest"] = reported
+                await manager.refresh()
+                matches = reported.endswith(tag["digest"])
+                self.assertEqual(manager.loaded(tag["name"]), matches)
+                self.assertEqual(manager.fits(tag["name"], 21500, 4096), matches)
+        for unsupported in (True, "1", 1, -1):
+            resident["context_length"] = unsupported
+            self.assertIsNone((await inventory()).loaded[0].context_tokens)
+
+    async def test_ambiguous_runners_do_not_look_like_safe_desktop_capacity(self):
+        runner = {"name": "light:1b", "size": 1000 * MIB}
+        rows = []
+
+        def dispatch(request):
+            if request.url.path == "/api/tags":
+                return httpx.Response(200, json={"models": [runner]})
+            self.assertEqual(request.url.path, "/api/ps")
+            return httpx.Response(200, json={"models": rows})
+
+        inventory = OllamaInventory("http://127.0.0.1:11434/v1", transport=httpx.MockTransport(dispatch))
+        manager = ResourceManager(probe=inference_probe("desktop_host", 8192, "gpu"), inventory=inventory)
+        for invalid in (
+            None, {"size": MIB}, {"name": "bad name", "size": MIB},
+            {"name": "unknown"}, {"name": "unknown", "size": "?"}, {"name": "unknown", "size": 0},
+            {"model": "light:1b", "size": 6500 * MIB},
+        ):
+            with self.subTest(invalid=invalid):
+                rows = [runner, invalid]
+                await manager.refresh()
+                self.assertTrue(manager.installed("light:1b"))
+                self.assertIsNone(manager.inventory.loaded)
+                self.assertFalse(manager.fits("light:1b", 1000, 512))
+        for rows in ([], [runner], [runner, {"name": "extra:1b", "size": MIB}]):
+            with self.subTest(valid=rows):
+                await manager.refresh()
+                self.assertEqual(len(manager.inventory.loaded), len(rows))
+                self.assertTrue(manager.fits("light:1b", 1000, 512))
+
     async def test_inventory_reads_local_observations_only(self):
         routes = []
 

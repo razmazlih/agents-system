@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
 
 from .budget import ModelError
+from .desktop import DesktopProbe, ENVELOPE, FALLBACK_CONTEXT, FALLBACK_MIB, MEASURED, envelope
 from .hardware import GPU, Hardware, Inventory, NativeHardwareProbe, OllamaInventory
 
 
@@ -71,15 +72,17 @@ def choose_profile(hardware, engine):
     return next(name for name, profile in reversed(PROFILES.items()) if total >= profile.reference_mib)
 
 
-def inference_probe(scope, memory_mib, execution):
+_DESKTOP_SOURCES = (ENVELOPE, MEASURED)
+
+
+def inference_probe(scope, memory_mib, execution, *, desktop_telemetry=False):
     if scope == "process_host":
         return NativeHardwareProbe()
     if scope == "desktop_host":
-        # Docker Desktop Linux telemetry belongs to its VM. Ollama has no host
-        # headroom endpoint, so use a declared, deliberately narrow envelope.
-        return lambda: Hardware("Darwin", "unknown", ram_total_mib=memory_mib, ram_available_mib=memory_mib,
-                                memory_limit_mib=memory_mib, unified_memory=True,
-                                pressure_source="configured_inference_envelope")
+        # Linux cgroups describe the VM, not native Ollama on the Mac.
+        if desktop_telemetry:
+            return DesktopProbe(memory_mib)
+        return lambda: envelope(memory_mib)
     native = NativeHardwareProbe(ignore_process_limits=True)
 
     def probe():
@@ -100,13 +103,18 @@ class ResourceUnavailable(ModelError):
     """A local model request cannot safely start within its limits."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class _Reservation:
     model: str
     pool: str
     weight: int
     extra_weight: int
     workspace: int
+    retain: bool
+    context_tokens: int
+    context_limit: int
+    kv_mib_per_1k: int
+    execution: str
 
 
 class ResourceManager:
@@ -129,10 +137,12 @@ class ResourceManager:
         self.memory_limit_mib = memory_limit_mib
         self.engine = engine
         self.parallel_limit = parallel_limit
-        self.context_limit = context_limit
+        self._context_limit = context_limit
         self.loaded_limit = loaded_limit
         self.engine_parallel = engine_parallel
         self._probe = probe or NativeHardwareProbe()
+        self._desktop = probe if isinstance(probe, DesktopProbe) else None
+        self._last_measured_headroom = None
         self._inventory = inventory
         if inventory is None and endpoint and engine == "ollama":
             self._inventory = OllamaInventory(endpoint)
@@ -143,10 +153,30 @@ class ResourceManager:
         self._refreshed_at = float("-inf")
         self._health = "normal"
         self._recovery_since: float | None = None
-        self._leases: dict[object, _Reservation] = {}
+        self._leases: dict[_Reservation, _Reservation] = {}
         self._changed = asyncio.Event()
         self._refresh_lock = asyncio.Lock()
         self._queued = 0
+
+    def bind_desktop_telemetry(self, fetch):
+        if self._desktop is None or self._hardware is not None or self._desktop.fetch is not None:
+            raise ValueError("Desktop telemetry must be enabled and bound once at startup")
+        self._desktop.fetch = fetch
+
+    @property
+    def planning_refresh_due(self):
+        return self._desktop is not None and self._desktop.needs_sample
+
+    @property
+    def context_limit(self):
+        if self._desktop and (self._hardware is None or self._desktop.stale
+                              or self._hardware.memory_limit_mib <= FALLBACK_MIB):
+            return min(self._context_limit or FALLBACK_CONTEXT, FALLBACK_CONTEXT)
+        return self._context_limit
+
+    @context_limit.setter
+    def context_limit(self, value):
+        self._context_limit = value
 
     @property
     def detected_profile(self):
@@ -166,25 +196,45 @@ class ResourceManager:
 
     async def refresh(self):
         async with self._refresh_lock:
-            if time.monotonic() - self._refreshed_at < self._refresh_seconds:
+            # Recheck desktop residency and headroom even between short calls
+            # and when a queued request acquires a slot.
+            if (time.monotonic() - self._refreshed_at < self._refresh_seconds
+                    and self._hardware.pressure_source not in _DESKTOP_SOURCES):
                 return
-            self._hardware = await asyncio.to_thread(self._probe)
+            previous = self._hardware, self._models, self._health
+            models = self._models
             if self._inventory:
                 # Inventory may be absent or slow. Its absence cannot erase a
                 # recent critical local reading or permit a cloud-only tag.
                 try:
                     async with asyncio.timeout(2):
-                        self._models = await self._inventory()
+                        models = await self._inventory()
                 except TimeoutError:
-                    self._models = Inventory()
+                    models = Inventory()
+            # Publish a complete pair. A partial refresh must never pair a new
+            # capacity with stale residency while another coroutine is routing.
+            self._hardware = await self._desktop.read() if self._desktop else await asyncio.to_thread(self._probe)
+            if self._desktop and self._hardware.pressure_source == MEASURED:
+                physical_reserve = max(GIB_MIB, self._hardware.ram_total_mib // 8)
+                self._last_measured_headroom = max(0, self._hardware.ram_available_mib - physical_reserve)
+            self._models = models
             now = time.monotonic()
             self._refreshed_at = now
             self._update_health(now)
-            self._notify()
+            # Small changes to the sampled RAM must not wake all queued calls
+            # in a loop. A desktop lease release always wakes the next waiter.
+            if (previous != (self._hardware, self._models, self._health)
+                    and not (self._desktop and self._leases and self.parallelism == 1)):
+                self._notify()
 
     def _update_health(self, now):
         hw = self._hardware
-        if hw.pressure == "critical" or hw.thermal == "critical":
+        if self._desktop and self._desktop.state in {"pressure", "thermal", "swap_activity"}:
+            observed = "critical"
+        elif self._desktop and hw.pressure_source == ENVELOPE and self._health == "critical":
+            # Losing the sensor cannot establish recovery from a known hazard.
+            observed = "critical"
+        elif hw.pressure == "critical" or hw.thermal == "critical":
             observed = "critical"
         elif hw.pressure == "constrained" or hw.thermal in {"fair", "serious"}:
             observed = "constrained"
@@ -202,11 +252,11 @@ class ResourceManager:
 
     @property
     def parallelism(self):
-        if self.profile is None or self._health == "critical":
+        if self.profile is None or self._health == "critical" or self._desktop and self._desktop.stale:
             return 0
         count = PROFILES[self.profile].calls
         on_battery = self._hardware.power == "battery"
-        if self.mode == "eco" or self._health == "constrained" or on_battery and self.mode == "auto":
+        if self._desktop or self.mode == "eco" or self._health == "constrained" or on_battery and self.mode == "auto":
             count = 1
         if self.mode in {"auto", "balanced"}:
             count = max(1, (count + 1) // 2)
@@ -265,20 +315,34 @@ class ResourceManager:
         if self._health == "constrained":
             cap = min(cap, total // 2)
         headroom = max(0, available - reserve)
+        # Neither a small operator cap nor losing telemetry may erase a
+        # tighter physical headroom observation. Only a fresh sample clears it.
+        if self._last_measured_headroom is not None:
+            headroom = min(headroom, self._last_measured_headroom)
         if pool == "gpu" and self._hardware.ram_available_mib is not None:
             # GPU serving still has a host process, so avoid new starts with no
             # host workspace even if the card is mostly empty.
             headroom = min(headroom, max(0, self._hardware.ram_available_mib - 1024) * 4)
         return pool, max(0, cap), headroom
 
-    def _reservation(self, model, weight_mib, context_tokens, kv_mib_per_1k, execution):
+    def _reservation(self, model, weight_mib, context_tokens, kv_mib_per_1k, execution, context_limit=None):
         if (type(weight_mib) is not int or weight_mib <= 0 or type(context_tokens) is not int
-                or context_tokens < 1 or not 0 <= kv_mib_per_1k <= 32768
-                or self.context_limit is not None and context_tokens > self.context_limit):
+                or context_tokens < 1 or type(kv_mib_per_1k) is not int or not 0 <= kv_mib_per_1k <= 32768
+                or context_limit is not None and (type(context_limit) is not int or context_limit < 1)):
+            return None
+        window = _minimum_known((self.context_limit, context_limit)) or context_tokens
+        if context_tokens > window:
             return None
         pool, cap, headroom = self._limits(execution)
         if pool is None:
             return None
+        desktop = self._hardware.pressure_source in _DESKTOP_SOURCES
+        if desktop:
+            # The aggregate inference cap includes idle runners. Measured
+            # headroom already excludes their allocated bytes.
+            if self._models.loaded is None:
+                return None
+            cap -= sum(item.size_mib for item in self._models.loaded if item.name != model)
         resident = self._resident(model)
         observed_weights = dict(self._models.weights).get(model, 0)
         # Disk inventory is an observed lower bound, useful if a configured tag
@@ -287,20 +351,15 @@ class ResourceManager:
         # Ollama MLX reports maximum model context in /api/ps. Its KV cache
         # grows as tokens are processed, so reserve for the requested envelope.
         resident_context = resident.context_tokens if resident and resident.runner != "mlx" else None
-        # Other runners can preallocate Context x Parallel even with one call.
-        # Retain their larger observed context as a reservation floor.
-        context = max(max(context_tokens, self.context_limit or 0) * (self.engine_parallel or 1),
-                      resident_context or 0)
         if resident:
             weight = max(weight, resident.size_mib)
-        workspace = 256 + (context * kv_mib_per_1k + 1023) // 1024
         credit = 0
         if resident and time.monotonic() - self._refreshed_at < self._refresh_seconds:
             if pool == "host" and self._hardware.unified_memory:
                 credit = observed_weights
                 if (self.engine == "ollama" and resident.runner == "mlx" and observed_weights
                         and resident.vram_mib == resident.size_mib
-                        and self.context_limit == resident.context_tokens):
+                        and window == resident.context_tokens):
                     # Reported MLX residency is already reflected in unified-memory
                     # headroom. Still reserve new workspace and charge the full cap.
                     credit = resident.size_mib
@@ -308,38 +367,82 @@ class ResourceManager:
                 credit = observed_weights
             elif pool == "host" and resident.vram_mib == 0:
                 credit = observed_weights
-        lease = _Reservation(model, pool, weight, max(0, weight - credit), workspace)
+            credit = min(credit, resident.size_mib)
+        parallel = self.engine_parallel or 1
+        if self._desktop and self._hardware.pressure_source == MEASURED and kv_mib_per_1k:
+            # Invert the same workspace bound used below. The full prompt
+            # and minimum output still have to fit the selected wire window.
+            free_kv = min(cap - weight, headroom - (weight - credit)) - 256
+            window = min(window, free_kv * 1024 // (parallel * kv_mib_per_1k))
+            if window < max(512, context_tokens):
+                return None
+            if resident and resident.runner != "mlx" and not resident_context:
+                # With no preallocation reading, retain the configured floor.
+                resident_context = (self.context_limit or window) * parallel
+        # Preallocated runners can retain a larger workspace after downsizing.
+        context = max(window * parallel, resident_context or 0)
+        workspace = 256 + (context * kv_mib_per_1k + 1023) // 1024
+        # A desktop runner can retain its entire workspace. At the next
+        # admission its reported size becomes the weight floor, and the next
+        # call still needs its own workspace. Avoid stranding a cold runner.
+        retain = not desktop or (weight + 2 * workspace <= cap and weight - credit + 2 * workspace <= headroom)
+        lease = _Reservation(model, pool, weight, max(0, weight - credit), workspace, retain,
+                             context_tokens, window, kv_mib_per_1k, execution)
         if weight + workspace > cap or lease.extra_weight + workspace > headroom:
             return None
         return lease
 
-    def fits(self, model, weight_mib, context_tokens, kv_mib_per_1k=128, *, execution="auto"):
+    def context_window(self, model, weight_mib, maximum, kv_mib_per_1k=128, *, execution="auto"):
+        """Preview a smaller feasible Ollama window. No fit still needs an admission denial."""
+        if self._desktop is None:
+            return maximum
+        maximum = min(maximum, self.context_limit or maximum)
+        lease = self._reservation(model, weight_mib, min(maximum, 512), kv_mib_per_1k, execution, maximum)
+        return lease.context_limit if lease else maximum
+
+    def fits(self, model, weight_mib, context_tokens, kv_mib_per_1k=128, *, execution="auto", context_limit=None):
         """Suitability independent of the current queue. A lease still runs the atomic check."""
         if not self._is_local(model):
             return False
-        return self._reservation(model, weight_mib, context_tokens, kv_mib_per_1k, execution) is not None
+        return self._reservation(model, weight_mib, context_tokens, kv_mib_per_1k, execution, context_limit) is not None
 
-    def _has_capacity(self, requested, execution):
-        if len(self._leases) >= self.parallelism:
+    def _has_capacity(self, requested, execution, *, replacing=None):
+        active = [value for ticket, value in self._leases.items() if ticket is not replacing]
+        if len(active) >= self.parallelism:
             return False
-        if any(lease.pool != requested.pool for lease in self._leases.values()):
+        if any(lease.pool != requested.pool for lease in active):
             return False
-        distinct = {(item.model, item.pool) for item in self._leases.values()}
+        distinct = {(item.model, item.pool) for item in active}
         if (requested.model, requested.pool) not in distinct and len(distinct) >= self.loaded_limit:
             return False
         _, cap, headroom = self._limits(execution)
-        pool_leases = [lease for lease in self._leases.values() if lease.pool == requested.pool]
         weights, pending = {}, {}
+        if self._hardware.pressure_source in _DESKTOP_SOURCES:
+            # Include idle runners and merge active ones by name with their leases.
+            if self._models.loaded is None:
+                return False
+            weights.update((item.name, item.size_mib) for item in self._models.loaded)
         workspace = 0
-        for lease in [*pool_leases, requested]:
+        for lease in [*active, requested]:
             weights[lease.model] = max(weights.get(lease.model, 0), lease.weight)
             pending[lease.model] = max(pending.get(lease.model, 0), lease.extra_weight)
             workspace += lease.workspace
         return sum(weights.values()) + workspace <= cap and sum(pending.values()) + workspace <= headroom
 
+    def recheck(self, lease):
+        """Renew a ticket after refresh and return the admitted retry window."""
+        if lease not in self._leases or not self._is_local(lease.model):
+            return None
+        current = self._reservation(lease.model, lease.weight, lease.context_tokens,
+                                    lease.kv_mib_per_1k, lease.execution, self._leases[lease].context_limit)
+        if current is None or not self._has_capacity(current, lease.execution, replacing=lease):
+            return None
+        self._leases[lease] = current
+        return current
+
     @asynccontextmanager
-    async def reserve(self, model, weight_mib, context_tokens, kv_mib_per_1k=128, *, deadline, execution="auto"):
-        ticket = object()
+    async def reserve(self, model, weight_mib, context_tokens, kv_mib_per_1k=128, *, deadline, execution="auto",
+                      context_limit=None):
         self._queued += 1
         try:
             try:
@@ -348,11 +451,12 @@ class ResourceManager:
                         await self.refresh()
                         if time.monotonic() >= deadline:
                             raise ResourceUnavailable("Local model resource queue deadline reached")
-                        lease = self._reservation(model, weight_mib, context_tokens, kv_mib_per_1k, execution)
+                        lease = self._reservation(model, weight_mib, context_tokens, kv_mib_per_1k, execution,
+                                                  context_limit)
                         if not self._is_local(model) or lease is None:
                             raise ResourceUnavailable("Local model does not fit current resources")
                         if self._has_capacity(lease, execution):
-                            self._leases[ticket] = lease
+                            self._leases[lease] = lease
                             break
                         await self._changed.wait()
             except TimeoutError:
@@ -360,9 +464,9 @@ class ResourceManager:
         finally:
             self._queued -= 1
         try:
-            yield
+            yield lease
         finally:
-            del self._leases[ticket]
+            del self._leases[lease]
             self._notify()
 
     def describe(self):
@@ -372,6 +476,8 @@ class ResourceManager:
             pool, cap, headroom = None, 0, 0
         return {
             "hardware": asdict(self._hardware) if self._hardware is not None else None,
+            **({"desktop_telemetry": "stale" if self._desktop.stale else self._desktop.state,
+                "requested_context_limit": self._context_limit} if self._desktop else {}),
             "detected_profile": self.detected_profile, "profile": self.profile,
             "profile_label": PROFILES[self.profile].label if self.profile else None,
             "profile_override": self.profile_override, "mode": self.mode,

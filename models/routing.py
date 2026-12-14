@@ -48,6 +48,18 @@ class RouteRequest:
                 or type(self.requires_tools) is not bool or type(self.requires_structured) is not bool):
             raise ValueError("Invalid model routing requirements")
 
+    @property
+    def lightweight(self):
+        return self.complexity == "routine" or (
+            self.action in LIGHTWEIGHT_ACTIONS and self.complexity != "complex"
+        )
+
+    @property
+    def software_action(self):
+        # JSON describes a response format. A structured patch still needs
+        # software skill, while a routine intent decision can stay inexpensive.
+        return self.capability == "coding" or (self.domain == "software" and not self.lightweight)
+
     def requested_effort(self, mode):
         if self.reasoning is False or self.strength == "instant":
             return "none"
@@ -55,8 +67,7 @@ class RouteRequest:
             return "medium" if self.reasoning or mode == "maximum-intelligence" or (
                 self.prefer_quality and self.capability in {"analysis", "reasoning", "coding", "synthesis"}
             ) else "none"
-        lightweight = self.complexity == "routine" or self.action in LIGHTWEIGHT_ACTIONS
-        if lightweight and not self.reasoning:
+        if self.lightweight and not self.reasoning:
             return "none"
         if self.requires_structured and self.complexity != "complex" and not self.reasoning:
             return "none"

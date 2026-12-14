@@ -2,6 +2,8 @@
 
 ## Adaptive execution in conversation runs
 
+The Desktop app binds the private broker probe at startup. [Mac sampling and sample expiry](models/desktop.py) feed [resource admission](models/resources.py), which reconciles resident runners, active reservations and per-slot cache costs. [Action requirements](orchestration/model_requirements.py) guide [model ranking and dispatch](models/gateway.py). The gateway checks the selected profile again under its lease. Provider response tags and inventory digests remain distinct observations.
+
 Auto selects a [registered web build](execution/web_builds.py) for React/Vite work. The engineering journal stages starter files under the ordinary edit caps. Draft probes, named environment actions and final verification share the compiler adapter. The broker validates the exact dependency closure again at dispatch, captures only registered outputs and sends the built files to a fresh static Chromium job. Retained metadata binds the image, lock digest, output inventory and inherited checks. The original workspace and repository adoption records remain separate.
 
 `orchestration/delivery_intent.py` resolves file restrictions, preservation and explicit baseline requests for Auto and Repository. The worker intersects these constraints with the operator's scope and broker inventory on both entry and resume. The existing action journal records the baseline. It tracks fetched ranges separately from the ranges that fit the final model prompt. Reusing an unseen suffix requires the same file and candidate revision. A baseline without a passing check escalates to the existing full-diff reviewer under the original budget. A malformed action with unexpected fields is discarded in full before one bounded correction.

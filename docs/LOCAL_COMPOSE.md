@@ -59,10 +59,36 @@ If no local model can serve the call, Relay reports the blocker. To check
 real local inference explicitly, run
 `docker compose exec -T app python -m scripts.check_server --inference`.
 
-Docker Desktop cannot observe the native Mac's memory pressure from the app container, so the workbench
-uses a conservative declared budget. Set `COMPOSE_OLLAMA_HOST_MEMORY_MIB` only
+### Native Ollama headroom
+
+The Desktop container can observe its VM. Native Ollama uses the Mac's unified
+memory, so the workbench starts with a conservative declared budget. Set `COMPOSE_OLLAMA_HOST_MEMORY_MIB` only
 to an amount reserved for Ollama on the host. Requests still pass context and
-model residency admission. See [resource policy](ADAPTIVE_HARDWARE.md).
+model residency admission. The Docker Desktop fallback of 8,192 MiB limits
+the effective context to 4,096 tokens even if the requested window is larger.
+Check the current Mac's sustained headroom, swap activity and thermal state
+before reserving more. A single active call may leave multiple runners
+resident. Relay checks Ollama's running inventory again at admission, accounts
+for other resident models and blocks dispatch when that inventory is unknown.
+See [resource policy](ADAPTIVE_HARDWARE.md).
+
+To opt in to fresh host readings, configure both ends at the next approved
+restart. Start the full native Mac broker with `--desktop-telemetry` in addition
+to its existing options. Use the mutually authenticated TLS configuration below
+for Docker Desktop. A private Unix broker on the same host is also supported
+for an isolated test process. Its socket and enclosing directory must be owned
+by the current user with modes 0600 and 0700. The probe adds no network listener,
+Docker socket, general file mount or model-facing tool.
+
+Set `RELAY_DESKTOP_TELEMETRY=1` for the Desktop app. Leave
+`COMPOSE_OLLAMA_HOST_MEMORY_MIB` empty to derive capacity from the fresh
+measurement, or set an explicit upper bound. `MODEL_CONTEXT_TOKENS` remains
+an upper bound as well. The broker has two seconds to answer. With an absent,
+older, disabled or unreadable broker, or an invalid or stale reading, the app
+uses at most 8,192 MiB and 4,096 tokens even if a higher ceiling was supplied.
+See [admission and status fields](ADAPTIVE_HARDWARE.md#desktop-admission).
+To restore the previous declared policy, set the app flag to `0`, restore
+the earlier memory setting and omit the broker flag at the next restart.
 
 ### Website building on Mac
 

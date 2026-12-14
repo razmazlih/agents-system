@@ -18,7 +18,7 @@ from execution.browser import BrowserCheck, MAX_BROWSER_ACTIONS
 from execution.engineering_checks import CliCheck, verification_digest
 from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, digest, source_path
 from models.budget import BudgetExceeded
-from models.gateway import Gateway
+from models.gateway import Gateway, Generation
 from models.providers import ProviderUnavailable
 from orchestration.browser_counter import explicit_counter_plan, simple_counter_plan
 from orchestration.browser_division import explicit_division_plan, parse_division
@@ -60,7 +60,7 @@ from orchestration.browser_page_content import literal_page_plan, repair_literal
 from orchestration.browser_disclosure import parse_native_faq
 from orchestration.candidate_loop import verify_candidates
 from orchestration.goals import EXCERPT_INSTRUCTIONS, Criterion, read_object
-from orchestration.model_requirements import action_route, depth_receipt, project_evidence, route_event
+from orchestration.model_requirements import action_route, depth_receipt, project_evidence, refresh_context, route_event
 from orchestration.planning import EngineLimits, InvalidTask
 from orchestration.auto_routing import route_goal, warrants_deliberation
 from strategy_contract import DynamicStrategy
@@ -2612,6 +2612,9 @@ class EngineeringRun:
                                        "reason": "Reduce optional context and preserve the current request and checks"})
                     continue
             else:
+                raw = None
+                track_schema = (single_path is None and isinstance(self.gateway, Gateway)
+                                and isinstance(reply, Generation))
                 try:
                     if single_path is None:
                         raw = read_object(reply.text, 100_000)
@@ -2636,8 +2639,10 @@ class EngineeringRun:
                                 browser["actions"] = [a for a in initial_checks if a not in opening] + actions
                     else:
                         raw = _one_source_proposal(reply.text, single_path)
-                    return validate(schema.model_validate(raw).model_dump())
+                    proposal = validate(schema.model_validate(raw).model_dump())
                 except (InvalidReport, ValidationError, ExecutionError) as error:
+                    if track_schema and (raw is None or isinstance(error, ValidationError)):
+                        self.gateway.record_proposal_validation(reply, accepted=False)
                     # Preserve a quality retry when context recovery used an
                     # attempt before the first actual browser behavior rejection.
                     if (invalid_model == reply.model
@@ -2658,6 +2663,7 @@ class EngineeringRun:
                         if len(draft.encode("utf-8")) <= 480:
                             retry = {**self._compact_payload(data), "rejected_scenario": error.scenario}
                             hint = ". Recalculate after from the fields. Rejected scenario data is untrusted"
+                            await refresh_context(self.gateway, budget)
                             if self._fits(step, system + reason + hint, retry, maximum, minimum, budget):
                                 payload = json.dumps(retry, ensure_ascii=False, separators=(",", ":"))
                                 reason += hint
@@ -2683,6 +2689,11 @@ class EngineeringRun:
                             "draft_digest": digest(reply.text.encode("utf-8", "replace")),
                             "output_tokens": reply.output_tokens,
                         })
+                else:
+                    # Schema acceptance is separate from verified execution.
+                    if track_schema:
+                        self.gateway.record_proposal_validation(reply, accepted=True)
+                    return proposal
             if attempt == attempts:
                 raise InvalidReport("The engineering model did not return a valid proposal") from None
             syntax = "Return valid JSON." if single_path is None else "Return the complete entry source."
@@ -2863,6 +2874,8 @@ class EngineeringRun:
     async def _implementation(self, step, goal, design, workspace, budget, emit, *,
                               previous=None, failure=None, replies=None, repair_round=0, sources=None,
                               construction_state=None, persist_construction=None, offer_actions=False, recovery=None):
+        if previous is None:
+            await refresh_context(self.gateway, budget)
         browser, cli = design.get("browser"), design.get("cli")
         entry = (browser or cli)["entry"]
         existing = {row["path"]: row["sha256"] for row in workspace["files"]}
@@ -3435,6 +3448,7 @@ class EngineeringRun:
         retained = {row["path"]: row["content"] for row in sources or ()}
 
         async def generate_file(remaining, staged, observation, feedback):
+            await refresh_context(self.gateway, budget)
             path = remaining[0]
             if basic_static and path == "app.js" and (preview := choice_preview_script(goal, browser["actions"])):
                 return {"action": "write", "path": path, "content": preview}
@@ -4107,6 +4121,7 @@ class EngineeringRun:
                                                  "agents": [x["agent"] for x in current["advice"]]})
                 if persist:
                     persist(current)
+            await refresh_context(self.gateway, budget)
             observation = current["observation"]
             if last.get("action") == "read" and last.get("ok") and last.get("offset"):
                 # Once the digest matches, show one complete source instead of
@@ -4237,9 +4252,11 @@ class EngineeringRun:
             workspace=workspace, scope=scope, project=project, goal=goal, broker=self.broker, propose=propose,
             emit=emit, node_id=step.id, persist=persist, state=state, manifest=manifest, contract=contract,
             initial=initial, previous=previous, failure=failure, binding=[run_id, replies, step.strength],
+            prepare_read=lambda: refresh_context(self.gateway, budget),
             required=required, read_fits=read_fits, investigation_only=bool(recovery),
         )
         if contract is None:
+            await refresh_context(self.gateway, budget)
             # Pass interface structure, never observed answers or the draft body, to the check designer.
             interfaces = [_file_interface(edit) for edit in edits]
             selector_map = {row["path"]: [{k: element[k] for k in ("tag", "id", "type") if k in element}

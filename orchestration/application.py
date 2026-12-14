@@ -132,11 +132,13 @@ class ApplicationEngineer:
                 raise InvalidReport("The local model did not complete the application descriptor") from None
             if reply.provider not in {"mock", "local"} or reply.cost_usd != 0:
                 raise ExecutionError("denied", "Application design requires an approved local or simulated route")
-            simulated = reply.simulated or reply.provider == "mock" or getattr(self.gateway, "_transport", None) is not None
+            injected = self.gateway.uses_injected_transport
+            simulated = reply.simulated or reply.provider == "mock" or injected
             source = {"role": "software_engineer", "provider": reply.provider, "model": reply.model,
                       "simulated": bool(simulated)}
             state["provenance"].append(source)
             emit("model.call", dict(source, node_id="application", agent="software_engineer",
+                                    transport="injected" if injected else reply.provider,
                                     input_tokens=reply.input_tokens, output_tokens=reply.output_tokens,
                                     usage_estimated=reply.estimated, truncated=reply.truncated,
                                     cost_usd=reply.cost_usd, latency_ms=reply.latency_ms, routing=list(reply.routing),

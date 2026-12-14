@@ -14,11 +14,12 @@ from .tool_calls import ToolCall, parse_call
 class ProviderUnavailable(ModelError):
     """The local inference provider failed."""
 
-    def __init__(self, message, *, reason="provider", usage=None, provider_ms=None):
+    def __init__(self, message, *, reason="provider", usage=None, provider_ms=None, response_model=None):
         super().__init__(message)
         self.reason = reason
         self.usage = usage
         self.provider_ms = provider_ms
+        self.response_model = response_model
 
 
 class ProviderIdentityError(ModelError):
@@ -42,6 +43,7 @@ class Reply:
     provider_ms: dict[str, int] | None = None
     tool_call: ToolCall | None = None
     reasoning_observed: bool | None = None
+    response_model: str | None = None
 
 
 def _trim_utf8(text: str, size: int):
@@ -196,6 +198,7 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
             counts = None
             if "prompt_eval_count" in frame and "eval_count" in frame:
                 counts = (_token_value(frame["prompt_eval_count"]), _token_value(frame["eval_count"]))
+            final = {"usage": counts, "provider_ms": times, "response_model": frame["model"]}
             if tools:
                 end = object()
                 if await anext(frames, end) is not end:
@@ -209,17 +212,16 @@ async def _ollama_reply(response, model, max_output, input_estimate, on_delta, o
                     proposal = parse_call(tool_calls, tools, 128 * max_output)
                 except (ValueError, RecursionError):
                     raise ProviderUnavailable("Ollama returned an invalid action proposal",
-                                              reason="invalid_tool_call", usage=counts, provider_ms=times) from None
+                                              reason="invalid_tool_call", **final) from None
             if finish == "length" and not text.strip() and saw_thinking:
                 raise ProviderUnavailable("The model used its allowance on thinking before answering",
-                                          reason="thinking_exhausted", usage=counts, provider_ms=times)
+                                          reason="thinking_exhausted", **final)
             if finish not in {"stop", "length"} or not (text.strip() or proposal):
                 raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output",
-                                          usage=counts, provider_ms=times)
-            if counts is None:
-                return Reply(text, input_estimate, max_output, True, finish == "length", times, proposal, saw_thinking)
-            return Reply(text, *counts, truncated=finish == "length", provider_ms=times, tool_call=proposal,
-                         reasoning_observed=saw_thinking)
+                                          **final)
+            return Reply(text, *(counts or (input_estimate, max_output)), estimated=counts is None,
+                         truncated=finish == "length", provider_ms=times, tool_call=proposal,
+                         reasoning_observed=saw_thinking, response_model=frame["model"])
     raise ProviderUnavailable("Ollama returned an incomplete answer", reason="invalid_output")
 
 
@@ -258,10 +260,11 @@ async def _stream_reply(response, model, require_response_model, max_output, inp
     text = "".join(parts)
     if finish not in ("stop", "length") or not text.strip():
         raise ProviderUnavailable("Model answer was interrupted")
+    confirmed = frame["model"] if require_response_model else None
     if usage is None:
-        return Reply(text, input_estimate, max_output, True, finish == "length")
+        return Reply(text, input_estimate, max_output, True, finish == "length", response_model=confirmed)
     return Reply(text, _token_value(usage["prompt_tokens"]), _token_value(usage["completion_tokens"]),
-                 truncated=finish == "length")
+                 truncated=finish == "length", response_model=confirmed)
 
 
 async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
@@ -352,10 +355,12 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
         if on_delta is not None:
             await on_delta(text)
         usage = data.get("usage")
+        confirmed = data["model"] if require_response_model else None
         if usage is None:
             # Charge the entire reservation if a compatible server omits usage.
-            return Reply(text, input_estimate, max_output, True, truncated)
-        return Reply(text, _token_value(usage["prompt_tokens"]), _token_value(usage["completion_tokens"]), truncated=truncated)
+            return Reply(text, input_estimate, max_output, True, truncated, response_model=confirmed)
+        return Reply(text, _token_value(usage["prompt_tokens"]), _token_value(usage["completion_tokens"]),
+                     truncated=truncated, response_model=confirmed)
     except httpx.TimeoutException:
         raise ProviderUnavailable("Model provider timed out", reason="timeout") from None
     except httpx.ConnectError:

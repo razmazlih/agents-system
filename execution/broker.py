@@ -130,10 +130,17 @@ def broker_lease(root, *, offline=False):
 
 class Broker:
     def __init__(self, root, sandbox, delivery, *, workspace_factory=None, browser=None, dependencies=ApprovedDependencies,
-                 development_cache=DevelopmentCache, managed_apps_only=False, repository_catalog=None):
+                 development_cache=DevelopmentCache, managed_apps_only=False, repository_catalog=None,
+                 desktop_telemetry=False):
         if managed_apps_only and sandbox is not None:
             raise ValueError("A managed-applications-only broker cannot attach a sandbox")
         self.managed_apps_only = managed_apps_only
+        self._desktop_sampler = None
+        if desktop_telemetry:
+            if managed_apps_only or sys.platform != "darwin":
+                raise ValueError("Desktop telemetry requires the full Mac broker")
+            from models.desktop import MacDesktopSampler
+            self._desktop_sampler = MacDesktopSampler()
         if not managed_apps_only and workspace_factory is None:
             from .workspace import ProjectWorkspace
             workspace_factory = ProjectWorkspace
@@ -169,6 +176,8 @@ class Broker:
 
     def _dispatch(self, key, project, operation, args, cancel):
         if operation == "probe":
+            if args == {"desktop_resources": "mac_unified_v1"} and self._desktop_sampler is not None:
+                return {"version": VERSION, "desktop_resources": self._desktop_sampler()}
             return {"version": VERSION, "profile": "managed_apps_only" if self.managed_apps_only else "full",
                     "strategies": ["application"] if self.managed_apps_only else ["engineering", "repository", "application"],
                     **({} if self.managed_apps_only else {"scoped_engineering": SCOPED_ENGINEERING,
@@ -961,11 +970,15 @@ def main():
     parser.add_argument("--repository-catalog", type=Path, help="Operator-managed directory of per-project bare Git mirrors")
     parser.add_argument("--compose-tls-dir", type=Path, help="Private server TLS directory for Docker Desktop")
     parser.add_argument("--compose-tls-port", type=int, default=18782, help="Mac loopback-only Compose broker port")
+    parser.add_argument("--desktop-telemetry", action="store_true",
+                        help="Allow the Desktop app to request bounded Mac admission readings")
     parser.add_argument("--preview-port", type=int, default=0,
                         help="Initial loopback preview port. By default the broker chooses and retains one.")
     args = parser.parse_args()
     if not 0 <= args.preview_port <= 65535:
         parser.error("--preview-port must be between 0 and 65535")
+    if args.desktop_telemetry and (args.managed_apps_only or sys.platform != "darwin"):
+        parser.error("--desktop-telemetry requires the full Mac broker")
     compose_tls = None
     if args.compose_tls_dir is not None:
         if (args.managed_apps_only or sys.platform != "darwin" or not 1 <= args.compose_tls_port <= 65535
@@ -993,7 +1006,7 @@ def main():
             from .development_cache import registry_transport
             cache_factory = partial(DevelopmentCache, transport_factory=partial(registry_transport, args.registry_proxy))
         broker = Broker(args.root, sandbox, delivery, development_cache=cache_factory, managed_apps_only=args.managed_apps_only,
-                        repository_catalog=args.repository_catalog)
+                        repository_catalog=args.repository_catalog, desktop_telemetry=args.desktop_telemetry)
         asyncio.run(serve(broker, args.socket, compose_tls=compose_tls))
     finally:
         delivery.close()
