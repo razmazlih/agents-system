@@ -73,6 +73,10 @@ class ModelRetestTests(unittest.IsolatedAsyncioTestCase):
                 report = await self.retest(kind=kind, max_tokens=6001)
                 self.assertEqual(report["verdict"], "qualified_for_review")
                 self.assertEqual(report["comparison"]["gains"], ["heldout-new"])
+                self.assertEqual(report["paired_outcomes"], [{
+                    "id": "heldout-new", "before": False, "after": True, "lost_checks": [], "flag_delta": None}])
+                self.assertNotIn("Fresh task", encoded(report))
+                self.assertNotIn('"wrong"', encoded(report))
                 self.assertEqual([r["model"] for r in self.calls], ["small", second])
                 self.assertEqual([r["messages"][1]["content"] for r in self.calls], ["Fresh task"] * 2)
                 self.assertEqual(measure.await_args.kwargs["max_tokens"], 3000)
@@ -90,9 +94,24 @@ class ModelRetestTests(unittest.IsolatedAsyncioTestCase):
         report = await self.retest()
         self.assertEqual(report["verdict"], "regressed")
         self.assertEqual(report["comparison"]["regressions"], ["heldout-new"])
+        self.assertEqual(report["paired_outcomes"], [{
+            "id": "heldout-new", "before": True, "after": False,
+            "lost_checks": ["exact_answer"], "flag_delta": None}])
         with self.assertRaises(ValueError):
             await self.retest(source_run=report["run_id"])
         self.assertEqual(len(self.calls), 2)
+
+    def test_incorrect_tie_retains_lost_criteria_and_flag_delta_without_prompt_or_answer(self):
+        from lab.model_retest import _paired_outcomes
+
+        old = {"id": "amber", "correct": False, "hallucinations": 1, "text": "old text",
+               "checks": {"required_claims": True, "supporting_citations": False, "sensitive": True}}
+        new = dict(old, text="new text", checks={"required_claims": False}, hallucinations=2)
+        other = {"id": "other", "correct": True, "checks": {"exact_answer": True}, "hallucinations": None}
+        rows = _paired_outcomes([{"cases": [old, other]}, {"cases": [other, new]}])
+        self.assertEqual(rows, [
+            {"id": "amber", "before": False, "after": False, "lost_checks": ["required_claims"], "flag_delta": 1},
+            {"id": "other", "before": True, "after": True, "lost_checks": [], "flag_delta": None}])
 
     async def test_renamed_visible_or_heldout_prompt_rejected_before_inventory(self):
         for prompt in ("  FIRST\u200b    task! ", "Ｓecond TASK", "Unused task"):
@@ -165,6 +184,7 @@ class ModelRetestTests(unittest.IsolatedAsyncioTestCase):
     async def test_fixture_or_wrong_response_identity_cannot_qualify(self):
         report = await self.retest(transport=httpx.MockTransport(self.reply))
         self.assertEqual((report["verdict"], report["evidence"]), ("blocked", "transport_fixture"))
+        self.assertIsNone(report["paired_outcomes"])
         self.assertFalse(report["comparison"]["measured"])
         self.inventory.assert_not_called()
         self.mismatch = True
@@ -177,6 +197,8 @@ class ModelRetestTests(unittest.IsolatedAsyncioTestCase):
         with patch("lab.model_retest.evaluate_models", side_effect=[TimeoutError(), RuntimeError("sensitive")]):
             report = await self.retest()
             self.assertEqual((report["verdict"], report["reason"]), ("blocked", "retest_deadline"))
+            self.assertIsNone(report["paired_outcomes"])
+            self.assertIsNone(report["metrics"])
             with self.assertRaises(RuntimeError):
                 await self.retest()
         failed = self.ledger.inspect(self.ledger.history(1)[0]["id"])

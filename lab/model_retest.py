@@ -102,6 +102,23 @@ def _check_disjoint(original, future):
         raise ValueError("Provide distinct heldout prompts disjoint from all study and visible prompts")
 
 
+def _paired_outcomes(reports):
+    """Expose binary transitions separately from stricter criterion-level losses."""
+    incumbent, candidate = reports
+    by_id = {row["id"]: row for row in candidate["cases"]}
+    rows = []
+    for old in incumbent["cases"]:
+        new = by_id[old["id"]]
+        flags = old["hallucinations"], new["hallucinations"]
+        rows.append({
+            "id": old["id"], "before": old["correct"], "after": new["correct"],
+            "lost_checks": sorted(key for key in CHECKLIST if old["checks"].get(key) is True
+                                  and new["checks"].get(key) is not True),
+            "flag_delta": None if None in flags else flags[1] - flags[0],
+        })
+    return rows
+
+
 async def run_model_retest(ledger, *, source_run, kind, model, alternate, url, max_tokens, timeout,
                            dataset_path, native_ollama=False, transport=None):
     if (type(source_run) is not str or not re.fullmatch(r"[a-f0-9]{32}", source_run)
@@ -132,7 +149,7 @@ async def run_model_retest(ledger, *, source_run, kind, model, alternate, url, m
             ledger.checkpoint(run, "source", source)
             report = dict(source, run_id=run, dataset_sha256=dataset.digest, model_protocol=protocol,
                           model_identities={}, verdict="blocked", evidence="inventory_only",
-                          comparison=None, arms=[], metrics=[])
+                          comparison=None, arms=[], metrics=[], paired_outcomes=None)
             config = {"model": model, "prompt": "compact", "agent_profile": "general"}
             live = transport is None
             try:
@@ -154,8 +171,12 @@ async def run_model_retest(ledger, *, source_run, kind, model, alternate, url, m
                             report.update(result, evidence=observed["reports"][0]["evidence"])
                             if report["evidence"] == "local_model":
                                 report["model_identities"] = pins
+                                if result["comparison"]["measured"]:
+                                    report["paired_outcomes"] = _paired_outcomes(observed["reports"])
             except TimeoutError:
-                report["reason"] = "retest_deadline"
+                # The combined deadline can interrupt an arm after a dispatch.
+                # Its usage is unknown, even if no complete report made it back.
+                report.update(reason="retest_deadline", metrics=None)
             report_digest = _report(directory, report)
             ledger.checkpoint(run, "verification", {"verdict": report["verdict"], "report_sha256": report_digest})
             ledger.finish(run, dict(report, report_sha256=report_digest))
