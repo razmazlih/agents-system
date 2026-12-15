@@ -282,7 +282,7 @@ def browser_failure_metadata(data):
             if failure == {"stage": "scenario", "scenario": "chat-markdown.js"}:
                 # Publish only fixed fixture phase codes, never raw browser diagnostics.
                 phases = {b"prepare", b"render", b"direction", b"phone_actions", b"raw_markdown",
-                          b"visual_replies", b"quote_selection", b"quote_navigation",
+                          b"visual_replies", b"quote_selection", b"quote_drag", b"quote_excerpt", b"quote_navigation",
                           b"touch_selection", b"quote_send"}
                 details = re.findall(rb"RELAY_CHAT_MARKDOWN_FAILURE ([a-z_]+) (timeout|assert_or_runtime)\b", data)
                 if len(details) == 1 and details[0][0] in phases:

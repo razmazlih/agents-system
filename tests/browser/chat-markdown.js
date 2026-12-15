@@ -37,7 +37,12 @@ async (page) => {
     let answer = formatted;
     let earlierCopy = false;
     let captureQuestion;
+    const openingTitle = "Loading quote fixture";
+    let markOpeningRead = false;
     await page.route(url, async route => {
+      // Bind the marker before awaiting I/O. An older watcher may still be finishing.
+      const opening = markOpeningRead && route.request().method() === "GET";
+      if (opening) markOpeningRead = false;
       const response = await route.fetch();
       const thread = await response.json();
       const reply = thread.messages.find(turn => turn.role === "assistant");
@@ -48,13 +53,24 @@ async (page) => {
         thread.messages.find(turn => turn.role === "user").content = captureQuestion;
       }
       if (earlierCopy) thread.messages.unshift({...reply, id:0, run_id:null});
+      if (opening) thread.title = openingTitle;
       await route.fulfill({response, json: thread});
     });
-    async function reopen() {
+    async function reopen({waitForRefresh = false} = {}) {
       await shell.openRail();
       await button(/^(New chat|שיחה חדשה)$/).click();
+      markOpeningRead = waitForRefresh;
       await shell.conversation(question);
       await page.locator(".assistant-message .reply-markdown").waitFor();
+      if (waitForRefresh) {
+        // The terminal SSE event refreshes the transcript and can scroll it
+        // after the quote preview resizes the pane. Wait for the render that
+        // restores the actual title before measuring native pointer positions.
+        await page.waitForFunction(marker => {
+          const title = document.querySelector(".chat-title");
+          return title?.textContent && title.textContent !== marker;
+        }, openingTitle);
+      }
     }
     await reopen();
     const body = page.locator(".assistant-message .reply-markdown");
@@ -245,7 +261,7 @@ async (page) => {
     // The native selection crosses rendered emphasis. Only the selected words belong in the quote.
     await page.setViewportSize({width: 1440, height: 900});
     answer = formatted.replace(introduction, "הפונקציה **sum** מחברת מספרים. בדוגמה נשתמש שוב ב־**sum**.");
-    await reopen();
+    await reopen({waitForRefresh:true});
     const action = button("תגובה לקטע");
     const preview = page.locator(".chat-quote-preview");
     const followUp = "אשמח לדוגמה קצרה שאפשר להריץ.";
@@ -313,6 +329,7 @@ async (page) => {
     await message.click();
     await editor.waitFor({state:"hidden"});
     ensure(await summaries.first().textContent() === firstComment, "Clicking outside discarded an edit");
+    phase = "quote_drag";
     const markedWord = await firstWord.boundingBox();
     await page.mouse.move(markedWord.x + 1, markedWord.y + markedWord.height / 2);
     await page.mouse.down();
@@ -322,6 +339,7 @@ async (page) => {
     ensure(!await editor.isVisible() && (await page.evaluate(() => getSelection().toString())).trim() === "sum",
       "Dragging through an existing mark intercepted native text selection");
     await message.click();
+    phase = "quote_excerpt";
     await body.evaluate(node => {
       const range = document.createRange();
       range.setStartBefore(node.querySelector("ol"));
