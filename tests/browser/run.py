@@ -130,6 +130,26 @@ def run_all(args, browser, cli_path):
     from scripts.regression.verification import finish, plan
 
     check_inventory()
+    if args.flow == "all":
+        # Preserve the original shared fixture, restart points and callback order.
+        execution = plan("browser", GROUPS, workers=1, setup=0, exclusive=tuple(GROUPS))
+        if execution.bins != [list(GROUPS)]:
+            raise RuntimeError("Invalid browser schedule")
+        started = time.monotonic()
+        identify_runtime(browser, cli_path)
+        setup = time.monotonic() - started
+        records = {}
+        try:
+            run_flow(args, browser, cli_path, records)
+            if list(records) != [case for group in GROUPS.values() for case in group]:
+                raise RuntimeError("Browser continuity group incomplete or reordered")
+        except Exception:
+            print(f"RELAY_BROWSER_NONPASS_MS {int(1000 * (time.monotonic() - started))}", flush=True)
+            raise
+        if not finish(execution, records, setup=setup):
+            raise RuntimeError("Browser validation failed")
+        return
+
     # Both saved-error rendering and native selection failed under concurrent
     # browser load. Finish the whole chat sequence before starting other flows.
     execution = plan("browser", GROUPS, workers=2, setup=0, exclusive=("chat",))
@@ -211,8 +231,8 @@ def main():
     parser.add_argument("--application-releases", type=Path, help="Fresh directory for the two verified equipment ZIPs")
     parser.add_argument("--intelligence-screenshot", type=Path, help="Optional English desktop Intelligence overview from fixtures")
     parser.add_argument("--intelligence-mobile-screenshot", type=Path, help="Optional Hebrew dark mobile simulators")
-    parser.add_argument("--flow", choices=("all", "dashboards", "intelligence", "console", "chat", "chat-history", "chat-markdown", "chat-research", "chat-streaming", "plan", "appearance", "integrations", "automations", "workspace", "repository", "development", "application", "skills", "platform", "laboratory", "dynamic-evaluation"), default="all",
-                        help="Select browser scenarios. dashboards covers the general UI, chat and project dashboards.")
+    parser.add_argument("--flow", choices=("all", "scheduled", "dashboards", "intelligence", "console", "chat", "chat-history", "chat-markdown", "chat-research", "chat-streaming", "plan", "appearance", "integrations", "automations", "workspace", "repository", "development", "application", "skills", "platform", "laboratory", "dynamic-evaluation"), default="all",
+                        help="scheduled experiments with isolated groups. all preserves the shared fixture. dashboards covers the general UI, chat and project dashboards.")
     args = parser.parse_args()
     if args.application_releases:
         if args.flow not in {"all", "application"}:
@@ -236,7 +256,7 @@ def main():
                    args.task_trace_screenshot, args.task_trace_mobile_screenshot, args.chat_visual_screenshot):
         if target:
             target.parent.mkdir(parents=True, exist_ok=True)
-    if args.flow == "all":
+    if args.flow in {"all", "scheduled"}:
         run_all(args, browser, cli_path)
     else:
         identify_runtime(browser, cli_path)
@@ -737,7 +757,7 @@ def run_flow(args, browser, cli_path, completed):
             if args.flow == "appearance":
                 print(verify_flow("appearance.js", "RELAY_APPEARANCE_PASS", FIXTURE_ROLE_KEY=key).strip())
                 return
-            if args.flow not in {"console", "dashboards"}:
+            if args.flow not in {"all", "console", "dashboards"}:
                 handlers = {
                     "integrations": verify_integrations, "chat-streaming": verify_streaming,
                     "chat-research": verify_chat_research, "plan": verify_plan, "chat": verify_chat,
@@ -807,6 +827,21 @@ def run_flow(args, browser, cli_path, completed):
             open_chrome(fresh=True)
             verify_workspace()
             verify_intelligence()
+            if args.flow == "dashboards":
+                return
+            open_chrome(fresh=True, factory_name="platform")
+            verify_platform()
+            open_chrome(fresh=True, factory_name="repository")
+            verify_repository()
+            open_chrome(fresh=True, factory_name="development")
+            verify_development()
+            open_chrome(fresh=True, factory_name="application")
+            verify_application()
+            open_chrome(fresh=True)
+            verify_skills()
+            open_chrome(fresh=True)
+            verify_dynamic_evaluation()
+            verify_laboratory()
         finally:
             try:
                 close_chrome()

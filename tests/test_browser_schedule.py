@@ -18,17 +18,38 @@ class BrowserScheduleTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "disagree"):
                 run.check_inventory()
 
-    def execute(self, bins, callback, accepted=True):
+    def execute(self, bins, callback, accepted=True, flow="scheduled"):
         with patch.object(verification, "plan", return_value=SimpleNamespace(bins=bins)), \
                 patch.object(verification, "finish", return_value=accepted) as finish, \
                 patch.object(run, "identify_runtime"), patch.object(run, "run_flow", side_effect=callback):
-            run.run_all(argparse.Namespace(flow="all"), "browser", "cli")
+            run.run_all(argparse.Namespace(flow=flow), "browser", "cli")
             return finish.call_args.args[1]
 
     @staticmethod
     def complete(args, browser, cli, records):
         for name in run.GROUPS[args.flow]:
             records[name] = {"seconds": 1, "outcome": "passed"}
+
+    def test_gate_keeps_one_shared_fixture_and_original_order(self):
+        expected = [case for group in run.GROUPS.values() for case in group]
+        calls = []
+
+        def shared(args, browser, cli, records):
+            calls.append(args.flow)
+            for case in expected:
+                records[case] = {"seconds": 1, "outcome": "passed"}
+
+        bins = [list(run.GROUPS)]
+        self.assertEqual(list(self.execute(bins, shared, flow="all")), expected)
+        self.assertEqual(calls, ["all"])
+        with self.assertRaisesRegex(RuntimeError, "Invalid browser schedule"):
+            self.execute([bins[0][::-1]], shared, flow="all")
+        with self.assertRaisesRegex(RuntimeError, "incomplete or reordered"):
+            self.execute(bins, lambda *args: None, flow="all")
+        with self.assertRaises(TimeoutError):
+            self.execute(bins, TimeoutError(), flow="all")
+        with self.assertRaisesRegex(RuntimeError, "Browser validation failed"):
+            self.execute(bins, shared, accepted=False, flow="all")
 
     def test_atomic_continuity_and_complete_union(self):
         groups = list(run.GROUPS)
