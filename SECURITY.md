@@ -120,6 +120,8 @@ Use the generated .env locally with mode 0600. Role keys are independent random 
 
 The native launcher listens on 127.0.0.1. Successful top-level console HTML at the canonical `http://127.0.0.1:8780` origin permits inline stylesheets so the Codex browser can draw its annotation cursor. Inline style attributes and inline scripts are blocked. API responses, other hosts and requests identified as proxied keep the strict stylesheet policy. [Codex browser issue](https://github.com/openai/codex/issues/36222)
 
+Local keyless Compose uses the same console stylesheet exception on the configured 127.0.0.1 port because Docker translates the peer address. Keep the port bound to loopback.
+
 
 Local Compose grants operator access without a role key to same-origin requests
 at the published `127.0.0.1` address. Docker can translate the client address,

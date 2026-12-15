@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Run the tracked working tree in a locally installed Linux test image.
 set -euo pipefail
-if [[ $# != 1 ]]; then
-    echo "Usage: scripts/test_offline_linux LOCAL_TEST_IMAGE" >&2
+if [[ $# != 1 && ( $# != 2 || ${2:-} != --with-postgres ) ]]; then
+    echo "Usage: scripts/test_offline_linux LOCAL_TEST_IMAGE [--with-postgres]" >&2
     exit 2
 fi
 cd "$(dirname "$0")/.."
+image=$1
+shift
 endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}
 case "$endpoint" in
     unix://*) ;;
@@ -14,7 +16,7 @@ esac
 git ls-files -z | COPYFILE_DISABLE=1 tar -c --format=ustar --no-recursion --null -T - -f - |
     docker --host "$endpoint" run --pull never --rm -i --network none \
         --cpus 4 --memory 4g --pids-limit 512 --user 65532:65532 \
-        --entrypoint /bin/sh "$1" -ec '
+        --entrypoint /bin/sh "$image" -ec '
             umask 077
             work=$(mktemp -d)
             cd "$work"
@@ -22,5 +24,5 @@ git ls-files -z | COPYFILE_DISABLE=1 tar -c --format=ustar --no-recursion --null
             git init -q
             git add --all
             git -c user.name=Validation -c user.email=validation@localhost commit -qm snapshot
-            python -m scripts.test_offline all
-        '
+            python -m scripts.test_offline all "$@"
+        ' sh "$@"
