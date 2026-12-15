@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
@@ -75,7 +76,90 @@ def report_runtime(browser, cli_path, env):
     if not browser_info or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}", cli_version):
         raise RuntimeError("Could not identify the installed browser and CLI versions")
     product = "Chromium" if browser_info[1] == "Chromium" else "Chrome"
-    print("RELAY_BROWSER_RUNTIME", product, browser_info[2], cli_version, flush=True)
+    print(f"RELAY_BROWSER_RUNTIME {product} {browser_info[2]} {cli_version}", flush=True)
+
+
+# Each task owns a disposable server, database, retained socket, CLI session and
+# transport ledger. Keep callbacks that share state, including across restarts,
+# in one task. Application verifies persistence through both design turns.
+GROUPS = {
+    "appearance": ["appearance.js"],
+    "chat": ["chat-shell.js", "chat-history.js", "chat-plan.js", "chat-markdown.js"],
+    "chat-streaming": ["chat-streaming.js"],
+    "console": ["console.js"],
+    "integrations": ["integrations.js"],
+    "chat-research": ["chat-research.js", "chat-routing.js"],
+    "knowledge": ["knowledge.js"],
+    "automations": ["automations.js"],
+    "workspace": ["workspace.js"],
+    "intelligence": ["intelligence.js"],
+    "platform": ["platform.js"],
+    "repository": ["repository.js"],
+    "development": ["development.js"],
+    "application": ["application.js", "application-followup.js"],
+    "skills": ["skills.js"],
+    "lab-sequence": ["dynamic-evaluation.js", "laboratory.js"],
+}
+
+
+def check_inventory():
+    # shell.js is a helper. local-page.js belongs to the installed-model gate.
+    scenarios = {file.name for file in Path(__file__).parent.glob("*.js")} - {"shell.js", "local-page.js"}
+    ordered = [scenario for group in GROUPS.values() for scenario in group]
+    if ("application-followup.js" in scenarios or set(ordered) != scenarios | {"application-followup.js"}
+            or len(ordered) != len(set(ordered))):
+        raise RuntimeError("Browser scenarios and continuity groups disagree")
+
+
+def isolated_environment(root):
+    # Keep browser sessions, command history and fixture credentials in this run.
+    env = {name: os.environ[name] for name in ("PATH", "LANG", "LC_ALL", "TZ") if name in os.environ}
+    env.update(XDG_CACHE_HOME=str(root / "cache"), XDG_CONFIG_HOME=str(root / "config"), NO_UPDATE_NOTIFIER="1")
+    return env
+
+
+def identify_runtime(browser, cli_path):
+    with browser_stage("runtime"), TemporaryDirectory(prefix="relay-runtime-") as tmp:
+        report_runtime(browser, cli_path, isolated_environment(Path(tmp).resolve()))
+
+
+def run_all(args, browser, cli_path):
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from scripts.regression.verification import finish, plan
+
+    check_inventory()
+    execution = plan("browser", GROUPS, workers=2, setup=0.5)
+    ordered = [group for groups in execution.bins for group in groups]
+    if (not 1 <= len(execution.bins) <= 2 or len(ordered) != len(GROUPS)
+            or set(ordered) != GROUPS.keys()):
+        raise RuntimeError("Invalid browser schedule")
+
+    def worker(groups):
+        started = time.monotonic()
+        identify_runtime(browser, cli_path)
+        setup = time.monotonic() - started
+        records = {}
+        for group in groups:
+            local = argparse.Namespace(**vars(args))
+            local.flow = group
+            completed = {}
+            run_flow(local, browser, cli_path, completed)
+            if list(completed) != GROUPS[group]:
+                raise RuntimeError("Browser continuity group incomplete or reordered")
+            records.update(completed)
+        return setup, records
+
+    setup_times = []
+    records = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for setup, completed in pool.map(worker, execution.bins):
+            setup_times.append(setup)
+            if records.keys() & completed.keys():
+                raise RuntimeError("Duplicate browser result")
+            records.update(completed)
+    if not finish(execution, records, setup=sum(setup_times) / len(setup_times)):
+        raise RuntimeError("Browser validation failed")
 
 
 def main():
@@ -137,18 +221,24 @@ def main():
                    args.task_trace_screenshot, args.task_trace_mobile_screenshot, args.chat_visual_screenshot):
         if target:
             target.parent.mkdir(parents=True, exist_ok=True)
+    if args.flow == "all":
+        run_all(args, browser, cli_path)
+    else:
+        identify_runtime(browser, cli_path)
+        run_flow(args, browser, cli_path, {})
+
+
+def run_flow(args, browser, cli_path, completed):
+    # Include server and session prep in the next case, and teardown plus
+    # postconditions (notably the real application preview) in the final case.
+    boundary = time.monotonic()
     with TemporaryDirectory(prefix="relay-ui-") as tmp, closing(
         socket.socket()
     ) as sock:
         # macOS can expose its temporary directory through /var, a symlink.
         # Use the actual disposable directory so the broker can verify each ancestor.
         root = Path(tmp).resolve()
-        # Keep browser sessions, command history and fixture credentials in this run.
-        child_env = {name: os.environ[name] for name in ("PATH", "LANG", "LC_ALL", "TZ") if name in os.environ}
-        child_env.update(XDG_CACHE_HOME=str(root / "cache"), XDG_CONFIG_HOME=str(root / "config"),
-                         NO_UPDATE_NOTIFIER="1")
-        with browser_stage("runtime"):
-            report_runtime(browser, cli_path, child_env)
+        child_env = isolated_environment(root)
         key = secrets.token_urlsafe(32)
         operator = secrets.token_urlsafe(32)
         viewer = secrets.token_urlsafe(32)
@@ -230,7 +320,7 @@ def main():
 
         with browser_stage("server_start"):
             server = start_server("streaming" if args.flow == "chat-streaming" else args.flow if args.flow in {
-                "repository", "development", "application", "platform",
+                "repository", "development", "application", "platform", "intelligence",
             } else "app")
         session = "relay-" + secrets.token_hex(5)
 
@@ -276,6 +366,10 @@ def main():
                 cli("snapshot")
 
         def verify_flow(filename, marker, **fixtures):
+            nonlocal boundary
+            identity = "application-followup.js" if fixtures.get("FIXTURE_FOLLOWUP") else filename
+            if identity in completed:
+                raise RuntimeError("Duplicate browser scenario")
             print(f"RELAY_BROWSER_SCENARIO {filename}", flush=True)
             with browser_stage("scenario", filename):
                 flow = root / filename
@@ -289,6 +383,9 @@ def main():
                 outcome = result.split("### Ran Playwright code")[0]
                 if marker not in outcome:
                     raise RuntimeError(f"Chrome scenarios did not complete: {redact(outcome)[:1200]}")
+                now = time.monotonic()
+                completed[identity] = {"seconds": now - boundary, "outcome": "passed"}
+                boundary = now
                 return outcome
 
         def verify_integrations():
@@ -504,7 +601,8 @@ def main():
                   "and first-send recovery (real API, injected 503 and Mock inference).")
 
         def verify_intelligence():
-            open_chrome(fresh=True, factory_name="intelligence")
+            if args.flow != "intelligence":
+                open_chrome(fresh=True, factory_name="intelligence")
             verify_flow("intelligence.js", "RELAY_INTELLIGENCE_BROWSER_PASS", FIXTURE_ROLE_KEY=key,
                         FIXTURE_VIEWER_KEY=viewer, FIXTURE_OPERATOR_KEY=operator,
                         FIXTURE_INTELLIGENCE_SCREENSHOT=str(args.intelligence_screenshot.resolve()) if args.intelligence_screenshot else None,
@@ -595,61 +693,46 @@ def main():
             print("Browser E2E passed: local learning opt-in and budget, diagnostic validation and approval, "
                   "administrator-only lab exports, controlled trials, retained learning history and Hebrew mobile.")
 
+        def verify_knowledge():
+            verify_flow(
+                "knowledge.js", "RELAY_MEMORY_BROWSER_PASS", FIXTURE_ROLE_KEY=key,
+                FIXTURE_MEMORY_SCREENSHOT_PATH=str(args.memory_screenshot.resolve()) if args.memory_screenshot else None,
+            )
+            with httpx.Client(base_url=url, headers={"Authorization": "Bearer " + key}, trust_env=False) as client:
+                exported = client.get("/api/projects/knowledge-audit/memory/export").raise_for_status().json()["items"]
+                expected = {"decision": ("stale", 2), "preference": ("active", 1),
+                            "document": ("active", 1), "pattern": ("active", 1)}
+                actual = {item["category"]: (item["status"], item["revision"]) for item in exported}
+                if len(exported) != len(expected) or actual != expected:
+                    raise RuntimeError("Project memory export did not preserve browser changes")
+                document = next(item for item in exported if item["category"] == "document")
+                source = next(item for item in exported if item["category"] == "pattern")["source"]
+                if (source["kind"], source["locator"], source["revision"]) != ("reference", document["id"], document["revision"]):
+                    raise RuntimeError("Exported code pattern lost its reviewed document revision")
+            print("Chrome E2E passed: project memory, conflicts, revisions, approved preferences, Markdown ingestion, "
+                  "trust filters, deletion, export, attributed run context, and Hebrew and English mobile layouts "
+                  "(local SQLite and Mock model).")
+
         try:
             open_chrome(scenario="integrations.js" if args.flow == "integrations" else "-")
-            if args.flow == "integrations":
-                verify_integrations()
-                return
-            if args.flow == "chat-streaming":
-                verify_streaming()
-                return
-            if args.flow == "chat-research":
-                verify_chat_research()
-                return
-            if args.flow == "plan":
-                verify_plan()
-                return
-            if args.flow == "chat":
-                verify_chat()
-                return
-            if args.flow == "chat-history":
-                verify_history()
-                return
-            if args.flow == "chat-markdown":
-                verify_markdown()
+            if args.flow == "lab-sequence":
+                verify_dynamic_evaluation()
+                verify_laboratory()
                 return
             if args.flow == "appearance":
                 print(verify_flow("appearance.js", "RELAY_APPEARANCE_PASS", FIXTURE_ROLE_KEY=key).strip())
                 return
-            if args.flow == "platform":
-                verify_platform()
-                return
-            if args.flow == "intelligence":
-                verify_intelligence()
-                return
-            if args.flow == "dynamic-evaluation":
-                verify_dynamic_evaluation()
-                return
-            if args.flow == "laboratory":
-                verify_laboratory()
-                return
-            if args.flow == "skills":
-                verify_skills()
-                return
-            if args.flow == "application":
-                verify_application()
-                return
-            if args.flow == "development":
-                verify_development()
-                return
-            if args.flow == "repository":
-                verify_repository()
-                return
-            if args.flow == "automations":
-                verify_automations()
-                return
-            if args.flow == "workspace":
-                verify_workspace()
+            if args.flow not in {"console", "dashboards"}:
+                handlers = {
+                    "integrations": verify_integrations, "chat-streaming": verify_streaming,
+                    "chat-research": verify_chat_research, "plan": verify_plan, "chat": verify_chat,
+                    "chat-history": verify_history, "chat-markdown": verify_markdown, "platform": verify_platform,
+                    "intelligence": verify_intelligence, "dynamic-evaluation": verify_dynamic_evaluation,
+                    "laboratory": verify_laboratory, "skills": verify_skills, "application": verify_application,
+                    "development": verify_development, "repository": verify_repository,
+                    "automations": verify_automations, "workspace": verify_workspace, "knowledge": verify_knowledge,
+                }
+                handlers[args.flow]()
                 return
             if args.flow != "console":
                 verify_flow("appearance.js", "RELAY_APPEARANCE_PASS", FIXTURE_ROLE_KEY=key)
@@ -703,50 +786,20 @@ def main():
             open_chrome(fresh=True, scenario="chat-research.js")
             verify_chat_research()
             open_chrome(fresh=True)
-            verify_flow(
-                "knowledge.js", "RELAY_MEMORY_BROWSER_PASS", FIXTURE_ROLE_KEY=key,
-                FIXTURE_MEMORY_SCREENSHOT_PATH=str(args.memory_screenshot.resolve()) if args.memory_screenshot else None,
-            )
-            with httpx.Client(base_url=url, headers={"Authorization": "Bearer " + key}, trust_env=False) as client:
-                exported = client.get("/api/projects/knowledge-audit/memory/export").raise_for_status().json()["items"]
-                expected = {"decision": ("stale", 2), "preference": ("active", 1),
-                            "document": ("active", 1), "pattern": ("active", 1)}
-                actual = {item["category"]: (item["status"], item["revision"]) for item in exported}
-                if len(exported) != len(expected) or actual != expected:
-                    raise RuntimeError("Project memory export did not preserve browser changes")
-                document = next(item for item in exported if item["category"] == "document")
-                source = next(item for item in exported if item["category"] == "pattern")["source"]
-                if (source["kind"], source["locator"], source["revision"]) != ("reference", document["id"], document["revision"]):
-                    raise RuntimeError("Exported code pattern lost its reviewed document revision")
-            print("Chrome E2E passed: project memory, conflicts, revisions, approved preferences, Markdown ingestion, "
-                  "trust filters, deletion, export, attributed run context, and Hebrew and English mobile layouts "
-                  "(local SQLite and Mock model).")
+            verify_knowledge()
             open_chrome(fresh=True)
             verify_automations()
             open_chrome(fresh=True)
             verify_workspace()
             verify_intelligence()
-            if args.flow == "dashboards":
-                return
-            open_chrome(fresh=True, factory_name="platform")
-            verify_platform()
-            open_chrome(fresh=True, factory_name="repository")
-            verify_repository()
-            open_chrome(fresh=True, factory_name="development")
-            verify_development()
-            open_chrome(fresh=True, factory_name="application")
-            verify_application()
-            open_chrome(fresh=True)
-            verify_skills()
-            open_chrome(fresh=True)
-            verify_dynamic_evaluation()
-            verify_laboratory()
         finally:
             try:
                 close_chrome()
             finally:
                 server.terminate()
                 server.wait(timeout=10)
+                if completed:
+                    completed[next(reversed(completed))]["seconds"] += time.monotonic() - boundary
 
 
 if __name__ == "__main__":

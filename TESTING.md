@@ -1,5 +1,19 @@
 # Verification
 
+[Full verification and rollback](docs/validation/adaptive-verification.md) · [Hosted baseline](docs/validation/verification-baseline.md)
+
+Use the existing environments for each tier. Each output path must be fresh. Browser requires the locked CLI on PATH. The OCI command requires an immutable local fixture ID and a rootless daemon with delegated controllers.
+
+```sh
+RELAY_REGRESSION_SHADOW=1 .venv/bin/python -m scripts.validation_evidence unit --output output/unit.json
+.venv/bin/python -m scripts.validation_evidence integration --output output/integration.json
+.venv/bin/python -m scripts.validation_evidence browser --output output/browser.json
+.venv/bin/python -m scripts.validation_evidence oci --image "$RELAY_EXECUTION_IMAGE" --output output/oci.json
+RELAY_VERIFICATION_SERIAL=1 .venv/bin/python -m scripts.validation_evidence browser --output output/browser-serial.json
+```
+
+The serial control uses the same complete inventory. Compare gate duration and child CPU alongside `verification.workers`. Treat a failed run as failed even if another attempt passes.
+
 ## Adaptive development checks
 
 Use the ordinary Linux validation setup with PostgreSQL as described in [offline regression](#offline-regression). Run from a trusted development checkout. Discovery imports repository tests in a separate local process. Review untrusted changes in a disposable environment without credentials. No command here starts inference.

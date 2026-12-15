@@ -1,5 +1,7 @@
 # Security model
 
+[Verification history](docs/validation/adaptive-verification.md) influences scheduling only. Private reports are scoped to one invocation and reconciled against independent discovery. Same-user code can influence its runner. CI and signed operator evidence retain their existing authority. Never import validation results as dependency caches.
+
 ## Adaptive verification
 
 Treat candidate code, test IDs, diagnostics, logs and planner output as untrusted. A proposer gets advice and cannot sign, install or approve through the development API. A test worker inherits the validation environment allowlist and runs with the developer's operating-system identity. Process separation and temporary state do not sandbox hostile code. Use a disposable account without production credentials for candidate execution. Never give the developer process private evaluator data or the Mac signing key.

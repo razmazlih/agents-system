@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import resource
 import signal
 import sqlite3
 import subprocess
@@ -133,7 +134,36 @@ def gate_environment():
     return {key: os.environ[key] for key in names if key in os.environ}
 
 
-def run_gate(tier, env):
+def run_gate(tier, env, *, verification=None):
+    if tier not in {"unit", "integration", "browser", "oci"} or verification is None:
+        return _spawn(tier, env)
+    from scripts.regression.verification import collect, identity, required, snapshot
+    with tempfile.TemporaryDirectory(prefix="relay-inventory-") as tmp:
+        path = Path(tmp) / "report"
+        state = snapshot("HEAD")
+        expected = required(tier)
+        if os.getenv("RELAY_VERIFICATION_SERIAL") == "1":
+            env = {**env, "RELAY_VERIFICATION_SERIAL": "1"}
+        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        code, data = _spawn(tier, {**env, "RELAY_VERIFICATION_REPORT": str(path)})
+        after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        verification.update(cpu_seconds=round(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, 3),
+                            child_maxrss_kib=after.ru_maxrss // (1024 if sys.platform == "darwin" else 1))
+        if code in (0, 1):
+            try:
+                summary = collect(path, expected, identity(tier, state, env), code)
+                if tier != "browser" and unittest_counts(data)[0]["run"] != len(expected):
+                    raise ValueError("Mismatched unittest summary")
+                if snapshot("HEAD") != state:
+                    raise ValueError("Inputs changed")
+                verification.update(summary, tree=state.tree, environment=state.environment)
+            except (ValueError, TypeError, KeyError, OSError, OverflowError, RecursionError):
+                verification["invalid"] = True
+                code = 1
+        return code, data
+
+
+def _spawn(tier, env):
     """Retain only bounded result data. The private unlinked stream dies with the process."""
     offline = tier in UNITTEST_TIERS
     with tempfile.TemporaryFile() as stream:
@@ -418,11 +448,16 @@ def measure(tier, run_local_model=False, image=None):
             status, receipt["reason"] = "BLOCKED", "local_model_run_requires_opt_in"
     if status is None:
         receipt["executed"] = True
+        verification = {}
+        def gate(name, settings):
+            return run_gate(name, settings, verification=verification)
         if tier in {"unit", "integration"} and os.environ.get("RELAY_REGRESSION_SHADOW") == "1":
             from scripts.regression.shadow import hosted_gate
-            code, data, receipt["shadow"] = hosted_gate(tier, env, run_gate)
+            code, data, receipt["shadow"] = hosted_gate(tier, env, gate)
         else:
-            code, data = run_gate(tier, env)
+            code, data = gate(tier, env)
+        if verification:
+            receipt["verification"] = verification
         receipt["exit_code"] = code
         if tier == "browser" and code == 1:
             receipt.update(browser_failure_metadata(data))
@@ -470,6 +505,21 @@ def measure(tier, run_local_model=False, image=None):
         status, receipt["reason"] = "FAILED", "revision_changed_during_run"
     elif status == "VERIFIED" and not dirty and receipt["dirty_after"]:
         status, receipt["reason"] = "FAILED", "worktree_changed_during_run"
+    if "inventory" in receipt.get("verification", {}):
+        from scripts.regression.evidence import History, overlap
+        from scripts.regression.verification import STORAGE_ERRORS
+        from types import SimpleNamespace
+        event = os.getenv("GITHUB_EVENT_NAME")
+        stage = {"pull_request": "merge_tree", "workflow_dispatch": "manual",
+                 "push": "branch_tip" if os.getenv("GITHUB_SHA") == sha else "earlier_push"}.get(event, "local")
+        details = receipt["verification"]
+        details["stage"] = stage
+        try:
+            details["overlap"] = overlap(
+                History(), stage, tier, SimpleNamespace(head=sha, tree=details["tree"], environment=details["environment"]),
+                details["cases"], [receipt.get("runtime"), image], status == "VERIFIED")
+        except STORAGE_ERRORS:
+            details["overlap"] = {"action": "unavailable"}
     receipt.update(status=status, duration_seconds=round(time.monotonic() - started, 3))
     return receipt
 
@@ -505,6 +555,8 @@ def main():
         write_receipt(args.output, receipt)
     except FileExistsError:
         parser.exit(1, "Another writer used this filename. The existing entry was preserved.\n")
+    if "verification" in receipt:
+        print("Verification", json.dumps({k: v for k, v in receipt["verification"].items() if k != "cases"}))
     if "shadow" in receipt:
         print("Adaptive comparison", json.dumps(receipt["shadow"], sort_keys=True))
     print(f"{args.suite} {receipt['status']} {receipt.get('reason', '')}".rstrip())

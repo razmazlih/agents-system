@@ -1,0 +1,28 @@
+{
+  "inputs": "f1027f5a946a40d9a94300ed6d656a1e873c993a2b57c4519557b06ad0e39fa5",
+  "observed": 1797335731,
+  "seconds": {
+    "appearance.js": 32.39,
+    "application-followup.js": 10.99,
+    "application.js": 8.38,
+    "automations.js": 23.72,
+    "chat-history.js": 18.58,
+    "chat-markdown.js": 23.78,
+    "chat-plan.js": 6.42,
+    "chat-research.js": 32.09,
+    "chat-routing.js": 14.44,
+    "chat-shell.js": 26.72,
+    "chat-streaming.js": 11.94,
+    "console.js": 30.67,
+    "development.js": 11.62,
+    "dynamic-evaluation.js": 11.27,
+    "integrations.js": 28.42,
+    "intelligence.js": 12.13,
+    "knowledge.js": 16.43,
+    "laboratory.js": 14.11,
+    "platform.js": 18.69,
+    "repository.js": 15.5,
+    "skills.js": 12.68,
+    "workspace.js": 14.25
+  }
+}

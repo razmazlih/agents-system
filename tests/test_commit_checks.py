@@ -27,6 +27,8 @@ class LocalCommitChecks(unittest.TestCase):
         for module in (commit_checks, validation_evidence):
             shutil.copy(module.__file__, scripts)
         (scripts / "__init__.py").touch()
+        shutil.copytree(Path(validation_evidence.__file__).parent / "regression", scripts / "regression",
+                        ignore=shutil.ignore_patterns("__pycache__"))
         (scripts / "test_offline.py").write_text(
             "from pathlib import Path\nimport os, subprocess, sys, unittest\n"
             "class Snapshot(unittest.TestCase):\n"
@@ -40,11 +42,25 @@ class LocalCommitChecks(unittest.TestCase):
             "        blob = subprocess.check_output(['git', 'rev-parse', 'HEAD:content'], text=True).strip()\n"
             "        obj = Path('.git/objects') / blob[:2] / blob[2:]\n"
             f"        assert not obj.exists() or not obj.samefile(Path({str(self.root)!r}) / obj)\n"
-            "unittest.main(argv=['fixture'])\n"
+            "    def id(self): return 'tests.test_snapshot.Snapshot.test_' + self.tier\n"
+            "def cases(suite): return iter(suite)\n"
+            "def discover_lanes():\n"
+            "    lanes = {}\n"
+            "    for tier in ('unit', 'integration'):\n"
+            "        case = Snapshot('test_committed_tree')\n"
+            "        case.tier = tier\n"
+            "        lanes[tier] = unittest.TestSuite([case])\n"
+            "    return lanes\n"
+            "if __name__ == '__main__':\n"
+            "    from scripts.regression.verification import run_offline\n"
+            "    tier = sys.argv[1]\n"
+            "    result = run_offline(discover_lanes()[tier], tier)\n"
+            "    sys.exit(int(not result.wasSuccessful()))\n"
         )
         (self.root / "content").write_text("committed")
         (self.root / "message").touch()
-        self.git("add", "scripts", "content", "message")
+        (self.root / ".gitignore").write_text("__pycache__/\n")
+        self.git("add", "scripts", "content", "message", ".gitignore")
         self.git("commit", "-qm", "initial")
         bin_dir = self.root / ".venv/bin"
         bin_dir.mkdir(parents=True)

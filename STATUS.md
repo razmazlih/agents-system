@@ -1,5 +1,7 @@
 # Status
 
+The [adaptive verification candidate](docs/validation/adaptive-verification.md) schedules the full browser and rootless OCI inventories. Review hosted results on the exact proposed merge before acceptance.
+
 ## General execution through Auto · 2026-12-14
 
 The [matched development report](docs/validation/general-execution-2026-12-14.md) records 0/5 verified on main and 0/5 on the frozen routing and recovery candidate. A subsequent in-profile repository pair improved from 0/2 to 1/2. The final fresh pair improved from 1/2 to 2/2, including a delivered interactive page and a two-turn repository change. The cohorts and revisions are separate. The four-of-five development target, independent evaluation and release gates remain open.
