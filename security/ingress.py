@@ -18,7 +18,7 @@ _REQUEST_ID = re.compile(r"[a-f0-9]{32}")
 _RUN_READ = re.compile(r"/api/projects/[^/]+/conversations/[a-f0-9]{32}/runs/[a-f0-9]{32}(?:/stream)?")
 
 
-def _content_security_policy(request, path, response):
+def _content_security_policy(request, path, response, *, compose_port=None):
     styles = b"style-src 'self'; "
     shell = (path in {"/", "/index.html"}
              and request.method in {"GET", "HEAD"}
@@ -28,7 +28,8 @@ def _content_security_policy(request, path, response):
     if shell:
         from . import mac_login
 
-        if (mac_login.canonical_loopback_request(request)
+        if (mac_login.canonical_loopback_request(
+                request, compose_port or 8780, compose=compose_port is not None)
                 and request.headers.getlist("sec-fetch-site") in ([], ["none"], ["same-origin"])
                 and request.headers.getlist("sec-fetch-dest") in ([], ["document"])):
             styles = b"style-src 'self' 'unsafe-inline'; style-src-attr 'none'; "
@@ -108,7 +109,10 @@ class Ingress:
                     (b"x-content-type-options", b"nosniff"),
                     (b"referrer-policy", b"no-referrer"),
                     (b"x-frame-options", b"DENY"),
-                    (b"content-security-policy", _content_security_policy(request, path, message)),
+                    (b"content-security-policy", _content_security_policy(
+                        request, path, message,
+                        compose_port=self.local_port if self.compose_local_access else None,
+                    )),
                 ]
                 if request_id:
                     elapsed = round((time.monotonic() - started) * 1000)
