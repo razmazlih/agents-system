@@ -208,6 +208,34 @@ class AutomationAPITests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("approval_required", [notice["kind"] for notice in (await self.call("GET", self.base))["notifications"]])
         self.assertEqual(len(self.transport.calls), 1)
 
+    async def test_partial_summary_cannot_trigger_a_dependent_step(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from models import ProviderUnavailable
+
+        steps = [
+            {"id": "report", "action": "project.summary"},
+            {"id": "summary", "action": "model.summarize",
+             "arguments": {"instruction": "Summarize the project", "include": ["report"]}},
+            {"id": "next", "action": "project.summary"},
+        ]
+        for i, reply in enumerate((
+            SimpleNamespace(text="The report is", truncated=True, model="local", simulated=False),
+            SimpleNamespace(text="א" * 2001, truncated=False, model="local", simulated=False),
+            ProviderUnavailable("untrusted payload", reason="output_limit"),
+            ProviderUnavailable("untrusted payload", reason="thinking_exhausted"),
+        )):
+            schedule = await self.define(self.spec(f"Summary {i}", steps, budget={"max_tokens": 6000}))
+            generate = AsyncMock(side_effect=[reply])
+            with self.subTest(i=i), patch.object(self.app.state.model_gateway, "generate", generate):
+                run = await self.terminal(await self.manual(schedule))
+                self.assertEqual((run["status"], run["error"] and run["error"]["code"]), ("failed", "output_limit"))
+                self.assertEqual(run["steps"][0]["status"], "completed")
+                self.assertIsNone(run["steps"][1]["result"])
+                self.assertFalse(any(step["id"] == "next" and step["attempts"] for step in run["steps"]))
+                self.assertNotIn("untrusted payload", str(run))
+                generate.assert_awaited_once()
+
     async def test_oversized_model_request_respects_budget_and_keeps_safe_checkpoint(self):
         report = {"id": "report", "action": "project.summary"}
         inference = {"id": "model", "action": "model.summarize",

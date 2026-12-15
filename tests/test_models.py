@@ -4,7 +4,7 @@ import unittest
 
 import httpx
 
-from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget
+from models import BudgetExceeded, Gateway, ModelError, ProviderIdentityError, ProviderUnavailable, RunBudget
 from models.providers import chat_reply
 from models.routing import LocalModelProfile, load_builtin_profiles, load_profiles
 from models.settings import _local_model
@@ -221,6 +221,50 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
             await generate(gateway)
         with self.assertRaisesRegex(BudgetExceeded, "deadline"):
             await generate(gateway, RunBudget(timeout_seconds=0.002))
+
+    async def test_only_a_confirmed_measured_empty_cutoff_preserves_failed_usage(self):
+        model = "fixture:local"
+        body = {"model": model, "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 17, "completion_tokens": 32}}
+
+        async def attempt(payload, exception, *, strict=True):
+            calls = []
+
+            def respond(request):
+                calls.append(request.url.path)
+                return httpx.Response(200, content=payload if isinstance(payload, bytes) else json.dumps(payload).encode())
+
+            gateway = Gateway.from_env({
+                "MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": model, "MODEL_LOCAL_URL": "http://127.0.0.1:63001/v1",
+                "MODEL_LOCAL_REQUIRE_RESPONSE_MODEL": "1" if strict else "0",
+            }, transport=httpx.MockTransport(respond))
+            budget = RunBudget()
+            with self.assertRaises(exception) as caught:
+                await generate(gateway, budget, max_output_tokens=32)
+            self.assertEqual(calls, ["/v1/chat/completions"])
+            return caught.exception, budget.snapshot()
+
+        cutoff, receipt = await attempt(body, ProviderUnavailable)
+        self.assertEqual((cutoff.reason, cutoff.response_model, cutoff.usage), ("output_limit", model, (17, 32)))
+        self.assertEqual((receipt["calls"], receipt["uncertain_calls"], receipt["provider_usage"]["measured_calls"]),
+                         (1, 0, 1))
+        self.assertEqual((receipt["input_tokens"], receipt["output_tokens"]), (17, 32))
+        _, overrun = await attempt(dict(body, usage={"prompt_tokens": 17, "completion_tokens": 33}), BudgetExceeded)
+        self.assertEqual(overrun["output_tokens"], 33)
+
+        missing = {k: v for k, v in body.items() if k != "model"}
+        duplicate = b'{"model":"different",' + json.dumps(body).encode()[1:]
+        for payload in (missing, dict(body, model="different"), duplicate):
+            _, receipt = await attempt(payload, ProviderIdentityError)
+            self.assertEqual(receipt["uncertain_calls"], 1)
+        for payload, strict in (
+            (body, False), (dict(body, usage=None), True),
+            (dict(body, usage={"prompt_tokens": 17, "completion_tokens": False}), True),
+            (dict(body, choices=[{"message": {"content": ""}, "finish_reason": "stop"}]), True),
+        ):
+            invalid, receipt = await attempt(payload, ProviderUnavailable, strict=strict)
+            self.assertEqual((invalid.reason, receipt["uncertain_calls"], receipt["provider_usage"]["measured_calls"]),
+                             ("invalid_output", 1, 0))
 
     async def test_provider_overrun_is_charged_and_does_not_fallback(self):
         def server(request):

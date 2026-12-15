@@ -20,6 +20,10 @@ Keep failed trials and baseline-correct cases when reviewing the proposal. A pro
 
 ## Recovery and independent verification
 
+The [runtime policy](RUNTIME_POLICY.md) needs a separate protected evaluation for each entry path. Explicit family and language labels can select a compatible strategy in Dynamic/Medium or in an already requested Auto/Deep graph. The local scheduler cannot grant approval. Cancelling and resuming an eligible request preserves its cumulative time budget.
+
+The separate `lab model-study` command reproduces visible failures twice before proposing prompt or model-route changes. A truncated response is an incomplete observation, even when it looks correct. Check the `reproduce` checkpoint for measured calls, provider usage and error counts. A model-routing gain requires a changed digest on a winning case. [Retest the saved policy](GENERAL_IMPROVEMENT.md#retest-a-saved-candidate-on-new-requests) on a different dataset using `lab model-retest`. These experiments have no runtime promotion path. [Mac development evidence](validation/relay-adaptive-mac-2026-12-16.md)
+
 Preserve the workbench database and workspace using the normal [backup procedure](../BACKUP_AND_RECOVERY.md). Old PostgreSQL experiments remain historical. The local scheduler has no consumer for the historical remote queue. Restoring a workbench generation with its restore marker holds background work and scoped approvals for administrator review. Run the [offline integration lane](../TESTING.md#offline-regression) with synthetic project state before qualifying a real installed model and measuring foreground admission.
 
 [Dynamic evaluation workloads](DYNAMIC_EVALUATION.md) · [Single-host acceptance evidence](validation/single-host.md) · [Earlier distributed research receipt](validation/continuous-learning-2026-12-03.md)

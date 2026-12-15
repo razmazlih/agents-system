@@ -41,18 +41,22 @@ def _assess_candidate(kind, policy, observed, pins):
     return dict(result, verdict=verdict)
 
 
-async def run_model_study(ledger, *, model, alternate=None, url, max_tokens, timeout, dataset_path=None, transport=None):
+async def run_model_study(ledger, *, model, alternate=None, url, max_tokens, timeout, dataset_path=None, transport=None,
+                          native_ollama=False):
+    if type(native_ollama) is not bool:
+        raise ValueError("Invalid model protocol")
     if type(max_tokens) is not int or not 1536 <= max_tokens <= 64000 or type(timeout) is not int or not 1 <= timeout <= 180:
         raise ValueError("Use 1536–64000 total tokens and a 1–180 second study deadline")
     dataset = _dataset(ledger, dataset_path)
     config = {"model": model, "prompt": "compact", "agent_profile": "general"}
     incumbent = {"checklist": [], "routes": {}}
     names = {model, *([alternate] if alternate else [])}
+    protocol = "ollama" if native_ollama else "chat_completions"
     allowance = {"allowed_models": names, "url": url, "max_tokens": max_tokens // 6,
-                 "timeout": timeout, "transport": transport}
+                 "timeout": timeout, "transport": transport, "native_ollama": native_ollama}
     run = ledger.begin("model-policy-study", dataset=dataset.digest,
                        inputs={"model": model, "alternative_model": alternate, "total_tokens": max_tokens,
-                               "wall_seconds": timeout, "max_cost_usd": 0})
+                               "wall_seconds": timeout, "max_cost_usd": 0, "model_protocol": protocol})
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
 
@@ -60,14 +64,15 @@ async def run_model_study(ledger, *, model, alternate=None, url, max_tokens, tim
         if loop.time() >= deadline:
             raise TimeoutError
         async with asyncio.timeout_at(deadline):
-            return await evaluate_models(dataset, [config] * len(policies), split=split, policies=policies, **allowance)
+            return await evaluate_models(dataset, [config] * len(policies), split=split, policies=policies,
+                                         expected_pins=pins, **allowance)
 
     with report_directory(ledger.home, run) as directory:
         try:
             pins = None if transport is not None else installed_identities(url, names)
             if pins == {}:
                 report = {"run_id": run, "verdict": "blocked", "reason": "installed_loopback_model_unavailable",
-                          "evidence": "inventory_only", "inference_calls": 0, "candidates": []}
+                          "evidence": "inventory_only", "inference_calls": 0, "candidates": [], "model_protocol": protocol}
                 ledger.finish(run, dict(report, report_sha256=_report(directory, report)))
                 return report
 
@@ -110,7 +115,7 @@ async def run_model_study(ledger, *, model, alternate=None, url, max_tokens, tim
                 "transport_fixture" if transport is not None else "no_completed_arm")
             report = {"run_id": run, "verdict": "blocked" if reason else verdict, "reason": reason,
                       "reproduced_checks": issues, "candidates": results, "model_identities": pins,
-                      "evidence": evidence, "dataset_sha256": dataset.digest}
+                      "evidence": evidence, "dataset_sha256": dataset.digest, "model_protocol": protocol}
             digest = _report(directory, report)
             ledger.finish(run, dict(report, report_sha256=digest))
             return report

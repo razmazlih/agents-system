@@ -53,6 +53,17 @@ def source_options(parser):
     parser.add_argument("--allow-source", action="append", choices=sorted(MAINTENANCE_SOURCES), default=[])
 
 
+def study_options(parser, *, retest=False):
+    parser.add_argument("--model", required=True, help="Installed incumbent model")
+    parser.add_argument("--challenger-model", help="Second approved installed local model")
+    parser.add_argument("--max-tokens", type=int, default=12000, help="Total study token ceiling")
+    parser.add_argument("--model-timeout", type=int, default=60)
+    parser.add_argument("--model-url", default="http://127.0.0.1:11434/v1")
+    parser.add_argument("--native-ollama", action="store_true",
+                        help="Use native chat and hardware admission for both pinned arms on the loopback endpoint")
+    parser.add_argument("--dataset", type=Path, required=retest)
+
+
 def assessment_options(parser):
     parser.add_argument("--research-ram-mib", type=int, help="Operator RAM ceiling for reported research metadata")
     parser.add_argument("--research-vram-mib", type=int, help="Operator VRAM ceiling for reported research metadata")
@@ -115,10 +126,18 @@ async def execute(ledger, args, profile, request=None):
                                engineering_max_tokens=args.engineering_tokens)
     if profile == "code-quality":
         return await run_controls(ledger, dataset_path=args.dataset, request=request)
+    if profile == "model-policy-retest":
+        from .model_retest import run_model_retest
+        return await run_model_retest(
+            ledger, source_run=args.from_run, kind=args.kind, model=args.model, alternate=args.challenger_model,
+            url=args.model_url, max_tokens=args.max_tokens, timeout=args.model_timeout,
+            dataset_path=args.dataset, native_ollama=args.native_ollama,
+        )
     if profile == "model-policy-study":
         from .model_study import run_model_study
         return await run_model_study(ledger, model=args.model, alternate=args.challenger_model, url=args.model_url,
-                                     max_tokens=args.max_tokens, timeout=args.model_timeout, dataset_path=args.dataset)
+                                     max_tokens=args.max_tokens, timeout=args.model_timeout, dataset_path=args.dataset,
+                                     native_ollama=args.native_ollama)
     if profile == "model-evaluation":
         configs = [{"model": args.model, "prompt": args.prompt, "agent_profile": args.agent_profile}]
         if args.challenger_model or args.challenger_prompt or args.challenger_agent_profile:
@@ -169,12 +188,11 @@ def main():
     source_options(general)
     assessment_options(general)
     study = sub.add_parser("model-study", help="Reproduce failures and compare conditional local routing and prompt changes")
-    study.add_argument("--model", required=True)
-    study.add_argument("--challenger-model", help="Second approved installed local model")
-    study.add_argument("--max-tokens", type=int, default=12000)
-    study.add_argument("--model-timeout", type=int, default=60)
-    study.add_argument("--model-url", default="http://127.0.0.1:11434/v1")
-    study.add_argument("--dataset", type=Path)
+    study_options(study)
+    retest = sub.add_parser("model-retest", help="Test a qualified laboratory proposal on a disjoint dataset")
+    study_options(retest, retest=True)
+    retest.add_argument("--from-run", required=True, help="Completed local model study ID from this laboratory")
+    retest.add_argument("--kind", choices=("prompt", "model-routing"), required=True)
     sub.add_parser("config-status", help="Show the configuration of the disposable private stage")
     for name in ("review-config", "stage-config"):
         cfg = sub.add_parser(name, help="Review or apply an exact configuration in the private lab stage")
@@ -279,7 +297,8 @@ def main():
                     result = export_reviews(ledger, args.destination)
                 else:
                     profile = {"pilot": "improvement", "evaluate": "model-evaluation", "controls": "code-quality",
-                               "investigate": "controlled-improvement", "model-study": "model-policy-study"}
+                               "investigate": "controlled-improvement", "model-study": "model-policy-study",
+                               "model-retest": "model-policy-retest"}
                     result = asyncio.run(execute(ledger, args, args.profile if args.command == "monitor"
                                                  else profile[args.command]))
                 emit(result)

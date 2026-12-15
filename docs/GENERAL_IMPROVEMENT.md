@@ -63,6 +63,23 @@ Configure `RELAY_LAB_REVIEW_FILE` for a read-only directory mount. The bilingual
   --challenger-model "$installed_alternative" --max-tokens 12000 --model-timeout 60
 ```
 
+Choose the protocol before collecting evidence. The default uses Chat Completions. For a local Ollama server, add `--native-ollama` and keep the same literal loopback `--model-url` ending in `/v1`. This uses the native chat API with hardware admission and pins the named model and digest for each case. The gateway can switch off optional reasoning to fit the 160-token output budget. The overall time and token ceilings remain unchanged. Registration and reports record the protocol. Mixing protocols invalidates a comparison. A changed manifest, missing identity, truncated text or incomplete arm cannot qualify a policy.
+
+### Retest a saved candidate on new requests
+
+Use a separate privately authored dataset with held-out answer or research cases. Keep the original private lab directory, including the SQLite ledger and report. For an original native study with a second installed model, the following command repeats the paired evaluation without deriving new instructions or routes.
+
+```sh
+.venv/bin/python -m lab --home "$lab_home" model-retest \
+  --from-run "$study_run" --kind model-routing --dataset "$future_dataset" \
+  --model "$installed_incumbent" --challenger-model "$installed_alternative" \
+  --native-ollama --model-url "$loopback_url" --max-tokens 20000 --model-timeout 180
+```
+
+Select `--kind prompt` to retest a qualifying checklist. Use the same model names and protocol as the source study. Omit `--challenger-model` only if the original study recorded no alternate. The loopback port may change. Relay checks the report hash, reproduction evidence, measured gains, original and new dataset hashes, policy terms and installed digests. It rejects repeated normalized prompts across the original and future material or within the future evaluation. This check cannot detect every paraphrase. Independent custody and semantic review remain necessary for protected evaluation.
+
+The token limit is split between the incumbent and the saved candidate. Both arms share the deadline. Inspect the new run's source and verification checkpoints with `python -m lab --home "$lab_home" status --run "$retest_run"`. The result belongs to the private laboratory. A regression rejects the candidate for this comparison. The test leaves the original record, future routing, staged configuration and administrator approvals unchanged.
+
 The separate software pilot can use Relay's repository engineering engine on a small projection of a pinned normalization module. Only the projected function, visible contract and operator-approved bounded operations are available to the engineer. The independent broker and evaluator own the frozen checks. The controller never installs or deploys the generated source. [Engineering pilot and isolation requirements](LAB.md#generate-a-scoped-software-candidate)
 
 ## Acceptance and limits

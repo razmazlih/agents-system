@@ -32,7 +32,7 @@ def derive_policies(dataset, repeats, alternate=None):
     if len(repeats) != 2 or any(r["split"] != "visible" or r["evidence"] != "local_model" or
                                 r["dataset_digest"] != dataset.digest or r["simulated"] for r in repeats):
         return {}, []
-    if repeats[0]["config"] != repeats[1]["config"]:
+    if repeats[0]["config"] != repeats[1]["config"] or repeats[0].get("model_protocol") != repeats[1].get("model_protocol"):
         raise ValueError("Visible reproductions must use the same incumbent")
     observations = [{r["id"]: r for r in report["cases"]} for report in repeats]
     eligible = {c.id: c for c in dataset.cases if c.split == "visible" and c.category in {"research", "answer"}}

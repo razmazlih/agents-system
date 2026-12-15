@@ -6,6 +6,8 @@ Select a project and open **Scheduled workflows**. This dashboard covers work ru
 
 ## Build and review a schedule
 
+A model summary that reaches the provider's output limit or exceeds 4,000 UTF-8 bytes stops the workflow with an output-limit error. Earlier receipts stay available. Relay does not expose a partial summary to later steps or replay a model request automatically.
+
 1. Enter an instruction and select an IANA time zone such as `Asia/Jerusalem`. **Interpret schedule** suggests a trigger and steps. **Set up manually** opens the same editor.
 2. Choose a workflow template or review **Steps and permissions**. Each step has a named action, exact arguments, and an optional condition that compares one top-level field from an earlier completed receipt with a JSON value.
 3. Set the deadline, retry limit and token allowance under **Run budgets**. Relay enforces zero external model spend. Choose the missed-run policy and an optional expiration with a UTC offset.

@@ -64,6 +64,8 @@ class LocalSolver:
                 max_output_tokens=min(4096 if task.lane == "artifact" else 2048, max(1, budget.max_tokens // 3)),
                 **format_options,
             )
+            if reply.truncated:
+                raise ProviderUnavailable("Incomplete evaluation answer", reason="output_limit")
             return ContestantReply(reply.text, {"mode": "model", "agents": 0, "retry_attempts": 0, "plan_revisions": 0,
                                                 "estimated_tokens": reply.estimated})
         if len(prompt) > MAX_PROMPT_CHARS:
@@ -74,7 +76,10 @@ class LocalSolver:
             self.gateway, prompt, mode, budget, title=task.id, read_model_events=True, **options,
         )
         if record["status"] != "completed":
-            code = (record["error"] or {}).get("code")
+            error = record["error"] or {}
+            code = error.get("code")
+            if code in {"model_unavailable", "verification_failed"} and error.get("reason") == "output_limit":
+                code = "output_limit"
             if code == "deadline":
                 raise TimeoutError
             if code == "budget_exhausted":

@@ -10,7 +10,7 @@ from automation import project_reports
 from automation.state import AutomationError
 from execution.protocol import ExecutionError
 from integrations.sdk import IntegrationError, canonical
-from models import BudgetExceeded, ModelError, RunBudget
+from models import BudgetExceeded, ModelError, ProviderUnavailable, RunBudget
 from models.routing import RouteRequest
 from monitoring.host import snapshot
 from orchestration.capacity import EngineBusy, EngineUnavailable
@@ -186,7 +186,9 @@ class AutomationActions:
                                   retryable=error.code == "broker_unavailable") from None
         except BudgetExceeded:
             raise AutomationError("budget_exhausted", "The configured model budget was reached") from None
-        except ModelError:
+        except ModelError as error:
+            if isinstance(error, ProviderUnavailable) and error.reason in {"output_limit", "thinking_exhausted"}:
+                raise AutomationError("output_limit", "The local model did not finish its answer") from None
             raise AutomationError("model_unavailable", "No configured local model completed this step") from None
         except (EngineBusy, EngineUnavailable):
             raise AutomationError("capacity", "Local execution capacity is unavailable") from None
@@ -325,8 +327,11 @@ class AutomationActions:
                 )
         finally:
             self.capacity.finished()
-        summary = reply.text.encode("utf-8")[:4000].decode("utf-8", "ignore")
-        return {"text": summary, "model": reply.model,
+        # Downstream steps consume the receipt as evidence. A prefix cannot
+        # certify completion of the reviewed instruction.
+        if reply.truncated or len(reply.text.encode("utf-8")) > 4000:
+            raise AutomationError("output_limit", "The summary exceeded its output limit")
+        return {"text": reply.text, "model": reply.model,
                 "simulated": reply.simulated or getattr(self.gateway, "uses_injected_transport", False) is True,
                 "usage": limit.snapshot()}
 

@@ -6,8 +6,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+import httpx
+
 from automation.dynamic_reviews import validate
 
+from lab.dynamic.adapters import LocalSolver
 from lab.dynamic.cohort import coverage, digest, generate
 from lab.dynamic.contract import AdapterUnavailable
 from lab.dynamic.dashboard import export
@@ -164,6 +167,54 @@ class PairedComparisonTests(unittest.TestCase):
 
 
 class EvaluationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_conversation_adapters_preserve_exhausted_output_limit(self):
+        cases = generate("quick", "partial-answer", family_ids=(1,))
+
+        def truncated(request):
+            return httpx.Response(200, json={
+                "model": "fixture:local",
+                "choices": [{"message": {"content": "Unverified partial answer"}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+            })
+
+        for mode in ("dynamic", "single_agent"):
+            solver = LocalSolver("fixture:local", "http://127.0.0.1:11434/v1", mode, Limits())
+            solver.gateway._transport = httpx.MockTransport(truncated)
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp, LabLedger(Path(tmp) / "state") as ledger:
+                result = await evaluate(ledger, cases[:1], profile="quick", seed="partial-answer", limits=Limits(),
+                                        config={"mode": mode}, solve=solver, evidence="transport_fixture",
+                                        git_revision=REVISION)
+                row, = result["rows"]
+                self.assertEqual((row["outcome"], row["reason"]), ("error", "output_limit"))
+                self.assertGreater(row["calls"], 0)
+                self.assertEqual(row["tokens"], 15 * row["calls"])
+
+    async def test_output_limit_never_passes_even_when_the_partial_json_matches(self):
+        cases = generate("quick", "completion", family_ids=(1,))
+        replies = iter(cases)
+
+        def respond(request):
+            # Correct synthetic JSON isolates the completion signal from grading.
+            case = next(replies)
+            finish = "length" if case is cases[0] else "stop"
+            return httpx.Response(200, json={
+                "model": "fixture:local",
+                "choices": [{"message": {"content": json.dumps(case.expected)}, "finish_reason": finish}],
+                "usage": {"prompt_tokens": 15, "completion_tokens": 5},
+            })
+
+        solver = LocalSolver("fixture:local", "http://127.0.0.1:11434/v1", "model", Limits())
+        solver.gateway._transport = httpx.MockTransport(respond)
+        with TemporaryDirectory() as tmp, LabLedger(Path(tmp) / "state") as ledger:
+            result = await evaluate(ledger, cases, profile="quick", seed="completion", limits=Limits(),
+                                    config={"mode": "model"}, solve=solver, evidence="transport_fixture",
+                                    git_revision=REVISION)
+        failed, *complete = result["rows"]
+        self.assertEqual((failed["outcome"], failed["reason"]), ("error", "output_limit"))
+        self.assertEqual((failed["calls"], failed["tokens"]), (1, 20))
+        self.assertTrue(all(row["outcome"] == "pass" for row in complete))
+        self.assertEqual(result["metrics"]["overall"]["tokens"], 20 * len(cases))
+
     async def test_packet_boundary_and_operational_failures(self):
         cases = generate("quick", "boundary", family_ids=(1,))
         expected = {case.public.id: case.expected for case in cases}

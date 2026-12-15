@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from collections.abc import Mapping
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -325,6 +326,7 @@ def compare(champion, challenger):
     keys = ("dataset_digest", "dataset_version", "split", "evidence")
     before, after = ({row["id"]: row for row in result["cases"]} for result in (champion, challenger))
     valid = (all(champion[key] == challenger[key] for key in keys)
+             and champion.get("model_protocol") == challenger.get("model_protocol")
              and before.keys() == after.keys()
              and all(tuple(before[key][name] for name in ("category", "language", "feature")) ==
                      tuple(after[key][name] for name in ("category", "language", "feature")) for key in before))
@@ -447,12 +449,12 @@ def _model_config(raw, allowed_models):
 
 async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0.0.1:11434/v1",
                           max_tokens=16_000, timeout=45, max_output_tokens=160, split="heldout",
-                          gpu=False, transport=None, policies=None):
+                          gpu=False, transport=None, policies=None, native_ollama=False, expected_pins=None):
     """Evaluate one or two inert configurations with shared per-arm token and wall budgets."""
-    from models import BudgetExceeded, Gateway, ModelError, RunBudget
+    from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget
     from monitoring.report import measure_host, resources
 
-    if (not isinstance(configs, (tuple, list)) or not 1 <= len(configs) <= 2
+    if (type(native_ollama) is not bool or not isinstance(configs, (tuple, list)) or not 1 <= len(configs) <= 2
             or not isinstance(allowed_models, (tuple, list, set, frozenset)) or len(allowed_models) > 16
             or any(type(value) is not str for value in allowed_models)
             or type(max_tokens) is not int or not 256 <= max_tokens <= 64_000
@@ -473,14 +475,18 @@ async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0
     cases = _cohort(dataset, split, {"answer", "research"})
     names = set()
     for config, policy in zip(validated, policies):
-        if policy_study and config["provider"] != "local":
-            raise ValueError("A policy study requires a local model")
+        if (policy_study or native_ollama) and config["provider"] != "local":
+            raise ValueError("A policy study or native Ollama evaluation requires a local model")
         for name in policy["routes"].values():
             _model_config({"model": name}, set(allowed_models))
         if transport is None and config["provider"] == "local":
             names.update([config["model"], *policy["routes"].values()])
     pins = await asyncio.to_thread(installed_identities, url, names) if names else None
     local_error = "installed_loopback_model_unavailable" if pins == {} else None
+    if pins and expected_pins is not None and any(pins[name] != expected_pins.get(name) for name in names):
+        # A tag could change for one whole arm and be restored before the
+        # final inventory check. Never score or dispatch under that identity.
+        local_error = "model_identity_changed"
     batches = []
     for config, policy in zip(validated, policies):
         live = transport is None and config["provider"] == "local"
@@ -490,6 +496,7 @@ async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0
                 "MODEL_PROVIDER": config["provider"], "MODEL_LOCAL_NAME": name, "MODEL_LOCAL_URL": url,
                 "MODEL_TIMEOUT_SECONDS": str(timeout), "MODEL_FALLBACK": "",
                 "MODEL_LOCAL_REQUIRE_RESPONSE_MODEL": "1" if strict_identity else "0",
+                **({"MODEL_LOCAL_ENGINE": "ollama"} if native_ollama else {}),
             }, transport=transport)
             for name in {config["model"], *policy["routes"].values()}
         }
@@ -508,19 +515,33 @@ async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0
                 observed = {}
                 try:
                     selected = policy["routes"].get(input_class(case.request["prompt"]), config["model"])
-                    reply = await gateways[selected].generate(
-                        agent="evaluation", system=system, prompt=case.request["prompt"], budget=budget,
-                        max_output_tokens=max_output_tokens, allow_external=False)
+                    gateway = gateways[selected]
+                    # Native Ollama uses the hardware router. An arm selects the
+                    # exact installed model; no adaptive substitution is allowed.
+                    pin = (gateway.pin_runtime_model(selected, digest=pins[selected] if live else None)
+                           if native_ollama else nullcontext())
+                    with pin:
+                        reply = await gateway.generate(
+                            agent="evaluation", system=system, prompt=case.request["prompt"], budget=budget,
+                            max_output_tokens=max_output_tokens, allow_external=False)
                     if strict_identity:
                         if reply.model != selected or reply.provider != "local" or reply.simulated:
                             raise ModelError("Response came from a different model route")
                         # The gateway required the response body to identify this exact model.
                         confirmed_models[case.id] = reply.model
-                    observed["text"] = reply.text
+                    # A provider can return a plausible answer prefix at the output cap.
+                    # Keep its attempt and usage, but never send partial text to the grader.
+                    if reply.truncated:
+                        observed["error"] = "output_limit"
+                    else:
+                        observed["text"] = reply.text
                 except BudgetExceeded:
                     observed["error"] = "budget_exhausted"
-                except ModelError:
-                    observed["error"] = "model_unavailable"
+                except ModelError as error:
+                    # A measured cutoff explains the charge but supplies no answer.
+                    cutoff = (isinstance(error, ProviderUnavailable) and error.reason == "output_limit"
+                              and error.response_model == selected and error.usage is not None)
+                    observed["error"] = "output_limit" if cutoff else "model_unavailable"
                     if live:
                         local_error = "local_response_unconfirmed"
                 after = budget.snapshot()
@@ -528,11 +549,11 @@ async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0
                                 usage={key: after[key] - before[key] for key in
                                        ("input_tokens", "output_tokens", "uncertain_calls", "cost_usd")})
                 observations[case.id] = observed
-        batches.append((config, policy, observations, confirmed_models, resources(samples)))
+        batches.append((config, policy, observations, confirmed_models, resources(samples), budget.snapshot()))
     if pins and await asyncio.to_thread(installed_identities, url, names) != pins:
         local_error = "model_identity_changed"
     reports = []
-    for config, policy, observations, confirmed_models, host_resources in batches:
+    for config, policy, observations, confirmed_models, host_resources, usage in batches:
         live = transport is None and config["provider"] == "local"
         evidence = ("mock" if config["provider"] == "mock" else "transport_fixture" if transport is not None
                     else "unverified_local_model" if local_error
@@ -540,13 +561,18 @@ async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0
         if live and local_error:
             # Keep observed usage, discard reply content and withhold all scores for this comparison.
             for row in observations.values():
-                row["error"] = local_error
+                row.setdefault("error", local_error)
             confirmed_models = {}
         report = grade_observations(dataset, observations, split=split, categories={"answer", "research"},
                                     evidence=evidence, resources=host_resources)
+        # Model-study checkpoints retain arm metrics without the underlying responses.
+        report["metrics"].update(calls=usage["calls"], provider_usage=usage["provider_usage"],
+                                 errors=dict(Counter(row["error"] for row in report["cases"] if row["error"])))
         if live:
             report["model_identities"] = pins if not local_error else {}
             report["blocked_reason"] = local_error
+        if native_ollama:
+            report["model_protocol"] = "ollama"
         if policy_study:
             report["policy"] = policy
         if policy_study or live:
