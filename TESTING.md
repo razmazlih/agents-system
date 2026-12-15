@@ -1,5 +1,19 @@
 # Verification
 
+[Full verification and rollback](docs/validation/adaptive-verification.md) · [Hosted baseline](docs/validation/verification-baseline.md)
+
+Use the existing environments for each tier. Each output path must be fresh. Browser requires the locked CLI on PATH. The OCI command requires an immutable local fixture ID and a rootless daemon with delegated controllers.
+
+```sh
+RELAY_REGRESSION_SHADOW=1 .venv/bin/python -m scripts.validation_evidence unit --output output/unit.json
+.venv/bin/python -m scripts.validation_evidence integration --output output/integration.json
+.venv/bin/python -m scripts.validation_evidence browser --output output/browser.json
+.venv/bin/python -m scripts.validation_evidence oci --image "$RELAY_EXECUTION_IMAGE" --output output/oci.json
+RELAY_VERIFICATION_SERIAL=1 .venv/bin/python -m scripts.validation_evidence browser --output output/browser-serial.json
+```
+
+The serial control uses the same complete inventory. Compare gate duration and child CPU alongside `verification.workers`. Treat a failed run as failed even if another attempt passes.
+
 ## Adaptive development checks
 
 Use the ordinary Linux validation setup with PostgreSQL as described in [offline regression](#offline-regression). Run from a trusted development checkout. Discovery imports repository tests in a separate local process. Review untrusted changes in a disposable environment without credentials. No command here starts inference.
@@ -610,3 +624,7 @@ The regression suite covers scheduler readiness after failed state publication, 
 ## Dynamic Evaluation
 
 The dynamic evaluator's tests run in the existing offline lanes. Use `python tests/browser/run.py --flow dynamic-evaluation` for the new admin UI and reviewed workflow. Set `RELAY_DYNAMIC_TEST_IMAGE` for the explicitly approved OCI probes. [Reproduction and coverage](docs/DYNAMIC_EVALUATION.md#files-and-verification)
+
+## Comparing observations across checkouts
+
+Download the JSON receipts for the two runs under review or use a private development report. Compare them with `.venv/bin/python -m scripts.regression.overlap output/branch.json output/merge.json`. The reader counts common executed IDs, excludes local reuse and reports SHA, tree, runtime and environment agreement separately. These inputs are untrusted diagnostics. The command issues no approval, writes no history and cannot replace either run.

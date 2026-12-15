@@ -78,3 +78,21 @@ class Session:
         for name, row in results.items():
             if row["outcome"] == "passed" and (key := self.key(state, entries[name])):
                 self.passes[name] = (key, time.monotonic(), state.head)
+
+
+def overlap(history, stage, suite, state, names, runtime, passed):
+    """Count identical work across stages. A match cannot satisfy any gate."""
+    work = digest([state.tree, state.environment, runtime, suite, sorted(names)])
+    with closing(history.connect()) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS comparisons(
+            work TEXT, stage TEXT, revision TEXT, observed REAL,
+            PRIMARY KEY(work, stage, revision))""")
+        now = time.time()
+        db.execute("DELETE FROM comparisons WHERE observed < ? OR observed > ?", (now - 30*86400, now))
+        prior = db.execute("SELECT stage, revision FROM comparisons WHERE work=? LIMIT 1000", (work,)).fetchall()
+        if passed:
+            db.execute("INSERT OR REPLACE INTO comparisons VALUES(?,?,?,?)", (work, stage, state.head, now))
+    return {"same_sha": sum(sha == state.head for _, sha in prior),
+            "same_tree_other_sha": sum(sha != state.head for _, sha in prior),
+            "other_stage": sum(source != stage for source, _ in prior),
+            "action": "observe_only"}

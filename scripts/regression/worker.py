@@ -21,6 +21,8 @@ class TimedResult(unittest.TextTestResult):
         self.first = None
 
     def startTest(self, test):
+        if test.id() in self.records:
+            raise ValueError("Duplicate test execution")
         self.start = time.monotonic()
         self.outcome = "error"
         super().startTest(test)
@@ -47,6 +49,8 @@ class TimedResult(unittest.TextTestResult):
         if self.first is None:
             self.first = now
         self.records[test.id()] = {"outcome": self.outcome, "seconds": round(now - self.start, 6)}
+        if self.outcome != "passed":
+            self.records[test.id()]["finished"] = now
         super().stopTest(test)
 
 
@@ -64,8 +68,14 @@ def child(destination):
         # Use discovery even for custom load_tests, preserving fixture order.
         lanes = discover_lanes()
         requested = set(request)
-        suite = unittest.TestSuite(case for lane in ("unit", "integration")
-                                   for case in cases(lanes[lane]) if case.id() in requested)
+        modules = {}
+        for lane in ("unit", "integration"):
+            for case in cases(lanes[lane]):
+                if case.id() in requested:
+                    modules.setdefault(case.id().rsplit(".", 2)[0], []).append(case)
+        # The supervisor chooses module priority. Preserve discovery order inside fixtures.
+        ordered = dict.fromkeys(name.rsplit(".", 2)[0] for name in request)
+        suite = unittest.TestSuite(case for owner in ordered for case in modules.get(owner, ()))
         if not requested or suite.countTestCases() != len(requested):
             return 2
         result = unittest.TextTestRunner(resultclass=TimedResult).run(suite)

@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Use names relative to the tests package, matching unittest's case IDs.
 SELECTORS = {
     "unit": {
+        "test_regression_shadow", "test_verification_schedule", "test_browser_schedule",
+        "test_oci_setup", "test_verification_receipts", "test_oci_runner",
         "test_regression", "test_regression_evaluation", "test_regression_lifecycle",
         "test_web_builds.WebPolicyTests", "test_engineering_actions.WorkTests", "test_engineering_explore",
         "test_push_commits", "test_strategy_evolution.StrategyContractTests",
@@ -180,12 +182,20 @@ def main(argv=None):
         parser.exit(2, f"{error}\n")
     names = ("unit", "integration") if args.lane == "all" else (args.lane,)
     expected = sum(lanes[name].countTestCases() for name in names)
+    def run(suite):
+        if args.lane == "container":
+            from scripts.regression.oci import run as run_oci
+            return run_oci(suite)
+        if args.lane == "all":
+            return unittest.TextTestRunner(verbosity=2).run(suite)
+        from scripts.regression.verification import run_offline
+        return run_offline(suite, args.lane)
+
     if destination := os.environ.get("RELAY_SHADOW_REPORT"):
         from scripts.regression.shadow import observe
-        result = observe(lanes, names, destination)
+        result = observe(lanes, names, destination, run=run)
     else:
-        suite = unittest.TestSuite(lanes[name] for name in names)
-        result = unittest.TextTestRunner(verbosity=2).run(suite)
+        result = run(unittest.TestSuite(lanes[name] for name in names))
     return 0 if (result.wasSuccessful() and result.testsRun == expected > 0
                  and not result.skipped and not result.expectedFailures) else 1
 

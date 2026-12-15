@@ -1,5 +1,7 @@
 # Architecture
 
+[Full verification](docs/validation/adaptive-verification.md) uses the existing unittest catalog. `scripts/regression/schedule.py` assigns fixture groups, `verification.py` checks receipts and records history, and `oci.py` isolates workers. Browser continuity groups live in `tests/browser/run.py`.
+
 ## Adaptive development validation
 
 [Inputs](scripts/regression/inputs.py) resolves the Git base and fingerprints worktree bytes, modes and the filtered Python environment. The [registry](scripts/regression/registry.py) joins runtime discovery with Python imports, package initializers and file references. The [planner](scripts/regression/planner.py) finds affected consumers and asks the [evaluation policy](scripts/regression/evaluation.py) which independent model evidence would be relevant. [Execution](scripts/regression/engine.py) supervises a [child unittest runner](scripts/regression/worker.py), observes every selected ID and expands failures once. [Session evidence and history](scripts/regression/evidence.py) have separate authority. [Hosted shadow](scripts/regression/shadow.py) compares a prediction with full lane results in the existing job.

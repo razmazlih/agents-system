@@ -11,6 +11,7 @@ from scripts.regression import worker
 from scripts.regression.evidence import History, Session
 from scripts.regression.inputs import snapshot
 from scripts.regression.planner import choose
+from scripts.regression.schedule import schedule
 from scripts.regression.registry import external_inventory, index, registry
 from scripts.validation_evidence import ROOT, gate_environment
 
@@ -125,7 +126,11 @@ def _measure(mode, base, session, contract):
     while pending:
         # A focused failure widens once without re-running any completed case.
         integration = any(manifest[k] == "integration" for k in pending)
-        code, batch = worker.invoke(sorted(pending), integration)
+        groups = {}
+        for name in sorted(pending):
+            groups.setdefault(name.rsplit(".", 2)[0], []).append(name)
+        order, = schedule(groups, stats, workers=1, setup=0, risk=report["risk"])
+        code, batch = worker.invoke([name for group in order for name in groups[group]], integration)
         ok = check_results(pending, code, batch)
         first = first or batch["first"]
         results.update(batch["results"])

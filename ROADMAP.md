@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Measure [full verification scheduling](docs/validation/adaptive-verification.md) on hosted runners. Require fresh independent miss-rate evidence and operator review before changing scope or trust.
+
 ## Adaptive execution
 
 The [isolated routing checks](docs/validation/isolated-routing-2026-12-14.md) cover model choice and resource limits. The [Adaptive Regression Engine](docs/validation/adaptive-regression-engine.md) now guides development runs. Monitor real shadow misses and cold startup before proposing changes to mandatory CI policy. Keep delivery reliability and independent evaluation as separate milestones.
