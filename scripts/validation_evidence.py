@@ -144,6 +144,8 @@ def run_gate(tier, env, *, verification=None):
         expected = required(tier)
         if os.getenv("RELAY_VERIFICATION_SERIAL") == "1":
             env = {**env, "RELAY_VERIFICATION_SERIAL": "1"}
+        if tier in {"browser", "integration", "oci"} and os.getenv("RELAY_HOSTED_TIMINGS") == "1" and os.getenv("RUNNER_TEMP"):
+            env = {**env, "RELAY_TIMING_FILE": str(Path(os.environ["RUNNER_TEMP"]) / f"relay-timings-{tier}.json")}
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         code, data = _spawn(tier, {**env, "RELAY_VERIFICATION_REPORT": str(path)})
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -568,6 +570,10 @@ def main():
         write_receipt(args.output, receipt)
     except FileExistsError:
         parser.exit(1, "Another writer used this filename. The existing entry was preserved.\n")
+    if (os.getenv("RELAY_HOSTED_TIMINGS") == "1" and os.getenv("GITHUB_REF") == "refs/heads/main"
+            and os.getenv("GITHUB_EVENT_NAME") == "push" and receipt["status"] == "VERIFIED"):
+        from scripts.regression.hosted_timings import refresh
+        refresh(receipt)
     if "verification" in receipt:
         print("Verification", json.dumps({k: v for k, v in receipt["verification"].items() if k != "cases"}))
     if args.suite == "browser" and receipt["status"] == "FAILED":

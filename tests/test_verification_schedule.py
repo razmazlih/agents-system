@@ -107,3 +107,62 @@ class ScheduleTests(unittest.TestCase):
                 self.assertEqual(list(timing_seed(tier, files, groups)), ["ops.b.tests.test_b.B.third"])
                 files["requirements.txt"] = [0o644, "changed"]
                 self.assertFalse(timing_seed(tier, files, groups))
+
+
+class HostedTimingTests(unittest.TestCase):
+    def setUp(self):
+        self.files = {f"tests/test_{key}.py": [0o644, key] for key in "abcd"}
+        self.groups = {f"tests.test_{key}": [f"tests.test_{key}.Case.test_method"] for key in "abcd"}
+        self.ids = [members[0] for members in self.groups.values()]
+        self.times = dict(zip(self.ids, (10.0, 1.0, 9.0, 2.0)))
+
+    def test_hosted_learning_balances_full_inventory_without_results(self):
+        import json
+        from scripts.regression.hosted_timings import decode, encode
+
+        tier = "integration"
+        payload = json.dumps(encode(tier, self.files, self.times, {}, 100))
+        self.assertNotIn("test_method", payload)
+        data = json.loads(payload)
+        self.assertEqual(set(data), {"observed", "inputs", "seconds"})
+        self.assertCountEqual(data["seconds"].values(), self.times.values())
+        learned = decode(data, tier, self.files, self.ids, 101)
+        self.assertEqual(learned, self.times)
+        stats = {case: dict(runs=1, failures=0, seconds=value, updated=100)
+                 for case, value in learned.items()}
+        cold = schedule(self.groups, {}, workers=2, setup=0, now=101)
+        warm = schedule(self.groups, stats, workers=2, setup=0, now=101)
+        self.assertCountEqual([case for lane in warm for key in lane for case in self.groups[key]], self.ids)
+
+        def wall(plan):
+            return max(sum(self.times[self.groups[key][0]] for key in lane) for lane in plan)
+        self.assertEqual((wall(cold), wall(warm)), (19, 11))
+        changed = {self.ids[0]: 6.0}
+        update = encode(tier, self.files, changed, learned, 102)
+        self.assertEqual(decode(update, tier, self.files, self.ids, 103), {self.ids[0]: 8.0})
+
+    def test_hosted_hints_follow_discovery_and_module_inputs(self):
+        from scripts.regression.hosted_timings import decode, encode
+
+        for tier in ("oci", "integration"):
+            with self.subTest(tier=tier):
+                data = encode(tier, self.files, self.times, {}, 100)
+                files = {**self.files, "tests/test_a.py": [0o644, "edit"], "tests/test_new.py": [0o644, "new"]}
+                ids = self.ids[:-1] + ["tests.test_new.Case.test_added"]
+                # One edit, one removal and one new case leave two compatible estimates.
+                self.assertEqual(decode(data, tier, files, ids, 101), {self.ids[1]: 1.0, self.ids[2]: 9.0})
+                files["requirements.txt"] = [0o644, "changed"]
+                self.assertEqual(decode(data, tier, files, ids, 101), {})
+
+    def test_hosted_stale_future_and_invalid_timings(self):
+        from scripts.regression.hosted_timings import decode, encode
+        from scripts.regression.schedule import MAX_AGE
+
+        data = encode("oci", self.files, self.times, {}, 100)
+        for now in (99, 101 + MAX_AGE):
+            self.assertEqual(decode(data, "oci", self.files, self.ids, now), {})
+        key = next(iter(data["seconds"]))
+        for bad in (True, -1, float("inf"), float("nan"), "1", None, {"outcome": "passed"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                corrupt = dict(data, seconds={**data["seconds"], key: bad})
+                decode(corrupt, "oci", self.files, self.ids, 101)

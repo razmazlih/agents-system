@@ -116,7 +116,60 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  timings:
+    name: Read optional scheduling estimates
+    # Cache archives are ref-scoped and can be untrusted. Extract on an
+    # empty runner with no repository token permissions or checkout.
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    continue-on-error: true
+    outputs:
+      browser: ${{ steps.export.outputs.browser }}
+      integration: ${{ steps.export.outputs.integration }}
+      oci: ${{ steps.export.outputs.oci }}
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/relay-timings-browser.json
+          key: relay-times-v1-ubuntu24-${{ runner.arch }}-browser-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            relay-times-v1-ubuntu24-${{ runner.arch }}-browser-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/relay-timings-integration.json
+          key: relay-times-v1-ubuntu24-${{ runner.arch }}-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            relay-times-v1-ubuntu24-${{ runner.arch }}-integration-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/relay-timings-oci.json
+          key: relay-times-v1-ubuntu24-${{ runner.arch }}-oci-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            relay-times-v1-ubuntu24-${{ runner.arch }}-oci-
+      - id: export
+        run: |
+          python3 -I - <<'PYTHON'
+          import os
+          from pathlib import Path
+          for tier in ("browser", "integration", "oci"):
+              path = Path(os.environ["RUNNER_TEMP"]) / f"relay-timings-{tier}.json"
+              if path.is_symlink() or not path.is_file() or path.stat().st_size > 110000:
+                  continue
+              with path.open("rb") as stream:
+                  raw = stream.read(110001)
+              if len(raw) <= 110000 and all(32 <= b < 127 for b in raw):
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                      print(tier + "=" + raw.decode("ascii"), file=output)
+          PYTHON
+
   validate:
+    needs: timings
+    # A failed cache service or missing output must not skip validation.
+    if: ${{ !cancelled() }}
     name: ${{ matrix.tier }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -211,11 +264,23 @@ jobs:
       - name: Build pinned fixture and verify Compose restart on the rootless engine
         if: matrix.tier == 'oci'
         run: bash scripts/prepare_oci_checks
+      - name: Stage optional timing data
+        id: timings
+        if: steps.mac.outputs.reuse != 'true' && contains(fromJSON('["integration","browser","oci"]'), matrix.tier)
+        continue-on-error: true
+        env:
+          TIER: ${{ matrix.tier }}
+          ESTIMATES: ${{ needs.timings.outputs[matrix.tier] }}
+        run: |
+          if [[ -n "$ESTIMATES" ]]; then
+            printf '%s' "$ESTIMATES" > "$RUNNER_TEMP/relay-timings-$TIER.json"
+          fi
       - name: Run validation and write the sanitized receipt
         id: validate
         if: steps.mac.outputs.reuse != 'true'
         env:
           TIER: ${{ matrix.tier }}
+          RELAY_HOSTED_TIMINGS: ${{ steps.timings.outcome != 'skipped' && '1' || '0' }}
           # Compare with actual lane outcomes. Never use candidate plans to skip a CI job.
           RELAY_REGRESSION_SHADOW: '1'
         run: |
@@ -251,3 +316,12 @@ jobs:
           path: ${{ runner.temp }}/relay-${{ matrix.tier }}.json
           if-no-files-found: error
           retention-days: 14
+
+      - name: Publish duration estimates from a verified main push
+        if: github.repository == 'razmazlih/agents-system' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.validate.outcome == 'success' && steps.validate.outputs.timings_ready == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/relay-timings-${{ matrix.tier }}.json
+          key: relay-times-v1-ubuntu24-${{ runner.arch }}-${{ matrix.tier }}-${{ github.run_id }}-${{ github.run_attempt }}

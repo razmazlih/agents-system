@@ -12,7 +12,7 @@ RELAY_REGRESSION_SHADOW=1 .venv/bin/python -m scripts.validation_evidence unit -
 RELAY_VERIFICATION_SERIAL=1 .venv/bin/python -m scripts.validation_evidence browser --output output/browser-serial.json
 ```
 
-Set `RELAY_VERIFICATION_SERIAL=1` for Integration or OCI as well. The serial control uses the same complete inventory. Compare gate duration and child CPU alongside `verification.workers`. Treat a failed run as failed even if another attempt passes.
+Set `RELAY_VERIFICATION_SERIAL=1` for Integration or OCI as well. The serial control uses the same complete inventory. Compare `verification.learned_cases` and `verification.reused` using the [hosted timing guide](docs/validation/full-validation.md#continuous-timing-updates). Compare gate duration and child CPU alongside `verification.workers`. Treat a failed run as failed even if another attempt passes.
 
 ## Adaptive development checks
 

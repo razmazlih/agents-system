@@ -24,6 +24,7 @@ class Execution:
     started: float
     history: object
     report: str | None = None
+    learned: int = 0
 
 
 def _capacity(cpus, memory, root, membership):
@@ -129,8 +130,16 @@ def plan(tier, groups, *, workers, setup, exclusive=()):
         stats = history.read()
     except STORAGE_ERRORS:
         history, stats = None, {}
+    learned = {}
     if tier in {"browser", "oci", "integration"}:
-        stats = {**timing_seed(tier, state.files, groups), **stats}
+        if source := os.environ.pop("RELAY_TIMING_FILE", None):
+            from scripts.regression.hosted_timings import read
+            now = int(time.time())
+            ids = (case for members in groups.values() for case in members)
+            samples = read(Path(source), tier, state.files, ids, now)
+            learned = {case: dict(seconds=value, runs=1, failures=0, updated=now)
+                       for case, value in samples.items() if case not in stats}
+        stats = {**timing_seed(tier, state.files, groups), **learned, **stats}
     overhead = "@setup/" + tier
     if overhead in stats:
         setup = forecast({overhead: [overhead]}, stats)[overhead]
@@ -149,7 +158,7 @@ def plan(tier, groups, *, workers, setup, exclusive=()):
         # Retain the attempted width even if a worker crashes before finish().
         with Path(report + ".width").open("x") as stream:
             stream.write(str(len(bins)))
-    return Execution(tier, groups, bins, estimates, state, time.monotonic(), history, report)
+    return Execution(tier, groups, bins, estimates, state, time.monotonic(), history, report, len(learned))
 
 
 def finish(execution, records, *, setup=None):
@@ -167,7 +176,8 @@ def finish(execution, records, *, setup=None):
             failures = [row["finished"] - execution.started for row in records.values()
                         if "finished" in row and row["outcome"] != "passed"]
             json.dump({"identity": identity(execution.tier, state), "bins": rows, "records": records,
-                       "first_nonpass": min(failures, default=None), "setup": setup}, stream)
+                       "first_nonpass": min(failures, default=None), "setup": setup,
+                       "learned_cases": execution.learned}, stream)
     if execution.history:
         try:
             rows = dict(records)
@@ -245,8 +255,11 @@ def collect(path, expected, binding, code):
         seconds = sum(records[name]["seconds"] for name in lane["ids"])
         workers.append(dict(count=len(lane["ids"]), forecast=round(estimate, 3),
                             observed=round(seconds, 3), absolute_error=round(abs(seconds-estimate), 3)))
+    learned = data.get("learned_cases", 0)
+    if type(learned) is not int or not 0 <= learned <= len(expected):
+        raise ValueError("Invalid timing coverage")
     # Only rediscovered names and validated fields leave the private directory.
-    return {**timing, "binding": binding, "inventory": digest(sorted(expected)), "required": len(expected),
+    return {**timing, "learned_cases": learned, "binding": binding, "inventory": digest(sorted(expected)), "required": len(expected),
             "workers": workers, "reused": 0,
             "cases": {key: [records[key]["outcome"], round(records[key]["seconds"], 6)]
                       for key in sorted(expected)}}
