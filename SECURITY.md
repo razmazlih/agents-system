@@ -38,7 +38,9 @@ The primary Apple Silicon deployment uses the native loopback workbench and nati
 
 The native launcher binds to loopback. Direct same-origin browser access can enter as an operator. Set `RELAY_LOCAL_REQUIRE_KEY=1` before forwarding the port through an authorized private proxy. Keep existing TLS, project and role boundaries for clients using that proxy. A machine that can access the console receives only its authorized UI/API capabilities. Model endpoints and execution control stay private. Optional PostgreSQL readers use verified transport, read-only transactions and an explicit project allowlist. Retrieved text is untrusted and can appear in the authorized project's transcript. [Shared knowledge](docs/SINGLE_MACHINE.md#existing-shared-database)
 
-The arithmetic route evaluates a fully matched expression using bounded integer operands and a fixed set of rational operations. It acquires no model, tool, file or network grant. Model review and matching anchors cannot attest independent correctness or authorize new work.
+The local model can propose a numeric expression only. A closed grammar checks the proposal and the numeric literals must match the user input including multiplicity. A matching set of operands cannot establish semantic equivalence. The overall verdict remains unverified for these interpretations even when every arithmetic step passes.
+
+The arithmetic route evaluates a fully matched expression using a closed grammar and exact fractions. The parser evaluates no user code. It bounds token count (96), nesting (24), binary operations (32), absolute integer exponents (1,024), result numerator and denominator (1,024 bits each), and total step text (7,000 characters). Invalid or oversized recognized calculations receive a diagnostic without a numeric verification pass. It acquires no model, tool, file or network grant. Model review and matching anchors cannot attest independent correctness or authorize new work.
 
 The public research classifier treats declarative corrections as local data. A freshness cue after a supplied value cannot send that correction into the web search flow.
 

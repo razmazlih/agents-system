@@ -580,6 +580,23 @@ class ConversationStore:
             if runtime_policy is not None:
                 self._event(run_id, "runtime.policy", runtime_policy)
 
+    def math_interpretation(self, conversation, run_id, *, previous=False):
+        """Replay only this run or its immediately preceding completed exchange."""
+        with self._store._lock:
+            if previous:
+                prior = self._db.execute("""
+                    SELECT id FROM conversation_runs WHERE conversation=? AND status='completed'
+                    AND sequence < (SELECT sequence FROM conversation_runs WHERE id=? AND conversation=?)
+                    ORDER BY sequence DESC LIMIT 1""", (conversation, run_id, conversation)).fetchone()
+                if not prior:
+                    return None
+                run_id = prior[0]
+            row = self._db.execute("""
+                SELECT e.detail FROM conversation_run_events e JOIN conversation_runs r ON r.id=e.run_id
+                WHERE r.conversation=? AND e.run_id=? AND e.kind='math.interpretation' ORDER BY e.id LIMIT 1
+            """, (conversation, run_id)).fetchone()
+            return json.loads(row[0])["expression"] if row else None
+
     def planned_runtime_policy(self, run_id):
         with self._store._lock:
             row = self._db.execute("""SELECT detail FROM conversation_run_events

@@ -373,12 +373,25 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
     async def test_exact_calculation_does_not_override_manual_modes_or_partial_expressions(self):
         fixture = _Fixture(_no_wait)
         scheduler = await self.service(fixture)
-        for goal, mode in (("Calculate 6 * 7", "direct"), ("Calculate 1 / 0", "auto"),
+        for goal, mode in (("Calculate 6 * 7", "direct"), ("Calculate 1 / 0 and explain the history of division", "auto"),
                            ("Calculate 6 * 7 and use it in a sentence", "auto")):
             run = await scheduler.submit(*self.key, goal, mode=mode, actor="operator")
             completed = await self.wait(scheduler, run["id"])
             self.assertEqual(completed["usage"]["calls"], 1)
         self.assertEqual(fixture.prepared, 3)
+
+    async def test_invalid_arithmetic_never_guesses_an_answer_or_claims_success(self):
+        fixture = _Fixture(_no_wait)
+        scheduler = await self.service(fixture)
+        for goal, message in (("Calculate 1 / 0", "Division by zero"), ("כמה זה 4 חלקי (7 פחות 7)?", "באפס"),
+                              ("0^0", "undefined"), ("3^0.5", "integer"), ("9^9^9", "limits")):
+            run = await scheduler.submit(*self.key, goal, actor="operator")
+            completed = await self.wait(scheduler, run["id"])
+            self.assertEqual(completed["status"], "completed")
+            self.assertEqual(completed["usage"]["calls"], 0)
+            self.assertIn(message, completed["result"]["answer"])
+            self.assertEqual(completed["result"]["verification"]["status"], "needs_review")
+        self.assertEqual(fixture.prepared, 0)
 
     async def test_fixed_plan_respects_current_hardware_parallelism(self):
         first = Step("step-1", "research", "Find evidence", (), (), "specialist")

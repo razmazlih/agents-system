@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Keep [arithmetic checks](docs/validation/relay-math.md) separate from unverified prose and symbolic algebra when evaluating future model changes.
+
 Track [Auto routing](docs/validation/relay-intent-local.md) on independent bilingual conversations. Keep intent accuracy, unnecessary actions, verified delivery, and stop latency separate. Validate public-source quality under an authorized research grant.
 
 Measure [full verification scheduling](docs/validation/adaptive-verification.md) on hosted runners. Require fresh independent miss-rate evidence and operator review before changing scope or trust.

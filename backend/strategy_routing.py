@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import dataclass
 import json
 
+from backend.math_interpretation import candidate
 from execution.web_builds import requested as web_build_requested
 from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget
 from orchestration.model_requirements import action_route, depth_receipt, emit_model_call, route_event
@@ -11,7 +12,7 @@ from orchestration.delivery_intent import (
     capability_question, conversation_text_reference, delivery_intent, explicitly_read_only_check,
     likely_delivery_request, requested_source_inventory, short_factual_question, work_directive,
 )
-from orchestration.conversation_math import quantity_question, resolved_calculation
+from orchestration.conversation_math import explanation_source, math_request, quantity_question
 from orchestration.web_intent import answer_request, translation_payload, web_intent
 from orchestration.finite_selection import selection_problem
 from orchestration.goals import read_object
@@ -201,8 +202,10 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy("auto", "answer", local_answer=True)
     if capability_question(message.prompt):
         return Strategy("auto", "capabilities")
-    if resolved_calculation(message.prompt, context["recent"]) is not None:
+    if math_request(message.prompt, context["recent"]) is not None:
         return Strategy("auto", "arithmetic", local_answer=True)
+    if candidate(explanation_source(message.prompt, context["recent"]) or ""):
+        return Strategy("auto", "answer", local_answer=True)
     if selection_problem(message.prompt) is not None:
         return Strategy("auto", "selection", local_answer=True)
     # Keep delivery and public lookup candidates separate. A question about supplied

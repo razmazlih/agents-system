@@ -925,6 +925,58 @@ class ChatResearchTests(unittest.TestCase):
         self.assertEqual(self.approvals(), [])
         self.assertEqual(self.web.calls, [])
 
+    def test_power_and_followup_share_a_verified_calculation_without_other_routes(self):
+        self.profile()
+        with patch("backend.strategy_routing._classify") as software, patch(
+                "backend.conversation_runs.select_research_query") as lookup:
+            for prompt, expected in (
+                ("כמה זה 60 אחרי שמוסיפים 40 פחות 20", "80"),
+                ("תסביר", "100 - 20 = 80"),
+                ("Start with 13, add 5, then multiply by 4", "72"),
+                ("Explain", "18 * 4 = 72"),
+                ("כמה זה 20 כפול 80 בחזקת 10?", str(20 * 80**10)),
+                ("תראה לי את החישוב", f"80 ^ 10 = {80**10}"),
+                ("Calculate (8 - 2)^3 / 5", "216/5"),
+                ("Show your work", "6 ^ 3 = 216"),
+                ("Explain the calculation", "216 / 5 = 216/5"),
+            ):
+                path = self.send(prompt)
+                result = self.finished(path)
+                self.assertEqual(result["status"], "completed")
+                self.assertIn(expected, result["result"]["answer"])
+                self.assertEqual(result["result"]["verification"]["status"], "passed")
+                self.assertEqual(result["usage"]["calls"], 0)
+                self.assertEqual(result["plan"]["mode"], "direct")
+                events = self.call("GET", path + "/events")
+                self.assertIn("arithmetic", [e["detail"].get("method") for e in events if e["kind"] == "plan.route"])
+            software.assert_not_awaited()
+            lookup.assert_not_awaited()
+        self.assertEqual(self.web.calls, [])
+        self.assertEqual(self.approvals(), [])
+
+    def test_interpreted_arithmetic_replays_the_checked_expression_only(self):
+        from backend.math_interpretation import checked_expression
+
+        question = "Calculate the product of 12 and the difference between 18 and 11"
+        for expression in ("12 * (18 - 99)", "12 * 18", "12 * (18 - 11) + 11", "12 * (18 - 11); run()", "84"):
+            self.assertIsNone(checked_expression(question, expression))
+        request = checked_expression(question, "12 * (18 - 11)")
+        self.assertTrue(request.verified_steps())
+        self.profile()
+        gateway = self.api.app.state.integrations.gateway
+        with patch.object(gateway, "settings", SimpleNamespace(provider="local")), patch(
+                "backend.math_interpretation.propose", new=AsyncMock(return_value=request)) as propose:
+            for prompt, expected in ((question, "84"), ("Explain", "12 * 7 = 84"), ("תסביר", "18 - 11 = 7")):
+                run = self.finished(self.send(prompt))
+                self.assertEqual(run["status"], "completed")
+                self.assertIn(expected, run["result"]["answer"])
+                self.assertEqual(run["result"]["verification"]["status"], "needs_review")
+                self.assertEqual([c["status"] for c in run["result"]["verification"]["criteria"]],
+                                 ["passed", "unverified"])
+            propose.assert_awaited_once()
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
+
     def test_network_exclusion_precedes_public_extraction_and_fallback(self):
         self.profile()
         for question in ("No network. Check https://en.wikipedia.org/wiki/Transit",
