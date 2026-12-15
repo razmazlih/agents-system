@@ -33,6 +33,7 @@ class IntegrationService:
         self.research_slots = asyncio.Semaphore(self.research_limits.concurrency)
         self.slots = asyncio.Semaphore(2)
         self.chat_searches = set()
+        self._chat_steps = {}
 
     def _capabilities(self, kind, provider):
         capabilities = dict(provider.capabilities)
@@ -232,6 +233,26 @@ class IntegrationService:
         job.add_done_callback(lambda _: self.slots.release())
         return item
 
+    async def chat_step(self, project, run_id, operation):
+        """Own only the cancellable work, never the caller's HTTP request."""
+        key = (project, run_id)
+        task = asyncio.create_task(operation)
+        self._chat_steps[key] = task
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            raise IntegrationError("chat_cancelled", "Chat stopped. Requests already sent cannot be recalled.") from None
+        finally:
+            self._chat_steps.pop(key, None)
+
+    async def stop_chat_research(self, project, run_id):
+        task = self._chat_steps.get((project, run_id))
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.wait((task,))
+
     async def close(self):
         jobs = tuple(self.chat_searches)
         for job in jobs:
@@ -427,11 +448,17 @@ class IntegrationService:
                     chat = self.state.chat_research_run(project, key)
                     limits = self.research_limits
                     if chat is not None:
+                        if chat["status"] != "running":
+                            raise IntegrationError("chat_cancelled", "Chat stopped before research started")
                         remaining = min(limits.model_tokens, chat["remaining_tokens"])
                         limits = replace(limits, model_tokens=max(1, remaining),
                                          model_calls=limits.model_calls if remaining > 0 else 0)
 
                     def activity(stage, host=None):
+                        # A transport may return its completed response after being cancelled.
+                        # No later source or synthesis step may start in that task.
+                        if asyncio.current_task().cancelling():
+                            raise asyncio.CancelledError
                         if chat is not None and (host is None or redact(host, private) == host):
                             self.state.research_activity(project, key, stage, host)
 
@@ -439,9 +466,9 @@ class IntegrationService:
                         self.state.research_event(project, key, kind, redact(detail, private))
 
                     provider.document_reader = research_document_reader(self.broker, project)
-                    with self.capacity.foreground_activity():
+                    async def gather_sources():
                         async with self.research_slots:
-                            result, chat_answer = await research.run(
+                            return await research.run(
                                 provider, item["arguments"], credential=secret, transport=self.transport,
                                 private=private, gateway=self.gateway, activity=activity,
                                 approved_destinations=item["destinations"], limits=limits,
@@ -450,6 +477,9 @@ class IntegrationService:
                                 source_cache=self.source_cache, expires_at=deadline.when(),
                                 cache_scope=(project, profile["id"], profile["epoch"], profile["revision"]),
                             )
+                    with self.capacity.foreground_activity():
+                        result, chat_answer = (await self.chat_step(project, key, gather_sources()) if chat is not None
+                                               else await gather_sources())
                 elif profile["kind"] == "github" and capability.name == github_delivery.PUBLISH:
                     args = item["arguments"]
                     pins = {k: args[k] for k in github_delivery.PINS}

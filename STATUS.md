@@ -1,5 +1,9 @@
 # Status
 
+## Auto chat stabilization · 2026-12-15
+
+[Local comparison](docs/validation/relay-intent-local.md) covers arithmetic, corrections, game rules, chat, cancellation, and a private sandbox build and edit. Browser checks used synthetic research responses. The live provider path stopped at review. This candidate has not replaced the running server.
+
 The [adaptive verification candidate](docs/validation/adaptive-verification.md) schedules the full browser and rootless OCI inventories. Review hosted results on the exact proposed merge before acceptance.
 
 ## General execution through Auto · 2026-12-14

@@ -55,6 +55,9 @@ def _math_request(goal):
 
 
 def arithmetic_result(goal: str) -> Fraction | None:
+    # Canonical sums are also used by the bounded conversation resolver.
+    if re.fullmatch(r"Calculate [0-9]{1,9}(?: \+ [0-9]{1,9}){2,16}", goal):
+        return sum((Fraction(term) for term in goal[10:].split(" + ")), Fraction())
     match = _math_request(goal)
     if match is None:
         return None

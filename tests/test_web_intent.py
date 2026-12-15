@@ -14,6 +14,8 @@ class ChatWebIntentTests(unittest.TestCase):
     def test_declarative_correction_is_supplied_context_even_with_a_freshness_cue(self):
         for prompt in (
             "תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.",
+            "תיקון! הנסיעה האחרונה נמשכה 17 דקות. מה הסכום החדש?",
+            "Correction — the previous total is now 18. What is the current total?",
             "Correction: The locker is Alder. Which locker is currently assigned?",
         ):
             self.assertFalse(needs_web_research(prompt), prompt)
@@ -47,7 +49,7 @@ class ChatWebIntentTests(unittest.TestCase):
         self.assertTrue(needs_web_research("Calculate the bill using the current tariff for the Northport ferry."))
         self.assertTrue(needs_web_research("What is the published tariff for vehicles on the Northport ferry?"))
         self.assertTrue(needs_web_research("Reconcile the published tide tables with the harbour authority's correction."))
-        for suffix in (" Do not browse.", " The account password is hidden.", " See our internal memo.",
+        for suffix in (" Do not browse.", " Do not access the network.", " ללא שימוש ברשת.", " The account password is hidden.", " See our internal memo.",
                        "\nPasted code", " " + "a" * 80):
             with self.subTest(suffix=suffix):
                 self.assertFalse(needs_web_research(query + suffix))

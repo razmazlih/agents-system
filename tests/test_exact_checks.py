@@ -185,3 +185,47 @@ class PricePairTest(unittest.TestCase):
                 "Return a JSON object with numeric adapter and cable prices.")
         self.assertEqual(price_pair(goal), {"adapter": 9, "cable": 6})
         self.assertIsNone(price_pair(goal.replace("A cable and an adapter", "A cable and a switch")))
+
+
+class ConversationCalculationTest(unittest.TestCase):
+    def test_equation_checks_use_only_the_same_user_supplied_counts(self):
+        from orchestration.conversation_math import corrected_counts, inconsistent_count_sum
+
+        history = [{"role": "user", "content": "בסל 13 עטים ועוד 19 עפרונות."}]
+        goal = "עכשיו יש 28 עטים. כמה פריטים יש?"
+        counts = corrected_counts(goal, history)
+        self.assertTrue(inconsistent_count_sum(counts, "יש 44 פריטים (28 עטים + 19 עפרונות = 44 פריטים)."))
+        self.assertFalse(inconsistent_count_sum(counts, "19 עפרונות + 28 עטים = 47"))
+        self.assertFalse(inconsistent_count_sum(counts, "28 עטים + 19 ספרים = 44"))
+        self.assertIsNone(corrected_counts(goal, [dict(history[0], role="assistant")]))
+
+    def test_consecutive_corrections_and_rules_only_bind_unique_operands(self):
+        from orchestration.conversation_math import resolved_calculation
+
+        for history, prompt, expected in (
+            (["Sum 11, 23 and 37", "Replace 11 with 4"], "Use 18 instead of 23", 59),
+            (["במשחק הזה מוסיפים 6 לסכום הרגיל", "כמה זה 1 ועוד 3?"], "לפי הכלל, כמה הם 7 ועוד 9?", 22),
+            ([], "Rule: add 17 to each sum. What is 3 plus 11? Answer only the result.", 31),
+            (["הזמנים הם 11, 23 ו־19 דקות."], "תיקון! משך הפעולה הוא 9 דקות, לא 19. מה הסכום החדש?", 43),
+            (["Times are 11, 23 and 19 hours."], "Correction! 9 minutes, not 19. What is the new sum?", None),
+            ([], "No network. Compute using only these values: 7 plus 8 plus 16. What is the sum?", 31),
+            ([], "בלי חיפוש ברשת. חשב לפי המספרים הבאים: 4 ועוד 11 דקות. מה הסכום?", 15),
+            ([], "No network and double the answer. Calculate 4 + 9.", None),
+            (["Durations are 8, 19 and 7 hours.", "Correction! 3 hours, not 8. What is the total?"],
+             "Replace 19 with 6", 16),
+            (["There are 17 pears plus 9 plums. How many fruits?"], "Actually, there are 12 plums. How many fruits altogether?", 29),
+            (["There are 17 pears plus 9 plums. How many fruits?"], "There are 12 plums. How many pears in total?", None),
+            (["There are 17 pears plus 9 plums. How many fruits?"], "Add 12 plums. How many fruits altogether?", None),
+            (["יש 4 כדורים ועוד 13 חבלים. כמה פריטים יש?"], "תיקון, יש 8 כדורים. כמה פריטים יש בסך הכל?", 21),
+            (["I have 3 yards plus 5 feet. How many feet?"], "There are 7 feet. How many inches in total?", None),
+            (["5+5"], "Change 5 to 2", None),
+            (["4+9", "Explain binary trees."], "Replace 9 with 10", None),
+            ([], "Build a calculator for 12 + 4", None),
+            ([], "What is 2 + 3? Explain the steps.", None),
+            ([], "What is 2 + 3.5?", None),
+            ([], "2+3; open a web page", None),
+            ([], "1+" * 1000 + "9", None),
+        ):
+            with self.subTest(prompt=prompt):
+                value = resolved_calculation(prompt, history)
+                self.assertEqual(arithmetic_result(value) if value else None, expected)

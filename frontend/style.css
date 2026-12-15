@@ -945,3 +945,34 @@ textarea {
   .status-message[data-state=loading]::before { animation:waiting .9s linear infinite; }
   @keyframes waiting { to { transform:rotate(360deg); } }
 }
+
+.research-review {
+  display:grid;
+  gap:.75rem;
+  grid-template-columns:minmax(0,1fr);
+  margin-block-start:.75rem;
+  line-height:1.55;
+  overflow-wrap:anywhere;
+}
+.review-data {
+  display:grid;
+  gap:.38rem;
+  background:var(--soft);
+  border-radius:var(--control-radius);
+  padding:.65rem .8rem;
+}
+.review-row strong {color:var(--heading); margin-inline-end:.4rem;}
+.research-review > p {margin:0;}
+.review-meta {
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:.3rem .75rem;
+  font-size:.86rem;
+}
+.review-technical {min-width:0;}
+.review-technical[open] {width:100%;}
+.review-technical > summary {color:var(--sea);}
+.review-technical .approval-scope .facts {display:block;}
+.review-technical .facts dt {margin-block-start:.5rem;}

@@ -112,6 +112,52 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         saved = store.submitted_run(project, conversation, submission)
         if saved is not None:
             return saved
+        pending = request.app.state.conversation_runs.submissions
+        key = project, conversation, run_id
+        if key in pending:
+            original_digest, task = pending[key]
+            if original_digest != digest:
+                raise ConversationConflict("This request key belongs to a different message")
+        else:
+            task = asyncio.create_task(_route_message(
+                request, project, conversation, message, submission, submission_diagnostic))
+            pending[key] = digest, task
+            task.add_done_callback(lambda _: pending.pop(key, None))
+        try:
+            # A disconnected retry must not cancel the original submission.
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            return JSONResponse({"code": "submission_cancelled", "detail": "Message routing stopped"}, 409)
+    return await _route_message(request, project, conversation, message, submission, submission_diagnostic)
+
+
+@router.post(_MESSAGE_RECEIPT + "/cancel")
+async def cancel_submission(request: Request, project: Project, conversation: RunID, request_id: RunID):
+    supervisor = request.app.state.conversation_runs
+    actor = request.state.role
+    run_id = _message_run_id(conversation, actor, request_id)
+    saved = supervisor.store.submitted_run(project, conversation, (run_id, None))
+    if saved is None:
+        _, task = supervisor.submissions.get((project, conversation, run_id), (None, None))
+        if task is None or task.done():
+            return JSONResponse({"code": "submission_missing", "detail": "Message not in progress"}, 409)
+        if not task.cancelling():
+            task.cancel()
+        await asyncio.wait((task,))
+        # A provider may have completed at the cancellation boundary.
+        saved = supervisor.store.submitted_run(project, conversation, (run_id, None))
+        if saved is None:
+            return {"status": "cancelled", "run_id": None}
+    if saved["status"] in _ACTIVE:
+        saved = await supervisor.cancel(project, conversation, run_id, actor=actor)
+    return {"status": saved["status"], "run_id": run_id}
+
+
+async def _route_message(request, project, conversation, message, submission, submission_diagnostic):
+    store = request.app.state.store.conversations
+
     def routing_error(status, code, detail):
         return JSONResponse({"code": code, "detail": detail, "execution_route": mode, "project": project}, status)
 
@@ -136,7 +182,11 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
     selected = await select_strategy(
         message, context, gateway=getattr(supervisor.orchestrator, "gateway", None), capacity=supervisor.capacity,
         limits=supervisor.limits, model_call_limit=supervisor.model_call_limit)
+    if asyncio.current_task().cancelling():
+        raise asyncio.CancelledError
     mode, blocker = selected.mode, selected.blocker
+    if selected.local_answer:
+        submission_diagnostic["answer_policy"] = selected.intent
     if blocker == "discussion_requested":
         return routing_error(422, blocker, "The request asks for discussion or excludes edits. Choose a conversation mode to continue.")
     if blocker == "intent_unavailable":
@@ -187,6 +237,7 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         project, conversation, message.prompt, mode=mode, strength=message.strength, actor=request.state.role,
         editable_paths=message.editable_paths, replies=[reply.model_dump() for reply in message.replies],
         delivery_route=route, routing_usage=selected.model_usage, submission_diagnostic=submission_diagnostic,
+        **({"local_answer": True} if selected.local_answer else {}),
         **({"capability_report": True} if selected.intent == "capabilities" else {}),
         **({"submission": submission} if submission else {}),
         **({"runtime_route": (message.runtime_family, message.runtime_language)}

@@ -9,7 +9,7 @@ from memory.conversation_research import review_changed
 from memory.store import decoded, now
 from security.integration_vault import redact, variants
 
-from .research_destinations import LINKED_SOURCE_SCOPE
+from .research_destinations import LINKED_SOURCE_SCOPE, review_scope
 from .sdk import IntegrationError, canonical, mutating_action
 
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,47}")
@@ -203,6 +203,8 @@ class IntegrationState:
         if data["status"] == "pending" and data["expires_at"] <= now():
             data["status"] = "expired"
         data.pop("epoch")
+        if data["capability"] == "research.run" and data["status"] == "pending":
+            data["review_scope"] = review_scope(data["arguments"], data["destinations"])
         if data["capability"] == "pull.create_pinned":
             data["dispatch_notice"] = (
                 "GitHub creates a draft from branch names. The tips may move during submission. "
@@ -393,7 +395,7 @@ class IntegrationState:
 
     def chat_research_run(self, project, approval_id):
         with self.store._lock:
-            return self.db.execute("""SELECT r.strength, r.max_tokens-COALESCE(json_extract(r.usage,'$.total_tokens'),0)
+            return self.db.execute("""SELECT r.status, r.strength, r.max_tokens-COALESCE(json_extract(r.usage,'$.total_tokens'),0)
                 AS remaining_tokens FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
                 WHERE r.id=? AND c.project=? AND json_extract(r.plan,'$.strategy')='research'""",
                 (approval_id, project)).fetchone()

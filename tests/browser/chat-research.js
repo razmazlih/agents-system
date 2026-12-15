@@ -314,8 +314,38 @@ async (page) => {
   await backToChat.click();
   await sendPastedSource();
   await jumpToApproval();
-  if (FIXTURE_APPROVAL_SCREENSHOT)
-    await page.screenshot({path:FIXTURE_APPROVAL_SCREENSHOT, animations:"disabled"});
+  const panel = page.locator(".chat-approval:visible");
+  for (const lang of ["he", "en"]) {
+    if (lang === "en") {
+      await page.emulateMedia({colorScheme:"dark", reducedMotion:"reduce"});
+      await shell.account("English");
+    }
+    const approve = panel.getByRole("button", {name:lang === "en" ? "Approve and run" : "אישור והפעלה"});
+    await approve.waitFor();
+    for (const [width,height] of [[1280,920],[390,844],[320,680]]) {
+      await page.setViewportSize({width,height});
+      await panel.scrollIntoViewIfNeeded();
+      const summaryText = await panel.innerText();
+      ensure(summaryText.includes(sources[0].url) && summaryText.includes(lang === "he" ? "חד־פעמית" : "one check") &&
+        !summaryText.includes("research.run") && !summaryText.includes("Exact request arguments"),
+        "The decision summary hid the external URL or exposed raw request details");
+      ensure(await panel.evaluate((node,dir) => document.documentElement.dir === dir &&
+        node.scrollWidth <= node.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1 &&
+        node.querySelector(".review-data").clientWidth >= node.clientWidth * .75, lang === "he" ? "rtl" : "ltr"),
+        "Approval card overflowed or narrowed the review at " + width);
+      if (FIXTURE_APPROVAL_SCREENSHOT && lang === "he" && width === 1280) {
+        await page.locator("#notice:empty").waitFor({state:"attached"});
+        await page.screenshot({path:FIXTURE_APPROVAL_SCREENSHOT, animations:"disabled"});
+      }
+      const details = panel.locator(".review-technical > summary");
+      await details.click();
+      await panel.locator(".integration-json").filter({hasText:sources[0].url}).waitFor();
+      ensure(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "Technical details overflowed");
+      await details.click();
+    }
+  }
+  await page.setViewportSize({width:1280,height:920});
+  await shell.account("עברית");
   ensure(!await pastedCitation.count(), "A pasted source was read after permission revocation");
   await shell.conversation(prompt);
   await page.locator(".assistant-message").first().locator(".chat-sources summary").waitFor();

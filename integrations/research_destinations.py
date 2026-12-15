@@ -38,3 +38,43 @@ def fallback_routes(provider, query):
 
 def wiki_endpoint(language):
     return {"en": "https://en.wikipedia.org/w/api.php", "he": "https://he.wikipedia.org/w/api.php"}[language]
+
+
+def review_scope(arguments, destinations):
+    """Presentation only. Preserve unknown/legacy grants visibly, never infer permission from this view."""
+    if arguments.get("sources"):
+        return {"urls": destinations}
+    scope = {"hosts": [], "queries": [], "other": []}
+    primary = arguments["query"]
+    for target in destinations:
+        if target.startswith("GET https://"):
+            host = target.removeprefix("GET https://").split("/", 1)[0]
+            if host == "api.open-meteo.com":
+                scope["weather"] = True
+            if host not in scope["hosts"]:
+                scope["hosts"].append(host)
+        elif target.startswith("Primary search: "):
+            primary = target.removeprefix("Primary search: ")
+        elif target.startswith(("Additional search query: ", "Mwmbl search query: ", "Wikipedia search query: ")):
+            value = target.partition(": ")[2]
+            if target.startswith("Wikipedia search query: "):
+                value = value.removesuffix(" (read up to 512 KiB of article and citation metadata)")
+            scope["queries"].append(value)
+        elif match := re.fullmatch(r"GET up to (\d+) public HTTPS URLs from search results", target):
+            scope["pages"] = int(match[1])
+        elif match := re.fullmatch(r"GET up to (\d+) Wikipedia articles from that search", target):
+            scope["articles"] = int(match[1])
+        elif target == LINKED_SOURCE_SCOPE:
+            scope.update(links=MAX_LINK_READS, depth=MAX_LINK_DEPTH)
+        elif target == REDIRECT_SCOPE:
+            scope["redirects"] = True
+        elif target == CITATION_READ_SCOPE:
+            scope["citations"] = True
+        elif target in (DEDICATED_FIRST, adaptive_scope(scope.get("pages"))):
+            continue  # Provider order and page budget are already reflected above.
+        elif (match := re.search(r"up to (\d+) additional HTTPS requests", target)) and target == recovery_scope(match[1]):
+            scope["recovery"] = int(match[1])
+        else:
+            scope["other"].append(target)
+    scope["queries"] = list(dict.fromkeys([primary, *scope["queries"]]))
+    return scope

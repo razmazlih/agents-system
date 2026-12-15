@@ -511,6 +511,8 @@ export function conversationsPage(
     renderConversationList(id);
     const runPanels = new Map();
     let pending = false;
+    let routingReceipt = null;
+    let stopping = false;
     let conversationRequest = 0;
     let before = conversation.next_cursor;
     let olderMessages = [];
@@ -705,7 +707,7 @@ export function conversationsPage(
     const sendingStatus = el("span", { class: "chat-sending", role: "status" });
     const stop = button(
       t("Stop run", "עצירת הרצה"),
-      safe(() => action("cancel")),
+      safe(stopMessage),
       "danger",
     );
     const scroller = el("div", { class: "chat-scroll" },
@@ -878,10 +880,10 @@ export function conversationsPage(
       const panel = runPanels.get(latest?.id);
       const busy = active(panel?.record ?? latest);
       const completeReplies = replies.length > 0 && replies.every(reply => reply.comment.trim());
-      send.disabled = pending || busy || !deliveryChoices.hidden ||
+      send.disabled = stopping || pending || busy || !deliveryChoices.hidden ||
         (!draft.value.trim() && !completeReplies);
       retrySend.disabled = pending || (!reloadNeeded && !draftState.receipt && (failedSubmission ? busy : send.disabled));
-      send.hidden = busy;
+      send.hidden = busy || Boolean(routingReceipt) || stopping;
       for (const choice of modeChoices.querySelectorAll("input")) choice.disabled = pending || busy;
       optionsToggle.disabled = pending || busy;
       if (strength) strength.control.disabled = pending || busy;
@@ -890,8 +892,9 @@ export function conversationsPage(
       selection.hidden = pending || busy || !counter.hidden;
       starters.classList.toggle("has-input", Boolean(draft.value));
       starters.inert = Boolean(draft.value) || pending;
-      stop.hidden = !busy;
-      stop.disabled = pending;
+      stop.hidden = !busy && !routingReceipt && !stopping;
+      stop.disabled = stopping || (pending && !routingReceipt);
+      stop.textContent = stopping ? t("Stopping…", "עוצר…") : t("Stop run", "עצירת הרצה");
       for (const rendered of runPanels.values()) rendered.updateActions();
     }
 
@@ -932,6 +935,32 @@ export function conversationsPage(
       updateControls();
       if (newPanel) runPanels.get(latest.id)?.watch();
       return true;
+    }
+
+    async function stopMessage() {
+      if (stopping) return;
+      const receipt = routingReceipt;
+      stopping = true;
+      updateControls();
+      try {
+        if (!receipt) return await action("cancel");
+        // The browser may deliver the stop request before the message POST.
+        const endpoint = `${url}/messages/receipts/${route(receipt.requestId)}/cancel`;
+        for (let attempt = 0; isSessionCurrent(); attempt++) {
+          try {
+            const result = await api(endpoint, "POST", undefined, undefined, {localErrors:true});
+            if (visible() && result.run_id) await refreshConversation();
+            break;
+          } catch (error) {
+            if (error.code !== "submission_missing" || attempt >= 5) throw error;
+            if (routingReceipt !== receipt && !receipt.posted) break;
+            await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+          }
+        }
+      } finally {
+        stopping = false;
+        if (visible()) updateControls();
+      }
     }
 
     async function action(name) {
@@ -1005,6 +1034,8 @@ export function conversationsPage(
         ...requestContext(url + "/messages", "POST", payload, receipt.diagnostic),
         origin:undefined, prompt:payload.prompt,
       };
+      routingReceipt = receipt;
+      if (visible()) updateControls();
       return api(url + "/messages", "POST", payload, undefined, {context:receipt.diagnostic});
     }
 
@@ -1070,7 +1101,7 @@ export function conversationsPage(
         if (result) {
           submittedRun = {id:result.id, diagnostic:receipt.diagnostic};
           failedSubmission = null;
-          posted = true;
+          posted = receipt.posted = true;
           clearSubmitted(receipt);
           delete draftState.receipt;
           if (visible()) replyEditor.render();
@@ -1084,6 +1115,11 @@ export function conversationsPage(
         if (!visible() || !result) return;
         await refreshConversation(request.signal, receipt.diagnostic);
       } catch (error) {
+        if (error.code === "submission_cancelled") {
+          if (draftState.receipt === receipt) delete draftState.receipt;
+          if (visible()) notify(t("Stopped before execution. Your draft is saved.", "ההרצה נעצרה לפני הביצוע. הטיוטה נשמרה."));
+          return;
+        }
         const refused = !posted && (error.executionRoute || error.code === "execution_not_configured")
           ? routingFailure(error.code) : null;
         if ((refused || (error.status && error.status < 500)) && draftState.receipt === receipt)
@@ -1137,6 +1173,7 @@ export function conversationsPage(
           }
         }
       } finally {
+        routingReceipt = null;
         if (sending.get(originalId) === submission) sending.delete(originalId);
         if (sending.get(id) === submission) sending.delete(id);
         sendingStatus.textContent = "";

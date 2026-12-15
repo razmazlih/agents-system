@@ -18,10 +18,10 @@ export function updateWebReview(panel, run, project, isAdmin, signal) {
   const decide = (id, approve) => api(
     "projects/" + encodeURIComponent(project) + "/integrations/approvals/" + encodeURIComponent(id) + "/decision",
     "POST", {approve}, signal);
-  panel.replaceChildren(el("h3", {}, t("Check online sources", "בדיקת מקורות באינטרנט")),
-    approvalCard(approval, isAdmin, decide, undefined, true));
+  const card = approvalCard(approval, isAdmin, decide, undefined, true);
+  panel.replaceChildren(card);
   if (approval.integration === "chat-web" && !approval.arguments?.sources?.length) {
-    panel.append(el("p", {class: "muted"}, t(
+    (card.querySelector(".review-technical") || card).append(el("p", {class:"muted"}, t(
       "An administrator can enable automatic searches for the built-in provider in project Integrations.",
       "כדי לאשר חיפושים עתידיים בספק המובנה, מנהל הפרויקט יכול להפעיל ״חיפוש אוטומטי כשצריך״ במסך האינטגרציות.",
     )));
@@ -45,6 +45,9 @@ export function researchPlan(run, caps) {
   return el("div", {class: "plan-content"},
     el("p", {class: "plan-mode"}, t("Web research", "מחקר באינטרנט")),
     plannedTeam(t, run, caps),
+    run.status === "cancelled" && approval && approval.status !== "invalidated" ?
+      el("p", {class:"muted"}, t("Chat stopped. Requests already sent cannot be recalled. Check Integrations for the final receipt.",
+        "השיחה נעצרה. אי אפשר להחזיר בקשות שכבר נשלחו. התוצאה הסופית מופיעה באינטגרציות.")) : null,
     approval ? el("p", {class: "muted"}, el("bdi", {}, approval.integration), " · ", decisionLabel(approval.status)) : null);
 }
 
