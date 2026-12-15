@@ -76,13 +76,13 @@ class ScheduleTests(unittest.TestCase):
     def test_seed_expiry_and_changed_inputs(self):
         import json
         from unittest.mock import patch
-        from scripts.regression.inputs import digest
-        from scripts.regression.verification import browser_seed
-        files = {"tests/browser/test.js": "a"}
-        seed = json.dumps(dict(observed=100, inputs=digest(files), seconds={"test.js": 12}))
+        from scripts.regression.verification import timing_inputs, timing_seed
+        files = {"tests/browser/test.js": [0o600, "a"]}
+        seed = json.dumps(dict(observed=100, inputs=timing_inputs("browser", files), seconds={"test.js": 12}))
         with patch.object(Path, "read_bytes", return_value=seed), patch("time.time") as now:
             now.return_value = 101
-            self.assertEqual(browser_seed(files)["test.js"]["seconds"], 12)
-            self.assertFalse(browser_seed({**files, "tests/browser/new.js": "b"}))
+            files["tests/browser/test.js"][0] = 0o644
+            self.assertEqual(timing_seed("browser", files)["test.js"]["seconds"], 12)
+            self.assertFalse(timing_seed("browser", {**files, "tests/browser/new.js": [0o644, "b"]}))
             now.return_value = 100 + 31*86400
-            self.assertFalse(browser_seed(files))
+            self.assertFalse(timing_seed("browser", files))

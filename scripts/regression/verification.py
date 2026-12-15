@@ -26,33 +26,62 @@ class Execution:
     report: str | None = None
 
 
+def _capacity(cpus, memory, root, membership):
+    # The root of a host hierarchy has no cpu.max or memory.max. A namespaced
+    # container can present an apparent root with real limits. Check both and
+    # all systemd slice ancestors, using affinity and MemAvailable as ceilings.
+    if not membership.startswith("/") or ".." in membership.split("/"):
+        return 1
+    folder = root / membership.lstrip("/")
+    while True:
+        if not (folder / "cgroup.controllers").is_file():
+            return 1
+        if (folder / "cpu.max").is_file():
+            quota, period = (folder / "cpu.max").read_text().split()
+            if quota != "max":
+                cpus = min(cpus, int(quota) // int(period))
+        if (folder / "memory.max").is_file():
+            limit = (folder / "memory.max").read_text().strip()
+            if limit != "max":
+                memory = min(memory, int(limit) - int((folder / "memory.current").read_text()))
+        if folder == root:
+            return 2 if cpus >= 2 and memory >= 5 * 1024**3 else 1
+        folder = folder.parent
+
+
 def capacity():
     """Respect affinity, cgroup v2 quotas and available RAM. Unknown means serial."""
     try:
         cpus = len(os.sched_getaffinity(0))
-        memory = int(Path('/proc/meminfo').read_text().split('MemAvailable:')[1].split()[0]) * 1024
-        root = Path('/sys/fs/cgroup')
-        quota, period = (root / 'cpu.max').read_text().split()
-        if quota != 'max':
-            cpus = min(cpus, int(quota) // int(period))
-        limit = (root / 'memory.max').read_text().strip()
-        if limit != 'max':
-            memory = min(memory, int(limit) - int((root / 'memory.current').read_text()))
-        return 2 if cpus >= 2 and memory >= 5 * 1024**3 else 1
-    except (AttributeError, OSError, ValueError, IndexError, ZeroDivisionError):
+        memory = int(Path("/proc/meminfo").read_text().split("MemAvailable:")[1].split()[0]) * 1024
+        group = next(row[3:] for row in Path("/proc/self/cgroup").read_text().splitlines()
+                     if row.startswith("0::"))
+        return _capacity(cpus, memory, Path("/sys/fs/cgroup"), group)
+    except (AttributeError, OSError, StopIteration, ValueError, IndexError, ZeroDivisionError):
         return 1
 
 
 STORAGE_ERRORS = (OSError, sqlite3.Error, ValueError, subprocess.SubprocessError)
 
 
-def browser_seed(files):
-    """Reviewed timing hints for fresh runners. No results, commands or paths from CI."""
+def timing_inputs(tier, files):
+    # Compare Git semantics across checkout umasks. This fingerprint is for
+    # time hints only. A receipt always uses the complete effective snapshot.
+    prefixes = ("tests/browser/",) if tier == "browser" else (
+        "tests/test_", "execution/", "infrastructure/", "requirements", "scripts/regression/oci.py")
+    return digest({k: [bool(mode & 0o111), content] for k, (mode, content) in files.items()
+                   if k.startswith(prefixes)})
+
+
+def timing_seed(tier, files):
+    """Reviewed duration hints for fresh runners. No commands or accepted results."""
     from scripts.regression.schedule import MAX_AGE
+    if tier not in {"browser", "oci"}:
+        return {}
     try:
-        data = json.loads(Path(__file__).with_name("browser-times.json").read_bytes())
+        data = json.loads(Path(__file__).with_name(f"{tier}-times.json").read_bytes())
         if (not 0 <= time.time() - data["observed"] <= MAX_AGE
-                or data["inputs"] != digest({k: v for k, v in files.items() if k.startswith("tests/browser/")})):
+                or data["inputs"] != timing_inputs(tier, files)):
             return {}
         return {key: dict(seconds=seconds, runs=1, failures=0, updated=data["observed"])
                 for key, seconds in data["seconds"].items()}
@@ -60,15 +89,15 @@ def browser_seed(files):
         return {}
 
 
-def plan(tier, groups, *, workers, setup):
+def plan(tier, groups, *, workers, setup, exclusive=()):
     state = snapshot('HEAD')
     try:
         history = History()
         stats = history.read()
     except STORAGE_ERRORS:
         history, stats = None, {}
-    if tier == "browser":
-        stats = {**browser_seed(state.files), **stats}
+    if tier in {"browser", "oci"}:
+        stats = {**timing_seed(tier, state.files), **stats}
     overhead = "@setup/" + tier
     if overhead in stats:
         setup = forecast({overhead: [overhead]}, stats)[overhead]
@@ -76,7 +105,9 @@ def plan(tier, groups, *, workers, setup):
     if os.environ.get('RELAY_VERIFICATION_SERIAL') == '1':
         bins = [list(groups)]
     else:
-        bins = schedule(groups, stats, workers=min(workers, capacity()), setup=setup)
+        parallel = {key: members for key, members in groups.items() if key not in exclusive}
+        bins = schedule(parallel, stats, workers=min(workers, capacity()), setup=setup) if parallel else [[]]
+        bins[0][:0] = exclusive
     assigned = [group for lane in bins for group in lane]
     if (not all(bins) or len(assigned) != len(groups) or set(assigned) != groups.keys()):
         raise ValueError('Incomplete plan')

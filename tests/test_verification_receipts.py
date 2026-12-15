@@ -67,3 +67,36 @@ class InventoryTests(unittest.TestCase):
                                                "other_stage": 2, "action": "observe_only"})
         state.environment = "two"
         self.assertEqual(check("branch_tip")["other_stage"], 0)
+
+    def test_compare_development_tip_and_merge_without_reusing(self):
+        from scripts.regression.overlap import compare_work
+        dev = dict(status="passed", commit="a"*40, tree="b"*64, environment="c"*64,
+                   results={"a": {"outcome": "passed"}, "b": {"outcome": "reused"}})
+        details = dict(self.read(), stage="branch_tip", tree=dev["tree"], environment=dev["environment"])
+        tip = dict(status="VERIFIED", executed=True, commit_sha=dev["commit"], verification=details)
+        self.assertEqual(compare_work(dev, tip)["common_executed_ids"], 1)
+        merge = dict(tip, commit_sha="e"*40, verification=dict(details, stage="merge_tree", environment="f"*64))
+        report = compare_work(tip, merge)
+        self.assertEqual(report["action"], "observe_only")
+        self.assertFalse(report["same_sha"])
+        self.assertFalse(report["same_environment"])
+        self.assertTrue(report["same_tree"])
+        details["required"] = 3
+        with self.assertRaises(ValueError):
+            compare_work(tip, merge)
+
+    def test_host_root_nested_slice_container_and_missing_limits(self):
+        root = self.path.parent
+        ram = 8 * 1024**3
+        self.assertEqual(v._capacity(4, ram, root, "/"), 1)
+        for path in (root, root/"user.slice", root/"user.slice"/"runner"):
+            path.mkdir(exist_ok=True)
+            (path/"cgroup.controllers").touch()
+        group = "/user.slice/runner"
+        self.assertEqual(v._capacity(4, ram, root, group), 2)
+        (root/"user.slice"/"cpu.max").write_text("150000 100000")
+        self.assertEqual(v._capacity(4, ram, root, group), 1)
+        (root/"memory.max").write_text(str(ram))
+        (root/"memory.current").write_text(str(ram // 2))
+        self.assertEqual(v._capacity(4, ram, root, "/"), 1)
+        self.assertEqual(v._capacity(4, ram, root, "/../"), 1)

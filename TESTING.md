@@ -624,3 +624,7 @@ The regression suite covers scheduler readiness after failed state publication, 
 ## Dynamic Evaluation
 
 The dynamic evaluator's tests run in the existing offline lanes. Use `python tests/browser/run.py --flow dynamic-evaluation` for the new admin UI and reviewed workflow. Set `RELAY_DYNAMIC_TEST_IMAGE` for the explicitly approved OCI probes. [Reproduction and coverage](docs/DYNAMIC_EVALUATION.md#files-and-verification)
+
+## Comparing observations across checkouts
+
+Download the JSON receipts for the two runs under review or use a private development report. Compare them with `.venv/bin/python -m scripts.regression.overlap output/branch.json output/merge.json`. The reader counts common executed IDs, excludes local reuse and reports SHA, tree, runtime and environment agreement separately. These inputs are untrusted diagnostics. The command issues no approval, writes no history and cannot replace either run.

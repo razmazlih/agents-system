@@ -254,6 +254,9 @@ def browser_failure_metadata(data):
     stages = {b"runtime", b"server_start", b"server_restart", b"browser_open", b"browser_close",
               b"scenario", b"project_library", b"transport_ledger"}
     result = {}
+    elapsed = re.findall(rb"^RELAY_BROWSER_NONPASS_MS ([0-9]{1,7})$", data, re.M)
+    if elapsed:
+        result["first_nonpass_seconds"] = min(map(int, elapsed)) / 1000
     for match in re.finditer(rb"^RELAY_BROWSER_SCENARIO ([a-z-]+\.js)$", data, re.M):
         name = match[1].decode("ascii")
         if name in scenarios:

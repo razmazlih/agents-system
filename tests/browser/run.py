@@ -15,6 +15,7 @@ import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 
 import httpx
@@ -129,36 +130,50 @@ def run_all(args, browser, cli_path):
     from scripts.regression.verification import finish, plan
 
     check_inventory()
-    execution = plan("browser", GROUPS, workers=2, setup=0.5)
+    # Both saved-error rendering and native selection failed under concurrent
+    # browser load. Finish the whole chat sequence before starting other flows.
+    execution = plan("browser", GROUPS, workers=2, setup=0, exclusive=("chat",))
     ordered = [group for groups in execution.bins for group in groups]
     if (not 1 <= len(execution.bins) <= 2 or len(ordered) != len(GROUPS)
             or set(ordered) != GROUPS.keys()):
         raise RuntimeError("Invalid browser schedule")
 
+    started = time.monotonic()
+    identify_runtime(browser, cli_path)
+    setup = time.monotonic() - started
+    stop = Event()
+
     def worker(groups):
-        started = time.monotonic()
-        identify_runtime(browser, cli_path)
-        setup = time.monotonic() - started
         records = {}
         for group in groups:
+            if stop.is_set():
+                break
             local = argparse.Namespace(**vars(args))
             local.flow = group
             completed = {}
-            run_flow(local, browser, cli_path, completed)
-            if list(completed) != GROUPS[group]:
-                raise RuntimeError("Browser continuity group incomplete or reordered")
+            try:
+                run_flow(local, browser, cli_path, completed)
+                if list(completed) != GROUPS[group]:
+                    raise RuntimeError("Browser continuity group incomplete or reordered")
+            except Exception:
+                stop.set()
+                print(f"RELAY_BROWSER_NONPASS_MS {int(1000 * (time.monotonic() - started))}", flush=True)
+                raise
             records.update(completed)
-        return setup, records
+        return records
 
-    setup_times = []
+    lanes = [list(lane) for lane in execution.bins]
     records = {}
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        for setup, completed in pool.map(worker, execution.bins):
-            setup_times.append(setup)
+    if len(lanes) == 2:
+        if lanes[0][0] != "chat":
+            raise RuntimeError("Invalid exclusive browser group")
+        records.update(worker([lanes[0].pop(0)]))
+    with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+        for completed in pool.map(worker, lanes):
             if records.keys() & completed.keys():
                 raise RuntimeError("Duplicate browser result")
             records.update(completed)
-    if not finish(execution, records, setup=sum(setup_times) / len(setup_times)):
+    if not finish(execution, records, setup=setup):
         raise RuntimeError("Browser validation failed")
 
 

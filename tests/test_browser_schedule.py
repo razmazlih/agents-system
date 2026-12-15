@@ -32,7 +32,12 @@ class BrowserScheduleTests(unittest.TestCase):
 
     def test_atomic_continuity_and_complete_union(self):
         groups = list(run.GROUPS)
-        results = self.execute([groups[::2], groups[1::2]], self.complete)
+        calls = []
+        def complete(args, *rest):
+            calls.append(args.flow)
+            self.complete(args, *rest)
+        results = self.execute([groups[1::2], groups[::2]], complete)
+        self.assertEqual(calls[0], "chat")
         self.assertEqual(set(results), {case for group in run.GROUPS.values() for case in group})
         self.assertEqual(run.GROUPS["application"], ["application.js", "application-followup.js"])
         self.assertEqual(run.GROUPS["lab-sequence"], ["dynamic-evaluation.js", "laboratory.js"])
@@ -57,3 +62,20 @@ class BrowserScheduleTests(unittest.TestCase):
         for callback in (reversed_calls, lambda *args: None):
             with self.assertRaisesRegex(RuntimeError, "incomplete or reordered"):
                 self.execute([list(run.GROUPS)], callback)
+
+    def test_exclusive_failure_stops_before_parallel_phase(self):
+        groups = list(run.GROUPS)
+        calls = []
+
+        def fail(args, *rest):
+            calls.append(args.flow)
+            raise RuntimeError("saved_failure")
+
+        with self.assertRaisesRegex(RuntimeError, "saved_failure"):
+            self.execute([groups[1::2], groups[::2]], fail)
+        self.assertEqual(calls, ["chat"])
+
+    def test_first_failure_timing_is_numeric_and_bounded(self):
+        from scripts.validation_evidence import browser_failure_metadata
+        data = b"RELAY_BROWSER_NONPASS_MS 1234\nRELAY_BROWSER_NONPASS_MS 3000\nRELAY_BROWSER_NONPASS_MS text\n"
+        self.assertEqual(browser_failure_metadata(data), {"first_nonpass_seconds": 1.234})
