@@ -5,7 +5,6 @@ from pathlib import Path
 import secrets
 import sqlite3
 from tempfile import TemporaryDirectory
-import time
 import unittest
 from unittest.mock import patch
 
@@ -613,15 +612,35 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(again["status"], "completed", again.get("error"))
 
     async def test_chat_run_deadline_remains_resumable_when_local_provider_stalls(self):
-        self.env.update(MODEL_PROVIDER="local", MODEL_LOCAL_NAME="fixture:local", TASK_TIMEOUT_SECONDS=".2", MODEL_TIMEOUT_SECONDS="2")
+        await self._assert_chat_deadline_can_resume(partial=True)
+
+    async def test_chat_run_deadline_without_output_does_not_invent_partial_answer(self):
+        await self._assert_chat_deadline_can_resume(partial=False)
+
+    async def _assert_chat_deadline_can_resume(self, *, partial):
+        self.env.update(MODEL_PROVIDER="local", MODEL_LOCAL_NAME="fixture:local", TASK_TIMEOUT_SECONDS="3", MODEL_TIMEOUT_SECONDS="5")
         calls = 0
         first_dispatch = True
+        dispatch_deadlines = []
+
+        class SchedulerAsyncio:
+            def __getattr__(self, name):
+                return getattr(asyncio, name)
+
+            def timeout(self, seconds):
+                deadline = asyncio.timeout(seconds)
+                dispatch_deadlines.append(deadline)
+                return deadline
 
         class Reply(httpx.AsyncByteStream):
             async def __aiter__(self):
-                part = {"choices": [{"index": 0, "delta": {"content": "שלום"}, "finish_reason": None}]}
-                yield ("data: " + json.dumps(part) + "\n\n").encode()
+                # For the partial case, the consumer handles this frame before it
+                # requests the next one. The other case stalls before any frame.
+                if not first_dispatch or partial:
+                    part = {"choices": [{"index": 0, "delta": {"content": "שלום"}, "finish_reason": None}]}
+                    yield ("data: " + json.dumps(part) + "\n\n").encode()
                 if first_dispatch:
+                    dispatch_deadlines[0].reschedule(asyncio.get_running_loop().time())
                     await asyncio.Event().wait()
                 yield b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
 
@@ -631,16 +650,16 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(json.loads(request.content)["stream"])
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Reply())
 
-        def budget_with_setup_delay(*args, **kwargs):
+        def check_scheduler_deadline(*args, **kwargs):
             budget = DurableBudget(*args, **kwargs)
-            # A scheduler pause between starting the model budget and entering the run timeout
-            # exposes the competing timers without relying on sub-millisecond scheduling.
-            time.sleep(.05)
+            # Timeout ownership must remain with the scheduler, not the provider budget.
+            self.assertLessEqual(dispatch_deadlines[-1].when(), budget.deadline)
             return budget
 
         gateway = Gateway.from_env(self.env, transport=httpx.MockTransport(answer))
         with (patch("backend.app.Gateway.from_env", return_value=gateway),
-              patch("backend.conversation_runs.DurableBudget", side_effect=budget_with_setup_delay)):
+              patch("backend.conversation_runs.asyncio", new=SchedulerAsyncio()),
+              patch("backend.conversation_runs.DurableBudget", side_effect=check_scheduler_deadline)):
             async with self.server() as client:
                 path = await self.new_conversation(client)
                 headers = self.auth()
@@ -651,11 +670,14 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 run_path = path + "/runs/" + run_id
                 async with asyncio.timeout(4):
                     stream = (await client.get(run_path + "/stream", headers=headers)).raise_for_status()
-                self.assertIn('"kind":"answer_delta"', stream.text)
+                self.assertEqual('"kind":"answer_delta"' in stream.text, partial)
                 failed = (await client.get(run_path, headers=headers)).raise_for_status().json()
                 self.assertEqual((failed["status"], failed["error"]["code"], failed["resumable"]),
                                  ("failed", "deadline", True))
-                self.assertEqual(failed["partial_answer"], "שלום")
+                if partial:
+                    self.assertEqual(failed["partial_answer"], "שלום")
+                else:
+                    self.assertNotIn("partial_answer", failed)
                 self.assertEqual((calls, failed["dispatches"], failed["usage"]["uncertain_calls"]), (1, 1, 1))
                 self.assertEqual(failed["usage"]["reserved_tokens"], 0)
 

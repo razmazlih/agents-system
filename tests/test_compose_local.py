@@ -275,6 +275,14 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result["inference_verified"])
 
     async def test_compose_ollama_is_automatic_through_dispatch_and_restart(self):
+        await self._compose_chat("direct")
+
+    async def test_auto_chat_distinguishes_unreachable_compose_service_from_desktop_ollama(self):
+        for offline in (True, False):
+            with self.subTest(offline=offline):
+                await self._compose_chat("auto", offline=offline)
+
+    async def _compose_chat(self, mode, *, offline=False):
         with TemporaryDirectory() as data:
             env = {role: secrets.token_urlsafe(32) for role in ROLES}
             env.update(
@@ -282,12 +290,17 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
                 MODEL_PROVIDER="local", MODEL_LOCAL_SERVICE="docker-desktop",
                 MODEL_LOCAL_URL="http://host.docker.internal:11434/v1", MODEL_LOCAL_NAME="fixture-a:latest",
             )
+            if offline:
+                env.update(MODEL_LOCAL_SERVICE="ollama", MODEL_LOCAL_URL="http://ollama:11434/v1")
             old_preference = Path(data) / "selected-ollama-model"
             old_preference.write_text("fixture-a:latest\n")
             old_preference.chmod(0o600)
             calls = []
 
             def respond(request):
+                if offline:
+                    self.assertEqual(request.url.host, "ollama")
+                    raise httpx.ConnectError("name resolution failed", request=request)
                 self.assertEqual(request.url.host, "host.docker.internal")
                 if request.url.path == "/api/tags":
                     return httpx.Response(200, json={"models": [
@@ -313,24 +326,33 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
             async with app.router.lifespan_context(app):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                              headers={"Authorization": "Bearer " + env["OPERATOR_TOKEN"]}) as client:
-                    first = (await client.get("/api/session")).json()["models"]["ollama"]
-                    self.assertEqual(first["available"], ["fixture-b:latest"])
-                    self.assertEqual(first["selection_mode"], "auto")
-                    self.assertIsNone(first.get("selected_model"))
-                    self.assertEqual((await client.get("/api/local-models")).json()["selection_mode"], "auto")
-                    choice = await client.put("/api/local-models", json={"model": "fixture-a:latest"})
-                    self.assertEqual(choice.status_code, 405)
+                    if not offline:
+                        first = (await client.get("/api/session")).json()["models"]["ollama"]
+                        self.assertEqual(first["available"], ["fixture-b:latest"])
+                        self.assertEqual(first["selection_mode"], "auto")
+                        self.assertIsNone(first.get("selected_model"))
+                        self.assertEqual((await client.get("/api/local-models")).json()["selection_mode"], "auto")
+                        choice = await client.put("/api/local-models", json={"model": "fixture-a:latest"})
+                        self.assertEqual(choice.status_code, 405)
                     base = "/api/projects/default/conversations"
                     conversation = await client.post(base, json={"title": "Model selection"})
                     self.assertEqual(conversation.status_code, 201, conversation.text)
                     path = f"{base}/{conversation.json()['id']}"
                     accepted = await client.post(path + "/messages", json={
-                        "mode": "direct", "prompt": "Which continent is Kenya in?"
+                        "mode": mode, "prompt": "איך הולך?" if mode == "auto" else "Which continent is Kenya in?"
                     })
                     self.assertEqual(accepted.status_code, 202, accepted.text)
                     run = path + "/runs/" + accepted.json()["id"]
                     await client.get(run + "/stream")
-                    row = (await client.get(run)).json()
+                    response = await client.get(run)
+                    self.assertEqual(response.status_code, 200)
+                    row = response.json()
+                    if offline:
+                        self.assertEqual(row["status"], "failed")
+                        self.assertTrue(row["resumable"])
+                        self.assertEqual(row["error"]["code"], "ollama_offline")
+                        self.assertEqual(calls, [])
+                        return
                     self.assertEqual(row["status"], "completed", row)
                     self.assertEqual(calls, ["fixture-b:latest"])
             restarted = Gateway.from_env(env, transport=httpx.MockTransport(respond), selection_path=data)
