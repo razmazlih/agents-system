@@ -6,7 +6,7 @@ A model label or a previous reply cannot grant a workspace, remote access or a n
 
 Routing cancellation uses the same project, conversation, role and request identity as message submission. Pending reviews are invalidated in the cancellation transaction. An HTTP request already sent can have an external effect even if the local coroutine stops. Inspect the integration receipt before retrying.
 
-[Verification history](docs/validation/adaptive-verification.md) influences scheduling only. Private reports are scoped to one invocation and reconciled against independent discovery. Same-user code can influence its runner. CI and signed operator evidence retain their existing authority. Never import validation results as dependency caches.
+[Verification history](docs/validation/full-validation.md) influences scheduling only. Integration children use separate temporary homes. Only the storage module’s worker receives the disposable PostgreSQL connection strings. Private reports are scoped to one invocation and reconciled against independent discovery. Same-user code can influence its runner. CI and signed operator evidence retain their existing authority. Never import validation results as dependency caches.
 
 ## Adaptive verification
 

@@ -663,10 +663,12 @@ async (page) => {
     restore.searchParams.set("relay-project", "default");
     restore.searchParams.set("relay-item", savedURL.pathname.split("/").at(-1));
     const reopen = async () => {
-      const read = page.waitForResponse(response => response.request().method() === "GET" &&
-        savedRunRoute(new URL(response.url())));
       await page.goto(restore.href);
       await accessKey.fill(FIXTURE_ROLE_KEY);
+      // An inactive badge can precede the old SSE watcher's final GET.
+      // Only the newly loaded page's authenticated read belongs to this report.
+      const read = page.waitForResponse(response => response.request().method() === "GET" &&
+        savedRunRoute(new URL(response.url())));
       await button("כניסה לסביבת העבודה").click();
       return (await read).headerValue("x-relay-request-id");
     };

@@ -103,10 +103,14 @@ GROUPS = {
 }
 
 
+def ordered_cases(groups):
+    return [scenario for group in groups for scenario in GROUPS[group]]
+
+
 def check_inventory():
     # shell.js is a helper. local-page.js belongs to the installed-model gate.
     scenarios = {file.name for file in Path(__file__).parent.glob("*.js")} - {"shell.js", "local-page.js"}
-    ordered = [scenario for group in GROUPS.values() for scenario in group]
+    ordered = ordered_cases(GROUPS)
     if ("application-followup.js" in scenarios or set(ordered) != scenarios | {"application-followup.js"}
             or len(ordered) != len(set(ordered))):
         raise RuntimeError("Browser scenarios and continuity groups disagree")
@@ -130,69 +134,68 @@ def run_all(args, browser, cli_path):
     from scripts.regression.verification import finish, plan
 
     check_inventory()
-    if args.flow == "all":
-        # Preserve the original shared fixture, restart points and callback order.
-        execution = plan("browser", GROUPS, workers=1, setup=0, exclusive=tuple(GROUPS))
-        if execution.bins != [list(GROUPS)]:
-            raise RuntimeError("Invalid browser schedule")
-        started = time.monotonic()
-        identify_runtime(browser, cli_path)
-        setup = time.monotonic() - started
-        records = {}
-        try:
-            run_flow(args, browser, cli_path, records)
-            if list(records) != [case for group in GROUPS.values() for case in group]:
-                raise RuntimeError("Browser continuity group incomplete or reordered")
-        except Exception:
-            print(f"RELAY_BROWSER_NONPASS_MS {int(1000 * (time.monotonic() - started))}", flush=True)
-            raise
-        if not finish(execution, records, setup=setup):
-            raise RuntimeError("Browser validation failed")
-        return
-
-    # Both saved-error rendering and native selection failed under concurrent
-    # browser load. Finish the whole chat sequence before starting other flows.
-    execution = plan("browser", GROUPS, workers=2, setup=0, exclusive=("chat",))
+    # The first three groups share the original database and restart points.
+    # Keep saved-error rendering, native selection and the held SSE stream
+    # free from competing Chrome sessions, including the appearance prelude.
+    adaptive = args.flow == "adaptive"
+    prefix = ("appearance", "chat", "chat-streaming")
+    exclusive = tuple(GROUPS) if args.flow == "all" else prefix if adaptive else ("chat",)
+    execution = plan("browser", GROUPS, workers=2, setup=0, exclusive=exclusive)
     ordered = [group for groups in execution.bins for group in groups]
     if (not 1 <= len(execution.bins) <= 2 or len(ordered) != len(GROUPS)
             or set(ordered) != GROUPS.keys()):
         raise RuntimeError("Invalid browser schedule")
+
+    if args.flow == "all" and execution.bins != [list(GROUPS)]:
+        raise RuntimeError("Invalid browser schedule")
+    shared = args.flow == "all" or adaptive and len(execution.bins) == 1
+    if shared:
+        # On a one-worker plan, keep the complete original fixture order
+        # even when the planner prioritizes a recent failure.
+        execution.bins = [list(GROUPS)]
 
     started = time.monotonic()
     identify_runtime(browser, cli_path)
     setup = time.monotonic() - started
     stop = Event()
 
+    def execute(flow, expected):
+        local = argparse.Namespace(**vars(args))
+        local.flow = flow
+        completed = {}
+        try:
+            run_flow(local, browser, cli_path, completed)
+            if list(completed) != expected:
+                raise RuntimeError("Browser continuity group incomplete or reordered")
+        except Exception:
+            stop.set()
+            print(f"RELAY_BROWSER_NONPASS_MS {int(1000 * (time.monotonic() - started))}", flush=True)
+            raise
+        return completed
+
     def worker(groups):
         records = {}
         for group in groups:
             if stop.is_set():
                 break
-            local = argparse.Namespace(**vars(args))
-            local.flow = group
-            completed = {}
-            try:
-                run_flow(local, browser, cli_path, completed)
-                if list(completed) != GROUPS[group]:
-                    raise RuntimeError("Browser continuity group incomplete or reordered")
-            except Exception:
-                stop.set()
-                print(f"RELAY_BROWSER_NONPASS_MS {int(1000 * (time.monotonic() - started))}", flush=True)
-                raise
-            records.update(completed)
+            records.update(execute(group, GROUPS[group]))
         return records
 
     lanes = [list(lane) for lane in execution.bins]
     records = {}
-    if len(lanes) == 2:
-        if lanes[0][0] != "chat":
-            raise RuntimeError("Invalid exclusive browser group")
-        records.update(worker([lanes[0].pop(0)]))
-    with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
-        for completed in pool.map(worker, lanes):
-            if records.keys() & completed.keys():
-                raise RuntimeError("Duplicate browser result")
-            records.update(completed)
+    if shared:
+        records = execute("all", ordered_cases(GROUPS))
+    else:
+        if len(lanes) == 2:
+            if lanes[0][:len(exclusive)] != list(exclusive):
+                raise RuntimeError("Invalid exclusive browser group")
+            records = execute("prelude" if adaptive else "chat", ordered_cases(exclusive))
+            del lanes[0][:len(exclusive)]
+        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+            for completed in pool.map(worker, lanes):
+                if records.keys() & completed.keys():
+                    raise RuntimeError("Duplicate browser result")
+                records.update(completed)
     if not finish(execution, records, setup=setup):
         raise RuntimeError("Browser validation failed")
 
@@ -232,8 +235,8 @@ def main():
     parser.add_argument("--application-releases", type=Path, help="Fresh directory for the two verified equipment ZIPs")
     parser.add_argument("--intelligence-screenshot", type=Path, help="Optional English desktop Intelligence overview from fixtures")
     parser.add_argument("--intelligence-mobile-screenshot", type=Path, help="Optional Hebrew dark mobile simulators")
-    parser.add_argument("--flow", choices=("all", "scheduled", "dashboards", "intelligence", "console", "chat", "chat-history", "chat-markdown", "chat-research", "chat-streaming", "plan", "appearance", "integrations", "automations", "workspace", "repository", "development", "application", "skills", "platform", "laboratory", "dynamic-evaluation"), default="all",
-                        help="scheduled experiments with isolated groups. all preserves the shared fixture. dashboards covers the general UI, chat and project dashboards.")
+    parser.add_argument("--flow", choices=("all", "adaptive", "scheduled", "dashboards", "intelligence", "console", "chat", "chat-history", "chat-markdown", "chat-research", "chat-streaming", "plan", "appearance", "integrations", "automations", "workspace", "repository", "development", "application", "skills", "platform", "laboratory", "dynamic-evaluation"), default="all",
+                        help="adaptive isolates independent groups after chat. scheduled experiments with isolated groups. all preserves the shared fixture. dashboards covers the general UI, chat and project dashboards.")
     args = parser.parse_args()
     if args.application_releases:
         if args.flow not in {"all", "application"}:
@@ -257,7 +260,7 @@ def main():
                    args.task_trace_screenshot, args.task_trace_mobile_screenshot, args.chat_visual_screenshot):
         if target:
             target.parent.mkdir(parents=True, exist_ok=True)
-    if args.flow in {"all", "scheduled"}:
+    if args.flow in {"all", "adaptive", "scheduled"}:
         run_all(args, browser, cli_path)
     else:
         identify_runtime(browser, cli_path)
@@ -759,7 +762,7 @@ def run_flow(args, browser, cli_path, completed):
             if args.flow == "appearance":
                 print(verify_flow("appearance.js", "RELAY_APPEARANCE_PASS", FIXTURE_ROLE_KEY=key).strip())
                 return
-            if args.flow not in {"all", "console", "dashboards"}:
+            if args.flow not in {"all", "prelude", "console", "dashboards"}:
                 handlers = {
                     "integrations": verify_integrations, "chat-streaming": verify_streaming,
                     "chat-research": verify_chat_research, "plan": verify_plan, "chat": verify_chat,
@@ -778,6 +781,8 @@ def run_flow(args, browser, cli_path, completed):
                 verify_chat()
                 open_chrome(fresh=True, factory_name="streaming")
                 verify_streaming()
+                if args.flow == "prelude":
+                    return
                 open_chrome(fresh=True)
             verify_flow(
                 "console.js", "RELAY_BROWSER_PASS", FIXTURE_ROLE_KEY=key,
@@ -850,6 +855,10 @@ def run_flow(args, browser, cli_path, completed):
             finally:
                 server.terminate()
                 server.wait(timeout=10)
+                # The shared integration ledger also detects unexpected calls
+                # from preceding scenarios. Check their private ledgers too.
+                if args.flow in {"prelude", "console"} and transport_log.exists() and transport_log.stat().st_size:
+                    raise RuntimeError("Unexpected call before integrations")
                 if completed:
                     completed[next(reversed(completed))]["seconds"] += time.monotonic() - boundary
 

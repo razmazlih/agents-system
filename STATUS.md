@@ -10,7 +10,7 @@ Sequential arithmetic and short follow-ups now use the same checked expression. 
 
 [Local comparison](docs/validation/relay-intent-local.md) covers arithmetic, corrections, game rules, chat, cancellation, and a private sandbox build and edit. Browser checks used synthetic research responses. A follow-up probe confirmed an approved source read with injected HTTP and local synthesis. A separate unintended live lookup attempt was interrupted and has no verified result. This candidate has not replaced the running server.
 
-The [adaptive verification candidate](docs/validation/adaptive-verification.md) schedules the full browser and rootless OCI inventories. Review hosted results on the exact proposed merge before acceptance.
+The [adaptive verification candidate](docs/validation/full-validation.md) covers browser, disposable Integration and rootless OCI scheduling. Review hosted results on the exact proposed merge before acceptance.
 
 ## General execution through Auto · 2026-12-14
 

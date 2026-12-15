@@ -72,7 +72,7 @@ COMMANDS = {
         "tests.test_automations_api.AutomationBackupTests.test_v5_memory_survives_v6_upgrade_and_automation_archive",
         "tests.test_capability_workflows.CapabilityMigrationTests.test_v6_snapshot_upgrades_and_reopens_prior_project_data",
         "tests.test_automations_api.SchedulerDefaultTests.test_existing_default_requires_persisted_administrator_authority"],
-    "browser": ["tests/browser/run.py"],
+    "browser": ["tests/browser/run.py", "--flow", "adaptive"],
     "container": ["-m", "scripts.validate_container"],
     "oci": ["-m", "scripts.test_offline", "container"],
     "real-model": ["-m", "scripts.benchmark", "--provider", "local", "--model", MODEL,
@@ -149,9 +149,19 @@ def run_gate(tier, env, *, verification=None):
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
         verification.update(cpu_seconds=round(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, 3),
                             child_maxrss_kib=after.ru_maxrss // (1024 if sys.platform == "darwin" else 1))
+        width = Path(str(path) + ".width")
+        try:
+            if not width.is_symlink() and width.is_file() and width.stat().st_size == 1:
+                value = width.read_bytes()
+                if value in (b"1", b"2"):
+                    verification["planned_workers"] = int(value)
+        except OSError:
+            pass
         if code in (0, 1):
             try:
                 summary = collect(path, expected, identity(tier, state, env), code)
+                if verification.get("planned_workers") != len(summary["workers"]):
+                    raise ValueError("Mismatched worker count")
                 if tier != "browser" and unittest_counts(data)[0]["run"] != len(expected):
                     raise ValueError("Mismatched unittest summary")
                 if snapshot("HEAD") != state:
@@ -560,6 +570,9 @@ def main():
         parser.exit(1, "Another writer used this filename. The existing entry was preserved.\n")
     if "verification" in receipt:
         print("Verification", json.dumps({k: v for k, v in receipt["verification"].items() if k != "cases"}))
+    if args.suite == "browser" and receipt["status"] == "FAILED":
+        print("Browser failure", json.dumps({key: receipt[key] for key in (
+            "browser_failure", "last_scenario", "first_nonpass_seconds") if key in receipt}))
     if "shadow" in receipt:
         print("Adaptive comparison", json.dumps(receipt["shadow"], sort_keys=True))
     print(f"{args.suite} {receipt['status']} {receipt.get('reason', '')}".rstrip())

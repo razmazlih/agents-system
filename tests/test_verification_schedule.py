@@ -86,3 +86,24 @@ class ScheduleTests(unittest.TestCase):
             self.assertFalse(timing_seed("browser", {**files, "tests/browser/new.js": [0o644, "b"]}))
             now.return_value = 100 + 31*86400
             self.assertFalse(timing_seed("browser", files))
+
+    def test_seed_invalidation_tracks_only_affected_modules_and_shared_inputs(self):
+        import json
+        from unittest.mock import patch
+        from scripts.regression.verification import timing_data, timing_seed
+
+        groups = {"tests.test_a": ["tests.test_a.A.first", "tests.test_a.A.second"],
+                  "ops.b.tests.test_b": ["ops.b.tests.test_b.B.third"]}
+        durations = dict(zip(sum(groups.values(), []), [10, 20, 3]))
+        for tier in ("oci", "integration"):
+            files = {"tests/test_a.py": [0o644, "abc"], "ops/b/tests/test_b.py": [0o600, "b"]}
+            seed = json.dumps(timing_data(tier, files, durations, 100))
+            with patch.object(Path, "read_bytes", return_value=seed), patch("time.time", return_value=101):
+                files["tests/test_unrelated.py"] = [0o644, "new"]
+                rows = timing_seed(tier, files, groups)
+                self.assertCountEqual(rows, durations)
+                self.assertEqual(rows["tests.test_a.A.first"]["seconds"], 15 if tier == "integration" else 10)
+                files["tests/test_a.py"][1] = "changed"
+                self.assertEqual(list(timing_seed(tier, files, groups)), ["ops.b.tests.test_b.B.third"])
+                files["requirements.txt"] = [0o644, "changed"]
+                self.assertFalse(timing_seed(tier, files, groups))

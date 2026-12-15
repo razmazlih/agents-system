@@ -6,7 +6,7 @@
 - [x] Review shutdown and replay races, verify the generated app in Chromium and exercise approved research with fixture HTTP and a local model.
 - [ ] Verify live public-source quality under a specific external grant.
 
-- [ ] Review the [full verification worker experiment](docs/validation/adaptive-verification.md) against the original hosted baseline and qualify the merge tree.
+- [ ] Review the [full verification worker results](docs/validation/full-validation.md) against the original hosted baseline and qualify the merge tree.
 
 **Current release target.** An Apple Silicon MacBook running Relay and Ollama natively. Use the [Mac acceptance checklist](docs/MAC_ACCEPTANCE.md) for active release gates. Linux CI and enforcing OCI have independent gates.
 
