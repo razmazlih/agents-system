@@ -1132,6 +1132,30 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((events[-1]["phase"], events[-1]["fallback_reason"], events[-1]["reasoning_applied"]),
                          ("dispatch", "thinking_exhausted", "none"))
 
+    async def test_runtime_pin_requires_the_approved_digest_before_first_dispatch(self):
+        from models import ProviderIdentityError
+
+        tag = self.models[0]
+        gateway = self.gateway(pinned_model=self.model)
+        with gateway.pin_runtime_model(self.model, digest="sha256:" + "1" * 64):
+            for observed in (None, "2" * 64):
+                tag["digest"] = observed
+                events = []
+                budget = RunBudget()
+                with self.subTest(digest=observed), self.assertRaises(ProviderIdentityError):
+                    await gateway.generate(agent="manager", system="Reply.", prompt="שלום", budget=budget,
+                                           requirements=RouteRequest("analysis"), on_route=events.append)
+                self.assertEqual(budget.snapshot()["calls"], 0)
+                self.assertEqual(events[-1]["failure_reason"], "model_identity")
+                self.assertFalse(events[-1]["dispatched"])
+                self.assertEqual(gateway.resources.describe()["active"], 0)
+                self.assertFalse(self.calls)
+            tag["digest"] = "1" * 64
+            self.assertEqual((await self.ask(gateway)).model, self.model)
+        tag["digest"] = "2" * 64
+        self.assertEqual((await self.ask(gateway)).model, self.model)
+        self.assertEqual(len(self.calls), 2)
+
     async def test_replaced_model_is_not_dispatched_again_after_thinking_retry(self):
         tag = self.models[0]
         tag["digest"] = "1" * 64

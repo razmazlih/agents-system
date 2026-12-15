@@ -627,9 +627,18 @@ export function conversationsPage(
     const strengthPolicy = session.execution_strength;
     const strength = strengthPolicy ? depthSlider(t, strengthPolicy,
       draftState.strength ?? conversation.runs.at(-1)?.strength) : null;
-    const strategy = strategySelection(t, signal =>
-      api("projects/" + route(project) + "/learning/strategies", "GET", undefined, signal, {localErrors:true}), request.signal);
-    const canChooseStrategy = () => executionMode === "dynamic" && strength?.value() === "medium" && !replies.length;
+    const strategy = strategySelection(t, (signal, path) =>
+      api("projects/" + route(project) + "/learning/strategies" + (path === "conversation" ? "" : "?path=" + path),
+        "GET", undefined, signal, {localErrors:true}), request.signal);
+    // A compatible route can appear as soon as the operator changes depth.
+    // Keep it reachable when the execution-mode disclosure is collapsed.
+    strength?.element.append(strategy.element);
+    function strategyPath() {
+      if (replies.length) return null;
+      if (executionMode === "dynamic" && strength?.value() === "medium") return "conversation";
+      if (executionMode === "auto" && strength?.value() === "deep") return "auto_deep_graph";
+      return null;
+    }
     const paths = el("textarea", { dir: "ltr", rows: 2 });
     paths.value = draftState.paths;
     paths.addEventListener("input", () => { draftState.paths = paths.value; drafts.set(id, draftState); });
@@ -670,13 +679,13 @@ export function conversationsPage(
       }));
     const optionsContent = el("div", {class:"chat-options-content"}, strength?.element,
       el("details", {class:"chat-routing-options", open:executionMode !== "auto"},
-        el("summary", {}, el("span", {}, modeLabel), modeCurrent), modeChoices, modeHelp, strategy.element));
+        el("summary", {}, el("span", {}, modeLabel), modeCurrent), modeChoices, modeHelp));
     const options = el("div", {id:"chat-options", class:"chat-options-panel", role:"group",
       "aria-label":optionsLabel, inert:true}, el("div", {class:"chat-options-reveal"}, optionsContent));
     const optionsGroup = el("div", {class:"chat-options-group"}, optionsToggle);
     function setOptions(open, focusTarget) {
       options.inert = !open;
-      if (open) strategy.sync(canChooseStrategy(), true);
+      if (open) strategy.sync(strategyPath(), true);
       optionsToggle.setAttribute("aria-expanded", String(open));
       focusTarget?.focus({preventScroll:true});
     }
@@ -686,7 +695,7 @@ export function conversationsPage(
     };
     currentProject.addEventListener("click", () => setOptions(false));
     function showMode() {
-      strategy.sync(canChooseStrategy());
+      strategy.sync(strategyPath());
       const [modeName] = modes.get(executionMode);
       modeCurrent.textContent = modeName;
       showModeHelp(executionMode);
@@ -875,7 +884,7 @@ export function conversationsPage(
     }
 
     function updateControls() {
-      strategy.sync(canChooseStrategy());
+      strategy.sync(strategyPath());
       const latest = conversation.runs.at(-1);
       const panel = runPanels.get(latest?.id);
       const busy = active(panel?.record ?? latest);
@@ -1068,7 +1077,7 @@ export function conversationsPage(
       const priorMode = ["research", "capabilities"].includes(resend?.run.strategy)
         ? "auto" : resend?.run.strategy ?? resend?.run.mode;
       const selectedStrength = resend ? resend.run.strength : strength?.value();
-      const selectedRoute = !resend && canChooseStrategy() && strategy.selection();
+      const selectedRoute = !resend && strategy.selection(strategyPath());
       const payload = {
         ...(selectedRoute ? {runtime_family:selectedRoute.family, runtime_language:selectedRoute.language} : {}),
         prompt, mode: priorMode ?? executionMode,
@@ -1102,6 +1111,7 @@ export function conversationsPage(
           submittedRun = {id:result.id, diagnostic:receipt.diagnostic};
           failedSubmission = null;
           posted = receipt.posted = true;
+          if (selectedRoute && payload.mode === "auto") strategy.clear();
           clearSubmitted(receipt);
           delete draftState.receipt;
           if (visible()) replyEditor.render();

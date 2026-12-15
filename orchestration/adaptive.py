@@ -162,6 +162,15 @@ class TruncatedAnswer(InvalidReport):
     pass
 
 
+def auto_graph_requested(goal, registry, strength, *, selected=None):
+    """A policy may adjust an existing graph, never select one for another route."""
+    if strength not in {"deep", "strong"}:
+        return False
+    if selected is None:
+        selected = route_goal(goal, registry, needs_memory=memory_requested(goal)).mode
+    return selected == "workflow"
+
+
 class AdaptiveRun:
     def __init__(self, registry, gateway, tools, limits, *, strategy: DynamicStrategy | None = None):
         self.registry = registry
@@ -205,15 +214,17 @@ class AdaptiveRun:
                 agent.model, route, input_bytes + 1_000, min(agent.max_output_tokens, 384), budget)
 
         candidates = [agent.id for agent in ranked if available(agent)]
-        requested_graph = mode == "dynamic" or (mode == "auto" and selected == "workflow"
-                                                and strength in {"deep", "strong"})
+        requested_graph = mode == "dynamic" or (
+            mode == "auto" and auto_graph_requested(goal, self.registry, strength, selected=selected))
         if requested_graph:
             budget.limit_calls(DYNAMIC_MODEL_CALLS)
             strategy = self.strategy if strategy is None else strategy
             graph = await self._prepare_graph(goal, history, budget, emit, candidates, worker_cap, strength, strategy)
             if graph is not None:
                 return graph
-            worker_cap = min(worker_cap, strategy.max_agents)
+            # A scoped Auto graph strategy must not change the fixed fallback.
+            fallback = self.strategy if mode == "auto" else strategy
+            worker_cap = min(worker_cap, fallback.max_agents)
             fallback_mode = selected if mode == "auto" else (
                 "direct" if strength == "instant" else "specialist" if worker_cap == 1 else "workflow")
             emit("plan.fallback", {"reason": "Adaptive planning could not construct an admissible graph.",

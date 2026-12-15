@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -20,6 +21,14 @@ from .tool_calls import ToolCall, prepare_tools
 
 
 _runtime_pin = ContextVar("relay_runtime_model_pin", default=None)
+
+
+@dataclass(frozen=True)
+class _RuntimePin:
+    gateway: "Gateway"
+    model: str
+    digest: str | None
+    before_dispatch: Callable[[], Awaitable[None]] | None
 
 
 @dataclass(frozen=True)
@@ -187,7 +196,13 @@ class Gateway:
 
     def _pin(self):
         scoped = _runtime_pin.get()
-        return scoped[1] if scoped and scoped[0] is self else self._instance_pin
+        return scoped.model if scoped and scoped.gateway is self else self._instance_pin
+
+    def runtime_model_fixed(self, model):
+        """True when a policy pin cannot change the current local model choice."""
+        if pinned := self._pin():
+            return pinned == model
+        return self.uses_ollama and self._confirmed_chat_models() == (model,)
 
     def _local_choice(self, agent):
         if pin := self._pin():
@@ -280,8 +295,8 @@ class Gateway:
         return None
 
     @contextmanager
-    def pin_runtime_model(self, model):
-        token = _runtime_pin.set((self, _local_model(model)))
+    def pin_runtime_model(self, model, *, digest=None, before_dispatch=None):
+        token = _runtime_pin.set(_RuntimePin(self, _local_model(model), digest, before_dispatch))
         try:
             yield
         finally:
@@ -740,6 +755,13 @@ class Gateway:
             if self._model_inventory().installed is None:
                 reject("Ollama became unavailable before dispatch.", "ollama_offline")
             self._refresh_model_identities()
+            # A new profile may already have replaced the approved tag when
+            # routing starts. Also compare against the operator's original pin.
+            scoped = _runtime_pin.get()
+            if scoped and scoped.gateway is self and scoped.digest is not None and (
+                    route.model != scoped.model or not profile.digest or "sha256:" + profile.digest != scoped.digest):
+                stage("failed", failure_reason="model_identity", dispatched=False)
+                raise ProviderIdentityError("The selected model no longer matches its runtime policy")
             if self._installed_profile(route.model) != profile:
                 reject("The Ollama model changed or was removed before dispatch.", "model_not_installed")
 
@@ -1004,6 +1026,11 @@ class Gateway:
                        ollama_context=None, ollama_keep_alive=None, on_status=None, tools=(), ollama_think=None,
                        reasoning_requested=None, reasoning_applied=None, require_tool_call=False,
                        on_dispatch=None, on_failure=None, response_schema=None):
+        scoped = _runtime_pin.get()
+        if scoped and scoped.gateway is self and scoped.before_dispatch is not None:
+            # A queued lease or a fallback can outlive the operator's approval.
+            # Check before charging the attempt or publishing a dispatch event.
+            await scoped.before_dispatch()
         cfg = self.settings
         if provider == "local" and self._ollama_context is not None:
             ollama_context = min(ollama_context or self._ollama_context, self._ollama_context)

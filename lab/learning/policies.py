@@ -16,6 +16,8 @@ SHA = r"[a-f0-9]{40}"
 
 
 VERSION = 1
+# Distinct protected comparisons and independent administrator review for each entry path.
+AUTO_GRAPH_PATH = "auto_deep_graph"
 FAMILIES = frozenset(range(1, 11))
 HOST_FIELDS = ("os", "arch", "cpu_cores", "ram_mib", "vram_mib", "device_digest")
 _HASH = r"[a-f0-9]{64}"
@@ -74,7 +76,7 @@ def _validate_scope(scope):
     if (
         type(scope) is not dict
         or scope.keys() != _SCOPE_FIELDS
-        or scope["path"] != "conversation"
+        or scope["path"] not in ("conversation", AUTO_GRAPH_PATH)
         or type(scope["family"]) is not int
         or scope["family"] not in FAMILIES
         or scope["language"] not in ("en", "he")

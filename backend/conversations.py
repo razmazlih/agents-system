@@ -260,8 +260,9 @@ async def _route_message(request, project, conversation, message, submission, su
         **({"local_answer": True} if selected.local_answer or (exclude_web and mode == "auto") else {}),
         **({"capability_report": True} if selected.intent == "capabilities" else {}),
         **({"submission": submission} if submission else {}),
+        # When Auto chooses a dedicated executor, no graph settings apply.
         **({"runtime_route": (message.runtime_family, message.runtime_language)}
-           if message.runtime_family is not None or message.runtime_language is not None else {}))
+           if mode == message.mode and message.runtime_family is not None else {}))
 
 
 @router.get(_RUN)
