@@ -113,7 +113,7 @@ cd agents-system
 
 במהלך פיתוח, `.venv/bin/python -m scripts.test_offline` בוחר בדיקות לפי ההבדל מול HEAD, כולל קבצים חדשים. כדי לבחון ענף שלם השתמשו ב־`run --base origin/main` אחרי עדכון הענף המרוחק. `plan` מסביר את הבחירה ו־`watch` מאפשר בדיקה חוזרת באותו תהליך. לפני קומיט עדיין נדרשת הרצה מלאה. [פקודות ומדיניות](TESTING.md#adaptive-development-checks) · [מדידות ומגבלות](docs/validation/adaptive-regression-engine.md)
 
-לאחר ההתקנה אפשר להריץ את בדיקות היחידה על המק. Linux משמש ל־CI ולבדיקות בידוד OCI. למסלול האינטגרציה המלא ב־Linux, התקינו את התלויות עם `RELAY_LINUX_VALIDATION=1 ./scripts/setup --with-postgres` ואת כלי PostgreSQL לפי מדריך הבדיקות. לאחר ההתקנה, `.venv/bin/python -m scripts.test_offline integration --with-postgres` מפעיל מסד זמני ומסיר אותו בסיום. [דרישות ופקודות לכל מסלול](TESTING.md#offline-regression)
+לאחר ההתקנה אפשר להריץ את בדיקות היחידה על המק. להרצה מלאה במק עם Docker ותמונת בדיקות מקומית מתאימה, השתמשו ב־`./scripts/test_offline_linux IMAGE --with-postgres`. הרצה ישירה של כל הבדיקות ב־macOS תיכשל בבדיקות שדורשות יכולות של ליבת Linux. Linux משמש ל־CI ולבדיקות בידוד OCI. למסלול האינטגרציה המלא ב־Linux, התקינו את התלויות עם `RELAY_LINUX_VALIDATION=1 ./scripts/setup --with-postgres` ואת כלי PostgreSQL לפי מדריך הבדיקות. לאחר ההתקנה, `.venv/bin/python -m scripts.test_offline integration --with-postgres` מפעיל מסד זמני ומסיר אותו בסיום. [דרישות ופקודות לכל מסלול](TESTING.md#offline-regression)
 
 ```sh
 .venv/bin/python -m scripts.test_offline unit
