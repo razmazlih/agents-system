@@ -2,6 +2,8 @@
 
 ## Verified arithmetic in Auto · 2026-12-15
 
+Sequential arithmetic and short follow-ups now use the same checked expression. Model interpretations remain subject to review.
+
 [Chrome and local-model checks](docs/validation/relay-math.md) cover exact compound expressions, step replay, free discussion and invalid inputs in a disposable instance based on 0185efa. This arithmetic change has not been installed on the active server.
 
 ## Auto chat stabilization · 2026-12-15

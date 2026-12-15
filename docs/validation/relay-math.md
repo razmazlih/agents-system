@@ -22,3 +22,11 @@ No tool dispatch, web approval or page error was observed. Both Qwen calls were 
 ![Verified Hebrew calculation and subsequent explanation](../screenshots/relay-math-he.png)
 
 The Adaptive Regression Engine selected the full offline run for a protected boundary change. All 1,854 tests passed in 149.584 seconds with zero reused results in network-disabled Linux with temporary PostgreSQL. A separate seeded check (81734) compared 1,659 defined compound expressions and their follow-up derivations against independently composed rational values. This local evidence does not include hosted CI or deployment.
+
+## Natural-language follow-up
+
+A fresh Chrome Auto session on the candidate returned 80 for a starting value of 60 with 40 added and 20 subtracted. The single-word Hebrew request for explanation yielded 60 + 40 = 100 and 100 - 20 = 80. Starting with 23, adding 7 and then multiplying by 4 returned 120. Both explanations used zero model calls. [Hebrew chat](../screenshots/relay-sequence-he.png)
+
+Gemma 3 4B proposed expressions for two free-form product-of-difference requests in English and Hebrew using 159 and 156 tokens. The exact evaluator returned 66 and 28. Follow-ups replayed the same checked expressions without inference. Both interpretations retained needs_review. No approvals or browser errors were observed across eight turns.
+
+The full offline regression run passed 1,857 tests with zero reused results in 144.056 seconds.

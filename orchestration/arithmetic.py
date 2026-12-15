@@ -38,6 +38,48 @@ class _Invalid(Exception):
     pass
 
 
+# A time-ordered instruction applies each verb to the previous result. Only
+# signed scalar arguments are admitted, so a verb cannot absorb another clause.
+_SCALAR = r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)"
+_START = re.compile(
+    rf"(?:start with |begin with |take |(?:התחל|נתחיל|מתחילים) (?:עם |מ-?))?({_SCALAR})")
+_ACTION = re.compile(
+    rf"(?:[,;] *| )(?P<order>(?:and )?then |ו?אז |ו?אחר כך |ו?לאחר מכן )?"
+    rf"(?P<link>after |and |ו?(?:אחרי|לאחר) ש|ו)?"
+    rf"(?:(?P<add>add(?:ing)? |(?:מוסיפים|נוסיף|תוסיף|הוסף|להוסיף) )"
+    rf"|(?P<subtract>subtract(?:ing)? |(?:מחסרים|מפחיתים|מורידים|נחסר|נפחית|החסר|הפחת|תחסיר|תפחית) )"
+    rf"|(?P<multiply>multiply(?:ing)? (?:(?:it|the result) )?by |(?:מכפילים|נכפיל|הכפל|תכפיל) (?:את התוצאה )?ב[- ]?)"
+    rf"|(?P<divide>divid(?:e|ing) (?:(?:it|the result) )?by |(?:מחלקים|נחלק|חלק|תחלק) (?:את התוצאה )?ב[- ]?)"
+    rf"|(?P<infix>[+*/-]|plus|minus|times|divided by|ועוד|פלוס|פחות|מינוס|כפול|חלקי) )(?P<amount>{_SCALAR})")
+_VERB_OPERATORS = {"add": "+", "subtract": "-", "multiply": "*", "divide": "/"}
+
+
+def _sequence(text):
+    text = text.removesuffix(".")
+    start = _START.match(text)
+    if not start:
+        return None
+    pos, expression = start.end(), start[1]
+    previous = None
+    while pos < len(text):
+        step = _ACTION.match(text, pos)
+        if not step:
+            return None
+        if step["infix"]:
+            op = _WORDS.get(step["infix"], step["infix"])
+            # "after adding 3 minus 2" is additive. "after adding 3 times 2"
+            # has two plausible groupings unless the speaker says "then".
+            if not step["order"] and previous and not (op in "+-" and previous == "+"):
+                return None
+        else:
+            if previous and not (step["order"] or step["link"] or text[pos] in ",;"):
+                return None
+            op = next(symbol for verb, symbol in _VERB_OPERATORS.items() if step[verb])
+        expression = f"({expression} {op} {step['amount']})"
+        previous, pos = op, step.end()
+    return expression if previous else None
+
+
 def _tokens(text):
     result = []
     pos = 0
@@ -179,6 +221,8 @@ def parse(text: str) -> Calculation | None:
     if re.search(r"[0-9]\.[0-9]+\.", text):
         return None
     tokens = _tokens(text)
+    if tokens is None and (sequence := _sequence(text)):
+        tokens = _tokens(sequence)
     if tokens is None or not any(t in _PRECEDENCE for t in tokens):
         return None
     try:

@@ -298,3 +298,38 @@ class BoundedArithmeticTest(unittest.TestCase):
                 self.assertIsNone(result.value)
                 self.assertEqual(result.steps, ())
                 self.assertEqual(result.signature, ())
+
+
+class SequentialArithmeticTest(unittest.TestCase):
+    def test_temporal_transforms_use_the_running_result(self):
+        from orchestration.arithmetic import parse
+
+        for request, expression in (
+            ("כמה זה 60 אחרי שמוסיפים 40 פחות 20?", "(60 + 40) - 20"),
+            ("התחל עם 5, הוסף 3 ואז הכפל את התוצאה ב־2", "(5 + 3) * 2"),
+            ("כמה זה 18 לאחר שמחסרים 3 ואחר כך מחלקים ב-4?", "(18 - 3) / 4"),
+            ("What is 14 after adding 3 and then multiplying by 2?", "(14 + 3) * 2"),
+            ("Start with 9.5, subtract 1.5, then divide the result by 4.", "(9.5 - 1.5) / 4"),
+            ("5 plus 2 then multiply by 3", "(5 + 2) * 3"),
+            ("5 plus 2 times 3", "5 + (2 * 3)"),
+            ("20 + 4 then divide by 3", "(20 + 4) / 3"),
+            ("Begin with -4, add 6, multiply by -3, then divide by 5.", "((-4 + 6) * -3) / 5"),
+        ):
+            with self.subTest(request=request):
+                self.assertEqual(parse(request), parse(expression))
+        self.assertEqual(parse("Start with 8, add 4 then divide by 0").error, "zero_division")
+
+    def test_incomplete_ambiguous_or_external_actions_are_out_of_scope(self):
+        from orchestration.arithmetic import parse
+
+        for text in (
+            "What is 60 after adding 40 times 2?",
+            "Start with 11, add 5 or subtract 3",
+            "What is 6 after adding 7 then multiplying by",
+            "כמה זה 10 אחרי שמוסיפים 3 ואז שולחים את התוצאה?",
+            "Build a program that starts with 3, then add 8",
+            "Start with 4, add 5 then divide by 2 and round down.",
+            "Start with 4, subtract 5 minus 2",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(parse(text))

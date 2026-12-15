@@ -12,6 +12,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from backend import math_interpretation
 from backend.chat_research import select_research_query, submit_research
 from backend.extensions import execution_capabilities
 from backend.local_page import run_local_page
@@ -562,8 +563,7 @@ class ConversationRuns:
                 persist=lambda cursor: self.store.save_engineering_progress(run_id, "repository", cursor, budget.snapshot()))
         engineering = record.get("strategy") == "engineering"
         read_only = engineering and delivery.get("intent") == "test"
-        # Resolve again from the immutable user transcript on resume. Never use an
-        # assistant answer, a summary or a model-proposed expression as an operand.
+        # Resolve from user operands only. Revalidate saved interpretations on replay.
         exact = None
         saved_plan = record["plan"]
         if (not engineering and record["mode"] == "auto" and not replies
@@ -572,6 +572,9 @@ class ConversationRuns:
             turns = self.store.routing_turns(conversation, run_id)
             history = [item["content"] for item in turns if item["role"] == "user"]
             exact = math_request(goal, history)
+            if exact is None and (record.get("submission_receipt") or {}).get("answer_policy") == "answer":
+                exact = await math_interpretation.resolve(
+                    self.store, record, goal, history, self.orchestrator.gateway, budget)
             if exact is not None:
                 if exact.calculation.error:
                     emit_error = {"method": "arithmetic", "reason": exact.calculation.error}
@@ -845,6 +848,11 @@ class ConversationRuns:
                                               math_request=exact)
                         if review["status"] != "passed":
                             raise InvalidReport("The exact calculation did not pass verification.")
+                        if exact.interpreted:
+                            review["status"] = "needs_review"
+                            review["criteria"].append({"id": "interpretation", "method": "model",
+                                "description": "Check whether the expression reflects the question.",
+                                "status": "unverified", "detail": "The arithmetic passed. The interpretation needs review."})
                         await publish(answer)
                         result = {"answer": answer, "verification": review, "sources": [], "simulated": False}
                     if type(result) is not dict or (step.id == plan.nodes[-1].id and (

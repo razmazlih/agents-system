@@ -217,6 +217,7 @@ _SHOW = re.compile(
     r"(?:how did you|show me how you) (?:calculate (?:that|it)|get (?:that|this|there))|show me how you calculated (?:that|it))|"
     r"(?:(?:בבקשה|אפשר) )?(?:(?:תרא[הי]|הרא[הי]|להראות|להסביר|הסבר|הסבירי|תסבירי?) (?:לי )?(?:את )?"
     r"(?:דרך (?:ה)?חישוב|ה?חישוב|ה?שלבים|ה?דרך|ה?פתרון)|(?:תראה (?:לי )?)?איך (?:חישבת(?: את זה)?|הגעת (?:לזה|לתוצאה)))"
+    r"|(?:please )?(?:explain|explain that|explain it|תסבירי?|הסבר|תפרטי?)(?: לי| בבקשה)?"
     r"|step by step|שלב (?:אחרי|אחר) שלב)(?: step by step| שלב (?:אחרי|אחר) שלב)?[.!?]*")
 _SHOW_SUFFIX = re.compile(r"(?:[,.?;]+\s*|\s+(?:and |ו)?)(" + _SHOW.pattern + r")$")
 
@@ -227,6 +228,7 @@ class MathRequest:
     calculation: Calculation
     explain: bool
     hebrew: bool
+    interpreted: bool = False
 
     def verified_steps(self):
         """Check every displayed equation separately from expression evaluation."""
@@ -264,6 +266,8 @@ class MathRequest:
     def message(self):
         if self.calculation.error:
             errors = {
+                "interpretation": ("לא הצלחתי לזהות את הפעולות בוודאות. אפשר לכתוב את התרגיל בסימני חשבון?",
+                                   "I couldn't identify the operations reliably. Could you write the expression using math symbols?"),
                 "zero_division": ("אין אפשרות לחלק באפס.", "Division by zero is undefined."),
                 "undefined": ("הביטוי אינו מוגדר.", "This expression is undefined."),
                 "non_integer_power": ("החישוב המדויק תומך רק במעריכים שלמים.",
@@ -273,9 +277,12 @@ class MathRequest:
             he, en = errors.get(self.calculation.error, ("בדקו את הסוגריים ואת סימני הפעולות בביטוי.",
                                                          "Check the parentheses and operators in the expression."))
             return he if self.hebrew else en
-        if not self.explain:
-            return str(self.calculation.value)
         lines = []
+        if self.interpreted:
+            label = "כך פירשתי את השאלה" if self.hebrew else "I interpreted the question as"
+            lines.append(f"{label} `{self.expression.removeprefix('Calculate ')}`.")
+        if not self.explain:
+            return "\n\n".join([*lines, str(self.calculation.value)])
         if len(self.calculation.steps) > 1:
             lines.append("נחשב קודם בתוך סוגריים, אחר כך חזקות, כפל וחילוק, ולבסוף חיבור וחיסור."
                          if self.hebrew else
@@ -284,6 +291,13 @@ class MathRequest:
         lines.extend(f"{i}. `{step}`" for i, step in enumerate(self.calculation.steps, 1))
         conclusion = "התוצאה היא" if self.hebrew else "The result is"
         return "\n\n".join([*lines, f"{conclusion} **{self.calculation.value}**."])
+
+
+def explanation_source(prompt, history):
+    """Return only the user turn directly connected by a chain of requests for steps."""
+    if not _SHOW.fullmatch(_text(prompt)):
+        return None
+    return next((turn for turn in reversed(history[-6:]) if not _SHOW.fullmatch(_text(turn))), None)
 
 
 def math_request(prompt: str, history) -> MathRequest | None:
