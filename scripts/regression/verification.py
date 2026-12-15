@@ -67,24 +67,57 @@ STORAGE_ERRORS = (OSError, sqlite3.Error, ValueError, subprocess.SubprocessError
 def timing_inputs(tier, files):
     # Compare Git semantics across checkout umasks. This fingerprint is for
     # time hints only. A receipt always uses the complete effective snapshot.
-    prefixes = ("tests/browser/",) if tier == "browser" else (
-        "tests/test_", "execution/", "infrastructure/", "requirements", "scripts/regression/oci.py")
+    prefixes = {
+        "browser": ("tests/browser/",),
+        "oci": ("execution/", "infrastructure/", "requirements", "scripts/regression/oci.py"),
+        "integration": ("requirements", "scripts/postgres_test_database.py"),
+    }[tier]
     return digest({k: [bool(mode & 0o111), content] for k, (mode, content) in files.items()
                    if k.startswith(prefixes)})
 
 
-def timing_seed(tier, files):
+def _module_input(module, files):
+    # Unittest IDs in these lanes are module.Class.method. Unknown modules
+    # receive the ordinary cold estimate and are still fully discovered.
+    path = module.replace(".", "/") + ".py"
+    if path in files:
+        mode, content = files[path]
+        return digest([bool(mode & 0o111), content])
+
+
+def timing_data(tier, files, seconds, observed):
+    """Encode case durations for OCI and per-module mean durations for integration."""
+    from statistics import mean
+    samples = {}
+    for case, duration in seconds.items():
+        samples.setdefault(case.rsplit(".", 2)[0], []).append(duration)
+    if tier == "integration":
+        seconds = {key: round(mean(values), 5) for key, values in samples.items()}
+    return dict(observed=observed, inputs=timing_inputs(tier, files), seconds=seconds,
+                modules={key: _module_input(key, files) for key in samples})
+
+
+def timing_seed(tier, files, groups=None):
     """Reviewed duration hints for fresh runners. No commands or accepted results."""
     from scripts.regression.schedule import MAX_AGE
-    if tier not in {"browser", "oci"}:
+    if tier not in {"browser", "oci", "integration"}:
         return {}
     try:
         data = json.loads(Path(__file__).with_name(f"{tier}-times.json").read_bytes())
         if (not 0 <= time.time() - data["observed"] <= MAX_AGE
                 or data["inputs"] != timing_inputs(tier, files)):
             return {}
+        times = data["seconds"]
+        if tier != "browser":
+            valid = {module for module, stamp in data["modules"].items()
+                     if stamp and stamp == _module_input(module, files)}
+            if tier == "integration":
+                times = {case: times[module] for module, cases in groups.items()
+                         if module in valid and module in times for case in cases}
+            else:
+                times = {case: value for case, value in times.items() if case.rsplit(".", 2)[0] in valid}
         return {key: dict(seconds=seconds, runs=1, failures=0, updated=data["observed"])
-                for key, seconds in data["seconds"].items()}
+                for key, seconds in times.items()}
     except (OSError, TypeError, AttributeError, KeyError, ValueError, OverflowError):
         return {}
 
@@ -96,8 +129,8 @@ def plan(tier, groups, *, workers, setup, exclusive=()):
         stats = history.read()
     except STORAGE_ERRORS:
         history, stats = None, {}
-    if tier in {"browser", "oci"}:
-        stats = {**timing_seed(tier, state.files), **stats}
+    if tier in {"browser", "oci", "integration"}:
+        stats = {**timing_seed(tier, state.files, groups), **stats}
     overhead = "@setup/" + tier
     if overhead in stats:
         setup = forecast({overhead: [overhead]}, stats)[overhead]
@@ -111,8 +144,12 @@ def plan(tier, groups, *, workers, setup, exclusive=()):
     assigned = [group for lane in bins for group in lane]
     if (not all(bins) or len(assigned) != len(groups) or set(assigned) != groups.keys()):
         raise ValueError('Incomplete plan')
-    return Execution(tier, groups, bins, estimates, state, time.monotonic(), history,
-                     os.environ.pop("RELAY_VERIFICATION_REPORT", None))
+    report = os.environ.pop("RELAY_VERIFICATION_REPORT", None)
+    if report:
+        # Retain the attempted width even if a worker crashes before finish().
+        with Path(report + ".width").open("x") as stream:
+            stream.write(str(len(bins)))
+    return Execution(tier, groups, bins, estimates, state, time.monotonic(), history, report)
 
 
 def finish(execution, records, *, setup=None):
@@ -143,7 +180,7 @@ def finish(execution, records, *, setup=None):
 
 
 def run_offline(suite, tier):
-    """Keep module fixtures intact and the shared PostgreSQL lane serial."""
+    """Preserve discovery order within each module, including class fixtures."""
     import unittest
     from scripts.regression.worker import TimedResult
     from scripts.test_offline import cases
@@ -153,7 +190,12 @@ def run_offline(suite, tier):
         key = case.id()
         inventory[key] = case
         groups.setdefault(case.__class__.__module__, []).append(key)
-    execution = plan(tier, groups, workers=1, setup=0)
+    disposable = tier == "integration" and all(os.environ.get(key) for key in (
+        "RELAY_SHARED_TEST_DSN", "RELAY_SHARED_RESTORE_TEST_DSN"))
+    execution = plan(tier, groups, workers=2 if disposable else 1, setup=1.0)
+    if len(execution.bins) > 1:
+        from scripts.regression import parallel
+        return parallel.run(execution)
     ordered = unittest.TestSuite(inventory[key] for name in execution.bins[0] for key in groups[name])
     result = unittest.TextTestRunner(verbosity=2, resultclass=TimedResult).run(ordered)
     if not finish(execution, result.records) and result.wasSuccessful() and not result.skipped:
@@ -182,7 +224,8 @@ def collect(path, expected, binding, code):
         raise ValueError("Missing execution inventory")
     data = json.loads(path.read_bytes(), object_pairs_hook=_unique)
     records, bins = data["records"], data["bins"]
-    if data["identity"] != binding or not 1 <= len(bins) <= 2:
+    if (data["identity"] != binding or not isinstance(bins, list) or not 1 <= len(bins) <= 2
+            or any(not isinstance(lane, dict) or not isinstance(lane["ids"], list) for lane in bins)):
         raise ValueError("Foreign execution")
     assigned = [case for lane in bins for case in lane["ids"]]
     if len(assigned) != len(expected) or set(assigned) != expected:

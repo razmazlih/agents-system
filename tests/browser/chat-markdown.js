@@ -286,8 +286,13 @@ async (page) => {
     ensure(await action.evaluate(node => node === document.activeElement), "Tab skipped the selection action");
     await page.keyboard.press("Enter");
     await editor.waitFor();
-    const wordBounds = await firstWord.boundingBox();
-    const editorBounds = await editor.boundingBox();
+    // The quote preview resizes the transcript. Compare both rectangles
+    // in one layout frame, keeping the same position and overlap assertions.
+    const [wordBounds, editorBounds] = await firstWord.evaluate((word, popup) => [
+      word.getBoundingClientRect().toJSON(), popup.getBoundingClientRect().toJSON()
+    ], await editor.elementHandle());
+    ensure([wordBounds, editorBounds].every(rect => rect.width > 0 && rect.height > 0),
+      "Selected word or quote editor disappeared before measuring");
     const gap = Math.max(0, editorBounds.y - wordBounds.y - wordBounds.height, wordBounds.y - editorBounds.y - editorBounds.height);
     ensure(gap <= 32 && editorBounds.x <= wordBounds.x + wordBounds.width && editorBounds.x + editorBounds.width >= wordBounds.x,
       "Reply editor did not open beside the selected word");

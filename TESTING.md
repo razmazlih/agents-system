@@ -1,6 +1,6 @@
 # Verification
 
-[Full verification and rollback](docs/validation/adaptive-verification.md) · [Hosted baseline](docs/validation/verification-baseline.md)
+[Full verification and rollback](docs/validation/full-validation.md) · [Hosted baseline](docs/validation/verification-baseline.md)
 
 Use the existing environments for each tier. Each output path must be fresh. Browser requires the locked CLI on PATH. The OCI command requires an immutable local fixture ID and a rootless daemon with delegated controllers.
 
@@ -12,7 +12,7 @@ RELAY_REGRESSION_SHADOW=1 .venv/bin/python -m scripts.validation_evidence unit -
 RELAY_VERIFICATION_SERIAL=1 .venv/bin/python -m scripts.validation_evidence browser --output output/browser-serial.json
 ```
 
-The serial control uses the same complete inventory. Compare gate duration and child CPU alongside `verification.workers`. Treat a failed run as failed even if another attempt passes.
+Set `RELAY_VERIFICATION_SERIAL=1` for Integration or OCI as well. The serial control uses the same complete inventory. Compare gate duration and child CPU alongside `verification.workers`. Treat a failed run as failed even if another attempt passes.
 
 ## Adaptive development checks
 

@@ -4,6 +4,8 @@ Codex started with a clean Cloud checkout of `1d5206a` and fetched `main` at `b4
 
 [Hosted baseline and cache decision](verification-baseline.md) · [Development selection](adaptive-regression-engine.md) · [Delivery policy](adaptive-delivery.md)
 
+For the next revision see [bounded full validation](full-validation.md). The execution path below describes this earlier experiment.
+
 ## Execution path
 
 1. Existing discovery and most-specific lane rules own membership. A new unittest module defaults to integration. Browser reconciles the on-disk scenario set with the ordered fixture groups and refuses an unmapped file. Two invocations of application.js have distinct identities. The separately installed model flow and the JS helper stay outside the mock browser gate.

@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 from types import SimpleNamespace
+from threading import Barrier, Lock
 import unittest
 from unittest.mock import patch
 
@@ -95,6 +96,54 @@ class BrowserScheduleTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "saved_failure"):
             self.execute([groups[1::2], groups[::2]], fail)
         self.assertEqual(calls, ["chat"])
+
+    def test_adaptive_prelude_finishes_before_independent_lanes(self):
+        groups = list(run.GROUPS)
+        lanes = [groups[:3] + groups[3::2], groups[4::2]]
+        calls, lock = [], Lock()
+        rendezvous = Barrier(2, timeout=5)
+
+        def complete(args, browser, cli, records):
+            with lock:
+                calls.append(args.flow)
+            if args.flow == "prelude":
+                for case in run.ordered_cases(groups[:3]):
+                    records[case] = {"seconds": 1, "outcome": "passed"}
+                return
+            if args.flow in (lanes[0][3], lanes[1][0]):
+                rendezvous.wait()
+            self.complete(args, browser, cli, records)
+
+        results = self.execute(lanes, complete, flow="adaptive")
+        self.assertEqual(calls[0], "prelude")
+        self.assertCountEqual(calls[1:], groups[3:])
+        self.assertCountEqual(results, run.ordered_cases(groups))
+        with self.assertRaisesRegex(RuntimeError, "exclusive"):
+            self.execute([list(reversed(lanes[0])), lanes[1]], complete, flow="adaptive")
+
+    def test_adaptive_serial_keeps_shared_fixture_even_after_priority_sort(self):
+        def shared(args, browser, cli, records):
+            self.assertEqual(args.flow, "all")
+            for case in run.ordered_cases(run.GROUPS):
+                records[case] = {"seconds": 1, "outcome": "passed"}
+
+        self.execute([list(reversed(run.GROUPS))], shared, flow="adaptive")
+
+    def test_adaptive_interruption_is_terminal(self):
+        groups = list(run.GROUPS)
+        calls = []
+
+        def crash(args, browser, cli, records):
+            calls.append(args.flow)
+            if args.flow == "prelude":
+                for case in run.ordered_cases(groups[:3]):
+                    records[case] = {"seconds": 1, "outcome": "passed"}
+            else:
+                raise TimeoutError()
+
+        with self.assertRaises(TimeoutError):
+            self.execute([groups[:4], groups[4:]], crash, flow="adaptive")
+        self.assertNotIn("all", calls)
 
     def test_first_failure_timing_is_numeric_and_bounded(self):
         from scripts.validation_evidence import browser_failure_metadata
