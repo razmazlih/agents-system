@@ -24,5 +24,8 @@ wait "$builder" || build_status=$?
 echo "OCI setup joined after ${SECONDS}s (build exit $build_status)"
 if (( compose_status || build_status )); then exit 1; fi
 image=$(cat "$iid")
-[[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]
+if ! [[ "$image" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    echo "Expected an immutable execution image ID." >&2
+    exit 1
+fi
 echo "RELAY_EXECUTION_IMAGE=$image" >> "${GITHUB_ENV:?}"

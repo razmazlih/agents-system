@@ -97,6 +97,28 @@ class IngressTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("style-src 'self' 'unsafe-inline'" if allowed else "style-src 'self'", csp)
                 self.assertEqual("style-src-attr 'none'" in csp, allowed)
 
+    async def test_compose_annotation_styles_follow_local_console_port(self):
+        async def console(scope, receive, send):
+            await HTMLResponse("<h1>Console</h1>")(scope, receive, send)
+
+        keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
+        app = Ingress(console, Access(keys), local_port=8781, compose_local_access=True)
+        transport = httpx.ASGITransport(app=app, client=("172.18.0.1", 54321))
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8781") as client:
+            for path, headers, allowed in (
+                ("/", {}, True),
+                ("/index.html", {"sec-fetch-dest": "document"}, True),
+                ("/", {"host": "127.0.0.1:8780"}, False),
+                ("/", {"via": "proxy"}, False),
+                ("/", {"sec-fetch-site": "cross-site"}, False),
+                ("/api/test", {}, False),
+            ):
+                response = await client.get(path, headers=headers)
+                policy = response.headers["content-security-policy"].split("; ")
+                self.assertEqual("style-src 'self' 'unsafe-inline'" in policy, allowed)
+                self.assertEqual("style-src-attr 'none'" in policy, allowed)
+                self.assertIn("script-src 'self'", policy)
+
     async def test_authentication_follows_the_router_through_a_mount(self):
         keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
         mounted = FastAPI()

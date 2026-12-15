@@ -369,8 +369,9 @@ class IntegrationAPITests(unittest.IsolatedAsyncioTestCase):
         fixture = DeliveryFixture()
         fixture.repository, fixture.endpoint = remote.REPO, remote.API
         fixture.suffix = "accept-" + "1" * 24
-        arguments = SimpleNamespace(action="prepare", check_remote=False, confirm=None, state=self.directory / "qualification",
-                                    broker_socket=str(self.directory / "fixture.sock"), project="one", source="invoice", **fixture.pins)
+        root = self.directory.resolve(strict=True)
+        arguments = SimpleNamespace(action="prepare", check_remote=False, confirm=None, state=root / "qualification",
+                                    broker_socket=str(root / "fixture.sock"), project="one", source="invoice", **fixture.pins)
         async def broker_call(_broker, project, operation, args=None):
             return await fixture.call(project, operation, args)
         def delete_lease(job, token):
