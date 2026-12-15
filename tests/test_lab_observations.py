@@ -42,6 +42,113 @@ class ObservationTests(unittest.TestCase):
     def packet(self, limit=64):
         return collect_outcomes(self.store._db, project="default", limit=limit)
 
+    @staticmethod
+    def design_attempt(attempt, digest, *, provider="local", **overrides):
+        return [
+            ("model.call", {"node_id": "design", "attempt": attempt, "output_tokens": 32,
+                            "provider": provider, "simulated": provider == "mock", "model": PRIVATE}),
+            ("engineering.draft_diagnostic", {"node_id": "design", "category": "browser_effect_missing",
+                                              "attempt": attempt, "output_tokens": 32, "draft_digest": digest,
+                                              "query": PRIVATE, "argv": [PRIVATE], **overrides}),
+        ]
+
+    def test_repeated_web_design_rejection_is_one_text_free_planning_observation(self):
+        first, second = self.design_attempt(1, "a"*64), self.design_attempt(2, "b"*64)
+        mixed = first + self.design_attempt(2, "c"*64, category=PRIVATE) + second
+        run = self.task(code="verification_failed", events=mixed + first + second)
+        self.task(code="verification_failed", events=first + self.design_attempt(2, "d"*64, provider="mock"))
+        self.task(code="verification_failed", events=first + second, project="other")
+        # Inspect the actual SQLite boundary as well as the final report.
+        projected = []
+        db = self.store._db
+        factory = db.row_factory
+        try:
+            def capture(cursor, row):
+                projected.extend(row)
+                return factory(cursor, row) if factory else row
+            db.row_factory = capture
+            packet = self.packet()
+        finally:
+            db.row_factory = factory
+        report = analyze_observations(packet)
+        self.assertEqual(report["sampled"], 2)
+        self.assertEqual(report["categories"]["planning"], 1)
+        self.assertEqual(report["simulated_categories"]["planning"], 1)
+        self.assertEqual(report["unclassified_terminal_failures"], 0)
+        finding, = report["findings"]
+        self.assertEqual((finding["signal"], finding["count"]), ("browser_effect_missing", 1))
+        self.assertEqual(finding["refs"], [r["ref"] for r in packet["rows"] if r["provenance"] == "local_reported"])
+        self.assertEqual(finding["root_cause_status"], "hypothesis")
+        self.assertTrue(finding["next_check"] and finding["counterevidence"])
+        self.assertEqual(report["reproducibility"]["replayed"], 0)
+        self.assertNotIn(run, json.dumps([packet, report]))
+        for private in (PRIVATE, "a"*64, "b"*64, "c"*64, "d"*64):
+            self.assertNotIn(private, json.dumps([projected, packet, report]))
+
+    def test_each_repeated_browser_signal_needs_its_own_pair_of_rejections(self):
+        def conflict(n, letter):
+            return self.design_attempt(n, letter * 64, category="browser_state_conflict")
+
+        missing = self.design_attempt(1, "a"*64)
+        self.task(code="verification_failed", events=missing + conflict(2, "b"))
+        self.task(code="verification_failed", events=conflict(1, "c") + conflict(2, "c"))
+        self.task(code="verification_failed", events=conflict(1, "d") + conflict(2, "e"))
+        self.task(code="verification_failed", events=missing + self.design_attempt(2, "f"*64)
+                  + conflict(3, "c") + conflict(4, "d"))
+        self.task(code="browser_state_conflict")
+        packet = self.packet()
+        report = analyze_observations(packet)
+        self.assertEqual(report["categories"]["planning"], 2)
+        self.assertEqual(report["unclassified_terminal_failures"], 3)
+        self.assertEqual({v["signal"]: v["count"] for v in report["findings"]},
+                         {"browser_effect_missing": 1, "browser_state_conflict": 2})
+        for mutation in ({"source": "task"}, {"source": "automation"}, {"status": "completed"}):
+            row = {**packet["rows"][0], "signals": ["browser_state_conflict"], **mutation}
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                validate_observations({"version": 1, "rows": [row]})
+
+    def test_nul_terminated_prefixes_cannot_alias_a_different_design_or_terminal_code(self):
+        first = self.design_attempt(1, "a"*64)
+        second = self.design_attempt(2, "b"*64)
+        self.task(code="verification_failed\0other", events=first + second)
+        for index, field in ((0, "provider"), (0, "node_id"), (1, "category"), (1, "node_id"), (1, "draft_digest")):
+            events = list(second)
+            kind, detail = events[index]
+            events[index] = (kind, {**detail, field: detail[field] + "\0other"})
+            self.task(code="verification_failed", events=first + events)
+        self.task(code="verification_failed", events=first + second)
+        report = analyze_observations(self.packet())
+        self.assertEqual(report["unclassified_terminal_failures"], 6)
+        self.assertEqual(report["categories"]["planning"], 1)
+
+    def test_web_design_evidence_must_be_distinct_valid_bound_and_terminal(self):
+        first, second = self.design_attempt(1, "a"*64), self.design_attempt(2, "b"*64)
+        invalid = [
+            first, first + first, first + self.design_attempt(2, "a"*64),
+            first + self.design_attempt(1, "b"*64), first + second[1:],
+            first + [("model.call", {**second[0][1], "node_id": "other"}), second[1]],
+            first + second + [("ignored", {})]*48,
+        ]
+        for field, value in (("category", "browser_reload_missing"), ("category", PRIVATE), ("node_id", "other"),
+                             ("attempt", True), ("attempt", "2"), ("output_tokens", 0), ("output_tokens", 32.0),
+                             ("output_tokens", 33), ("draft_digest", "A"*64), ("draft_digest", "f"*63),
+                             ("draft_digest", "0"*64 + "\u0000" + PRIVATE)):
+            invalid.append(first + [second[0], (second[1][0], {**second[1][1], field: value})])
+        for events in invalid:
+            self.task(code="verification_failed", events=events)
+        self.task(status="completed", events=first + second)
+        self.task(code="execution_failed", events=first + second)
+        self.task(code="browser_effect_missing")
+        packet = self.packet()
+        report = analyze_observations(packet)
+        self.assertEqual(report["sampled"], len(invalid) + 3)
+        self.assertEqual(report["unclassified_terminal_failures"], len(invalid) + 2)
+        self.assertEqual(report["findings"], [])
+        for mutation in ({"source": "task"}, {"source": "automation"}, {"status": "completed"}):
+            row = {**packet["rows"][0], "signals": ["browser_effect_missing"], **mutation}
+            with self.subTest(mutation=mutation), self.assertRaises(ValueError):
+                analyze_observations({"version": 1, "rows": [row]})
+
     def test_seven_observed_categories_and_empty_unknown_denials(self):
         source = sha256(PRIVATE.encode()).hexdigest()
         frozen = ("repository.receipt", {"tool": "repository.verify", "outcome": "returned", "check_status": "failed",
