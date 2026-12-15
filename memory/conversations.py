@@ -344,10 +344,12 @@ class ConversationStore:
             head = self._db.execute("""
                 SELECT id,status FROM conversation_runs WHERE conversation=? ORDER BY sequence DESC LIMIT 1
             """, (conversation,)).fetchone()
-            recent = self._db.execute("""
-                SELECT substr(content,1,360) AS content FROM conversation_messages
-                WHERE conversation=? AND role='user' ORDER BY id DESC LIMIT 2
-            """, (conversation,)).fetchall()
+            recent = self.routing_turns(conversation)
+            policy = self._db.execute("""
+                SELECT 1 FROM conversation_runs r
+                JOIN conversation_run_events e ON e.run_id=r.id AND e.kind='run.request'
+                WHERE r.conversation=? AND json_extract(e.detail,'$.exclude_chat_web')=1 LIMIT 1
+            """, (conversation,)).fetchone()
             row = self._db.execute("""
                 SELECT id AS run_id, CASE WHEN json_type(result,'$.delivery')='object' THEN 'engineering'
                             ELSE json_extract(plan,'$.strategy') END AS mode,
@@ -366,7 +368,20 @@ class ConversationStore:
             artifact_is_latest = bool(artifact and artifact.pop("run_id") == head["id"])
             return {"head": head["id"] if head else None, "active": bool(head and head["status"] in ACTIVE),
                     "artifact": artifact, "artifact_is_latest": artifact_is_latest,
-                    "recent": [item["content"] for item in reversed(recent)]}
+                    "recent": [item["content"] for item in recent if item["role"] == "user"],
+                    "turns": recent, "exclude_chat_web": policy is not None}
+
+    def routing_turns(self, conversation, before=None):
+        """Only completed exchanges can bind values. Keep chronological role boundaries."""
+        with self._store._lock:
+            rows = self._db.execute("""
+                SELECT m.role,substr(m.content,1,601) AS content FROM conversation_messages m
+                JOIN conversation_runs r ON r.id=m.run_id
+                WHERE m.conversation=? AND r.status='completed'
+                  AND (? IS NULL OR r.sequence < (SELECT sequence FROM conversation_runs WHERE id=?))
+                ORDER BY m.id DESC LIMIT 12
+            """, (conversation, before, before)).fetchall()
+        return [dict(row) for row in reversed(rows)]
 
     def previous_public_search(self, project, conversation):
         """Reuse only the immediately preceding successfully dispatched public search."""

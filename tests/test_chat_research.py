@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from backend.app import create_app
 from models import Gateway
 from backend.chat_research import research_source_limit
-from integrations import sports
+from integrations import research, sports
 from integrations.net import HTTPResponse, NetworkDenied
 from integrations.research import _model_claims, _supports_answer
 from integrations.research_destinations import LINKED_SOURCE_SCOPE
@@ -107,6 +107,7 @@ class ChatResearchTests(unittest.TestCase):
         self.assertEqual(review["arguments"]["query"], question)
         self.assertIn(public_search_text(question), str(review["destinations"]))
         self.assertIn("19B", public_search_text(question))
+        self.assertEqual(review["review_scope"]["queries"][0], public_search_text(question))
 
     def test_complex_question_can_read_more_than_three_result_pages_after_review(self):
         question = ("Check online for current Cedar ferry prices, travel times and accessibility "
@@ -134,6 +135,10 @@ class ChatResearchTests(unittest.TestCase):
         self.assertEqual(review["status"], "pending")
         self.assertEqual(self.web.calls, [])
         self.assertIn("GET up to 16 public HTTPS URLs from search results", review["destinations"])
+        scope = review["review_scope"]
+        self.assertEqual(scope["pages"], 16)
+        self.assertIn("html.duckduckgo.com", scope["hosts"])
+        self.assertEqual(scope["other"], [])
         with patch.object(self.web, "request", read):
             self.call("POST", "/integrations/approvals/" + review["id"] + "/decision",
                       {"approve": True}, role="ADMIN")
@@ -666,32 +671,165 @@ class ChatResearchTests(unittest.TestCase):
         self.call("POST", decision, {"approve": True}, role="ADMIN", status=409)
         self.assertEqual(self.web.calls, [])
 
+    def test_stop_during_routing_is_scoped_and_no_execution_follows(self):
+        started, stopped = Event(), Event()
+        request_id = secrets.token_hex(16)
+        endpoint = self.chat + "/messages/receipts/" + request_id + "/cancel"
+
+        async def routing(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.sleep(5)
+            finally:
+                stopped.set()
+
+        with patch("backend.conversations.select_strategy", routing), ThreadPoolExecutor(max_workers=1) as pool:
+            response = pool.submit(self.call, "POST", self.chat + "/messages",
+                                   {"prompt": self.question, "request_id": request_id}, status=409)
+            self.assertTrue(started.wait(5))
+            self.assertEqual(self.call("POST", endpoint, role="ADMIN", status=409)["code"], "submission_missing")
+            self.assertFalse(stopped.is_set())
+            self.assertEqual(self.call("POST", endpoint), {"status": "cancelled", "run_id": None})
+            self.assertTrue(stopped.is_set())
+            self.assertEqual(response.result(timeout=5)["code"], "submission_cancelled")
+            self.assertEqual(self.call("POST", endpoint), {"status": "cancelled", "run_id": None})
+            replay = self.call("POST", self.chat + "/messages",
+                               {"prompt": self.question, "request_id": request_id}, status=409)
+            self.assertEqual(replay["code"], "submission_cancelled")
+        self.assertEqual(self.call("GET", self.chat)["runs"], [])
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.finished(self.send("22 + 3"))["status"], "completed")
+
+    def test_shutdown_drains_shielded_planning_without_staging_a_review(self):
+        started, stopped = Event(), Event()
+
+        async def late_plan(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                stopped.set()
+                return 3
+
+        supervisor = self.api.app.state.conversation_runs
+        with patch("backend.chat_research.research_source_limit", late_plan), ThreadPoolExecutor(max_workers=1) as pool:
+            response = pool.submit(self.call, "POST", self.chat + "/messages",
+                                   {"prompt": self.question, "request_id": secrets.token_hex(16)}, status=503)
+            self.assertTrue(started.wait(5))
+            self.api.portal.call(supervisor.close)
+            self.assertTrue(stopped.is_set())
+            self.assertFalse(supervisor.submissions)
+            self.assertEqual(response.result(timeout=5)["code"], "submission_interrupted")
+        self.assertEqual(self.call("GET", self.chat)["runs"][0]["status"], "interrupted")
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
+
+    def test_stop_by_receipt_after_dispatch_interrupts_source_planning(self):
+        self.profile()
+        started, stopped = Event(), Event()
+        request_id = secrets.token_hex(16)
+        endpoint = self.chat + "/messages/receipts/" + request_id + "/cancel"
+
+        async def planning(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.sleep(5)
+            finally:
+                stopped.set()
+
+        with patch("backend.chat_research.research_source_limit", planning), ThreadPoolExecutor(max_workers=1) as pool:
+            response = pool.submit(self.send, self.question, request_id=request_id)
+            self.assertTrue(started.wait(5))
+            result = self.call("POST", endpoint)
+            self.assertEqual(result["status"], "cancelled")
+            self.assertTrue(stopped.is_set())
+            run = response.result(timeout=5)
+            self.assertTrue(run.endswith(result["run_id"]))
+            self.assertEqual(self.finished(run)["status"], "cancelled")
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
+
+    def test_stop_interrupts_active_search_before_next_source(self):
+        self.profile()
+        run = self.send(self.question)
+        decision = self.pending()
+        started, stopped = Event(), Event()
+
+        async def pending_search(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.sleep(5)
+            finally:
+                stopped.set()
+
+        with patch.object(self.web, "request", pending_search), ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(self.call, "POST", decision, {"approve": True}, role="ADMIN")
+            self.assertTrue(started.wait(5))
+            self.assertEqual(self.call("POST", run + "/cancel")["status"], "cancelled")
+            self.assertTrue(stopped.is_set())
+            receipt = result.result(timeout=5)
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["error"]["code"], "chat_cancelled")
+        self.assertEqual(self.finished(run)["status"], "cancelled")
+        self.assertEqual(self.activity(run), [{"stage": "search", "host": "en.wikipedia.org"}])
+        self.assertEqual(self.web.calls, [])
+        self.assertEqual(self.finished(self.send("14 + 19"))["status"], "completed")
+
+    def test_stop_automatic_search_rejects_new_reads_after_late_response(self):
+        self.call("POST", "/integrations/chat-search/policy",
+                  {"enabled": True, "adaptive_research": True}, role="ADMIN")
+        started = Event()
+        calls = []
+
+        async def late_response(method, url, **kwargs):
+            calls.append(url)
+            started.set()
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                return HTTPResponse(200, {"content-type": "text/html"},
+                                    b'<a class="result__a" href="https://publisher.example/lake">Lake</a>', url)
+            raise TimeoutError("Automatic request did not stop")
+
+        with patch.object(self.web, "request", late_response):
+            run = self.send('What is the price of "Lake-81" today?')
+            self.assertTrue(started.wait(5))
+            self.assertEqual(self.call("POST", run + "/cancel")["status"], "cancelled")
+            receipt = self.wait_for(lambda: self.approvals()[0], lambda row: row["status"] != "executing")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(receipt["error"]["code"], "chat_cancelled")
+        self.assertEqual(self.finished(run)["plan"]["approval"]["status"], "failed")
+
     def test_cancelling_after_approval_preserves_receipt_without_reviving_chat(self):
         self.profile()
         run = self.send(self.question)
         decision = self.pending()
-        started, release = Event(), Event()
-        request = self.web.request
+        started = Event()
+        gather = research.run
 
-        async def wait_for_cancel(*args, **kwargs):
+        async def completed_before_stop(*args, **kwargs):
+            # A completed operation cannot be recalled. Simulate late delivery of its receipt.
+            answer = await gather(*args, **kwargs)
             started.set()
-            if not await asyncio.to_thread(release.wait, 5):
-                raise TimeoutError("The fixture request did not receive the cancellation signal")
-            return await request(*args, **kwargs)
-
-        with patch.object(self.web, "request", wait_for_cancel), ThreadPoolExecutor(max_workers=1) as pool:
-            result = pool.submit(self.call, "POST", decision, {"approve": True}, role="ADMIN")
             try:
-                self.assertTrue(started.wait(5))
-                self.assertEqual(self.activity(run), [{"stage": "search", "host": "en.wikipedia.org"}])
-                self.assertEqual(self.call("POST", run + "/cancel")["status"], "cancelled")
-            finally:
-                release.set()
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                return answer
+            raise TimeoutError("Completed operation did not receive the stop signal")
+
+        with patch.object(research, "run", completed_before_stop), ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(self.call, "POST", decision, {"approve": True}, role="ADMIN")
+            self.assertTrue(started.wait(5))
+            before = self.activity(run)
+            self.assertEqual(before[0], {"stage": "search", "host": "en.wikipedia.org"})
+            self.assertEqual(before[-1], {"stage": "synthesize"})
+            self.assertEqual(self.call("POST", run + "/cancel")["status"], "cancelled")
             receipt = result.result(timeout=5)
         self.assertEqual(receipt["status"], "completed")
         self.assertTrue(receipt["result"]["note_id"])
         self.assertEqual(self.finished(run)["status"], "cancelled")
-        self.assertEqual(self.activity(run), [{"stage": "search", "host": "en.wikipedia.org"}])
+        self.assertEqual(self.finished(run)["plan"]["approval"]["status"], "completed")
+        self.assertEqual(self.activity(run), before)
         self.assertEqual([msg["role"] for msg in self.call("GET", self.chat)["messages"]], ["user"])
 
     def test_checking_named_source_fetches_only_the_approved_url(self):
@@ -755,6 +893,61 @@ class ChatResearchTests(unittest.TestCase):
         self.assertEqual(expired["error"]["code"], "research_expired")
         self.call("POST", decision, {"approve": True}, role="ADMIN", status=409)
         self.assertEqual(self.finished(self.send("Explain bird migration."))["status"], "completed")
+        self.assertEqual(self.web.calls, [])
+
+    def test_auto_local_answer_cannot_be_promoted_by_either_classifier(self):
+        self.profile()
+        prompts = (
+            ("The three shifts are 14, 22 and 31 hours. How long altogether?", None),
+            ("Correction! The last shift is 20 hours, not 31. What is the new total?", "56"),
+            ("במשחק הזה מוסיפים 7 לסכום הרגיל. לפי הכלל, כמה הם 6 ועוד 13?", "26"),
+            ("בלי שימוש ברשת. חשב את המכפלה של 19 ושל 12.", None),
+            ("Translate into Hebrew: Build a calculator app.", None),
+            ("תרגם לאנגלית: בנה אתר משחקים", None),
+            ("תרגם לאנגלית את המשפט ״בנה משחק״.", None),
+        )
+        with patch("backend.strategy_routing._classify") as software, patch(
+                "backend.conversation_runs.select_research_query") as lookup:
+            for prompt, expected in prompts:
+                with self.subTest(prompt=prompt):
+                    path = self.send(prompt)
+                    run = self.finished(path)
+                    self.assertEqual(run["status"], "completed", run.get("error"))
+                    self.assertEqual(run["mode"], "auto")
+                    kinds = {event["kind"] for event in self.call("GET", path + "/events")}
+                    self.assertFalse(kinds & {"delivery.route", "execution.action", "research.review"})
+                    if expected:
+                        self.assertEqual(run["result"]["answer"], expected)
+                        self.assertEqual(run["usage"]["calls"], 0)
+                        self.assertEqual(run["result"]["verification"]["status"], "passed")
+            software.assert_not_awaited()
+            lookup.assert_not_awaited()
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
+
+    def test_network_exclusion_precedes_public_extraction_and_fallback(self):
+        self.profile()
+        for question in ("No network. Check https://en.wikipedia.org/wiki/Transit",
+                         "Without using the network, what is the latest weather in Paris?",
+                         "ללא גישה לרשת, מה מזג האוויר בלונדון היום?"):
+            with self.subTest(question=question):
+                run = self.finished(self.send(question))
+                self.assertNotEqual(run.get("strategy"), "research")
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
+
+    def test_conversation_exclusion_blocks_implicit_research_past_the_context_window(self):
+        self.profile()
+        for prompt in ("From now on, do not browse. Explain migration.", *(["2 + 8"] * 7)):
+            self.assertEqual(self.finished(self.send(prompt))["status"], "completed")
+        blocked = self.finished(self.send(self.question))
+        self.assertEqual(blocked["status"], "completed")
+        self.assertIn("Web search is off", blocked["result"]["answer"])
+        self.assertEqual(blocked["usage"]["calls"], 0)
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
+        self.send("Search the web for the latest brown bird census.")
+        self.assertEqual(self.approvals()[0]["status"], "pending")
         self.assertEqual(self.web.calls, [])
 
     def test_ordinary_chat_stays_local_with_search_enabled(self):

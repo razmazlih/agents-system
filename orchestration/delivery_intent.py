@@ -445,3 +445,13 @@ def likely_delivery_request(prompt: str, *, current_artifact: bool) -> bool:
     software = bool(_SOFTWARE_SURFACE.search(directive))
     action = bool(_WORK_REQUEST.match(directive))
     return action and (software or current_artifact)
+
+
+def work_directive(prompt: str, *, current_artifact: bool) -> bool:
+    """Check all clauses before treating a question or calculation as answer-only."""
+    for clause in re.split(r"[.!?;:\n]+", _QUOTES.sub("", prompt)):
+        directive, _ = _directive(clause.strip().replace("’", "'"))
+        if (_BUILD_DIRECTIVE.match(directive) or likely_delivery_request(clause, current_artifact=current_artifact)
+                or _EDIT.match(directive) and (current_artifact or _PROJECT_TARGET.search(directive))):
+            return True
+    return False

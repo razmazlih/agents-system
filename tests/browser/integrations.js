@@ -149,7 +149,10 @@ async (page) => {
   await button("Open workbench").click();
   await shell.project("integration-lab");
   await shell.navigate("Research");
-  const researchRequest = page.locator(".integration-approval").filter({hasText:"research.run"});
+  const researchRequest = page.locator(".integration-approval").filter({hasText:"What did the brown bird census count?"});
+  await researchRequest.getByText("Search terms that may be sent", {exact:true}).waitFor();
+  await researchRequest.locator(".review-data").filter({hasText:"en.wikipedia.org"}).waitFor();
+  await researchRequest.locator(".review-technical > summary").click();
   await researchRequest.getByText("Exact request arguments").waitFor();
   await button("Approve and run").click();
   await summary(/research.run · Completed/).waitFor();

@@ -147,7 +147,7 @@
   padding:.9rem 1rem;
   border-radius:var(--control-radius);
 }
-.chat-approval h3 { margin-block:0 .5rem; }
+
 .chat-approval .integration-approval {margin:0; padding-block:.5rem 0;}
 .chat-approval .integration-approval[open] .report-question {display:none;}
 .chat-approval .integration-request {font-size:.9rem; margin-block:.5rem;}
@@ -156,9 +156,8 @@
 .chat-approval .approval-scope .integration-request {min-width:0; margin:0;}
 .chat-approval .integration-json {margin-block:.35rem 0; max-height:min(14rem,30dvh);}
 .chat-approval .actions {margin-block-start:1rem;}
-@container chat (min-width: 720px) {
-  .chat-approval .approval-scope {grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
-}
+.chat-run:has(.chat-approval:not([hidden])) {width:100%;}
+.chat-approval .integration-approval {min-width:0;}
 .chat-thread > .status-message {margin:auto;}
 .chat-run .run-error {border-radius:var(--control-radius); color:var(--danger);}
 .chat-run-details .badge::before { display:none; }

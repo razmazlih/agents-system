@@ -303,11 +303,14 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
 
         for goal, expected in (("Compare A and B in a chart.", visual),
                                ("הצג גרף של התוצאות", visual),
-                               ("Describe the status in one sentence.", plain)):
+                               ("Describe the status in one sentence.", plain),
+                               ("Explain how a calculator works in a sentence.", plain),
+                               ("מה זה גרף?", plain),
+                               ("Explain the sequence using a diagram.", visual)):
             with self.subTest(goal=goal):
                 _, result = await self.run_plan(self.runtime(handler), goal, "direct")
                 self.assertEqual(result["answer"]["answer"], expected)
-        self.assertEqual(len(systems), 3)
+        self.assertEqual(len(systems), 6)
         self.assertIn("complete ordinary Markdown first", systems[0])
         self.assertIn("Omit the block if the data are inadequate", systems[1])
         self.assertNotIn("relay-visual", systems[2])
@@ -405,6 +408,25 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
                          ["answer", "repair"])
         self.assertEqual(done["answer"]["verification"]["status"], "passed")
         self.assertTrue(any(kind == "node.retry" for kind, _ in self.events))
+
+    async def test_corrected_labeled_addition_rejects_inconsistent_equation_before_streaming(self):
+        history = [{"role": "user", "content": "There are 16 pens plus 13 pencils. How many items?"},
+                   {"role": "assistant", "content": "29 items."}]
+        goal = "Actually there are 21 pencils. How many items now?"
+        bad = "34 items (16 pens + 21 pencils = 34 items)."
+        good = "37 items (16 pens + 21 pencils = 37 items)."
+        drafts = iter([bad, good])
+        published = []
+
+        async def publish(fragment):
+            published.append(fragment)
+
+        _, done = await self.run_plan(self.runtime(lambda _: response(next(drafts))), goal, "direct",
+                                      history, on_delta=publish)
+        self.assertEqual(published, [good])
+        self.assertEqual(done["answer"]["verification"]["status"], "needs_review")
+        with self.assertRaises(InvalidReport):
+            await self.run_plan(self.runtime(lambda _: response(bad)), goal, "direct", history)
 
     async def test_auto_repairs_named_prices_and_rejects_persistent_wrong_answers(self):
         goal = ("A lantern costs $7.50 more than a candle. Their total is $16.50. "

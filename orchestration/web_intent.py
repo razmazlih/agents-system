@@ -9,9 +9,9 @@ from integrations.net import NetworkDenied, public_resource_host
 
 
 _OPT_OUT = re.compile(
-    r"\b(?:offline|from memory only|without (?:(?:using|accessing) )?(?:the )?(?:web|internet|browsing|searching)|"
-    r"(?:do not|don't|never|no) (?:use (?:the )?(?:web|internet)|go online|look online|look .*?up|browse|browsing|search|check online|web search|internet))\b|"
-    r"(?:בלי|ללא) (?:גישה ל|שימוש ב|בדיקה ב)?(?:חיפוש|גלישה|אינטרנט|רשת|מקורות חיצוניים)|"
+    r"\b(?:offline|from memory only|without (?:(?:using|accessing) )?(?:the )?(?:web|internet|network|browsing|searching)|"
+    r"(?:do not|don't|never|no) (?:(?:use|access) (?:the )?(?:web|internet|network)|go online|look online|look .*?up|browse|browsing|search|check online|web search|internet|network))\b|"
+    r"(?:בלי|ללא) (?:גישה ל|שימוש ב|בדיקה ב)?(?:חיפוש|גלישה|ה?אינטרנט|ה?רשת|מקורות חיצוניים)|"
     r"(?:בלי|ללא|אין צורך|אין) (?:לבדוק|לחפש|לגלוש)\b|אל (?:תבדוק|תבדקי|תחפש|תגלוש|תשתמש|תשלח|תעשה חיפוש)(?:י)?\b|מהידע שלך בלבד"
 )
 _PRIVATE_CONTEXT = re.compile(
@@ -118,14 +118,14 @@ _REPLACEMENT = re.compile(
     r"^(?:what about|how about|ומה לגבי|ומה עם)\s+(?P<new>[\w-]+(?: [\w-]+){0,5})\s+"
     r"(?:instead of|במקום)\s+(?P<old>[\w-]+(?: [\w-]+){0,5})[?.]?$", re.I)
 _URL = re.compile(r"\b[a-z][a-z\d+.-]*://[^\s<>\"'`]+", re.I)
-_SOURCE_REQUEST = re.compile(r"\b(?:read|summari[sz]e|verify|check|review|compare|cite|סכם|תסכם|סכמי|בדוק|תבדוק|קרא|השווה)\b")
+_SOURCE_REQUEST = re.compile(r"\b(?:read|look up|summari[sz]e|verify|check|review|compare|cite|סכם|תסכם|סכמי|בדוק|תבדוק|קרא|השווה)\b")
 _CREDENTIAL_PARAM = re.compile(r"auth|token|key|secret|password|sign|credential|session|^sig$|^code$", re.I)
 MAX_RESEARCH_QUESTION = 1200
 MAX_CHAT_SOURCE_URLS = 16
 SEARCH_QUERY_LIMIT = 360
 _OPAQUE = re.compile(r"\S{65,}|\b(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|[A-Fa-f0-9]{32,})\b")
 _SENTENCES = re.compile(r"(?<=[.!?])\s+")
-_CORRECTION = re.compile(r"^(?:correction|תיקון)\s*[:：]\s*", re.I)
+_CORRECTION = re.compile(r"^(?:correction|תיקון)\s*[:：!.,–—-]\s*", re.I)
 # Delimit only complete clauses. A comma often joins the conditions of a single question.
 _BACKGROUND_BOUNDARY = re.compile(r"(?<=[.!?:;])\s+|\s+[—–]\s+")
 _BACKGROUND_CONSTRAINT = re.compile(
@@ -287,9 +287,52 @@ def needs_topic_context(message: str) -> bool:
     return bool(_MISSING_TOPIC.fullmatch(text) or text in _SHORT_FOLLOWUP)
 
 
+def standalone_network_exclusion(clause: str) -> bool:
+    """Only a complete opt-out clause can be dropped from a local calculation."""
+    text = clause.casefold().replace("’", "'")
+    match = _OPT_OUT.match(text)
+    return bool(match and text[match.end():] in ("", " ברשת", " באינטרנט", " online", " access"))
+
+
+def network_excluded(message: str) -> bool:
+    text = unicodedata.normalize("NFKC", message).casefold().replace("’", "'")
+    return bool(_OPT_OUT.search(" ".join(text.split())))
+
+
+def conversation_web_exclusion(message: str) -> bool:
+    """Carry only explicitly ongoing restrictions. Never grant web authority here."""
+    text = " ".join(unicodedata.normalize("NFKC", message).casefold().replace("’", "'").split())
+    return network_excluded(text) and not translation_payload(message) and bool(re.search(
+            r"\b(?:from now on|for the rest of (?:this|the) (?:chat|conversation)|"
+            r"(?:in|throughout) this (?:chat|conversation)|מעכשיו|מעתה|בכל השיחה|בשיחה (?:זו|הזאת))\b", text))
+
+
+def explicit_web_lookup(message: str) -> bool:
+    """A fresh explicit lookup still has to pass the normal policy and review."""
+    return bool(_EXPLICIT.search(message.strip().casefold()) and web_intent(message) == "current")
+
+
+def translation_payload(message: str) -> bool:
+    """After an explicit translation header the payload is data, including imperatives."""
+    header, separator, body = message.partition(":")
+    return bool(separator and body.strip() and re.fullmatch(
+        r"(?:(?:please )?translate|(?:בבקשה )?תרג(?:ם|מי))(?: [a-zא-ת-]+){0,5}",
+        header.strip().casefold()))
+
+
+def answer_request(message: str) -> bool:
+    """Recognize conversation work independently of whether the web is available."""
+    text = unicodedata.normalize("NFKC", message).strip().casefold().replace("’", "'")
+    return bool(_supplied_correction(text) or _CREATIVE_OR_EDUCATIONAL.search(text)
+                or _SMALL_TALK.fullmatch(text.rstrip("?!.,").strip())
+                or _LOCAL_TASK.search(text) and not _PUBLISHED_RATE.search(text))
+
+
 def web_intent(message: str) -> Literal["local", "current", "followup", "ambiguous"]:
     """Select a public question for the project’s chat research policy."""
     query = message.strip()
+    if network_excluded(query) or _supplied_correction(query.casefold()):
+        return "local"
     if query.casefold().rstrip("?") in _SHORT_FOLLOWUP:
         return "followup"
     if not 5 <= len(query) <= MAX_RESEARCH_QUESTION or not query.isprintable():

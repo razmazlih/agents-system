@@ -2,6 +2,8 @@
 
 import re
 
+from orchestration.delivery_intent import delivery_intent
+
 
 _VISUAL_REQUEST = re.compile(
     r"\b(?:charts?|plots?|graphs?|tables?|visuali[sz]e|visuali[sz]ation|diagrams?|"
@@ -29,4 +31,12 @@ Open the block with exactly three backticks followed by relay-visual. Close it w
 
 
 def visual_response_instructions(goal: str) -> str:
-    return _OPTIONAL_VISUAL if _VISUAL_REQUEST.search(goal) else ""
+    if not _VISUAL_REQUEST.search(goal):
+        return ""
+    # A definition or explanation may mention a widget as its subject.
+    # Do not let presentation schemas become factual context for the answer.
+    if delivery_intent(goal).discussion and not re.search(
+            rf"(?:\b(?:as|with|using|in) (?:a |an )?|(?:בעזרת |באמצעות |כ|ב))(?:{_VISUAL_REQUEST.pattern})",
+            goal, re.I):
+        return ""
+    return _OPTIONAL_VISUAL

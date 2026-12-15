@@ -16,6 +16,7 @@ from backend.strategy_routing import EXECUTION_MODES, select_strategy
 from execution.protocol import ExecutionError
 from memory.conversations import ConversationConflict
 from orchestration.local_page_intent import local_page_intent
+from orchestration.web_intent import conversation_web_exclusion, explicit_web_lookup, web_intent
 from security.ingress import writer
 
 
@@ -112,6 +113,61 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         saved = store.submitted_run(project, conversation, submission)
         if saved is not None:
             return saved
+        supervisor = request.app.state.conversation_runs
+        pending = supervisor.submissions
+        key = project, conversation, run_id
+        if key in supervisor.cancelled_submissions:
+            return JSONResponse({"code": "submission_cancelled", "detail": "Message routing stopped"}, 409)
+        if key in pending:
+            original_digest, task = pending[key]
+            if original_digest != digest:
+                raise ConversationConflict("This request key belongs to a different message")
+        else:
+            task = asyncio.create_task(_route_message(
+                request, project, conversation, message, submission, submission_diagnostic))
+            pending[key] = digest, task
+            task.add_done_callback(lambda _: pending.pop(key, None))
+        try:
+            # A disconnected retry must not cancel the original submission.
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            if key not in supervisor.cancelled_submissions:
+                return JSONResponse({"code": "submission_interrupted", "detail": "Message routing interrupted"}, 503)
+            return JSONResponse({"code": "submission_cancelled", "detail": "Message routing stopped"}, 409)
+    return await _route_message(request, project, conversation, message, submission, submission_diagnostic)
+
+
+@router.post(_MESSAGE_RECEIPT + "/cancel")
+async def cancel_submission(request: Request, project: Project, conversation: RunID, request_id: RunID):
+    supervisor = request.app.state.conversation_runs
+    actor = request.state.role
+    run_id = _message_run_id(conversation, actor, request_id)
+    saved = supervisor.store.submitted_run(project, conversation, (run_id, None))
+    if saved is None:
+        key = project, conversation, run_id
+        _, task = supervisor.submissions.get(key, (None, None))
+        if task is None and key in supervisor.cancelled_submissions:
+            return {"status": "cancelled", "run_id": None}
+        if task is None or task.done():
+            return JSONResponse({"code": "submission_missing", "detail": "Message not in progress"}, 409)
+        if not task.cancelling():
+            supervisor.cancelled_submissions.append(key)
+            task.cancel()
+        await asyncio.wait((task,))
+        # A provider may have completed at the cancellation boundary.
+        saved = supervisor.store.submitted_run(project, conversation, (run_id, None))
+        if saved is None:
+            return {"status": "cancelled", "run_id": None}
+    if saved["status"] in _ACTIVE:
+        saved = await supervisor.cancel(project, conversation, run_id, actor=actor)
+    return {"status": saved["status"], "run_id": run_id}
+
+
+async def _route_message(request, project, conversation, message, submission, submission_diagnostic):
+    store = request.app.state.store.conversations
+
     def routing_error(status, code, detail):
         return JSONResponse({"code": code, "detail": detail, "execution_route": mode, "project": project}, status)
 
@@ -119,6 +175,10 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
     context = store.delivery_context(project, conversation)
     if context["active"]:
         raise ConversationConflict("Finish or cancel the active conversation run before sending another message")
+    exclude_web = context.get("exclude_chat_web", False) and not explicit_web_lookup(message.prompt)
+    if conversation_web_exclusion(message.prompt):
+        submission_diagnostic["exclude_chat_web"] = True
+        exclude_web = True
     page_action = local_page_intent(message.prompt) if (
         message.mode == "auto" and not message.replies and message.editable_paths is None
     ) else None
@@ -136,7 +196,13 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
     selected = await select_strategy(
         message, context, gateway=getattr(supervisor.orchestrator, "gateway", None), capacity=supervisor.capacity,
         limits=supervisor.limits, model_call_limit=supervisor.model_call_limit)
+    if asyncio.current_task().cancelling():
+        raise asyncio.CancelledError
     mode, blocker = selected.mode, selected.blocker
+    if selected.local_answer:
+        submission_diagnostic["answer_policy"] = selected.intent
+    elif exclude_web and selected.intent == "lookup" and web_intent(message.prompt) == "current":
+        submission_diagnostic["answer_policy"] = "web_excluded"
     if blocker == "discussion_requested":
         return routing_error(422, blocker, "The request asks for discussion or excludes edits. Choose a conversation mode to continue.")
     if blocker == "intent_unavailable":
@@ -152,6 +218,8 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
             return routing_error(503, "execution_not_configured",
                                  "Project execution requires a configured broker and a real local model")
         strategies = await broker.strategies(project)
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
         if not strategies:
             return routing_error(503, "broker_unavailable", "The execution broker is unavailable")
         if mode not in strategies:
@@ -159,6 +227,8 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         if mode == "engineering":
             try:
                 await broker.require_scoped_engineering(project)
+                if asyncio.current_task().cancelling():
+                    raise asyncio.CancelledError
             except ExecutionError as error:
                 if error.code == "broker_upgrade_required":
                     return routing_error(503, error.code, str(error))
@@ -187,6 +257,7 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         project, conversation, message.prompt, mode=mode, strength=message.strength, actor=request.state.role,
         editable_paths=message.editable_paths, replies=[reply.model_dump() for reply in message.replies],
         delivery_route=route, routing_usage=selected.model_usage, submission_diagnostic=submission_diagnostic,
+        **({"local_answer": True} if selected.local_answer or (exclude_web and mode == "auto") else {}),
         **({"capability_report": True} if selected.intent == "capabilities" else {}),
         **({"submission": submission} if submission else {}),
         **({"runtime_route": (message.runtime_family, message.runtime_language)}

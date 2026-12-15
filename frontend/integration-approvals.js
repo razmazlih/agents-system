@@ -1,6 +1,7 @@
 import { actions, brokerLink, button, el, facts } from "./dom.js";
 import { api, t } from "./app.js";
 import { citedLink, decisionLabel, effectLabel, guarded, jsonView } from "./integration-view.js";
+import { researchReview } from "./research-review.js";
 
 export function approvalCard(record, isAdmin, decide, renderResult = jsonView, opened = false) {
   const id = record.id;
@@ -45,6 +46,7 @@ export function approvalCard(record, isAdmin, decide, renderResult = jsonView, o
   }
   const error = record.error?.message || record.error?.code || record.error;
   const savedReport = record.capability === "research.run" && status === "completed" && record.result;
+  const scope = status === "pending" && record.capability === "research.run" && record.review_scope;
   const request = [
     record.summary ? el("p", { class: "integration-request break", dir: "auto" }, record.summary) : null,
     el("div", {class:"approval-scope"},
@@ -61,10 +63,10 @@ export function approvalCard(record, isAdmin, decide, renderResult = jsonView, o
   ];
   return el("details", { class: "note integration-approval", open: opened, "data-approval": id, "data-state":status },
     el("summary", { class: "break" },
-      el("bdi", {}, record.capability), " · ", el("span", { class:"badge " + status }, decisionLabel(status)),
-      record.capability === "research.run" && record.arguments?.query
+      el("bdi", {}, scope ? (scope.urls ? t("Read public links", "קריאת קישורים ציבוריים") : t("Search the web", "חיפוש באינטרנט")) : record.capability), " · ", el("span", { class:"badge " + status }, decisionLabel(status)),
+      record.capability === "research.run" && !scope && record.arguments?.query
         ? el("bdi", {class:"report-question", dir:"auto"}, record.arguments.query) : null),
-    savedReport ? el("details", {class:"request-details"},
+    scope ? researchReview(scope, expiry, request) : savedReport ? el("details", {class:"request-details"},
       el("summary", {}, t("Original request and permissions", "הבקשה המקורית וההרשאות")), request) : request,
     branchRace ? el("p", { class: "integration-request" }, t(
       "GitHub creates a draft from branch names. The tips may move during submission. A draft may already exist on different commits if confirmation fails. Check GitHub manually before any further action.",

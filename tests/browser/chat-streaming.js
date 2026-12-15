@@ -174,6 +174,37 @@ async (page) => {
   await exactPlan.locator(":scope > summary").click();
   await shell.details(/^מידע על ההרצה$/, exactPlan);
   await exactPlan.getByText(/חישוב מדויק.*קריאות למודל 0.*טוקנים 0/).waitFor();
+  // Hold the accepted POST response so the UI must stop by request receipt.
+  await shell.mode("direct");
+  let releasePost;
+  const held = new Promise(resolve => { releasePost = resolve; });
+  let accepted;
+  const dispatched = new Promise(resolve => { accepted = resolve; });
+  await page.route("**/messages", async route => {
+    const response = await route.fetch();
+    accepted(await response.json());
+    await held;
+    await route.fulfill({response});
+  }, {times:1});
+  await composer.fill("עוד הודעה לבדיקת עצירה");
+  await composer.press("Enter");
+  const active = await dispatched;
+  try {
+    const stopped = page.waitForResponse(response =>
+      response.request().method() === "POST" && response.url().includes("/messages/receipts/") &&
+      response.url().endsWith("/cancel"));
+    await button("עצירת הרצה").click();
+    const receipt = await (await stopped).json();
+    if (!active.id || receipt.run_id !== active.id || receipt.status !== "cancelled")
+      throw Error("Stop receipt mismatch " + [active.status, receipt.status, receipt.code, receipt.run_id === active.id]);
+  } finally {
+    releasePost();
+  }
+  await send.waitFor();
+  await shell.mode("auto");
+  await composer.fill("13 + 18");
+  await send.click();
+  await final.last().getByText("31", {exact:true}).waitFor();
   await composer.fill("מה המספר ברשומה? ענה במספר בלבד.");
   await composer.press("Enter");
   await final.last().getByText("42", {exact:true}).waitFor();

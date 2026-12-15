@@ -1,5 +1,11 @@
 # Security model
 
+## Conversation decisions
+
+A model label or a previous reply cannot grant a workspace, remote access or a new tool capability. Auto checks the current turn’s network exclusion before staging research. Explicit conversation-wide exclusions persist in scoped request events beyond the model context window. A new explicit lookup remains subject to ordinary review and does not lift the restriction on later implicit lookups. The pending research card derives its display fields from the recorded request and destinations. Authorization still uses the original approval, project policy, role, expiry and integration revision.
+
+Routing cancellation uses the same project, conversation, role and request identity as message submission. Pending reviews are invalidated in the cancellation transaction. An HTTP request already sent can have an external effect even if the local coroutine stops. Inspect the integration receipt before retrying.
+
 [Verification history](docs/validation/adaptive-verification.md) influences scheduling only. Private reports are scoped to one invocation and reconciled against independent discovery. Same-user code can influence its runner. CI and signed operator evidence retain their existing authority. Never import validation results as dependency caches.
 
 ## Adaptive verification

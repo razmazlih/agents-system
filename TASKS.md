@@ -1,5 +1,9 @@
 # Task ledger
 
+- [x] Exercise contextual calculations, cancellation during routing and research, late approvals, and mobile RTL review. [Local evidence](docs/validation/relay-intent-local.md)
+- [x] Review shutdown and replay races, verify the generated app in Chromium and exercise approved research with fixture HTTP and a local model.
+- [ ] Verify live public-source quality under a specific external grant.
+
 - [ ] Review the [full verification worker experiment](docs/validation/adaptive-verification.md) against the original hosted baseline and qualify the merge tree.
 
 **Current release target.** An Apple Silicon MacBook running Relay and Ollama natively. Use the [Mac acceptance checklist](docs/MAC_ACCEPTANCE.md) for active release gates. Linux CI and enforcing OCI have independent gates.

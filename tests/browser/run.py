@@ -217,6 +217,7 @@ def main():
     parser.add_argument("--plan-mobile-screenshot", type=Path, help="Optional Hebrew execution plan screenshot at 390px")
     parser.add_argument("--adaptive-plan-screenshot", type=Path, help="Optional Hebrew adaptive workflow screenshot")
     parser.add_argument("--screenshot", type=Path, help="Optional completed Hebrew conversation screenshot")
+    parser.add_argument("--approval-mobile-screenshot", type=Path, help="Optional Hebrew search review on a phone")
     parser.add_argument("--approval-screenshot", type=Path, help="Optional Hebrew one-off web approval before confirmation")
     parser.add_argument("--chat-sources-screenshot", type=Path, help="Optional Hebrew chat with expanded cited sources")
     parser.add_argument("--source-preview-screenshot", type=Path, help="Optional Hebrew chat with a source preview open")
@@ -250,7 +251,7 @@ def main():
     browser = next((path for name in candidates if (path := shutil.which(name))), None)
     if not browser:
         parser.exit(2, "BLOCKED: install Chrome or Chromium, or specify --browser-executable.\n")
-    for target in (args.approval_screenshot, args.login_screenshot, args.intelligence_screenshot, args.intelligence_mobile_screenshot, args.dynamic_screenshot, args.mobile_screenshot, args.code_screenshot, args.quote_screenshot, args.home_screenshot, args.screenshot, args.research_screenshot, args.memory_screenshot, args.automation_screenshot,
+    for target in (args.approval_mobile_screenshot, args.approval_screenshot, args.login_screenshot, args.intelligence_screenshot, args.intelligence_mobile_screenshot, args.dynamic_screenshot, args.mobile_screenshot, args.code_screenshot, args.quote_screenshot, args.home_screenshot, args.screenshot, args.research_screenshot, args.memory_screenshot, args.automation_screenshot,
                    args.workspace_screenshot, args.learning_screenshot, args.application_screenshot, args.plan_screenshot, args.plan_mobile_screenshot, args.chat_sources_screenshot,
                    args.chat_sources_mobile_screenshot, args.source_preview_screenshot, args.work_tools_screenshot, args.home_mobile_screenshot,
                    args.task_trace_screenshot, args.task_trace_mobile_screenshot, args.chat_visual_screenshot):
@@ -579,7 +580,8 @@ def run_flow(args, browser, cli_path, completed):
                         FIXTURE_SOURCE_PREVIEW_SCREENSHOT=str(args.source_preview_screenshot.resolve()) if args.source_preview_screenshot else None,
                         FIXTURE_SOURCES_MOBILE_SCREENSHOT=str(args.chat_sources_mobile_screenshot.resolve()) if args.chat_sources_mobile_screenshot else None)
             open_chrome(fresh=True)
-            verify_flow("chat-routing.js", "RELAY_CHAT_ROUTING_PASS", FIXTURE_ROLE_KEY=key)
+            verify_flow("chat-routing.js", "RELAY_CHAT_ROUTING_PASS", FIXTURE_ROLE_KEY=key,
+                        FIXTURE_REVIEW_MOBILE=str(args.approval_mobile_screenshot.resolve()) if args.approval_mobile_screenshot else None)
             requests = [json.loads(line) for line in transport_log.read_text().splitlines()]
             news = ["html.duckduckgo.com", "/html/", {"q": ["תספר לי חדשות מהיום"]}]
             following = ["html.duckduckgo.com", "/html/", {"q": ["Search the web for stork migration"]}]

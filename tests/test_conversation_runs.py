@@ -494,6 +494,23 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((failed["status"], failed["error"]["code"], failed["dispatches"]), ("failed", "deadline", 2))
         self.assertTrue(failed["resumable"])
 
+    async def test_stop_wins_when_provider_translates_cancellation_to_io_error(self):
+        entered = asyncio.Event()
+
+        async def provider(step):
+            entered.set()
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                raise ConnectionError("closed by cancellation") from None
+
+        running = await self.service(_Fixture(provider, workflow=True))
+        record = await running.submit(*self.key, "Review the labels", mode="workflow", actor="operator")
+        await asyncio.wait_for(entered.wait(), 3)
+        stopped = await running.cancel(*self.key, record["id"], actor="operator")
+        self.assertEqual(stopped["status"], "cancelled")
+        self.assertIsNone(stopped["error"])
+
     async def test_cancel_active_then_double_resume_in_new_scheduler(self):
         entered = asyncio.Event()
         wait_forever = asyncio.Event()

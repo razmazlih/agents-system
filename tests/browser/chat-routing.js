@@ -71,6 +71,19 @@ async (page) => {
   await checkNoEvidence("I could not verify");
   await sendMessage(repeated);
   await page.getByText("en.wikipedia.org", {exact:false}).filter({visible:true}).first().waitFor();
+  const scope = page.locator(".chat-approval .review-data");
+  await scope.getByText("מונחי החיפוש שעשויים להישלח", {exact:true}).waitFor();
+  const grant = await scope.innerText();
+  ensure(grant.includes("en.wikipedia.org") && grant.includes("html.duckduckgo.com") &&
+    grant.includes("stork migration") && !grant.includes("GET up to"), "Web review obscured the public scope");
+  await page.setViewportSize({width:390,height:844});
+  ensure(await scope.evaluate(node => node.scrollWidth <= node.clientWidth + 1 &&
+    node.clientWidth > innerWidth * .7), "Long research scope collapsed on a phone");
+  if (FIXTURE_REVIEW_MOBILE) {
+    await reject.scrollIntoViewIfNeeded();
+    await page.screenshot({path:FIXTURE_REVIEW_MOBILE, animations:"disabled"});
+  }
+  await page.setViewportSize({width:1280,height:920});
   await reject.click();
   const report = page.getByRole("dialog", {name:"דוח שגיאה לקודקס"});
   await report.waitFor();

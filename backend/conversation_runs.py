@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import sqlite3
+from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -26,6 +27,8 @@ from orchestration.adaptive import DYNAMIC_MODEL_CALLS
 from orchestration.candidate_loop import CandidateRecoveryExhausted
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
 from orchestration.exact_checks import arithmetic_result
+from orchestration.conversation_math import resolved_calculation
+from orchestration.web_intent import network_excluded
 from orchestration.finite_selection import selection_problem
 from orchestration.goals import GoalPlan, build_plan
 from orchestration.model_requirements import SHARED_MODEL_FAILURES, engineering_memory
@@ -182,6 +185,10 @@ class ConversationRuns:
         self.execution_broker = execution_broker
         self.capacity = capacity or JobCapacity(limits)
         self._jobs = {}
+        self.submissions = {}
+        # No durable run exists yet. Keep only scoped IDs, not prompts or HTTP requests,
+        # to reject late retries of recently stopped messages in this server process.
+        self.cancelled_submissions = deque(maxlen=1024)
         self._delivery_worker = None
         self._started = False
 
@@ -198,6 +205,13 @@ class ConversationRuns:
 
     async def close(self):
         self._started = False
+        # Shielded receipt tasks outlive disconnected HTTP callers. Drain them
+        # while their gateway and durable store are still available.
+        routing = [task for _, task in self.submissions.values()]
+        for task in routing:
+            if not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*routing, return_exceptions=True)
         if self._delivery_worker is not None:
             self._delivery_worker.cancel()
             await asyncio.gather(self._delivery_worker, return_exceptions=True)
@@ -242,7 +256,9 @@ class ConversationRuns:
 
     async def submit(self, project, conversation, prompt, *, mode="auto", actor, editable_paths=None, replies=None,
                      strength=None, runtime_route=None, submission=None, delivery_route=None, routing_usage=None,
-                     capability_report=False, local_page=None, submission_diagnostic=None):
+                     capability_report=False, local_page=None, submission_diagnostic=None, local_answer=False):
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
         if not isinstance(prompt, str) or len(prompt) > self.limits.max_prompt_chars:
             raise InvalidTask("Task text is invalid or too long")
         if replies and not prompt.strip():
@@ -274,12 +290,15 @@ class ConversationRuns:
                     "nodes": [{"id": "local-page", "kind": "inspect", "agent": "workflow",
                                "objective": prompt, "dependencies": [], "capabilities": []}]}
         if (mode == "auto" and plan is None and not replies and self.integrations
+                and not local_answer and not network_excluded(prompt)
                 and arithmetic_result(prompt) is None and selection_problem(prompt) is None):
             if not self._started or not self.capacity.ready:
                 raise EngineUnavailable("Scheduler unavailable")
             query = await select_research_query(self.store, self.integrations.gateway, self.capacity,
                                                 project, conversation, prompt,
                                                 strength=strength, allow_model_classifier=not self.native_selection)
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError
             if query:
                 return await submit_research(self.store, self.integrations, project, conversation, prompt,
                                              self.limits.max_tokens, actor, query=query, strength=strength,
@@ -298,7 +317,7 @@ class ConversationRuns:
                 "acceptance_criteria": [{"id": "original-checks", "description": "Pass the protected project tests."}],
             }
         matched_skill = (self.skills.match(project, prompt, automatic=True)
-                         if mode == "auto" and not capability_report and self.skills and not replies else None)
+                         if mode == "auto" and not local_answer and not capability_report and self.skills and not replies else None)
         if mode == "skill" or matched_skill:
             if self.skills is None:
                 raise InvalidTask("Reviewed skills are unavailable")
@@ -362,6 +381,8 @@ class ConversationRuns:
             raise ConversationConflict("Run is already terminal")
         job = self._jobs.get(run_id)
         if job is None and cancel_review(self.store, project, conversation, run_id, actor):
+            if self.integrations is not None:
+                await self.integrations.stop_chat_research(project, run_id)
             return self.store.run(project, conversation, run_id)
         if job is None or job.task.done():
             raise EngineUnavailable("Scheduler cannot stop this run")
@@ -420,6 +441,8 @@ class ConversationRuns:
                     if record["mode"] == "dynamic":
                         budget.limit_calls(DYNAMIC_MODEL_CALLS)
                     result = await self._execute(record, budget, retrieve_memory=job.token_ceiling is None)
+                if job.stop_status is not None:
+                    raise asyncio.CancelledError
                 self.store.finish(run_id, "completed", result=result, usage=budget.snapshot())
                 self._learn(record, result=result)
         except asyncio.CancelledError:
@@ -429,6 +452,12 @@ class ConversationRuns:
                                   usage=budget.snapshot() if budget else None, actor=job.cancel_actor)
             raise
         except Exception as error:
+            # Transports may translate cancellation into a connection error.
+            if job.stop_status is not None:
+                self.store.finish(run_id, job.stop_status,
+                                  error=INTERRUPTED if job.stop_status == "interrupted" else None,
+                                  usage=budget.snapshot() if budget else None, actor=job.cancel_actor)
+                return
             failure = _failure(error)
             if (isinstance(error, TimeoutError) and engineering_lifetime_timeout is not None
                     and engineering_lifetime_timeout.expired()):
@@ -459,6 +488,14 @@ class ConversationRuns:
         goal = message["content"] or "Respond to each comment in its language, using the paired quote as context."
         reference = {"replies": replies} if replies else {}
         plan = record.get("plan") or {}
+        if (record.get("submission_receipt") or {}).get("answer_policy") == "web_excluded":
+            # A previous number or a model guess cannot establish a current public fact.
+            self.store.event(run_id, "plan.route", {"method": "web_excluded"})
+            answer = ("החיפוש ברשת כבוי בשיחה הזו. כדי לאמת מידע עדכני, אפשר לצרף מקור או לבקש חיפוש מפורש ברשת."
+                      if re.search("[א-ת]", goal) else
+                      "Web search is off for this conversation. To verify current information, "
+                      "please provide a source or explicitly request a web search.")
+            return {"answer": answer, "sources": [], "simulated": False}
         if plan.get("strategy") == "local_page":
             if plan.get("version") != 1:
                 raise InvalidTask("Unsupported local page plan")
@@ -525,7 +562,12 @@ class ConversationRuns:
                 persist=lambda cursor: self.store.save_engineering_progress(run_id, "repository", cursor, budget.snapshot()))
         engineering = record.get("strategy") == "engineering"
         read_only = engineering and delivery.get("intent") == "test"
-        # A complete literal expression does not depend on any saved context or model.
+        # Resolve again from the immutable user transcript on resume. Never use an
+        # assistant answer, a summary or a model-proposed expression as an operand.
+        if not engineering and record["mode"] == "auto" and not replies:
+            turns = self.store.routing_turns(conversation, run_id)
+            history = [item["content"] for item in turns if item["role"] == "user"]
+            goal = resolved_calculation(goal, history) or goal
         saved_plan = record["plan"]
         exact = (arithmetic_result(goal) if not engineering and record["mode"] == "auto" and not replies
                  and (saved_plan is None or (saved_plan["mode"] == "direct" and

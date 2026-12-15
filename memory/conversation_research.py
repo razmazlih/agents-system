@@ -25,8 +25,8 @@ def review_changed(conversations, receipt, *, answer=None):
     db = conversations._db
     assert db.in_transaction
     run_id = receipt["id"]
-    row = db.execute("""SELECT r.plan,r.usage FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
-        WHERE r.id=? AND c.project=? AND r.status='running' AND json_extract(r.plan,'$.strategy')='research'""",
+    row = db.execute("""SELECT r.status,r.plan,r.usage FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
+        WHERE r.id=? AND c.project=? AND r.status IN ('running','cancelled') AND json_extract(r.plan,'$.strategy')='research'""",
         (run_id, receipt["project"])).fetchone()
     if row is None:
         return
@@ -34,6 +34,9 @@ def review_changed(conversations, receipt, *, answer=None):
     plan = current["plan"]
     plan["approval"] = {key: value for key, value in receipt.items() if key not in {"result", "error"}}
     db.execute("UPDATE conversation_runs SET plan=?,updated_at=? WHERE id=?", (packed(plan), now(), run_id))
+    if row["status"] == "cancelled":
+        # Reflect a late receipt in the plan, but never reopen the turn or append a reply.
+        return
     status = receipt["status"]
     conversations._event(run_id, "research.review", {"status": status, "approval": run_id})
     if status in {"pending", "executing"}:
