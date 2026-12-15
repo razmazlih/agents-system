@@ -47,6 +47,25 @@ async def repository_workspace(broker, project):
         return bool((await broker.call(project, "files.list")).get("files"))
 
 
+def github_status(integrations, project, goal):
+    """Only report project configuration. No remote probe or credential disclosure."""
+    status = "unknown"
+    if integrations is not None:
+        profiles = [item for item in integrations.state.list(project) if item["kind"] == "github"]
+        status = "disabled" if profiles else "missing"
+        if any(integrations.describe(item)["enabled"] for item in profiles):
+            status = "enabled"
+    answers = {
+        "unknown": ("I cannot inspect GitHub settings here.", "אין לי אפשרות לבדוק כאן את הגדרות GitHub."),
+        "missing": ("No GitHub connection is configured for this project.", "לא הוגדר חיבור ל־GitHub בפרויקט הזה."),
+        "disabled": ("GitHub is disabled for this project.", "החיבור ל־GitHub מושבת בפרויקט הזה."),
+        "enabled": ("GitHub is enabled for this project. Live access has not been verified.",
+                    "החיבור ל־GitHub מופעל בפרויקט הזה. לא בדקתי אם הגישה עובדת בפועל."),
+    }
+    return {"answer": answers[status][bool(re.search(r"[א-ת]", goal))], "sources": [], "simulated": False,
+            "capabilities": {"github": status}, "execution": {"engine": "capability_discovery", "model_calls": 0}}
+
+
 async def execution_capabilities(tools, broker, gateway, project, goal):
     """Report observed readiness using the registry and project-scoped broker probe."""
     if gateway.model_selection_enabled:

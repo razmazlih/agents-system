@@ -412,9 +412,22 @@ def delivery_mode(mode, prompt):
     return delivery_intent(prompt).mode if mode == "auto" else mode
 
 
+_GITHUB_STATUS = re.compile(
+    r"(?:(?:האם\s+)?(?:(?:אתה|את|ריליי|relay)\s+מחובר(?:ת)?\s+ל|יש\s+לך\s+(?:גישה|חיבור)\s+ל)"
+    r"[-־\s]*(?:github|גיט\s*הא?ב|גיטאב)|"
+    r"(?:(?:are you|is relay) connected to|(?:do you|does relay) have access to) github)[?.!]*",
+    re.I,
+)
+
+
+def github_status_question(prompt: str) -> bool:
+    return bool(_GITHUB_STATUS.fullmatch(" ".join(prompt.split())))
+
+
 def capability_question(prompt: str) -> bool:
     text = prompt.strip().replace("’", "'")
-    return bool(_CAPABILITY_QUESTION.fullmatch(text) or _EXPLICIT_CAPABILITY_ONLY.fullmatch(text))
+    return bool(github_status_question(text) or _CAPABILITY_QUESTION.fullmatch(text)
+                or _EXPLICIT_CAPABILITY_ONLY.fullmatch(text))
 
 
 def explicitly_read_only_check(prompt: str) -> bool:

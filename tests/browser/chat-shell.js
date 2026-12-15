@@ -620,7 +620,14 @@ async (page) => {
     {exact:true}).waitFor();
   ensure(await message.inputValue() === siteRequest, "An incompatible broker lost the draft");
   ensure(!await dialog.isVisible(), "An incompatible broker opened a generic error report");
-  await message.fill("6 * 7");
+  checkpoint = "connection_question";
+  await button("אפשרויות שיחה").click();
+  await hebrewDepth.press("Home");
+  await hebrewDepth.press("ArrowUp");
+  await hebrewDepth.press("ArrowUp");
+  await hebrewDepth.press("Escape");
+  const connectionQuestion = "אתה מחובר לגיטהאב?";
+  await message.fill(connectionQuestion);
   const accepted = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname.endsWith("/messages"));
   await button("שליחת הודעה").click();
@@ -628,7 +635,10 @@ async (page) => {
   ensure(acceptedResponse.status() === 202, "Ordinary chat could not be sent after a blocked build");
   await page.waitForFunction(() => !document.querySelector(".conversation-composer textarea").value);
   await page.removeLocatorHandler(dialog);
-  const {id: failedRun} = await acceptedResponse.json();
+  const {id: failedRun, strategy} = await acceptedResponse.json();
+  ensure(strategy === "capabilities" && modes.at(-1) === "auto" && strengths.at(-1) === "medium",
+    "Auto should inspect capabilities for an integration status question");
+  await savedAnswers.filter({hasText:"GitHub"}).waitFor();
   await page.locator('.chat-run[data-run-id="' + failedRun + '"] .run-status[data-active="false"]')
     .waitFor({state:"attached"});
   const savedURL = new URL(acceptedResponse.url());
@@ -637,11 +647,12 @@ async (page) => {
   const savedRunRoute = url => url.origin === savedURL.origin &&
     url.pathname === savedURL.pathname + "/runs/" + failedRun;
   const originalPostId = await acceptedResponse.headerValue("x-relay-request-id");
-  let legacyRecord = false;
+  let legacyRecord = false, misrouted = false;
   const injectFailure = run => ({...run,
+    ...(misrouted ? {strategy:"application", delivery_route:{explicit:false}} : {}),
     submission_receipt:legacyRecord ? undefined : run.submission_receipt,
     status:"failed", result:null, resumable:true,
-    error:{code:"model_unavailable", reason:"timeout", message:"private diagnostic sentinel"}});
+    error:misrouted ? {code:"verification_failed"} : {code:"model_unavailable", reason:"timeout", message:"private diagnostic sentinel"}});
   checkpoint = "saved_failure";
   // Supply a saved failure via HTTP and verify what the conversation actually renders.
   // The real API persistence and resume are tested separately by test_api.py.
@@ -682,8 +693,8 @@ async (page) => {
     ensure(/^[a-f0-9]{32}$/.test(originalPostId) && /^[a-f0-9]{32}$/.test(currentReadId) &&
       currentReadId !== originalPostId && reopened.includes("מזהה בקשת השליחה המקורית: " + originalPostId) &&
       reopened.includes("מזהה בקשה לחיפוש ביומני השרת: " + currentReadId) &&
-      reopened.includes("HTTP 200 | JSON response decoded") && reopened.includes("prompt(5 chars)") &&
-      !reopened.includes("6 * 7") && !reopened.includes("private diagnostic sentinel"),
+      reopened.includes("HTTP 200 | JSON response decoded") && reopened.includes("prompt(18 chars)") &&
+      !reopened.includes(connectionQuestion) && !reopened.includes("private diagnostic sentinel"),
       "Reopened report did not distinguish the original POST, current successful read and saved failure");
     legacyRecord = true;
     await reopen();
@@ -692,6 +703,21 @@ async (page) => {
     ensure(legacy.includes("מזהה ה־HTTP של השליחה המקורית אינו זמין") && !legacy.includes(originalPostId) &&
       legacy.includes("HTTP 200 | JSON response decoded"), "Legacy report invented a submission correlation");
     await dismiss();
+    checkpoint = "connection_resend";
+    legacyRecord = false;
+    misrouted = true;
+    await reopen();
+    await dialog.waitFor();
+    ensure((await report.inputValue()).includes("verification_failed"), "Missing saved verification failure");
+    await dismiss();
+    const retry = page.waitForResponse(response => response.request().method() === "POST"
+      && response.url() === acceptedResponse.url());
+    await button("שליחה שוב").click();
+    const retried = await retry;
+    const payload = retried.request().postDataJSON();
+    ensure(retried.status() === 202 && payload.mode === "auto" && payload.prompt === connectionQuestion &&
+      (await retried.json()).strategy === "capabilities", "Resend should reclassify the original Auto question");
+    await savedAnswers.filter({hasText:"GitHub"}).last().waitFor();
   } finally {
     await page.unroute(savedRoute);
     await page.unroute(savedRunRoute);
