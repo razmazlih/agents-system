@@ -236,3 +236,65 @@ class ConversationCalculationTest(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 value = resolved_calculation(prompt, history)
                 self.assertEqual(arithmetic_result(value) if value else None, expected)
+
+
+class BoundedArithmeticTest(unittest.TestCase):
+    def test_operator_precedence_and_exact_word_forms(self):
+        from orchestration.arithmetic import parse
+
+        for prompt, expected in (
+            ("כמה זה 20 כפול 80 בחזקת 10?", 20 * 80 ** 10),
+            ("Evaluate 3 + 2 times 4 to the power of 2", 35),
+            ("Compute (3 + 2) × 4²", 80),
+            ("2**3^2", 512),
+            ("(2^3)^2", 64),
+            ("-2²", -4),
+            ("(-2)²", 4),
+            ("3⁻²", Fraction(1, 9)),
+            ("2^-3^2", Fraction(1, 512)),
+            ("0.1 plus .2", Fraction(3, 10)),
+            ("חשב 8 לחלק ל־4 ועוד 7", 9),
+            ("Compute 3 / 2 / 4", Fraction(3, 8)),
+            ("Calculate " + " + ".join(["123456789"] * 17), 123456789 * 17),
+        ):
+            with self.subTest(prompt=prompt):
+                result = parse(prompt)
+                self.assertEqual(result.value, Fraction(expected))
+                self.assertIsNone(result.error)
+                self.assertEqual(result.steps[-1].split(" = ")[1], str(result.value))
+
+    def test_steps_and_signatures_preserve_operator_grouping(self):
+        from orchestration.arithmetic import parse
+
+        self.assertEqual(parse("(-3)^-2 / (1/3)").steps,
+                         ("(-3) ^ (-2) = 1/9", "1 / 3 = 1/3", "(1/9) / (1/3) = 1/3"))
+        self.assertEqual(parse("-2^2").steps, ("2 ^ 2 = 4", "-(4) = -4"))
+        self.assertEqual(parse("2**3").signature, parse("כמה זה 2 בחזקת 3?").signature)
+        self.assertNotEqual(parse("2^3").signature, parse("2*4").signature)
+        self.assertNotEqual(parse("1+(2+3)").signature, parse("1+2+3").signature)
+
+    def test_ambiguous_or_incomplete_scope_is_not_a_request(self):
+        from orchestration.arithmetic import parse
+
+        for prompt in ("2025-11-14", "What is 12/05/2026?", "12/10", "12-10", "v2.3.1", "1.2.3+4",
+                       "AB-12-3", "2.3", "Calculate 4 + x", "Explain 1 + 2", "3*5 or 2*6", "3+2!",
+                       "1+2; write the result", "2**3 = 8", "2+__import__('os')", "Translate 5 times 3"):
+            with self.subTest(prompt=prompt):
+                self.assertIsNone(parse(prompt))
+
+    def test_safe_explicit_failures_without_partial_answers(self):
+        from orchestration.arithmetic import parse
+
+        for prompt, error in (
+            ("2/(3-3)", "zero_division"), ("0^-1", "zero_division"), ("0^0", "undefined"),
+            ("2^(1/2)", "non_integer_power"), ("4 + (2^3", "syntax"), ("2 + * 3", "syntax"),
+            ("2^2^100", "limit"), ("10^500", "limit"), ("1^1025", "limit"),
+            ("(" * 30 + "2+2" + ")" * 30, "limit"), ("2+" * 35 + "2", "limit"),
+            ("9" * 129 + "+2", "limit"), ("2^1000" + "+1" * 15, "limit"),
+        ):
+            with self.subTest(prompt=prompt):
+                result = parse(prompt)
+                self.assertEqual(result.error, error)
+                self.assertIsNone(result.value)
+                self.assertEqual(result.steps, ())
+                self.assertEqual(result.signature, ())

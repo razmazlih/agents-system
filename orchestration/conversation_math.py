@@ -1,10 +1,11 @@
 """Resolve complete arithmetic requests. Never execute code or mine numbers from arbitrary prose."""
 
 from dataclasses import dataclass
+from fractions import Fraction
 import re
 import unicodedata
 
-from orchestration.exact_checks import arithmetic_result
+from orchestration.arithmetic import Calculation, parse
 from orchestration.web_intent import standalone_network_exclusion
 
 _NUMBER = r"[0-9]{1,9}"
@@ -134,7 +135,7 @@ def quantity_question(prompt, history):
 
 def resolved_calculation(prompt, history):
     """Return a canonical calculation only when the full request is accounted for."""
-    if len(prompt) > 600 or not re.search(r"[0-9]", prompt):
+    if len(prompt) > 600 or not re.search(r"[0-9]", prompt) or re.search(r"[0-9]!", prompt):
         return None
     if history and (update := _TOTAL_UPDATE.fullmatch(_text(prompt))):
         # Bind the same aggregate question. A new unit or category may require
@@ -159,7 +160,7 @@ def resolved_calculation(prompt, history):
     if state.terms:
         terms = (*state.terms, state.offset) if state.offset else state.terms
         return "Calculate " + " + ".join(terms)
-    return prompt if arithmetic_result(prompt) is not None else None
+    return None
 
 
 # When the model shows its work, check an explicit one-for-one count update
@@ -206,3 +207,109 @@ def inconsistent_count_sum(counts, answer):
         if match and {match[2]: int(match[1]), match[4]: int(match[3])} == counts:
             return int(match[5]) != sum(counts.values())
     return False
+
+
+# An explanation refers only to the immediately preceding calculation. Never
+# search past a change of subject or use numbers from assistant messages.
+_SHOW = re.compile(
+    r"(?:(?:please |can you |could you )?(?:(?:show|explain|walk me through) (?:me )?"
+    r"(?:(?:the|your|that|this) )?(?:math|work|calculation|steps|solution)|"
+    r"(?:how did you|show me how you) (?:calculate (?:that|it)|get (?:that|this|there))|show me how you calculated (?:that|it))|"
+    r"(?:(?:בבקשה|אפשר) )?(?:(?:תרא[הי]|הרא[הי]|להראות|להסביר|הסבר|הסבירי|תסבירי?) (?:לי )?(?:את )?"
+    r"(?:דרך (?:ה)?חישוב|ה?חישוב|ה?שלבים|ה?דרך|ה?פתרון)|(?:תראה (?:לי )?)?איך (?:חישבת(?: את זה)?|הגעת (?:לזה|לתוצאה)))"
+    r"|step by step|שלב (?:אחרי|אחר) שלב)(?: step by step| שלב (?:אחרי|אחר) שלב)?[.!?]*")
+_SHOW_SUFFIX = re.compile(r"(?:[,.?;]+\s*|\s+(?:and |ו)?)(" + _SHOW.pattern + r")$")
+
+
+@dataclass(frozen=True)
+class MathRequest:
+    expression: str
+    calculation: Calculation
+    explain: bool
+    hebrew: bool
+
+    def verified_steps(self):
+        """Check every displayed equation separately from expression evaluation."""
+        calculation = self.calculation
+        if not calculation.steps or calculation.value is None:
+            return False
+        for step in calculation.steps:
+            lhs, _, rhs = step.partition(" = ")
+            value = Fraction(rhs)
+            if lhs.startswith("-("):
+                if value != -Fraction(lhs[2:-1]):
+                    return False
+                continue
+            first, op, second = lhs.split()
+            a, b = Fraction(first.strip("()")), Fraction(second.strip("()"))
+            if op == "^":
+                if b.denominator != 1 or abs(b) > 1024 or (not a and b <= 0):
+                    return False
+                # Integer repeated squaring also covers negative exponents by inversion.
+                power = abs(int(b))
+                product = Fraction(1)
+                while power:
+                    if power & 1:
+                        product *= a
+                    power >>= 1
+                    if power:
+                        a *= a
+                if (product if b >= 0 else 1 / product) != value:
+                    return False
+            elif not ((op == "+" and value - b == a) or (op == "-" and value + b == a)
+                      or (op == "*" and value == a * b) or (op == "/" and b and value * b == a)):
+                return False
+        return value == calculation.value
+
+    def message(self):
+        if self.calculation.error:
+            errors = {
+                "zero_division": ("אין אפשרות לחלק באפס.", "Division by zero is undefined."),
+                "undefined": ("הביטוי אינו מוגדר.", "This expression is undefined."),
+                "non_integer_power": ("החישוב המדויק תומך רק במעריכים שלמים.",
+                                      "Exact calculation supports integer exponents only."),
+                "limit": ("הביטוי חורג ממגבלות החישוב המדויק.", "This exceeds the exact calculation limits."),
+            }
+            he, en = errors.get(self.calculation.error, ("בדקו את הסוגריים ואת סימני הפעולות בביטוי.",
+                                                         "Check the parentheses and operators in the expression."))
+            return he if self.hebrew else en
+        if not self.explain:
+            return str(self.calculation.value)
+        lines = []
+        if len(self.calculation.steps) > 1:
+            lines.append("נחשב קודם בתוך סוגריים, אחר כך חזקות, כפל וחילוק, ולבסוף חיבור וחיסור."
+                         if self.hebrew else
+                         "Work inside parentheses first, then evaluate powers, multiplication and division, "
+                         "and finally addition and subtraction.")
+        lines.extend(f"{i}. `{step}`" for i, step in enumerate(self.calculation.steps, 1))
+        conclusion = "התוצאה היא" if self.hebrew else "The result is"
+        return "\n\n".join([*lines, f"{conclusion} **{self.calculation.value}**."])
+
+
+def math_request(prompt: str, history) -> MathRequest | None:
+    """Resolve a complete turn, including requests for a reproducible derivation."""
+    if len(prompt) > 600:
+        return None
+    hebrew = bool(re.search("[א-ת]", prompt))
+    history = list(history[-6:])
+    explain = False
+    while _SHOW.fullmatch(_text(prompt)):
+        if not history:
+            return None
+        explain = True
+        prompt = history.pop()
+        if len(prompt) > 600:
+            return None
+    text = _text(prompt)
+    if suffix := _SHOW_SUFFIX.search(text):
+        text = text[:suffix.start()].strip()
+        explain = True
+    # A standalone constraint may be removed only after matching the full clause.
+    first, sep, rest = text.partition(". ")
+    if sep and standalone_network_exclusion(first):
+        text = rest
+    expression = resolved_calculation(text, history) or text
+    calculation = parse(expression)
+    if calculation is None:
+        return None
+    return MathRequest(expression, calculation, explain, hebrew)

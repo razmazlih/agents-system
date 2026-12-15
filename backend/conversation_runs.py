@@ -27,7 +27,7 @@ from orchestration.adaptive import DYNAMIC_MODEL_CALLS
 from orchestration.candidate_loop import CandidateRecoveryExhausted
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
 from orchestration.exact_checks import arithmetic_result
-from orchestration.conversation_math import resolved_calculation
+from orchestration.conversation_math import math_request
 from orchestration.web_intent import network_excluded
 from orchestration.finite_selection import selection_problem
 from orchestration.goals import GoalPlan, build_plan
@@ -564,15 +564,21 @@ class ConversationRuns:
         read_only = engineering and delivery.get("intent") == "test"
         # Resolve again from the immutable user transcript on resume. Never use an
         # assistant answer, a summary or a model-proposed expression as an operand.
-        if not engineering and record["mode"] == "auto" and not replies:
+        exact = None
+        saved_plan = record["plan"]
+        if (not engineering and record["mode"] == "auto" and not replies
+                and (saved_plan is None or (saved_plan["mode"] == "direct" and
+                     [criterion["id"] for criterion in saved_plan["acceptance_criteria"]] == ["arithmetic"]))):
             turns = self.store.routing_turns(conversation, run_id)
             history = [item["content"] for item in turns if item["role"] == "user"]
-            goal = resolved_calculation(goal, history) or goal
-        saved_plan = record["plan"]
-        exact = (arithmetic_result(goal) if not engineering and record["mode"] == "auto" and not replies
-                 and (saved_plan is None or (saved_plan["mode"] == "direct" and
-                      [criterion["id"] for criterion in saved_plan["acceptance_criteria"]] == ["arithmetic"]))
-                 else None)
+            exact = math_request(goal, history)
+            if exact is not None:
+                if exact.calculation.error:
+                    emit_error = {"method": "arithmetic", "reason": exact.calculation.error}
+                    self.store.event(run_id, "plan.route", emit_error)
+                    return {"answer": exact.message(), "sources": [], "simulated": False,
+                            "verification": {"status": "needs_review", "criteria": [], "fallback": False}}
+                goal = exact.expression
         context = self.store.context(conversation, run_id) if exact is None and not read_only else []
         runner = self.engineering if engineering else self.orchestrator
         if runner is None:
@@ -833,9 +839,10 @@ class ConversationRuns:
                             step, plan=plan, goal=goal, context=context, prior=prior, budget=budget,
                             project=record["project"], run_id=run_id, emit=emit, **retrieved, **reference)
                     else:
-                        answer = str(exact)
+                        answer = exact.message()
                         emit("run.stage", {"stage": "verify", **meta})
-                        review = verification(goal, answer, plan.acceptance_criteria, {}, None, False, False)
+                        review = verification(goal, answer, plan.acceptance_criteria, {}, None, False, False,
+                                              math_request=exact)
                         if review["status"] != "passed":
                             raise InvalidReport("The exact calculation did not pass verification.")
                         await publish(answer)

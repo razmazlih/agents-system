@@ -1,5 +1,9 @@
 # Status
 
+## Verified arithmetic in Auto · 2026-12-15
+
+[Chrome and local-model checks](docs/validation/relay-math.md) cover exact compound expressions, step replay, free discussion and invalid inputs in a disposable instance based on 0185efa. This arithmetic change has not been installed on the active server.
+
 ## Auto chat stabilization · 2026-12-15
 
 [Local comparison](docs/validation/relay-intent-local.md) covers arithmetic, corrections, game rules, chat, cancellation, and a private sandbox build and edit. Browser checks used synthetic research responses. A follow-up probe confirmed an approved source read with injected HTTP and local synthesis. A separate unintended live lookup attempt was interrupted and has no verified result. This candidate has not replaced the running server.

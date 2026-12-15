@@ -925,6 +925,31 @@ class ChatResearchTests(unittest.TestCase):
         self.assertEqual(self.approvals(), [])
         self.assertEqual(self.web.calls, [])
 
+    def test_power_and_followup_share_a_verified_calculation_without_other_routes(self):
+        self.profile()
+        with patch("backend.strategy_routing._classify") as software, patch(
+                "backend.conversation_runs.select_research_query") as lookup:
+            for prompt, expected in (
+                ("כמה זה 20 כפול 80 בחזקת 10?", str(20 * 80**10)),
+                ("תראה לי את החישוב", f"80 ^ 10 = {80**10}"),
+                ("Calculate (8 - 2)^3 / 5", "216/5"),
+                ("Show your work", "6 ^ 3 = 216"),
+                ("Explain the calculation", "216 / 5 = 216/5"),
+            ):
+                path = self.send(prompt)
+                result = self.finished(path)
+                self.assertEqual(result["status"], "completed")
+                self.assertIn(expected, result["result"]["answer"])
+                self.assertEqual(result["result"]["verification"]["status"], "passed")
+                self.assertEqual(result["usage"]["calls"], 0)
+                self.assertEqual(result["plan"]["mode"], "direct")
+                events = self.call("GET", path + "/events")
+                self.assertIn("arithmetic", [e["detail"].get("method") for e in events if e["kind"] == "plan.route"])
+            software.assert_not_awaited()
+            lookup.assert_not_awaited()
+        self.assertEqual(self.web.calls, [])
+        self.assertEqual(self.approvals(), [])
+
     def test_network_exclusion_precedes_public_extraction_and_fallback(self):
         self.profile()
         for question in ("No network. Check https://en.wikipedia.org/wiki/Transit",

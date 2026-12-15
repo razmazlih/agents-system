@@ -8,17 +8,12 @@ import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-from operator import add, mul, sub, truediv
+
+from orchestration.arithmetic import parse
 
 
 _LITERAL = re.compile(r'(?:include exactly|quote exactly|write exactly|כלול בדיוק|צטט בדיוק|כתוב בדיוק)\s*["“]([^"”\n]{1,100})["”]', re.I)
-_EXPRESSION = r"([0-9]{1,9})\s*([+\-−*×/÷])\s*([0-9]{1,9})"
-_ARITHMETIC = re.compile(
-    rf"^\s*(?:calculate|compute|what is|חשב(?:י)?|כמה (?:זה|הם))\s+{_EXPRESSION}\s*[?.!]?\s*$", re.I,
-)
-_BARE_ARITHMETIC = re.compile(rf"\s*{_EXPRESSION}\s*[?!=]?\s*")
-_OPERATIONS = {"+": add, "-": sub, "−": sub, "*": mul, "×": mul, "/": truediv, "÷": truediv}
-_RESULT = re.compile(r"[-−]?[0-9]{1,18}(?:\.[0-9]{1,18}|/[0-9]{1,18})?")
+_RESULT = re.compile(r"[-−]?[0-9]{1,310}(?:\.[0-9]{1,310}|/[0-9]{1,310})?")
 _ANSWER_PREFIX = re.compile(r"^(?:the (?:answer|result) is|(?:התוצאה|התשובה) היא)\s+", re.I)
 
 
@@ -36,36 +31,9 @@ def missing_literals(goal: str, answer: str) -> list[str]:
     return [literal for literal in required_literals(goal) if literal not in answer]
 
 
-def _operation(match):
-    left, symbol, right = match.groups()
-    return Fraction(left), _OPERATIONS[symbol], Fraction(right)
-
-
-def _math_request(goal):
-    if match := _ARITHMETIC.fullmatch(goal):
-        return match
-    match = _BARE_ARITHMETIC.fullmatch(goal)
-    if match is None:
-        return None
-    # A compact 12/10 or 12-10 may be a date or identifier.
-    if match[2] in {"/", "-"} and not goal.rstrip().endswith(("?", "=")):
-        if not re.search(r"\s[-/]\s", goal):
-            return None
-    return match
-
-
 def arithmetic_result(goal: str) -> Fraction | None:
-    # Canonical sums are also used by the bounded conversation resolver.
-    if re.fullmatch(r"Calculate [0-9]{1,9}(?: \+ [0-9]{1,9}){2,16}", goal):
-        return sum((Fraction(term) for term in goal[10:].split(" + ")), Fraction())
-    match = _math_request(goal)
-    if match is None:
-        return None
-    left, operation, right = _operation(match)
-    try:
-        return operation(left, right)
-    except ZeroDivisionError:
-        return None
+    calculation = parse(goal)
+    return calculation.value if calculation else None
 
 
 _PRICE = r"(?:\$(?P<{name}_symbol>[0-9]{{1,7}}(?:\.[0-9]{{1,2}})?)|(?P<{name}_words>[0-9]{{1,7}}(?:\.[0-9]{{1,2}})?) dollars?)"
@@ -139,20 +107,13 @@ def has_result(answer: str, expected: Fraction, goal: str | None = None) -> bool
     text = _ANSWER_PREFIX.sub("", text)
     if "=" in text:
         left, text = text.split("=", 1)
-        expression = re.fullmatch(_EXPRESSION, _math_text(left))
-        if not expression:
+        expression = parse("Calculate " + _math_text(left))
+        if expression is None or expression.value != expected:
             return False
-        operands = _operation(expression)
         if goal is not None:
-            asked = _math_request(goal)
-            if not asked or operands != _operation(asked):
+            asked = parse(goal)
+            if not asked or asked.signature != expression.signature:
                 return False
-        left_value, operation, right_value = operands
-        try:
-            if operation(left_value, right_value) != expected:
-                return False
-        except ZeroDivisionError:
-            return False
     scalar = _math_text(text)
     if not _RESULT.fullmatch(scalar):
         return False

@@ -202,6 +202,27 @@ class VerificationTest(unittest.TestCase):
                 self.assertEqual(receipt["criteria"][0]["status"], row_status)
                 self.assertEqual(bool(missing_literals(goal, answer)), row_status == "failed")
 
+    def test_checked_derivations_are_bound_to_the_entire_answer_and_expression(self):
+        from orchestration.conversation_math import math_request
+
+        request = math_request("Show me how you calculated that", ["Compute 2(3+5)^2"])
+        self.assertEqual(request.calculation.value, 128)
+        answer = request.message()
+        self.assertIn("8 ^ 2 = 64", answer)
+        for goal, output, expected in (
+            (request.expression, answer, "passed"),
+            (request.expression, answer.replace("= 64", "= 32"), "failed"),
+            (request.expression, answer.replace("128", "127"), "failed"),
+            ("Calculate 2^7", answer, "failed"),
+        ):
+            result = verification(goal, output, (), {}, None, False, False, math_request=request)
+            self.assertEqual(result["criteria"][0]["status"], expected)
+            self.assertEqual(result["status"], "passed" if expected == "passed" else "needs_review")
+        self.assertTrue(has_result("20 * 80^10 = 214748364800000000000", 20 * 80**10, "20 × 80¹⁰"))
+        self.assertFalse(has_result("2^7 = 128", 128, "2(3+5)^2"))
+        self.assertIsNone(math_request("Show the steps", ["2^7", "Explain mountains."]))
+        self.assertIsNone(math_request("2+3!", []))
+
     def test_arithmetic_requires_an_asserted_result_for_the_requested_calculation(self):
         goal = "Calculate 6 * 7"
         expected = arithmetic_result(goal)

@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 
+from orchestration.arithmetic import parse
+from orchestration.conversation_math import MathRequest
 from orchestration.reports import InvalidReport
 from orchestration.goals import read_object
 from orchestration.exact_checks import arithmetic_result, has_prices, has_result, price_pair, literal_only_request, missing_literals, required_literals
@@ -69,7 +71,7 @@ def bound_value_verification(bound) -> dict:
 
 
 def verification(goal: str, answer: str, criteria, assessment: dict, differences: dict | None,
-                 simulated: bool, fallback: bool) -> dict:
+                 simulated: bool, fallback: bool, *, math_request: MathRequest | None = None) -> dict:
     evaluations = []
     for criterion in criteria:
         if not criterion.id.startswith("criterion-"):
@@ -88,7 +90,12 @@ def verification(goal: str, answer: str, criteria, assessment: dict, differences
                             "detail": "Exact text present." if present else "Exact text requirement failed."})
     arithmetic = arithmetic_result(goal)
     if arithmetic is not None:
-        present = has_result(answer, arithmetic, goal)
+        if math_request is None:
+            present = has_result(answer, arithmetic, goal)
+        else:
+            # Only the deterministic renderer may attest a multi-line derivation.
+            present = (math_request.calculation == parse(goal) and math_request.verified_steps()
+                       and answer == math_request.message())
         evaluations.append({"id": "arithmetic", "description": "Check the result of the stated arithmetic expression.",
                             "status": "passed" if present else "failed", "method": "arithmetic",
                             "detail": "The exact rational result appears in the answer." if present else
