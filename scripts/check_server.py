@@ -12,7 +12,7 @@ import subprocess
 import time
 import httpx
 
-from scripts.config import ROOT, load_env
+from scripts.config import COMPOSE_VIEWER, ROOT, _private_text, load_env
 
 
 def _linux_process_controls():
@@ -110,6 +110,12 @@ def main():
         parser.error("Invalid port or timeout")
     load_env()
     key = os.environ.get("OPERATOR_TOKEN" if args.inference else "VIEWER_TOKEN")
+    if (not key and not args.inference and os.getenv("RELAY_COMPOSE") == "1"
+            and os.getenv("RELAY_COMPOSE_REQUIRE_KEY") == "0"):
+        try:
+            key = _private_text(COMPOSE_VIEWER)
+        except FileNotFoundError:
+            pass
     if not key:
         parser.exit(1, "Matching role key missing\n")
     try:

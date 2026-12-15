@@ -338,3 +338,24 @@ class ComposeReadinessTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(restarted.ollama_status()["available"], ["fixture-b:latest"])
             self.assertEqual(restarted.ollama_status()["selection_mode"], "auto")
             self.assertEqual(old_preference.read_text(), "fixture-a:latest\n")
+
+
+class LocalComposeTokens(unittest.TestCase):
+    def test_local_only_private_rotating_fallback(self):
+        from scripts.config import ROLES, compose_access_env
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "viewer"
+            env = {"RELAY_COMPOSE": "1", "ADMIN_TOKEN": secrets.token_urlsafe(32), "VIEWER_TOKEN": ""}
+            for strict in ({}, env, dict(env, RELAY_COMPOSE_REQUIRE_KEY="1")):
+                self.assertIs(compose_access_env(strict, path), strict)
+                self.assertFalse(path.exists())
+            env["RELAY_COMPOSE_REQUIRE_KEY"] = "0"
+            first = compose_access_env(env, path)
+            self.assertEqual(first["ADMIN_TOKEN"], env["ADMIN_TOKEN"])
+            self.assertEqual(len({first[name] for name in ROLES}), 3)
+            self.assertEqual(path.read_text(), first["VIEWER_TOKEN"])
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertIs(compose_access_env(first, path), first)
+            self.assertNotEqual(compose_access_env(env, path)["VIEWER_TOKEN"], first["VIEWER_TOKEN"])
+            with self.assertRaises(ValueError):
+                compose_access_env(dict(env, ADMIN_TOKEN="bad"), path)

@@ -71,7 +71,8 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         if mac_login_path is None and sys.platform == "darwin":
             mac_login_path = ROOT / ".env.mac-login.sqlite3"
         load_env()
-        env = os.environ
+        from scripts.config import compose_access_env
+        env = compose_access_env(os.environ)
     access = Access(env)
     require_key = env.get("RELAY_LOCAL_REQUIRE_KEY", "0")
     if require_key not in {"0", "1"}:

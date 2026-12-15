@@ -4,6 +4,10 @@ The default [Single Machine setup](SINGLE_MACHINE.md) runs Relay and Ollama nati
 For a containerized workbench on the same MacBook, Docker Desktop runs Relay and
 connects to native Ollama on the host. [Mac acceptance](MAC_ACCEPTANCE.md)
 
+## Console only
+
+Run `docker compose up --build -d` and open http://127.0.0.1:8780. Stop with `docker compose down`. Neither command needs a host .env for the default local console. Missing role keys rotate on startup. For stable API keys and native Ollama connectivity follow the setup below.
+
 ## One-time setup
 
 Install Docker Desktop, Git and native Python 3.12 or newer. From the checkout:

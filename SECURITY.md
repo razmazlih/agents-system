@@ -127,6 +127,8 @@ so this mode trusts the loopback port binding and the attached Docker networks.
 Require a key with `RELAY_COMPOSE_REQUIRE_KEY=1` before adding a proxy, tunnel
 or an external binding. The managed server launcher always requires a key.
 
+In local keyless Compose only, missing role keys are random per process. The generated viewer key alone is shared with the health probe in a mode 0600 file on container tmpfs. Configured keys still undergo validation. Key-required mode needs all three keys at startup.
+
 Docker publishes only on host loopback and uses a non-root application UID, read-only image, limited CPU/memory, dropped capabilities and a dedicated data volume. Developer and container processes have no Docker socket mount. Only the optional model service receives the GPU. Linux namespaces isolate the application container. Individual agents are data and trusted Python execution paths within a single process. Do not install arbitrary plugins or untrusted Python in that process.
 
 The native configuration loader rejects a group- or world-accessible credential file, links and duplicate entries. Setup can restore private permissions on an existing regular file and validates three distinct keys. Behind a TLS-terminating private proxy, retain the original Host header and use a modern browser that supplies same-origin fetch metadata. A live tailnet access test remains required. [Ingress and installation regression evidence](AUDIT_REPORT.md)

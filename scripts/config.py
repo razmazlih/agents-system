@@ -77,6 +77,23 @@ def _publish(path, content):
             staged.unlink(missing_ok=True)
 
 
+COMPOSE_VIEWER = Path("/tmp/relay-health-viewer")
+
+
+def compose_access_env(env, viewer_path=COMPOSE_VIEWER):
+    """Bootstrap only the local Compose console. Keep generated keys out of backups."""
+    if env.get("RELAY_COMPOSE") != "1" or env.get("RELAY_COMPOSE_REQUIRE_KEY") != "0":
+        return env
+    missing = [role for role in ROLES if not env.get(role)]
+    if not missing:
+        return env
+    resolved = {**env, **{role: secrets.token_urlsafe(32) for role in missing}}
+    Access(resolved)
+    if "VIEWER_TOKEN" in missing:
+        _publish(viewer_path, resolved["VIEWER_TOKEN"])
+    return resolved
+
+
 def update_env(path: Path, updates: dict[str, str]):
     for name, value in updates.items():
         if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name) or any(

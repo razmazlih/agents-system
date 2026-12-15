@@ -31,9 +31,9 @@ services:
       dockerfile: infrastructure/Dockerfile
     ports: ["127.0.0.1:${RELAY_PORT:-8780}:8780"]
     environment:
-      ADMIN_TOKEN: ${ADMIN_TOKEN:?Run scripts/setup first}
-      OPERATOR_TOKEN: ${OPERATOR_TOKEN:?Run scripts/setup first}
-      VIEWER_TOKEN: ${VIEWER_TOKEN:?Run scripts/setup first}
+      ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      OPERATOR_TOKEN: ${OPERATOR_TOKEN:-}
+      VIEWER_TOKEN: ${VIEWER_TOKEN:-}
       DATA_DIR: /data
       RELAY_COMPOSE: "1"
       RELAY_COMPOSE_REQUIRE_KEY: ${RELAY_COMPOSE_REQUIRE_KEY:-0}

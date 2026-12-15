@@ -31,6 +31,8 @@ cd agents-system
 
 לבדיקות מקדימות במק בלבד, אחרי ההתקנה הרגילה אפשר להפעיל פעם אחת את `./scripts/enable-mac-checks`. בדיקות מתחילות ברקע אחרי קומיט, ו־GitHub מאמת תוצאות חתומות לפני שימוש חוזר בדחיפת ענף. [דרישות, התקנה וביטול](TESTING.md#optional-mac-checks-before-push)
 
+להפעלת הממשק המקומי מספיק להריץ `docker compose up --build -d`. לעצירה הריצו `docker compose down`. מפתחות חסרים נוצרים אוטומטית לכל הפעלה במצב מקומי. חיבור למודל דורש שירות מודל זמין.
+
 אפשר להריץ את היישום ב־Docker Desktop על אותו MacBook ולהמשיך להשתמש ב־Ollama המקומי. לתצורת Compose יש אחסון מתמשך משלה. [Compose מקומי](docs/LOCAL_COMPOSE.md) · [בדיקות קבלה ל־Mac](docs/MAC_ACCEPTANCE.md)
 
 כש־Ollama פועל על ה־Mac והיישום רץ ב־Docker Desktop, אפשר להפעיל [מדידת משאבים דרך הברוקר הפרטי](docs/LOCAL_COMPOSE.md#native-ollama-headroom). המדידה כבויה כברירת מחדל. כשהיא פעילה, Relay מתאימה את המודל ואת חלון ההקשר לזיכרון הפנוי לפני כל קריאה. [מדיניות המשאבים](docs/ADAPTIVE_HARDWARE.md#desktop-admission) · [אימות הניתוב](docs/validation/isolated-routing-2026-12-14.md)
