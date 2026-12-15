@@ -6,6 +6,7 @@ from integrations.net import host_of
 from integrations.research_plan import refinement
 from integrations.sdk import IntegrationError
 from memory.conversation_research import combine_research_usage
+from memory.conversations import INTERRUPTED
 from models import ModelError, RunBudget
 from orchestration.capacity import EngineBusy, EngineUnavailable
 from orchestration.goals import read_object
@@ -176,6 +177,8 @@ async def submit_research(store, integrations, project, conversation, prompt, ma
         limit = len(sources) or await integrations.chat_step(project, run_id, research_source_limit(
             query, integrations.gateway, capacity, integrations.research_limits, legacy_fallback=legacy_fallback,
             strength=strength, emit=lambda kind, detail: store.event(run_id, kind, detail), budget=source_budget))
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
         if store.status(project, conversation, run_id) != "running":
             return store.run(project, conversation, run_id)
         if source_budget.calls:
@@ -187,6 +190,10 @@ async def submit_research(store, integrations, project, conversation, prompt, ma
                                                  actor, run_id, individual_review=individual_review,
                                                  repeated_search=store.repeats_unavailable_search(
                                                      conversation, run_id, integration["id"], query))
+    except asyncio.CancelledError:
+        if store.status(project, conversation, run_id) == "running":
+            store.finish(run_id, "interrupted", error=INTERRUPTED)
+        raise
     except KeyError:
         # The selected integration can be removed between discovery and staging.
         store.finish(run_id, "failed", error={"code": "research_unavailable",

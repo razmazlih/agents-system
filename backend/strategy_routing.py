@@ -12,7 +12,7 @@ from orchestration.delivery_intent import (
     likely_delivery_request, requested_source_inventory, short_factual_question, work_directive,
 )
 from orchestration.conversation_math import quantity_question, resolved_calculation
-from orchestration.web_intent import answer_request, web_intent
+from orchestration.web_intent import answer_request, translation_payload, web_intent
 from orchestration.finite_selection import selection_problem
 from orchestration.goals import read_object
 from orchestration.reports import InvalidReport
@@ -197,6 +197,8 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
     if message.mode in EXECUTION_MODES:
         discussion = not message.prompt.strip() or fast.discussion
         return Strategy(message.mode, blocker="discussion_requested" if discussion else None)
+    if not message.editable_paths and translation_payload(message.prompt):
+        return Strategy("auto", "answer", local_answer=True)
     if capability_question(message.prompt):
         return Strategy("auto", "capabilities")
     if resolved_calculation(message.prompt, context["recent"]) is not None:

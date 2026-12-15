@@ -345,6 +345,11 @@ class ConversationStore:
                 SELECT id,status FROM conversation_runs WHERE conversation=? ORDER BY sequence DESC LIMIT 1
             """, (conversation,)).fetchone()
             recent = self.routing_turns(conversation)
+            policy = self._db.execute("""
+                SELECT 1 FROM conversation_runs r
+                JOIN conversation_run_events e ON e.run_id=r.id AND e.kind='run.request'
+                WHERE r.conversation=? AND json_extract(e.detail,'$.exclude_chat_web')=1 LIMIT 1
+            """, (conversation,)).fetchone()
             row = self._db.execute("""
                 SELECT id AS run_id, CASE WHEN json_type(result,'$.delivery')='object' THEN 'engineering'
                             ELSE json_extract(plan,'$.strategy') END AS mode,
@@ -364,7 +369,7 @@ class ConversationStore:
             return {"head": head["id"] if head else None, "active": bool(head and head["status"] in ACTIVE),
                     "artifact": artifact, "artifact_is_latest": artifact_is_latest,
                     "recent": [item["content"] for item in recent if item["role"] == "user"],
-                    "turns": recent}
+                    "turns": recent, "exclude_chat_web": policy is not None}
 
     def routing_turns(self, conversation, before=None):
         """Only completed exchanges can bind values. Keep chronological role boundaries."""

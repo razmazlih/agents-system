@@ -692,9 +692,37 @@ class ChatResearchTests(unittest.TestCase):
             self.assertEqual(self.call("POST", endpoint), {"status": "cancelled", "run_id": None})
             self.assertTrue(stopped.is_set())
             self.assertEqual(response.result(timeout=5)["code"], "submission_cancelled")
+            self.assertEqual(self.call("POST", endpoint), {"status": "cancelled", "run_id": None})
+            replay = self.call("POST", self.chat + "/messages",
+                               {"prompt": self.question, "request_id": request_id}, status=409)
+            self.assertEqual(replay["code"], "submission_cancelled")
         self.assertEqual(self.call("GET", self.chat)["runs"], [])
         self.assertEqual(self.approvals(), [])
         self.assertEqual(self.finished(self.send("22 + 3"))["status"], "completed")
+
+    def test_shutdown_drains_shielded_planning_without_staging_a_review(self):
+        started, stopped = Event(), Event()
+
+        async def late_plan(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.sleep(5)
+            except asyncio.CancelledError:
+                stopped.set()
+                return 3
+
+        supervisor = self.api.app.state.conversation_runs
+        with patch("backend.chat_research.research_source_limit", late_plan), ThreadPoolExecutor(max_workers=1) as pool:
+            response = pool.submit(self.call, "POST", self.chat + "/messages",
+                                   {"prompt": self.question, "request_id": secrets.token_hex(16)}, status=503)
+            self.assertTrue(started.wait(5))
+            self.api.portal.call(supervisor.close)
+            self.assertTrue(stopped.is_set())
+            self.assertFalse(supervisor.submissions)
+            self.assertEqual(response.result(timeout=5)["code"], "submission_interrupted")
+        self.assertEqual(self.call("GET", self.chat)["runs"][0]["status"], "interrupted")
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
 
     def test_stop_by_receipt_after_dispatch_interrupts_source_planning(self):
         self.profile()
@@ -874,6 +902,8 @@ class ChatResearchTests(unittest.TestCase):
             ("Correction! The last shift is 20 hours, not 31. What is the new total?", "56"),
             ("במשחק הזה מוסיפים 7 לסכום הרגיל. לפי הכלל, כמה הם 6 ועוד 13?", "26"),
             ("בלי שימוש ברשת. חשב את המכפלה של 19 ושל 12.", None),
+            ("Translate into Hebrew: Build a calculator app.", None),
+            ("תרגם לאנגלית: בנה אתר משחקים", None),
             ("תרגם לאנגלית את המשפט ״בנה משחק״.", None),
         )
         with patch("backend.strategy_routing._classify") as software, patch(
@@ -904,6 +934,20 @@ class ChatResearchTests(unittest.TestCase):
                 run = self.finished(self.send(question))
                 self.assertNotEqual(run.get("strategy"), "research")
         self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
+
+    def test_conversation_exclusion_blocks_implicit_research_past_the_context_window(self):
+        self.profile()
+        for prompt in ("From now on, do not browse. Explain migration.", *(["2 + 8"] * 7)):
+            self.assertEqual(self.finished(self.send(prompt))["status"], "completed")
+        blocked = self.finished(self.send(self.question))
+        self.assertEqual(blocked["status"], "completed")
+        self.assertIn("Web search is off", blocked["result"]["answer"])
+        self.assertEqual(blocked["usage"]["calls"], 0)
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
+        self.send("Search the web for the latest brown bird census.")
+        self.assertEqual(self.approvals()[0]["status"], "pending")
         self.assertEqual(self.web.calls, [])
 
     def test_ordinary_chat_stays_local_with_search_enabled(self):

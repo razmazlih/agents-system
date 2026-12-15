@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import sqlite3
+from collections import deque
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -185,6 +186,9 @@ class ConversationRuns:
         self.capacity = capacity or JobCapacity(limits)
         self._jobs = {}
         self.submissions = {}
+        # No durable run exists yet. Keep only scoped IDs, not prompts or HTTP requests,
+        # to reject late retries of recently stopped messages in this server process.
+        self.cancelled_submissions = deque(maxlen=1024)
         self._delivery_worker = None
         self._started = False
 
@@ -201,6 +205,13 @@ class ConversationRuns:
 
     async def close(self):
         self._started = False
+        # Shielded receipt tasks outlive disconnected HTTP callers. Drain them
+        # while their gateway and durable store are still available.
+        routing = [task for _, task in self.submissions.values()]
+        for task in routing:
+            if not task.cancelling():
+                task.cancel()
+        await asyncio.gather(*routing, return_exceptions=True)
         if self._delivery_worker is not None:
             self._delivery_worker.cancel()
             await asyncio.gather(self._delivery_worker, return_exceptions=True)
@@ -441,6 +452,12 @@ class ConversationRuns:
                                   usage=budget.snapshot() if budget else None, actor=job.cancel_actor)
             raise
         except Exception as error:
+            # Transports may translate cancellation into a connection error.
+            if job.stop_status is not None:
+                self.store.finish(run_id, job.stop_status,
+                                  error=INTERRUPTED if job.stop_status == "interrupted" else None,
+                                  usage=budget.snapshot() if budget else None, actor=job.cancel_actor)
+                return
             failure = _failure(error)
             if (isinstance(error, TimeoutError) and engineering_lifetime_timeout is not None
                     and engineering_lifetime_timeout.expired()):
@@ -471,6 +488,14 @@ class ConversationRuns:
         goal = message["content"] or "Respond to each comment in its language, using the paired quote as context."
         reference = {"replies": replies} if replies else {}
         plan = record.get("plan") or {}
+        if (record.get("submission_receipt") or {}).get("answer_policy") == "web_excluded":
+            # A previous number or a model guess cannot establish a current public fact.
+            self.store.event(run_id, "plan.route", {"method": "web_excluded"})
+            answer = ("החיפוש ברשת כבוי בשיחה הזו. כדי לאמת מידע עדכני, אפשר לצרף מקור או לבקש חיפוש מפורש ברשת."
+                      if re.search("[א-ת]", goal) else
+                      "Web search is off for this conversation. To verify current information, "
+                      "please provide a source or explicitly request a web search.")
+            return {"answer": answer, "sources": [], "simulated": False}
         if plan.get("strategy") == "local_page":
             if plan.get("version") != 1:
                 raise InvalidTask("Unsupported local page plan")

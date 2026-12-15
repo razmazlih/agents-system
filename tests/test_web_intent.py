@@ -65,6 +65,7 @@ class ChatWebIntentTests(unittest.TestCase):
             "What is the exchange rate between the euro and shekel?", "Weather in Berlin",
             "תמצא מתחרים לאפליקציה קודקס", "Find alternatives to Codex",
             "תספר לי חדשות מהיום", "Today's headlines", "ירד היום גשם בגן יבנה?",
+            "Look up https://example.com/annual-count",
             "Could you look up the history of binary trees?", "Explain today's news",
             "Explain the current weather conditions in Paris",
         ):
@@ -73,6 +74,8 @@ class ChatWebIntentTests(unittest.TestCase):
 
     def test_ordinary_local_private_and_opted_out_questions(self):
         for question in (
+            "Without browsing, look up https://example.com/annual-count",
+            "Translate: Look up https://example.com/annual-count",
             "Explain recursion", "What is electric current?", "איך מכינים חביתה?",
             "Write a story about today's weather", "How do I search the web?",
             "What are the latest changes to our code?", "מה הגרסה הנוכחית של הפרויקט שלי?",

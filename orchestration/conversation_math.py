@@ -26,17 +26,18 @@ _RULE = re.compile(
     rf"(?:הוסף|מוסיפים|נוסיף) ({_NUMBER}) ל(?:כל )?סכום(?: הרגיל)?)")
 _REFERENCE = re.compile(r"(?:(?:using|according to) (?:that|the|this) rule|לפי (?:אותו )?ה?כלל)[,:]? ")
 _REPLACE = re.compile(rf"(?:replace|change|החלף|שנה) (?:את )?({_NUMBER}) (?:with |to |ב-?|ל-?)({_NUMBER})")
-_INSTEAD = re.compile(rf"(?:use |זה )?({_NUMBER})(?: minutes| דקות)?[,]? (?:not|instead of|לא|במקום) ({_NUMBER})")
+_DURATION = r"minutes?|hours?|seconds?|דקות|שעות|שניות"
+_INSTEAD = re.compile(rf"(?:use |זה )?({_NUMBER})(?: ({_DURATION}))?,? (?:not|instead of|לא|במקום) ({_NUMBER})")
 _MARK = re.compile(r"^(?:correction|תיקון)\s*[!:.：,]?\s*")
-_UNIT = re.compile(r" (?:minutes?|hours?|seconds?|דקות|שעות|שניות)$")
+_UNIT = re.compile(rf" (?:{_DURATION})$")
 
 
 def _text(prompt):
-    return " ".join(unicodedata.normalize("NFKC", prompt).casefold().replace("’", "'").split()).replace("־", "-")
+    return " ".join(unicodedata.normalize("NFC", prompt).casefold().replace("’", "'").split()).replace("־", "-")
 
 
 def _pieces(text):
-    return [s.strip() for s in re.split(r"[.!?;]+\s*", text) if s.strip()]
+    return [s.strip() for s in re.split(r"(?:[!?;]|\.(?![0-9]))+\s*", text) if s.strip()]
 
 
 def _terms(text):
@@ -67,7 +68,7 @@ def _list_correction(text, previous):
     terms = re.findall(_NUMBER, sequence[1])
     if terms.count(old) != 1:
         return None
-    return [new if term == old else term for term in terms]
+    return _SumState(tuple(new if term == old else term for term in terms), unit=unit)
 
 
 def _replacement(text):
@@ -77,9 +78,9 @@ def _replacement(text):
     if len(parts) != 1:
         return None
     if match := _REPLACE.fullmatch(parts[0]):
-        return match.groups()
+        return (*match.groups(), None)
     if match := _INSTEAD.fullmatch(parts[0]):
-        return match[2], match[1]
+        return match[3], match[1], match[2]
     return None
 
 
@@ -92,6 +93,7 @@ def _rule(part):
 class _SumState:
     terms: tuple[str, ...] = ()
     offset: str | None = None
+    unit: str | None = None
 
     def apply(self, text):
         parts = _pieces(text)
@@ -112,11 +114,14 @@ class _SumState:
             if _REFERENCE.match(question) and offset is None:
                 return _SumState()
             if terms := _terms(_REFERENCE.sub("", question)):
-                return _SumState(tuple(terms), offset)
+                unit = _UNIT.search(question)
+                return _SumState(tuple(terms), offset, unit[0].strip() if unit else None)
         if change := _replacement(text):
-            old, new = change
+            old, new, unit = change
+            if unit and unit != self.unit:
+                return _SumState()
             if self.terms.count(old) == 1 and old != self.offset:
-                return _SumState(tuple(new if term == old else term for term in self.terms), self.offset)
+                return _SumState(tuple(new if term == old else term for term in self.terms), self.offset, self.unit)
         # Do not carry a rule across a topic change, partial parse or an ambiguous edit.
         return _SumState()
 
@@ -136,7 +141,11 @@ def resolved_calculation(prompt, history):
         # conversion or domain knowledge beyond simple addition.
         category = update[3]
         prior = _text(history[-1])
-        if not re.search(rf"\b(?:how many|כמה) {category}\b", prior):
+        # A repeated location can scope both the inventory and the question.
+        question = re.search(
+            rf"\b(?:how many|כמה) {category}(?: (?:are there|יש|(ב[א-ת]+)))?(?: (?:in total|altogether|בסך הכו?ל))?\?$",
+            prior)
+        if not question or (question[1] and question[1] not in prior[:question.start()].split()):
             return None
         counts = _updated_pair(prompt, history[-1])
         if counts:
@@ -145,10 +154,7 @@ def resolved_calculation(prompt, history):
     previous = ""
     for turn in (*history[-6:], prompt):
         text = _text(turn) if len(turn) <= 600 else ""
-        if previous and (terms := _list_correction(text, previous)):
-            state = _SumState(tuple(terms))
-        else:
-            state = state.apply(text)
+        state = (previous and _list_correction(text, previous)) or state.apply(text)
         previous = text
     if state.terms:
         terms = (*state.terms, state.offset) if state.offset else state.terms

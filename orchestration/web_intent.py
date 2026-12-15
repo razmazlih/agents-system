@@ -118,7 +118,7 @@ _REPLACEMENT = re.compile(
     r"^(?:what about|how about|ומה לגבי|ומה עם)\s+(?P<new>[\w-]+(?: [\w-]+){0,5})\s+"
     r"(?:instead of|במקום)\s+(?P<old>[\w-]+(?: [\w-]+){0,5})[?.]?$", re.I)
 _URL = re.compile(r"\b[a-z][a-z\d+.-]*://[^\s<>\"'`]+", re.I)
-_SOURCE_REQUEST = re.compile(r"\b(?:read|summari[sz]e|verify|check|review|compare|cite|סכם|תסכם|סכמי|בדוק|תבדוק|קרא|השווה)\b")
+_SOURCE_REQUEST = re.compile(r"\b(?:read|look up|summari[sz]e|verify|check|review|compare|cite|סכם|תסכם|סכמי|בדוק|תבדוק|קרא|השווה)\b")
 _CREDENTIAL_PARAM = re.compile(r"auth|token|key|secret|password|sign|credential|session|^sig$|^code$", re.I)
 MAX_RESEARCH_QUESTION = 1200
 MAX_CHAT_SOURCE_URLS = 16
@@ -297,6 +297,27 @@ def standalone_network_exclusion(clause: str) -> bool:
 def network_excluded(message: str) -> bool:
     text = unicodedata.normalize("NFKC", message).casefold().replace("’", "'")
     return bool(_OPT_OUT.search(" ".join(text.split())))
+
+
+def conversation_web_exclusion(message: str) -> bool:
+    """Carry only explicitly ongoing restrictions. Never grant web authority here."""
+    text = " ".join(unicodedata.normalize("NFKC", message).casefold().replace("’", "'").split())
+    return network_excluded(text) and not translation_payload(message) and bool(re.search(
+            r"\b(?:from now on|for the rest of (?:this|the) (?:chat|conversation)|"
+            r"(?:in|throughout) this (?:chat|conversation)|מעכשיו|מעתה|בכל השיחה|בשיחה (?:זו|הזאת))\b", text))
+
+
+def explicit_web_lookup(message: str) -> bool:
+    """A fresh explicit lookup still has to pass the normal policy and review."""
+    return bool(_EXPLICIT.search(message.strip().casefold()) and web_intent(message) == "current")
+
+
+def translation_payload(message: str) -> bool:
+    """After an explicit translation header the payload is data, including imperatives."""
+    header, separator, body = message.partition(":")
+    return bool(separator and body.strip() and re.fullmatch(
+        r"(?:(?:please )?translate|(?:בבקשה )?תרג(?:ם|מי))(?: [a-zא-ת-]+){0,5}",
+        header.strip().casefold()))
 
 
 def answer_request(message: str) -> bool:
