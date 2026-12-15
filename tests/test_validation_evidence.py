@@ -170,6 +170,11 @@ class ValidationEvidenceTests(unittest.TestCase):
         self.assertEqual(detail, {"stage": "scenario", "scenario": "chat-markdown.js",
                                   "checkpoint": "visual_replies", "kind": "timeout"})
         self.assertNotIn("TOKEN_CANARY", json.dumps(detail))
+        for checkpoint in (b"quote_drag", b"quote_excerpt"):
+            data = prefix.replace(b"visual_replies", checkpoint) + suffix
+            result = evidence.browser_failure_metadata(data)["browser_failure"]
+            self.assertEqual(result["checkpoint"], checkpoint.decode())
+            self.assertNotIn("TOKEN_CANARY", json.dumps(result))
         for data in (prefix + prefix + suffix, prefix.replace(b"visual_replies", b"unknown_phase") + suffix,
                      prefix + suffix.replace(b"chat-markdown", b"integrations")):
             self.assertNotIn("checkpoint", evidence.browser_failure_metadata(data)["browser_failure"])

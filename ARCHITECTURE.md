@@ -8,7 +8,7 @@ Explicit temporal transitions group the running value before the next operation.
 
 Clients that supplied a request ID may POST to the message receipt URL with `/cancel` appended. This returns `status` and a nullable `run_id`. Identical concurrent sends share an in-flight task. Shutdown drains pending submissions. Before admission the server remembers the last 1,024 cancelled scoped keys in process memory only. After admission the same receipt resolves to the ordinary run cancellation path. The integration service owns a cancellable child for research planning or execution. Late approval receipts may update the saved approval status without reopening a cancelled chat.
 
-[Full verification](docs/validation/full-validation.md) uses the existing unittest catalog. `scripts/regression/schedule.py` assigns fixture groups, `verification.py` checks receipts and records history, `oci.py` groups OCI fixtures and `parallel.py` supervises Integration and OCI workers. Browser continuity groups live in `tests/browser/run.py`.
+[Full verification](docs/validation/full-validation.md) uses the existing unittest catalog. `scripts/regression/schedule.py` assigns fixture groups, `verification.py` checks receipts and records history, `hosted_timings.py` updates bounded duration estimates from verified main pushes, `oci.py` groups OCI fixtures and `parallel.py` supervises Integration and OCI workers. Browser continuity groups live in `tests/browser/run.py`.
 
 ## Adaptive development validation
 

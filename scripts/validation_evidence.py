@@ -144,6 +144,8 @@ def run_gate(tier, env, *, verification=None):
         expected = required(tier)
         if os.getenv("RELAY_VERIFICATION_SERIAL") == "1":
             env = {**env, "RELAY_VERIFICATION_SERIAL": "1"}
+        if tier in {"browser", "integration", "oci"} and os.getenv("RELAY_HOSTED_TIMINGS") == "1" and os.getenv("RUNNER_TEMP"):
+            env = {**env, "RELAY_TIMING_FILE": str(Path(os.environ["RUNNER_TEMP"]) / f"relay-timings-{tier}.json")}
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         code, data = _spawn(tier, {**env, "RELAY_VERIFICATION_REPORT": str(path)})
         after = resource.getrusage(resource.RUSAGE_CHILDREN)
@@ -280,7 +282,7 @@ def browser_failure_metadata(data):
             if failure == {"stage": "scenario", "scenario": "chat-markdown.js"}:
                 # Publish only fixed fixture phase codes, never raw browser diagnostics.
                 phases = {b"prepare", b"render", b"direction", b"phone_actions", b"raw_markdown",
-                          b"visual_replies", b"quote_selection", b"quote_navigation",
+                          b"visual_replies", b"quote_selection", b"quote_drag", b"quote_excerpt", b"quote_navigation",
                           b"touch_selection", b"quote_send"}
                 details = re.findall(rb"RELAY_CHAT_MARKDOWN_FAILURE ([a-z_]+) (timeout|assert_or_runtime)\b", data)
                 if len(details) == 1 and details[0][0] in phases:
@@ -568,6 +570,10 @@ def main():
         write_receipt(args.output, receipt)
     except FileExistsError:
         parser.exit(1, "Another writer used this filename. The existing entry was preserved.\n")
+    if (os.getenv("RELAY_HOSTED_TIMINGS") == "1" and os.getenv("GITHUB_REF") == "refs/heads/main"
+            and os.getenv("GITHUB_EVENT_NAME") == "push" and receipt["status"] == "VERIFIED"):
+        from scripts.regression.hosted_timings import refresh
+        refresh(receipt)
     if "verification" in receipt:
         print("Verification", json.dumps({k: v for k, v in receipt["verification"].items() if k != "cases"}))
     if args.suite == "browser" and receipt["status"] == "FAILED":
