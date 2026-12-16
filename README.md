@@ -53,9 +53,9 @@ cd agents-system
 
 ב־Auto אפשר לחשב סכום, לתקן ערך בהודעה הבאה או להחיל כלל על תרגיל. כשיש ביטוי מלא וחד־משמעי שנתמך ב[חישוב המקומי](orchestration/conversation_math.py), התשובה מתקבלת בלי קריאה למודל. בניסוח חופשי המודל עשוי לטעות. בקשה לבנות מחשבון ממשיכה למסלול פיתוח.
 
-הוראה כמו ״מעכשיו אל תחפש ברשת״ חלה גם על הודעות המשך בשיחה. בקשת חיפוש מפורשת נבדקת בנפרד לפי הרשאות הפרויקט.
+**חיפוש ציבורי פועל אוטומטית בצ׳אט.** למשל, שאלו ב־Auto ״מה מזג האוויר היום בברלין?״. החיפוש המובנה מתחיל מיד, בלי מנהל ובלי בקשת אישור. אפשר לראות מאיזה אתר Relay קוראת, לעצור את החיפוש ולפתוח את [המקורות בתשובה](docs/screenshots/chat-sources-mobile-he.png). אי אפשר לבטל פניות שכבר נשלחו.
 
-אפשר לעצור גם בזמן בחירת המסלול. אם ההרצה כבר שלחה בקשה החוצה, בדקו את הקבלה באינטגרציות. לפני אישור מחקר אפשר לראות את המידע שיישלח ואת היקף הקריאה. [דוגמה במחשב](docs/screenshots/relay-approval-he.png) · [דוגמה בטלפון](docs/screenshots/relay-approval-mobile-he.png) · [בדיקת Auto במק](docs/validation/relay-intent-local.md)
+כדי להימנע מחיפוש, כתבו ״בלי אינטרנט״. ״מעכשיו אל תחפש ברשת״ חל גם על הודעות המשך. הגדרה מפורשת שכיבתה את החיפוש בפרויקט נשמרת. אם השאלה כוללת רקע אישי או כמה משפטים, שלחו את השאלה הציבורית בנפרד במשפט אחד של עד 360 תווים. לפתיחת קישור שהודבק יש הגדרה נפרדת. [דוגמה לקישור](docs/screenshots/relay-approval-he.png) · [דוגמה לספק מותאם](docs/screenshots/relay-approval-mobile-he.png) · [בדיקת Auto במק](docs/validation/relay-intent-local.md)
 
 במשימת תיקון אפשר לציין אילו קבצים מותר לערוך, אילו קבצים יש לשמר ומתי להריץ את הבדיקות. לדוגמה, ״תקן במאגר את חישוב המחיר. שנה רק את pricing.py. הרץ את הבדיקות לפני התיקון ואחריו והשאר אותן ללא שינוי.״ ההרשאות הקיימות של הפרויקט קובעות אילו קבצים זמינים. תיקון מאומת שמחייב סקירה עדיין ממתין לאישור לפני החלה.
 
@@ -66,7 +66,7 @@ cd agents-system
 | משימה | איך משתמשים בתוצאה |
 | --- | --- |
 | **שאלה או ניתוח** | בחרו מצב אוטומטי ואת רמת ההעמקה. שאלה פשוטה יכולה להיענות ישירות. למשימה מורכבת Relay יכולה לתכנן שלבים, להיעזר בכמה תפקידים ולבדוק את התשובה. פתחו את **תהליך החשיבה** כדי לראות אילו פעולות ובדיקות נרשמו. [מצבי העבודה](docs/ADAPTIVE_WORKFLOW.md) |
-| **מחקר עם מקורות** | בקשו למשל ״מה השתנה בגרסה האחרונה של פייתון? צרף מקורות״. מנהל יכול לאשר את הבקשה בשיחה או להגדיר הרשאת חיפוש לפרויקט. לפתיחת קישורי HTTPS שהודבקו בשיחה יש הרשאה נפרדת. כאשר היא מופעלת, Relay יכולה לקרוא את הקישורים ישירות. פתחו **מקורות** בסוף התשובה כדי לקרוא את הקטע שעליו נשענת כל הפניה. הדוח נשמר בספריית הפרויקט. [הרשאות, ספקים ומכסות](docs/INTEGRATIONS.md#web-and-cited-research) |
+| **מחקר עם מקורות** | בקשו למשל ״מה השתנה בגרסה האחרונה של פייתון?״. בשאלה ציבורית קצרה החיפוש המובנה פועל ישירות. ספק שהוגדר בנפרד כפוף להרשאות הפרויקט. פתחו **מקורות** בסוף התשובה כדי לקרוא את הקטע שעליו נשענת כל הפניה. הדוח נשמר בספריית הפרויקט. [הרשאות, ספקים ומכסות](docs/INTEGRATIONS.md#web-and-cited-research) |
 | **עבודה עם ידע קיים** | שמרו מסמכים והערות בפרויקט ובקשו לאתר פרט מתוכם. אפשר לחזור לרשומת המקור, לבדוק את הגרסה ולברר סתירה בין רשומות. [ידע ואחזור](docs/KNOWLEDGE.md) |
 | **React ו־TypeScript** | בקשו ב־Auto אפליקציית React עם Vite. במסלול החדש אפשר לבנות רכיבים, לבדוק אינטראקציות בדפדפן ולהמשיך מאותה גרסה. נדרשים Broker מעודכן ותמונת הרצה חדשה עם תלויות נעולות. [פרויקטים נתמכים](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) · [מצב האימות](docs/validation/react-vite-2026-12-13.md) |
 | **פיתוח ובדיקת תוצר** | במצב אוטומטי בקשו אתר, משחק, אפליקציה או כלי תוכנה בשפה רגילה. ב־Relay עם מודל מקומי ו־Broker מוגדר, אפשר לעקוב אחרי הבנייה והבדיקות, לקרוא את קובצי הגרסה ולהוריד ZIP מתוך השיחה. לתוצר סטטי יש גם תצוגה מקדימה. בקשו שינויים באותה שיחה כדי להמשיך מהגרסה שנבדקה. תיקון במאגר או גרסה ליישום מנוהל יכולים לדרוש אישור לפני אימוץ. [הגדרת הביצוע](docs/ENGINEERING.md) · [עבודה עם מאגרים](docs/REPOSITORY_ENGINEERING.md) |
@@ -127,7 +127,7 @@ cd agents-system
 | ניסוי ושימוש במדיניות | [למידה מקומית](docs/CONTINUOUS_LEARNING.md) · [איתותים ללא תוכן השיחה](memory/task_observations.py) · [ניסוי בחירת מודל](lab/model_study.py) · [בדיקה על משימות חדשות](lab/model_retest.py) · [תחום האישור](lab/learning/policies.py) · [בחירת מדיניות](backend/runtime_policy.py) · [אפשרויות הצ׳אט](frontend/chat-strategy.js) |
 | ביצוע תוכנה ומסירה | [מתזמן השיחות](backend/conversation_runs.py) · [מנוע הפעולות](orchestration/action_engine.py) · [פעולות בניית מקור](orchestration/source_actions.py) · [גרסאות מאומתות](execution/engineering_revisions.py) |
 | חקירה ותיקון של טיוטה | [בחירת פעולה ושמירת התקדמות](orchestration/engineering_actions.py) · [תצפיות בסביבה מבודדת](execution/engineering_explore.py) · [אימות חוזר](orchestration/candidate_loop.py) |
-| כלים, מחקר ופיתוח | [רישום כלים](tools/registry.py) · [כניסה למחקר מתוך שיחה](backend/chat_research.py) · [איסוף וייחוס מקורות](integrations/research.py) · [סביבת ביצוע](execution/) |
+| כלים, מחקר ופיתוח | [רישום כלים](tools/registry.py) · [ניתוב חיפוש בצ׳אט](backend/chat_research.py) · [בדיקת היקף החיפוש](integrations/service.py) · [שמירת תוצאה בשיחה](memory/conversation_research.py) · [איסוף וייחוס מקורות](integrations/research.py) · [סביבת ביצוע](execution/) |
 | תורים, למידה ומשאבים | [קיבולת תורים](orchestration/capacity.py) · [בקרת משאבי מודלים](models/resources.py) · [מעבדה](lab/) · [אישור מדיניות](docs/RUNTIME_POLICY.md) |
 | בדיקות וראיות | [הרצה מלאה ובדיקת הכיסוי](docs/validation/full-validation.md) · [למידה אוטומטית מזמני CI](docs/validation/full-validation.md#continuous-timing-updates) · [בחירה לפי השינוי](scripts/regression/planner.py) · [הרצה והרחבה](scripts/regression/engine.py) · [חבילות הבדיקה](tests/) · [מסלולי CI](.github/workflows/checks.yml) · [דוחות אימות](docs/validation/) |
 | השוואת ביצוע ב־Auto | [משימות פיתוח](scripts/fixtures/execution_pilot.py) · [מדידת פעולות](scripts/execution_observations.py) · [הרצה](scripts/execution_pilot.py) · [בדיקות המשך](scripts/fixtures/execution_reliability.py) · [תוצאות ומגבלות](docs/validation/execution-qualification-2026-12-13.md) |

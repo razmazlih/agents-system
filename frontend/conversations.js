@@ -17,7 +17,7 @@ import { copyText, renderAnswer } from "./message-format.js";
 import { renderChatAnswer } from "./chat-sources.js";
 import { forgetHistoryEntry, historyEntries, historyRow } from "./chat-history.js";
 import { quotedPassage, replyCards, selectionReply } from "./chat-quotes.js";
-import { chatError, researchPlan, updateWebReview, webActivity } from "./chat-research.js";
+import { chatError, researchPlan, webReviewPanel, webActivity } from "./chat-research.js";
 import { liveModelRoutes, modelActivitySummary, updateModelRoutes } from "./execution-trace.js";
 
 function projectRunLabel(mode, projectName) {
@@ -1266,11 +1266,11 @@ export function conversationsPage(
         if (message && runRecord.status === "failed") await submitMessage({message, run:runRecord});
       }));
       const runRow = el("div", {class:"chat-run-row"}, progress, resume, reviewNotice);
-      const webReview = el("section", { class:"chat-approval", hidden: true, "aria-label": t("Web research", "בדיקה באינטרנט") });
+      let webReview;
       const deliveryPanel = el("div", {hidden:true});
       const initialRoute = projectRunLabel(run.strategy, projectName);
       const routeStatus = el("div", {class:"delivery-status", hidden:!initialRoute}, initialRoute);
-      const runPanel = el("li", { class: "chat-run", "data-run-id": run.id }, webReview, routeStatus, runRow, deliveryPanel, runDetails, runError, sharedStatus, resend, streamIssue);
+      const runPanel = el("li", { class: "chat-run", "data-run-id": run.id }, routeStatus, runRow, deliveryPanel, runDetails, runError, sharedStatus, resend, streamIssue);
       let deliveryRecord;
       let runRecord = run;
       let controller;
@@ -1381,7 +1381,15 @@ export function conversationsPage(
           const executing = active(runRecord);
           restoreAnswer(runRecord);
           if (preview) interrupted.hidden = executing || runRecord.status === "completed";
-          updateWebReview(webReview, runRecord, project, session.role === "admin", request.signal);
+          const approval = runRecord.plan?.approval;
+          const waiting = runRecord.status === "running" && approval?.capability === "research.run" && approval.status === "pending";
+          if (waiting && !webReview) {
+            webReview = webReviewPanel(approval, project, session.role === "admin", request.signal);
+            runPanel.prepend(webReview);
+          } else if (!waiting && webReview) {
+            webReview.remove();
+            webReview = null;
+          }
           progress.dataset.active = String(executing);
           if (executing && progress.parentElement !== liveRow) liveRow.prepend(progress);
           if (!executing && progress.parentElement !== planSummary) planSummary.insertBefore(progress, reviewHint);
@@ -1394,8 +1402,8 @@ export function conversationsPage(
           reviewNotice.hidden = runRecord.status !== "completed" ||
             !(runRecord.result?.repository?.adoption?.candidate_id || runRecord.result?.application);
           const stage = executing ? currentStage(events) : null;
-          const activity = executing && runRecord.plan?.approval?.status === "executing" ? lastWebActivity : null;
-          const waiting = executing && runRecord.plan?.approval?.status === "pending";
+          const web = runRecord.plan?.web_search ?? approval;
+          const activity = executing && web?.status === "executing" ? lastWebActivity : null;
           const routes = executing && !waiting ? [...pendingRoutes.values()] : [];
           const summary = JSON.stringify([runRecord.status, waiting, stage, activity?.stage, activity?.host,
             routes.map(({model, phase}) => [model, phase])]);
@@ -1417,7 +1425,7 @@ export function conversationsPage(
               (target ?? planSummary).focus({preventScroll:true});
             }
           }
-          if (latest() && runRecord.error?.code !== "research_search_unavailable")
+          if (latest() && !["research_search_unavailable", "research_disabled", "research_public_question_required"].includes(runRecord.error?.code))
             reportFailedRun("Conversation run failed", runRecord, path, origin, progressFacts(),
               conversation.messages.find(item => item.run_id === runId && item.role === "user")?.content);
           runError.textContent = chatError(runRecord.error, {resumable: latest() && runRecord.resumable});
@@ -1547,7 +1555,7 @@ export function conversationsPage(
                   lastStage = event.detail.stage;
                 if (event.kind === "answer_delta") answerDeltas++;
                 if ((event.kind === "run.planned" && !runRecord.plan) || event.kind === "run.replanned" ||
-                    event.kind === "research.review") {
+                    event.kind === "research.review" || event.kind === "research.search") {
                   const planned = await read(path, signal, origin);
                   if (!attached()) return;
                   runRecord = planned;

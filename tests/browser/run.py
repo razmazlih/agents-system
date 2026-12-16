@@ -585,7 +585,7 @@ def run_flow(args, browser, cli_path, completed):
                         FIXTURE_SOURCE_PREVIEW_SCREENSHOT=str(args.source_preview_screenshot.resolve()) if args.source_preview_screenshot else None,
                         FIXTURE_SOURCES_MOBILE_SCREENSHOT=str(args.chat_sources_mobile_screenshot.resolve()) if args.chat_sources_mobile_screenshot else None)
             open_chrome(fresh=True)
-            verify_flow("chat-routing.js", "RELAY_CHAT_ROUTING_PASS", FIXTURE_ROLE_KEY=key,
+            verify_flow("chat-routing.js", "RELAY_CHAT_ROUTING_PASS", FIXTURE_ROLE_KEY=key, FIXTURE_OPERATOR_KEY=operator,
                         FIXTURE_REVIEW_MOBILE=str(args.approval_mobile_screenshot.resolve()) if args.approval_mobile_screenshot else None)
             requests = [json.loads(line) for line in transport_log.read_text().splitlines()]
             news = ["html.duckduckgo.com", "/html/", {"q": ["תספר לי חדשות מהיום"]}]
@@ -594,7 +594,9 @@ def run_flow(args, browser, cli_path, completed):
             news_calls = requests[requests.index(news):requests.index(following)]
             if news_calls not in ([news], [news, secondary_news]):
                 raise RuntimeError("Challenged current news reached an unexpected fallback destination")
-            print("Chrome E2E passed: casual chat, current-news restraint, verified match scores, manual fallback review, "
+            if requests[requests.index(following):] != [following, following]:
+                raise RuntimeError("Repeated lookups escaped scope, or declined or disabled research sent a request")
+            print("Chrome E2E passed: direct operator search, repeated queries, scoped reviews, disabled search, verified match scores, "
                   "mobile citations, keyboard disclosure and restored research history (fixture transport).")
 
         def verify_skills():

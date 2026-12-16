@@ -62,7 +62,7 @@ async (page) => {
   await manualApproval.click();
   await pastedCitation.first().waitFor({state:"attached"});
   await shell.navigate("אינטגרציות");
-  const policy = page.getByRole("checkbox", {name:"חיפוש אוטומטי כשצריך", exact:true});
+  const policy = page.getByRole("checkbox", {name:"חיפוש ציבורי אוטומטי בצ׳אט", exact:true});
   const links = page.getByRole("checkbox", {name:"מעקב אחרי קישורים מתוצאות החיפוש", exact:true});
   const adaptive = page.getByRole("checkbox", {name:"עומק מחקר לפי השאלה", exact:true});
   const pasted = page.getByRole("checkbox", {name:"פתיחה אוטומטית של קישורים ציבוריים שהודבקו בצ׳אט", exact:true});
@@ -71,14 +71,25 @@ async (page) => {
   const {research_pages: researchPages} = (await overview.json()).features;
   ensure(Number.isInteger(researchPages) && researchPages >= 12, "Research budget is too low for the fixture");
   await page.getByText(`עד ${researchPages} עמודים לשאלה`, {exact:false}).waitFor();
-  ensure(!await policy.isChecked(), "A new project consented to automatic search without operator action");
+  ensure(await policy.isChecked() && await adaptive.isChecked() && await links.isChecked(),
+    "Built-in public search was not active on a fresh project");
+  ensure(!await pasted.isChecked(), "The public search default granted pasted-link access");
+  const disabled = policyWrite();
+  await policy.uncheck();
+  ensure((await disabled).ok(), "Disabling public search failed");
+  await links.waitFor({state:"detached"});
+  await page.getByText("החיפוש הציבורי המובנה כבוי", {exact:false}).waitFor();
   const updated = policyWrite();
   await policy.check();
   ensure((await updated).ok(), "Automatic search permission was not saved");
   await links.waitFor();
   ensure(await adaptive.isChecked(), "Automatic search did not save the displayed adaptive research scope");
   ensure(await links.isChecked(), "Automatic search did not save the displayed link scope");
-  ensure(await pasted.isChecked(), "Automatic search did not save the displayed pasted-link scope");
+  ensure(!await pasted.isChecked(), "Turning on search silently enabled pasted-link access");
+  const grantPasted = policyWrite();
+  await pasted.check();
+  ensure((await grantPasted).ok(), "Independent pasted-link permission failed");
+  await pasted.and(page.locator("input[checked]:enabled")).waitFor();
   await backToChat.click();
   await newChat.click();
   const prompt = "מהן התוצאות העדכניות של מפקד הציפורים?";
@@ -98,6 +109,7 @@ async (page) => {
   const answer = page.locator(".assistant-message").last();
   await answer.locator(".reply-markdown > p").first().waitFor();
   await activity.waitFor({state:"hidden"});
+  ensure(!await page.locator(".chat-approval").count(), "A direct search created an approval panel");
   async function checkSourceWidth(row) {
     ensure(await row.evaluate(node => {
       const actual = node.getBoundingClientRect();

@@ -6,6 +6,10 @@ Keep the earlier release and a verified cold backup. Rehearse on fresh, private 
 
 Workbench SQLite v18 adds tables for learning settings, registered experiments and steps, case proposals and runtime approvals. The old workbench rows retain their identifiers and history. A v17 binary rollback requires the verified pre-upgrade state. Restoring to the new host requires a new check of its identity and resource scope before applying a pinned strategy.
 
+## Public search in Auto
+
+The built-in profile now searches short public questions directly without an approval row. No schema change is needed. Projects without a saved setting or recorded opt-out use the public search defaults. Previously restricted or disabled projects retain their settings. To keep public text searches off, disable **Integrations → Automatic public search in chat**. Pasted-link access remains a separate choice. Old pending actions are invalidated at restart and never replayed.
+
 ## Earlier schema history
 
 Schema 15 adds the secondary publisher search permission. Existing projects keep their earlier grants. Administrators can enable the additional provider under Integrations.

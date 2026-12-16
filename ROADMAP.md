@@ -8,6 +8,8 @@ Monitor [automatic duration updates](docs/validation/full-validation.md#continuo
 
 ## Adaptive execution
 
+Keep [direct public chat search](docs/INTEGRATIONS.md#web-and-cited-research) covered by operator, opt-out and private-context checks. Score retrieval and independent corroboration separately.
+
 Use the [Mac Auto comparison](docs/validation/relay-adaptive-mac-2026-12-16.md) to select the next independent evaluation. Keep the fixed-model arms distinct from adaptive routing. A separate evaluator must register representative tasks for each [policy scope](docs/RUNTIME_POLICY.md), including Auto routing misses, graph fallback and interrupted runs. Release admission still needs the original ledger and successful owner projects. Prioritize independent trials that combine a repair request with a fixed interface, and two-turn changes to framework projects whose existing checks must continue to pass.
 
 Prioritize repeatable full-project delivery over the number of drafts produced. Validate component imports, checkbox reversal away from the initial state, repeated commands and retained page checks against new projects. Preserve the negative cases from the Mac session. For project memory, compare frozen starting artifacts and record the first differing model request before attributing a gain.

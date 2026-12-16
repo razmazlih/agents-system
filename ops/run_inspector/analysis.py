@@ -51,6 +51,8 @@ def _phase(kind, detail):
         return STAGES.get(detail.get("stage"), "unknown")
     if kind == "node.retry":
         return "retry"
+    if kind == "research.search":
+        return {"executing": "execution", "completed": "completion"}.get(detail.get("status"), "observation")
     if kind == "research.review":
         return {"pending": "awaiting_approval", "denied": "approval_declined",
                 "executing": "execution", "expired": "approval_expired",

@@ -27,7 +27,7 @@ const errorTypes = new Set(["Error", "TypeError", "SyntaxError", "ReferenceError
 const publicCodes = new Set(("model_unavailable budget_exhausted deadline attempt_limit verification_failed checks_failed workflow_stalled invalid_plan denied " +
   "model_error execution_failed broker_unavailable sandbox_unavailable parser_unavailable credential_unavailable " +
   "approval_required capability_denied destination_denied invalidated conflict limit busy disabled queue_full " +
-  "research_unavailable research_search_unavailable research_sports_unavailable research_weather_unavailable " +
+  "research_public_question_required research_disabled research_invalidated research_unavailable research_search_unavailable research_sports_unavailable research_weather_unavailable " +
   "research_no_sources research_provider_unavailable research_provider_http_error research_timeout research_denied research_expired " +
   "expired scope_changed global_disabled paused overlap duplicate delivery_limit delivery_capacity lab_unavailable index_timeout parser_timeout " +
   "app_running app_stopped app_busy app_storage app_unavailable").split(" "));

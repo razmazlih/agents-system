@@ -128,7 +128,7 @@ _error_code = _enum(
     "broker_error sandbox_unavailable sandbox_timeout sandbox_cancelled sandbox_output_limit "
     "review_expired review_incomplete action_limit limit repair_limit stalled conflict digest_mismatch "
     "invalid_receipt invalid_arguments invalid_edit invalid_path invalid_source real_model_required "
-    "research_denied research_expired research_invalidated research_interrupted research_failed "
+    "research_public_question_required research_disabled research_denied research_expired research_invalidated research_interrupted research_failed "
     "research_search_unavailable research_weather_unavailable research_no_sources research_provider_unavailable "
     "research_provider_http_error research_timeout"
 )
@@ -232,6 +232,7 @@ _EVENT_FIELDS = {
     "repository.observation": {**_REPO_STATE, "ok": _boolean, "tests": _tests},
     "repository.dependency_request": _REPO_STATE,
     "research.review": {"status": _review_status},
+    "research.search": {"status": _enum("executing completed failed")},
     "application.stage": {"stage": _stage, "attempt": _integer, "candidate_revision": _digest,
                           "tests_passed": _integer},
     "engineering.checked": {**_NODE_FIELDS, "ok": _boolean,

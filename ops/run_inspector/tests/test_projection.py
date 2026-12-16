@@ -98,6 +98,8 @@ class PrivacyProjectionTests(unittest.TestCase):
         self.assertNotIn("argv", self.event("repository.receipt", dict(receipt, argv=["SECRET"]))["detail"])
         self.assertEqual(self.event("repository.receipt", {"error": "scope_denied"})["detail"],
                          {"error": "scope_denied"})
+        self.assertEqual(self.event("research.search", {"status": "executing", "query": "SECRET"})["detail"],
+                         {"status": "executing"})
         self.assertEqual(self.event("research.review", {"status": "pending", "approval": "TOKEN"})["detail"],
                          {"status": "pending"})
 

@@ -13,7 +13,7 @@ from orchestration.goals import read_object
 from orchestration.model_requirements import action_route, emit_model_call, route_event
 from orchestration.reports import InvalidReport
 from orchestration.web_intent import (
-    MAX_RESEARCH_QUESTION, followup_query, individual_query_review, public_source_urls,
+    MAX_RESEARCH_QUESTION, SEARCH_QUERY_LIMIT, followup_query, individual_query_review, public_source_urls,
     reviewed_public_subquestion, web_intent,
 )
 
@@ -141,7 +141,7 @@ async def submit_research(store, integrations, project, conversation, prompt, ma
         "rationale": "Check the question against public sources.",
         "nodes": [{"id": "research", "agent": "research", "kind": "research", "objective": prompt,
                    "dependencies": [], "capabilities": ["research.run"]}],
-        "acceptance_criteria": [{"id": "sources", "description": "Return evidence from the approved web check."}],
+        "acceptance_criteria": [{"id": "sources", "description": "Return evidence from public sources."}],
     }
     extracted = query == reviewed_public_subquestion(prompt)
     if extracted:
@@ -168,8 +168,16 @@ async def submit_research(store, integrations, project, conversation, prompt, ma
         if len(sources) > integrations.research_limits.pages:
             raise IntegrationError("research_source_limit",
                                    f"Use up to {integrations.research_limits.pages} public URLs per question.")
-        legacy_fallback = (integration["id"] == "chat-web" and integrations.state.automatic_chat_search(project)
-                           and not integrations.state.automatic_chat_search(project, adaptive=True))
+        policy = integrations.state.chat_search_policy(project)
+        builtin = integrations.state.builtin_chat_web(integration)
+        if builtin and not sources:
+            if not policy["automatic_chat_search"]:
+                raise IntegrationError("research_disabled", "Web search is off for this project.")
+            if individual_review or len(query) > SEARCH_QUERY_LIMIT:
+                # A mixed or ambiguous message is never permission to release a derived query.
+                raise IntegrationError("research_public_question_required",
+                                       "Send one standalone public question of up to 360 characters without personal details.")
+        legacy_fallback = builtin and not policy["adaptive_research"]
         previously_used = record["usage"].get("total_tokens", 0)
         source_budget = RunBudget(max_tokens=max(1, min(max_tokens - previously_used,
                                                          integrations.research_limits.model_tokens, 2048)),
@@ -186,10 +194,8 @@ async def submit_research(store, integrations, project, conversation, prompt, ma
         arguments = {"query": query, "sources": sources, "limit": limit}
         if not sources:
             arguments["adaptive"] = True
-        await integrations.request_chat_research(project, integration["id"], arguments,
-                                                 actor, run_id, individual_review=individual_review,
-                                                 repeated_search=store.repeats_unavailable_search(
-                                                     conversation, run_id, integration["id"], query))
+        await integrations.start_chat_research(integration, arguments, actor, run_id,
+                                               policy=policy)
     except asyncio.CancelledError:
         if store.status(project, conversation, run_id) == "running":
             store.finish(run_id, "interrupted", error=INTERRUPTED)

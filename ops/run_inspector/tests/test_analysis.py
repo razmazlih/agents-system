@@ -103,6 +103,11 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(report["recommendation"]["code"], "missing_usage")
         self.assertIn("event:9", report["recommendation"]["evidence"])
 
+    def test_direct_search_is_execution_without_an_approval(self):
+        live = analyze({"status": "running"}, [event(1, "research.search", status="executing")])
+        self.assertEqual(live["outcome"]["classification"], "running")
+        self.assertEqual(live["timeline"][0]["phase"], "execution")
+
     def test_expected_pending_approval_or_policy_denial_is_not_an_anomaly(self):
         for status, error, expected in (("failed", "research_denied", "approval_declined"),
                                         ("failed", "dependency_approval_required", "awaiting_approval"),

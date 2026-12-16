@@ -1,4 +1,4 @@
-"""The approved boundary between project users and host-reviewed provider adapters."""
+"""Constrain provider reads and execute individually reviewed integration actions."""
 
 import asyncio
 from dataclasses import replace
@@ -22,7 +22,7 @@ class IntegrationService:
         if transport is None:
             from .net import PublicHTTP
             transport = PublicHTTP()
-        self.state = IntegrationState(store, vault)
+        self.state = IntegrationState(store, vault, chat_web_available=callable(getattr(transport, "request", None)))
         self.gateway = gateway
         self.capacity = capacity
         self.broker = broker
@@ -68,13 +68,8 @@ class IntegrationService:
 
     def overview(self, project):
         return {"version": SDK_VERSION, "providers": list(self.providers.kinds),
-                "features": {"browser": self.broker is not None, "automatic_chat_search": self.state.automatic_chat_search(project),
-                             "secondary_search": self.state.automatic_chat_search(project, secondary=True),
-                             "adaptive_research": self.state.automatic_chat_search(project, adaptive=True),
-                             "research_pages": self.research_limits.pages,
-                             "pasted_sources": self.state.automatic_chat_search(project, pasted_sources=True),
-                             "expanded_discovery": self.state.automatic_chat_search(project, expanded=True),
-                             "follow_links": self.state.automatic_chat_search(project, follow_links=True)},
+                "features": {"browser": self.broker is not None, "research_pages": self.research_limits.pages,
+                             **self.state.chat_search_policy(project)},
                 "integrations": [self.describe(item) for item in self.state.list(project)],
                 "approvals": self.state.approvals(project)}
 
@@ -97,14 +92,8 @@ class IntegrationService:
     def rotate(self, project, key, secret, actor):
         return self.describe(self.state.rotate(project, key, secret, actor))
 
-    @staticmethod
-    def _builtin_chat_web(profile):
-        return (profile["id"] == "chat-web" and profile["epoch"].startswith("builtin-")
-                and profile["revision"] == 1 and not profile["credential_ref"]
-                and profile["config"].get("search_provider") == "duckduckgo")
-
-    def _review_action(self, provider, capability, arguments, *, builtin=False, expanded=True,
-                       follow_links=True, one_use=True, adaptive_grant=False, secondary_grant=False):
+    def _scope_action(self, provider, capability, arguments, *, builtin=False, expanded=True,
+                      follow_links=True, one_use=True, adaptive_grant=False, secondary_grant=False):
         if capability.name == "research.run" and arguments.get("sources"):
             urls = arguments["sources"]
         elif capability.name == "research.run":
@@ -185,46 +174,41 @@ class IntegrationService:
         profile, _, _, capability = self._configured_action(project, integration, name, arguments)
         return self.state.request(profile, capability, arguments, actor, idempotency_key=idempotency_key, chat_run_id=chat_run_id)
 
-    async def request_chat_research(self, project, integration, arguments, actor, run_id, *,
-                                    repeated_search=False, individual_review=False):
-        profile, provider, base, capability = self._configured_action(project, integration, "research.run", arguments)
-        builtin = self._builtin_chat_web(profile)
-        sources = arguments["sources"]
-        automatic_sources = (builtin and bool(sources) and sources == public_source_urls(arguments["query"])
-                             and not public_question_private(arguments["query"])
-                             and self.state.automatic_chat_search(project, pasted_sources=True))
-        adaptive_grant = arguments.get("adaptive", False) and self.state.automatic_chat_search(project, adaptive=True)
-        automatic_search = (builtin and not sources and not individual_review and len(arguments["query"]) <= 360
-                            and (adaptive_grant or arguments["limit"] <= 3) and self.state.automatic_chat_search(project))
-        secondary = automatic_search and self.state.automatic_chat_search(project, secondary=True)
-        expanded = automatic_search and self.state.automatic_chat_search(project, expanded=True)
-        follow_links = automatic_search and self.state.automatic_chat_search(project, follow_links=True)
-        if automatic_search and not expanded:
-            official, language = fallback_routes(provider, arguments["query"])
-            if official or (repeated_search and language):
-                automatic_search = False
-        if not (automatic_search or automatic_sources):
-            return self.state.request(profile, capability, arguments, actor, chat_run_id=run_id)
-        if automatic_sources:
-            capability = replace(capability, destinations=(*capability.destinations, REDIRECT_SCOPE))
-        else:
-            capability = self._review_action(provider, base, arguments, builtin=True, expanded=expanded,
-                                             follow_links=follow_links, one_use=False, adaptive_grant=adaptive_grant,
-                                             secondary_grant=secondary)
+    async def start_chat_research(self, selected, arguments, actor, run_id, *, policy):
+        """Run ordinary built-in searches directly. Other web actions keep their review boundary."""
+        project = selected["project"]
+        profile, provider, base = self._available_action(project, selected["id"], "research.run", arguments)
+        if profile["epoch"] != selected["epoch"] or profile["revision"] != selected["revision"]:
+            raise IntegrationError("research_invalidated", "The project web profile changed during planning")
+        builtin = self.state.builtin_chat_web(profile)
+        sources, query = arguments["sources"], arguments["query"]
+        direct_links = (builtin and bool(sources) and policy["pasted_sources"] and sources == public_source_urls(query)
+                        and not public_question_private(query))
+        if not builtin or (sources and not direct_links):
+            scope = self._scope_action(provider, base, arguments, builtin=builtin)
+            return self.state.request(profile, scope, arguments, actor, chat_run_id=run_id)
 
-        # Reserve capacity before staging. The revision check in request binds this
-        # standing permission to the untouched, credential-free built-in profile.
+        if not policy["automatic_chat_search"]:
+            raise IntegrationError("research_disabled", "Web search is off for this project.")
+        if direct_links:
+            scope = self._scope_action(provider, base, arguments, builtin=True)
+            scope = replace(scope, destinations=(*scope.destinations, REDIRECT_SCOPE))
+        else:
+            # Older, narrower scopes may never expand through a retry or a large model estimate.
+            if not policy["adaptive_research"]:
+                arguments = dict(arguments, limit=min(3, arguments["limit"]))
+            scope = self._scope_action(
+                provider, base, arguments, builtin=True, one_use=False,
+                expanded=policy["expanded_discovery"], follow_links=policy["follow_links"],
+                adaptive_grant=policy["adaptive_research"], secondary_grant=policy["secondary_search"],
+            )
+
         if self.slots.locked():
             raise IntegrationError("busy", "The integration worker pool is busy")
         await self.slots.acquire()
         try:
-            self.state.request(profile, capability, arguments, actor, chat_run_id=run_id)
-            item, claimed, secret = self.state.claim(project, run_id, True, "chat-search-policy",
-                                                     expanded_discovery=expanded, adaptive=adaptive_grant, secondary=secondary)
-            if claimed is None:
-                self.slots.release()
-                return item
-            job = asyncio.create_task(self._execute_claimed(item, claimed, secret, "chat-search-policy"))
+            item = self.state.start_chat_search(profile, scope, arguments, actor, run_id, policy=policy)
+            job = asyncio.create_task(self._execute(item, profile, None, actor, direct=True))
         except BaseException:
             self.slots.release()
             raise
@@ -279,7 +263,7 @@ class IntegrationService:
         provider = self.providers.build("github", profile["config"])
         capability = provider.capabilities["pull.create_pinned"]
         validate_value(capability.input_schema, args)
-        reviewed = self._review_action(provider, capability, args)
+        reviewed = self._scope_action(provider, capability, args)
         return self.state.request(profile, reviewed, args, actor)
 
     def _delivery_profile(self, project, integration):
@@ -297,7 +281,7 @@ class IntegrationService:
     def _prepared(self, profile, provider, name, args, actor):
         capability = provider.capabilities[name]
         validate_value(capability.input_schema, args)
-        return self.state.request(profile, self._review_action(provider, capability, args), args, actor)
+        return self.state.request(profile, self._scope_action(provider, capability, args), args, actor)
 
     async def prepare_delivery(self, project, integration, branch, pins, actor):
         profile, provider = self._delivery_profile(project, integration)
@@ -324,7 +308,7 @@ class IntegrationService:
         args = {k: v for k, v in item["arguments"].items() if k != "delivery_receipt"}
         return self._prepared(profile, provider, names[item["capability"]], {**args, "receipt": receipt}, actor)
 
-    def _configured_action(self, project, integration, name, arguments):
+    def _available_action(self, project, integration, name, arguments):
         profile = self.state.get(project, integration)
         if profile["kind"] == "github" and (name in github_delivery.PREPARED or
                 (name == "pull.create_pinned" and "delivery_receipt" in arguments)):
@@ -336,8 +320,12 @@ class IntegrationService:
         if capability is None:
             raise IntegrationError("capability_denied", "Capability is not granted to this integration")
         validate_value(capability.input_schema, arguments)
-        return profile, provider, capability, self._review_action(provider, capability, arguments,
-                                                                 builtin=self._builtin_chat_web(profile))
+        return profile, provider, capability
+
+    def _configured_action(self, project, integration, name, arguments):
+        profile, provider, capability = self._available_action(project, integration, name, arguments)
+        return profile, provider, capability, self._scope_action(
+            provider, capability, arguments, builtin=self.state.builtin_chat_web(profile))
 
     @staticmethod
     def _automation_scope(profile, reviewed, *, unattended):
@@ -428,12 +416,13 @@ class IntegrationService:
                                                    acknowledge_branch_race=acknowledge_branch_race)
             if profile is None:
                 return item
-            return await self._execute_claimed(item, profile, secret, actor)
+            return await self._execute(item, profile, secret, actor)
         finally:
             self.slots.release()
 
-    async def _execute_claimed(self, item, profile, secret, actor):
+    async def _execute(self, item, profile, secret, actor, *, direct=False):
         project, key = item["project"], item["id"]
+        finish = self.state.finish_chat_search if direct else self.state.finish
         issued = False
         mutation = mutating_action(profile["kind"], item["capability"], item["effect"])
         try:
@@ -446,6 +435,8 @@ class IntegrationService:
             async with asyncio.timeout(capability.timeout) as deadline:
                 if capability.name == "research.run":
                     chat = self.state.chat_research_run(project, key)
+                    if direct and chat is None:
+                        raise IntegrationError("chat_cancelled", "Chat stopped before research started")
                     limits = self.research_limits
                     if chat is not None:
                         if chat["status"] != "running":
@@ -500,26 +491,26 @@ class IntegrationService:
             result = redact(result, private)
             canonical(result, max_bytes=capability.max_bytes)
             if capability.name == "research.run":
-                return self.state.finish(item, actor, result=result, note=result, chat_answer=redact(chat_answer, private))
+                return finish(item, actor, result=result, note=result, chat_answer=redact(chat_answer, private))
             if capability.name == "browser.snapshot" and result["observation"].get("passed") is not True:
-                return self.state.finish(item, actor, result=result, error={
+                return finish(item, actor, result=result, error={
                     "code": "browser_verification_failed", "message": "The isolated browser checks did not pass",
                 })
-            return self.state.finish(item, actor, result=result)
+            return finish(item, actor, result=result)
         except asyncio.CancelledError:
-            self.state.finish(item, actor, uncertain=issued,
-                              error={"code": "interrupted", "message": "Approved execution was interrupted"})
+            finish(item, actor, uncertain=issued,
+                              error={"code": "interrupted", "message": "Execution was interrupted"})
             raise
         except Exception as error:
             if isinstance(error, TimeoutError):
-                detail = {"code": "timeout", "message": "Approved action reached its deadline"}
+                detail = {"code": "timeout", "message": "Integration action reached its deadline"}
             elif isinstance(error, (IntegrationError, ExecutionError)):
                 detail = redact({"code": error.code, "message": str(error)}, variants(secret))
             else:
-                detail = {"code": "execution_failed", "message": "Approved integration action failed"}
+                detail = {"code": "execution_failed", "message": "Integration action failed"}
             if isinstance(error, IntegrationError) and hasattr(error, "research_trace"):
                 detail["trace"] = error.research_trace
             uncertain = issued and not isinstance(error, WriteNotSent)
             if mutation:
                 detail["dispatch"] = "unknown" if uncertain else "not_sent"
-            return self.state.finish(item, actor, error=detail, uncertain=uncertain)
+            return finish(item, actor, error=detail, uncertain=uncertain)
