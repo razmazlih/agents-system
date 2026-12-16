@@ -83,7 +83,7 @@ class _TextDirection(_SelectorAction):
 
 
 class _Text(_SelectorAction):
-    type: Literal["fill", "type_text", "expect_text", "expect_text_exact"]
+    type: Literal["fill", "type_text", "expect_text", "expect_text_exact", "expect_value_exact"]
     text: Annotated[str, Field(max_length=256)]
 
     @field_validator("text")
@@ -96,6 +96,8 @@ class _Text(_SelectorAction):
 
     @model_validator(mode="after")
     def check_assertion(self):
+        if self.type == "expect_value_exact" and ("\r" in self.text or "\n" in self.text):
+            raise ValueError("An input value must be a single line")
         if not self.text.strip() and (self.type == "expect_text" or
                                       self.type in {"expect_text_exact", "click_expect_change"} and self.text != ""):
             raise ValueError("Use nonempty assertion text or an exact empty string")
@@ -266,7 +268,7 @@ class _InteractionObservation(Strict):
 class _BrowserAssertion(Strict):
     type: Literal["http_status", "click", "set_checked", "expect_hidden", "click_expect_change", "fill", "type_text", "expect_text", "expect_text_exact",
                   "expect_background_color", "expect_font_size", "expect_direction", "navigate", "responsive",
-                  "fill_click_read_number"]
+                  "fill_click_read_number", "expect_value_exact"]
     passed: bool
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
     observed_text: Annotated[str | None, Field(max_length=160, exclude_if=lambda value: value is None)] = None
@@ -279,7 +281,7 @@ class _BrowserAssertion(Strict):
                 "control_disabled", "control_hidden", "control_visible", "control_not_fillable", "value_rejected",
                 "page_unavailable", "text_unchanged", "selector_ambiguous", "control_not_clickable",
                 "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch",
-                "font_size_mismatch", "direction_mismatch"] | None,
+                "font_size_mismatch", "direction_mismatch", "value_mismatch"] | None,
         Field(exclude_if=lambda value: value is None),
     ] = None
 
@@ -289,6 +291,14 @@ class _BrowserAssertion(Strict):
             raise ValueError("A skipped action cannot pass")
         if self.failure_reason is not None and (self.passed or self.skipped):
             raise ValueError("A failure reason requires a failed action that ran")
+        if self.failure_reason == "value_mismatch" and self.type != "expect_value_exact":
+            raise ValueError("A value mismatch requires an input assertion")
+        if self.type == "expect_value_exact":
+            if self.observed_text is not None or not (self.passed or self.skipped) and self.failure_reason not in {
+                "page_unavailable", "wrong_document", "selector_invalid", "selector_missing", "selector_ambiguous",
+                "control_hidden", "control_disabled", "control_not_fillable", "value_mismatch",
+            }:
+                raise ValueError("An input assertion reports only a pass or a sanitized reason")
         if self.failure_reason == "color_mismatch" and self.type != "expect_background_color":
             raise ValueError("A color mismatch requires a color assertion")
         if self.failure_reason == "font_size_mismatch" and self.type != "expect_font_size":
@@ -419,6 +429,10 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
                 "restore_failed": "service_state_restore_failed",
             }.get(proof, "invalid_browser_receipt")
             receipt.update(passed=False, error=reason)
+    if not receipt["passed"] and any(step.type == "expect_value_exact" for step in check.actions):
+        # A failed input assertion must not expose the live value via pixels or backend diagnostics.
+        receipt["screenshot_sha256"] = None
+        return receipt, None
     if not report.passed and check.server != "static" and result.stderr:
         receipt["backend_log_excerpt"] = result.stderr[-1500:]
     return receipt, bitmap

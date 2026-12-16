@@ -1,9 +1,11 @@
-"""Reconcile an unambiguous generated button ID before sibling source is written."""
+"""Bind literal button checks and reconcile unambiguous IDs in generated markup."""
 
 from collections import Counter, defaultdict
 from html import unescape
 from html.parser import HTMLParser
 import re
+
+from orchestration.source_actions import QUOTED_EXAMPLE
 
 
 _ID = r"[A-Za-z][A-Za-z0-9_-]{0,63}"
@@ -15,6 +17,88 @@ _IDREFS = {"for", "aria-activedescendant", "aria-controls", "aria-describedby", 
            "aria-errormessage", "aria-flowto", "aria-labelledby", "aria-owns"}
 _CLICK = {"click", "click_expect_change", "fill_click_read_number"}
 
+# Scope grouped fields to the noun. A nearby button or result is not an input.
+_FIELD_ID = rf"#{_ID}(?![\w-])"
+_LISTED_FIELDS = re.compile(
+    rf"\b(?:text|number|numeric|search) (?:inputs|fields):? +"
+    rf"(?P<ids>{_FIELD_ID}(?:(?:, *(?:and )?| and ){_FIELD_ID}){{1,19}})", re.I,
+)
+_ENTRY_FIELD = re.compile(
+    r"\b(?:(?:text|number|numeric|search) (?:input|field)|text ?box|"
+    r"ו?ה?(?:שדה|תיבת) (?:קלט|חיפוש|טקסט)|"
+    r"(?:type|enter|fill) (?:[^.?!:;#,\n]{1,48} )?in(?:to)?|"
+    r"(?:הקלד|הקלידי|הזן|הזיני) (?:[^.?!:;#,\n]{1,48} )?ב[־-]?) *"
+    rf"(?P<id>{_FIELD_ID})", re.I,
+)
+_SUBMIT_FIELD = re.compile(
+    rf"\b(?:add|save|submit) [\w -]{{1,48}} (?:in|from) (?P<id>{_FIELD_ID}) "
+    rf"(?:with|using) (?:the )?(?P<button>{_FIELD_ID} button|button {_FIELD_ID})\b", re.I,
+)
+_LIVE_FIELD = re.compile(
+    rf"\b(?:as|while) (?:I|you|the user) types? in(?:to)? (?P<id>{_FIELD_ID})", re.I,
+)
+_PAINT = re.compile(r"\b(?:background|paint|color|colour|shade|border|רקע|צבע)\b", re.I)
+_HEX_COLOR = re.compile(r"#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})")
+_SKIP_FIELD = re.compile(
+    r"\b(?:do not|don't|not|without|no|disabled|readonly|read[- ]only|hidden|"
+    r"אל|לא|בלי|ללא|לקריאה בלבד|מוסתר)\b", re.I,
+)
+
+
+def _active_clauses(goal):
+    for clause in re.split(r"[.!?;\n]", QUOTED_EXAMPLE.sub("…", goal)):
+        if "#" in clause and not _SKIP_FIELD.search(clause):
+            yield clause
+
+
+def submission_targets(goal):
+    """Pairs explicitly connected by a submit instruction in the same clause."""
+    return {(match["id"], _HASH_ID.search(match["button"])[0])
+            for clause in _active_clauses(goal) for match in _SUBMIT_FIELD.finditer(clause)}
+
+
+def input_targets(goal):
+    """Return literal editable field IDs and any with an explicit live event."""
+    editable, live = set(), set()
+    for clause in _active_clauses(goal):
+        for group in _LISTED_FIELDS.finditer(clause):
+            editable.update("#" + name for name in _HASH_ID.findall(group["ids"]))
+        for pattern in (_ENTRY_FIELD, _SUBMIT_FIELD):
+            for match in pattern.finditer(clause):
+                if _PAINT.search(match[0]) and _HEX_COLOR.fullmatch(match["id"]):
+                    continue
+                editable.add(match["id"])
+        live.update(match["id"] for match in _LIVE_FIELD.finditer(clause))
+    return editable | live, live
+
+
+def offer_control_ids(goal, labels):
+    """Give a new page a shared ID vocabulary when captions need transliteration."""
+    if (not labels or _HASH_ID.search(goal) or _LITERAL_ID.search(goal)
+            or all(label.isascii() for label in labels)
+            or any(not label or len(label) > 64 or not label.isprintable() for label in labels)
+            or len({label.casefold() for label in labels}) != len(labels)):
+        return {}
+    return {f"#control-{index}": name for index, name in enumerate(sorted(labels), 1)}
+
+
+_TEXT_BUTTON = re.compile(
+    r"""button:(?:has-text|text-is)\((?P<quote>["'])(?P<label>[^"'\\\[\]\x00-\x1f\x7f]{1,64})(?P=quote)\)"""
+)
+
+
+def named_button_selector(selector, required):
+    """Resolve only exact operator captions in a proposed Playwright button locator.
+
+    New pages can adopt a CSS selector before any markup exists. The caller
+    must also check visible text and the actual interaction in the browser.
+    """
+    match = _TEXT_BUTTON.fullmatch(selector)
+    if match and match["label"] in required:
+        label = match["label"]
+        return f'button[aria-label="{label}"]', label
+    return selector, None
+
 
 class _ButtonMarkup(HTMLParser):
     CDATA_CONTENT_ELEMENTS = (*HTMLParser.CDATA_CONTENT_ELEMENTS, "iframe", "xmp", "noembed", "noframes")
@@ -25,6 +109,8 @@ class _ButtonMarkup(HTMLParser):
         self.ids = Counter()
         self.tags = []
         self.buttons = {}
+        self.captions = Counter()
+        self.indirect = set()
         self.current_button = None
         self.caption = []
         self.inline_style = []
@@ -49,6 +135,9 @@ class _ButtonMarkup(HTMLParser):
             if self.current_button is not None:
                 self.unsafe = True
             self.current_button = (identifier or "") if "is" not in fields else ""
+            if fields.keys() & {"disabled", "hidden", "inert", "aria-label", "aria-labelledby", "aria-hidden",
+                                "aria-disabled", "role"}:
+                self.indirect.add(identifier)
             self.caption = []
 
     def handle_startendtag(self, tag, attrs):
@@ -61,7 +150,8 @@ class _ButtonMarkup(HTMLParser):
         if tag in {"svg", "math"}:
             self.foreign_depth = max(0, self.foreign_depth - 1)
         if tag == "button" and not self.foreign_depth and self.current_button is not None:
-            self.buttons[self.current_button] = "".join(self.caption).strip()
+            self.buttons[self.current_button] = text = "".join(self.caption).strip()
+            self.captions[" ".join(text.casefold().split())] += 1
             self.current_button = None
 
     def handle_data(self, data):
@@ -71,6 +161,31 @@ class _ButtonMarkup(HTMLParser):
             self.inline_style.append(data)
         if self.current_button is not None:
             self.caption.append(data)
+
+
+def retained_button_ids(content, labels):
+    """Match only user-named buttons. The browser must still check each caption and effect."""
+    if not labels or not content or _TEMPLATE.search(content):
+        return {}
+    markup = _ButtonMarkup(content)
+    try:
+        markup.feed(content)
+        markup.close()
+    except (AssertionError, ValueError):
+        return {}
+    if markup.unsafe or markup.current_button is not None:
+        return {}
+    identifiers = Counter(identifier.casefold() for identifier in markup.ids.elements())
+    requested = Counter(" ".join(label.casefold().split()) for label in labels)
+    matches = {}
+    for identifier, text in markup.buttons.items():
+        label = " ".join(text.casefold().split())
+        if (text in labels and text.isprintable() and 0 < len(text) <= 64
+                and markup.captions[label] == requested[label] == 1
+                and identifier not in markup.indirect and re.fullmatch(_ID, identifier)
+                and identifiers[identifier.casefold()] == 1):
+            matches["#" + identifier] = text
+    return matches
 
 
 def _value_spans(markup, old, new):

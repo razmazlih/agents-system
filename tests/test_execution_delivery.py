@@ -217,6 +217,81 @@ class DeliveryPortTests(TestCase):
 
 
 class BrowserProtocolTests(TestCase):
+    def test_exact_value_is_bounded_and_cannot_replace_behavior_or_reload_evidence(self):
+        from execution.broker import Broker
+        from execution.browser import observes_page_reload
+        from execution.protocol import ExecutionError
+
+        action = {"type": "expect_value_exact", "selector": "#amount", "text": "0"}
+        for text in ("", " ", " 007 ", '"; throw new Error(); //', "x" * 256):
+            step = dict(action, text=text)
+            self.assertEqual(BrowserCheck(actions=[step]).actions[0].model_dump(), step)
+        for update in ({"text": 0}, {"text": "\0"}, {"text": "a\nb"}, {"text": "a\rb"}, {"text": "x" * 257},
+                       {"selector": ""}, {"selector": "#a\n"}, {"script": "1"}, {"type": "expect_value"}):
+            with self.subTest(update=update), self.assertRaises(ValidationError):
+                BrowserCheck(actions=[dict(action, **update)])
+        with self.assertRaises(ValidationError):
+            BrowserCheck(actions=[action] * (MAX_BROWSER_ACTIONS + 1))
+        plan = {"server": "static", "actions": [
+            {"type": "click_expect_change", "selector": "button", "result_selector": "#amount", "text": "0"},
+            {"type": "navigate", "path": "/"}, action,
+        ]}
+        self.assertFalse(observes_page_reload(plan))
+        plan["actions"][-1] = dict(action, type="expect_text_exact")
+        self.assertTrue(observes_page_reload(plan))
+
+        with TemporaryDirectory() as root:
+            broker = Broker(Path(root), Mock(), Mock())
+            scope = {"conversation": "a" * 32, "fresh": True}
+            base = broker.dispatch("preview", "engineering.inspect", scope)["base"]
+            with self.assertRaises(ExecutionError) as denied:
+                broker.dispatch("preview", "engineering.verify", {
+                    **scope, "base": base, "browser": {"actions": [action]},
+                    "edits": [{"path": "index.html", "content": "<input>", "expected_sha256": None}],
+                })
+            self.assertEqual(denied.exception.code, "checks_unavailable")
+            broker.sandbox.run.assert_not_called()
+            self.assertFalse(broker._tickets)
+
+    def test_exact_value_failure_is_private_and_stops_dependent_actions(self):
+        namespace = {"__name__": "browser_driver_fixture"}
+        exec(BROWSER_DRIVER, namespace)
+        chrome = Mock()
+        chrome.action.return_value = "value_mismatch"
+        chrome.navigate.return_value = 200
+        chrome.evaluate.return_value = 390
+        namespace["Chrome"] = Mock(return_value=chrome)
+        action = {"type": "expect_value_exact", "selector": "#amount", "text": "0"}
+        check = BrowserCheck(server="python", entry="app.py", viewports=[390],
+                             actions=[action, {"type": "click", "selector": "button"}])
+        row = namespace["run_viewport"]("chrome", 390, check.model_dump(), 999, screenshot=True)
+        failure = {"type": "expect_value_exact", "passed": False, "failure_reason": "value_mismatch"}
+        self.assertEqual(row["checks"][1:3], [failure, {"type": "click", "passed": False, "skipped": True}])
+        chrome.action.assert_called_once_with(action)
+        chrome.observed_text.assert_not_called()
+        chrome.expected_in_control_value.assert_not_called()
+        chrome.screenshot.assert_not_called()
+
+        report = {"passed": False, "error": "browser_assertion_failed", "screenshot": True,
+                  "isolated_backend": True, "viewports": [row]}
+        sandbox = Mock()
+        result = Mock(exit_code=0, duration_ms=1, artifacts={"preview.png": b"\x89PNG\r\n\x1a\nprivate"},
+                      stdout=json.dumps(report), stderr="private")
+        sandbox.run.return_value = result
+        receipt, screenshot = check_browser(sandbox, {}, check)
+        self.assertEqual(receipt["viewports"][0]["checks"][1], failure)
+        self.assertIsNone(screenshot)
+        self.assertIsNone(receipt["screenshot_sha256"])
+        self.assertNotIn("backend_log_excerpt", receipt)
+        for update in ({"observed_text": "private"}, {"expected_in_control_value": True}, {"passed": True},
+                       {"failure_reason": "text_mismatch"}, {"failure_reason": None}, {"type": "expect_text_exact"}):
+            with self.subTest(update=update):
+                row["checks"][1] = dict(failure, **update)
+                result.stdout = json.dumps(report)
+                receipt, screenshot = check_browser(sandbox, {}, check)
+                self.assertEqual(receipt["error"], "invalid_browser_receipt")
+                self.assertIsNone(screenshot)
+
     def test_background_color_requires_canonical_hex_and_sanitized_receipt(self):
         action = {"type": "expect_background_color", "selector": "#swatch", "color": "#155eef"}
         check = BrowserCheck.model_validate({"viewports": [390], "actions": [action]})
@@ -559,6 +634,74 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_exact_value_reads_live_input_and_blocks_regressed_replay(self):
+        from execution.broker import Broker
+        from execution.engineering_checks import verification_digest
+
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        with TemporaryDirectory() as root:
+            publication = Mock()
+            publication.publish.return_value = {}
+            broker = Broker(Path(root), sandbox, publication)
+            scope = {"conversation": "a" * 32, "fresh": True}
+            html = ('<h1>Meter</h1><input id="amount" type="number" value="0">'
+                    '<input id="query" type="search"><input id="label" value=" 007 ">')
+            amount = {"type": "expect_value_exact", "selector": "#amount", "text": "0"}
+            literal = '"; document.querySelector("h1").textContent="changed"; //'
+            heading = {"type": "expect_text_exact", "selector": "h1", "text": "Meter"}
+            actions = [amount, dict(amount, selector="#label", text=" 007 "), dict(amount, selector="#query", text=""),
+                       dict(amount, type="fill", selector="#query", text=literal),
+                       dict(amount, selector="#query", text=literal), dict(amount, type="fill", text="7"),
+                       dict(amount, text="7"), heading]
+            request = {**scope, "base": broker.dispatch("preview", "engineering.inspect", scope)["base"],
+                       "edits": [{"path": "index.html", "content": html, "expected_sha256": None}],
+                       "browser": {"actions": actions, "viewports": [390, 1280]}}
+            proof = broker.dispatch("preview", "engineering.verify", request)
+            self.assertTrue(proof["ok"], proof)
+            self.assertEqual(proof["verification_sha256"], verification_digest("preview", request, []))
+            self.assertTrue(proof["browser"]["screenshot_sha256"])
+            delivered = broker.dispatch("preview", "engineering.deliver",
+                                        {"ticket": proof["ticket"], "conversation": scope["conversation"]})
+            retained = {"conversation": scope["conversation"], "revision": delivered["revision"]}
+            replay = broker.dispatch("preview", "engineering.verify", {
+                **retained, "base": broker.dispatch("preview", "engineering.inspect", retained)["base"],
+                "edits": [{"path": "index.html", "content": html.replace('value="0"', 'value="87654321"'),
+                           "expected_sha256": sha256(html.encode()).hexdigest()}],
+                "replay_previous_browser": True, "browser": {"actions": [heading]},
+            })
+            self.assertFalse(replay["ok"])
+            self.assertEqual(replay["error"], "retained_browser_replay_failed")
+            self.assertNotIn("ticket", replay)
+            self.assertNotIn("87654321", json.dumps(replay))
+            failed = replay["browser_replays"][0]
+            self.assertIsNone(failed["screenshot_sha256"])
+            self.assertEqual(failed["viewports"][0]["checks"][1]["failure_reason"], "value_mismatch")
+            publication.publish.assert_called_once()
+
+    def test_exact_value_denies_unsafe_inputs_and_preserves_text_semantics(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        action = {"type": "expect_value_exact", "selector": "input", "text": "7"}
+        for markup, step, reason in (
+            ('<input type="password" value="7">', action, "control_not_fillable"),
+            ('<input type="file">', dict(action, text=""), "control_not_fillable"),
+            ('<input type="unknown" value="7">', action, "control_not_fillable"),
+            ('<input type="hidden" value="7">', action, "control_hidden"),
+            ('<input readonly value="7">', action, "control_disabled"),
+            ('<fieldset disabled><input value="7"></fieldset>', action, "control_disabled"),
+            ('<input value="7"><input value="7">', action, "selector_ambiguous"),
+            ('<input value=" 7 ">', action, "value_mismatch"),
+            ('<input value="7">', dict(action, type="expect_text_exact"), "text_mismatch"),
+        ):
+            with self.subTest(markup=markup):
+                plan = BrowserCheck(viewports=[390], actions=[step])
+                receipt, png = check_browser(sandbox, {"index.html": markup.encode()}, plan)
+                self.assertFalse(receipt["passed"], receipt)
+                self.assertEqual(receipt["viewports"][0]["checks"][1]["failure_reason"], reason)
+                if step["type"] == "expect_value_exact":
+                    self.assertIsNone(png)
+
     def test_draft_probe_reads_visible_effect_without_publication(self):
         from execution.broker import Broker
 

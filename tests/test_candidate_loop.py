@@ -17,6 +17,13 @@ def failed(passing):
     ]}]}}
 
 
+def compile_errors(text, *, task="build", code=2, stderr=""):
+    from execution.broker import Broker
+    from execution.sandbox import SandboxResult
+    receipt = Broker._command_receipt(("dev-react-vite", task), SandboxResult(code, text, stderr, {}, 12))
+    return {"ok": False, "commands": [receipt], "browser": None}
+
+
 def failed_browser(index, reason, *, widths=(390, 1280), text="private DOM"):
     actions = ["fill", "click_expect_change", "click", "fill", "click", "expect_text_exact"]
     views = []
@@ -72,6 +79,68 @@ class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
             emit=lambda kind, detail: self.events.append((kind, detail)), node_id="verification",
             persist=lambda cursor: self.saved.append(copy.deepcopy(cursor)),
         )
+
+    async def test_resolving_compiler_errors_preserves_partial_repairs_across_resume(self):
+        left = "src/Main.tsx(1,8): error TS2307: Cannot find module './Panel'.\n"
+        right = "src/Main.tsx(2,8): error TS2307: Cannot find module './Badge'.\n"
+        prop = "src/ui/Panel.tsx(4,18): error TS2322: Type 'private' is not assignable.\n  Unknown property.\n"
+        for task in ("build", "typecheck"):
+            with self.subTest(task=task):
+                start, partial, last = [compile_errors(text, task=task)
+                                        for text in (left + right + prop, prop + left, prop)]
+                repair = AsyncMock(side_effect=[candidate("badge"), TimeoutError])
+                recover = AsyncMock()
+                with self.assertRaises(TimeoutError):
+                    await self.observed_loop([start, partial], repair, recover)
+                state = json.loads(json.dumps(self.saved[-1]))
+                self.assertEqual(repair.await_args.args, (candidate("badge"), json.dumps(partial), 1))
+                self.assertNotIn("private", json.dumps([state["best_marker"], state["observations"], self.events]))
+                resumed = AsyncMock(side_effect=[candidate("both"), candidate("working")])
+                result = await self.observed_loop([last, {"ok": True}], resumed, recover, state=state)
+                self.assertEqual(resumed.await_args_list[0], repair.await_args)
+                self.assertEqual(resumed.await_args.args, (candidate("both"), json.dumps(last), 2))
+                self.assertEqual(result["edits"], candidate("working"))
+                self.assertEqual(self.verify.await_count, 2)
+                recover.assert_not_awaited()
+
+    async def test_ambiguous_compiler_progress_rolls_back_to_the_original_candidate(self):
+        first = "src/cache.ts(4,2): error TS2304: Cannot find name 'pending'.\n"
+        second = "src/routes.ts(17,5): error TS2345: Missing argument.\n  Required by function.\n"
+        original = compile_errors(first + second)
+        # Even a syntactically complete tail at the broker's capture limit could have lost lines.
+        tail = "src/large.ts(1,1): error TS2304: ".ljust(3999 - len(first), "x") + "\n" + first
+        truncated = compile_errors("ignored\n" + tail)
+        self.assertEqual(len(truncated["commands"][0]["stdout"]), 4000)
+        marked = compile_errors(first)
+        marked["commands"][0]["truncated"] = True
+        for index, (prior, trial) in enumerate((
+            (original, compile_errors(second.replace("Required", "Requested"))),
+            (original, compile_errors(second.replace("17,5", "17,6"))),
+            (original, compile_errors(first + first)),
+            (original, compile_errors(first + "warning\n")),
+            (original, compile_errors(first.rstrip())),
+            (original, compile_errors(first, task="typecheck")),
+            (original, compile_errors(first, code=1)),
+            (original, compile_errors(first, stderr="untrusted")),
+            (original, marked),
+            (original, dict(compile_errors(first), error="dependency_install_failed")),
+            (compile_errors(first + first + second), compile_errors(first)),
+            (compile_errors(first + second, task="custom"), compile_errors(first, task="custom")),
+            (truncated, compile_errors(first)),
+        )):
+            with self.subTest(case=index):
+                repair = AsyncMock(side_effect=[candidate("trial"), candidate("fixed")])
+                await self.observed_loop([prior, trial, {"ok": True}], repair, AsyncMock())
+                self.assertEqual(repair.await_args.args, (candidate("original"), json.dumps(prior), 1))
+
+    async def test_even_strictly_decreasing_compiler_errors_never_pass_or_buy_more_checks(self):
+        errors = [f"src/Metric.ts({line},1): error TS2304: Cannot find name 'metric'.\n" for line in range(1, 6)]
+        results = [compile_errors("".join(errors[start:])) for start in range(5)]
+        repair = AsyncMock(side_effect=[candidate(str(i)) for i in range(4)])
+        with self.assertRaises(CandidateRecoveryExhausted) as stopped:
+            await self.observed_loop(results, repair, AsyncMock())
+        self.assertEqual(stopped.exception.reason, "check_limit")
+        self.assertEqual((self.verify.await_count, repair.await_count), (5, 4))
 
     async def test_losing_a_control_switches_before_the_final_check_from_the_best_source(self):
         first = failed_browser(0, "selector_missing")

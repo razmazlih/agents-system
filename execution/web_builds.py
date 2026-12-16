@@ -147,6 +147,7 @@ REACT = WebBuild(
         "React 18, TypeScript strict with automatic JSX, Vite. Relay supplies index.html, compiler configuration, "
         "package manifest and lock. Only edit local .ts/.tsx components and imported CSS under src/. "
         "Use only React and react-dom/client. No other libraries, configs, external assets or scripts. "
+        "JSX provides no global React. Import hooks by name from 'react' or use import * as React from 'react'. "
         "For a new project src/main.tsx mounts the default export of src/App.tsx. Split features into components."
     ),
 )

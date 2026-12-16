@@ -229,16 +229,32 @@ class Chrome:
             if (location.origin !== ORIGIN) return 'wrong_document';
             let element;
             try {
-                if (ACTION.type === 'expect_background_color' || ACTION.type === 'expect_font_size') {
+                if (['expect_background_color', 'expect_font_size', 'expect_value_exact'].includes(ACTION.type)) {
                     const elements = document.querySelectorAll(ACTION.selector);
                     if (!elements.length) return 'selector_missing';
                     if (elements.length !== 1) return 'selector_ambiguous';
-                    const styled = elements[0];
-                    const {width, height} = styled.getBoundingClientRect();
-                    if (width <= 0 || height <= 0 || !styled.checkVisibility({
+                    const target = elements[0];
+                    const {x, y, width, height} = target.getBoundingClientRect();
+                    if (width <= 0 || height <= 0 || !target.checkVisibility({
                         opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
                     })) return 'control_hidden';
-                    const style = getComputedStyle(styled);
+                    const style = getComputedStyle(target);
+                    if (ACTION.type === 'expect_value_exact') {
+                        // Unknown HTML input types fall back to text. Check the declaration too.
+                        const declared = target.getAttribute('type');
+                        if (!(target instanceof HTMLInputElement) || !['text', 'number', 'search'].includes(target.type)
+                            || (declared !== null && declared.toLowerCase() !== target.type)
+                            || target.matches('[autocomplete]:not([autocomplete="off" i])')) return 'control_not_fillable';
+                        if (target.readOnly || target.matches(':disabled')
+                            || target.closest('[inert], [aria-disabled="true" i], [aria-readonly="true" i]'))
+                            return 'control_disabled';
+                        if (target.closest('[hidden], [aria-hidden="true" i]')
+                            || style.getPropertyValue('-webkit-text-security') !== 'none'
+                            || document.elementFromPoint(x + width / 2, y + height / 2) !== target)
+                            return 'control_hidden';
+                        const read = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').get;
+                        return read.call(target) === ACTION.text || 'value_mismatch';
+                    }
                     if (ACTION.type === 'expect_font_size') {
                         return style.fontSize === ACTION.pixels + 'px' || 'font_size_mismatch';
                     }
@@ -277,6 +293,7 @@ class Chrome:
                 element.click();
                 return true;
             }
+            if (ACTION.type !== 'fill' && ACTION.type !== 'type_text') return 'control_not_fillable';
             if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
                 element instanceof HTMLSelectElement)) return 'control_not_fillable';
             if (element instanceof HTMLInputElement && ['checkbox', 'radio'].includes(element.type))
@@ -303,6 +320,10 @@ class Chrome:
             observed = self.evaluate(prefix + EXACT_TEXT + script)
             if observed is True:
                 return True
+            if step["type"] == "expect_value_exact" and observed in (
+                    "control_disabled", "control_hidden", "control_not_fillable", "selector_ambiguous",
+                    "selector_invalid", "wrong_document"):
+                return observed
             time.sleep(.05)
         return observed if isinstance(observed, str) else "page_unavailable"
 
@@ -590,7 +611,7 @@ def run_actions(chrome, actions, *, ready=True):
             check = {"type": step["type"], "passed": ready}
             if not ready:
                 check["failure_reason"] = outcome
-                if outcome in {"text_mismatch", "text_unchanged"}:
+                if step["type"] != "expect_value_exact" and outcome in {"text_mismatch", "text_unchanged"}:
                     observed = chrome.observed_text(step.get("result_selector", step["selector"]))
                     if isinstance(observed, str):
                         check["observed_text"] = observed
@@ -614,7 +635,8 @@ def run_viewport(executable, width, spec, deadline, *, screenshot):
             width_css = chrome.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)")
             if spec["require_responsive"]:
                 checks.append({"type": "responsive", "passed": isinstance(width_css, int) and width_css <= width + 1})
-            if screenshot:
+            if screenshot and (all(check["passed"] for check in checks)
+                               or not any(step["type"] == "expect_value_exact" for step in spec["actions"])):
                 chrome.screenshot()
             row = {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}
             if "observe_selector" in spec and all(check["passed"] for check in checks):
@@ -722,6 +744,8 @@ def run(spec, isolated_backend):
     finally:
         if server is not None:
             stop(server)
+    if result["error"] and any(step["type"] == "expect_value_exact" for step in spec["actions"]):
+        result["screenshot"] = False
     return result
 
 

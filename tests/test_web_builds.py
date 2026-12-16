@@ -55,6 +55,35 @@ def edits(files):
 
 
 class WebPolicyTests(unittest.TestCase):
+    def test_profile_protection_only_routes_for_files_the_agent_cannot_edit(self):
+        from orchestration.delivery_intent import delivery_intent
+
+        for instruction in (
+            "Build a React site. Leave tsconfig.json intact.",
+            "Create a Vite dashboard. Preserve package-lock.json and index.html.",
+            "בנה אתר ב־React. אל תשנה את package.json.",
+        ):
+            with self.subTest(instruction=instruction):
+                self.assertEqual(delivery_intent(instruction, check_workspace=True).mode, "engineering")
+                for veto in (" Wait for my confirmation.", " Keep the original tests unchanged.",
+                             " Do not edit src/main.tsx.", " Read-only.", " Keep app.py intact."):
+                    self.assertTrue(delivery_intent(instruction + veto, check_workspace=True).discussion, veto)
+        for instruction in (
+            "Build a React page. Keep src/main.tsx unchanged.",
+            "Build a React site. Leave settings.json intact.",
+            "Build a React page. Keep package.json unchanged. Change only src/App.tsx.",
+            "Create a Vite app in my repository. Preserve package.json.",
+            "Build a site without React. Keep index.html unchanged.",
+            "Build a React app. Keep package.json and src/helpers.ts unchanged.",
+            "Create a React app. Keep test files unchanged.",
+            "Build a tutorial about React. Keep package.json unchanged.",
+            "Explain how to build a React app. Keep package.json unchanged.",
+        ):
+            with self.subTest(instruction=instruction):
+                decision = delivery_intent(instruction, check_workspace=True)
+                self.assertTrue(decision.discussion)
+                self.assertEqual(decision.mode, "auto")
+
     def test_registry_and_locked_closure(self):
         files = candidate()
         self.assertEqual(detect(files)["profile"], REACT.profile)
@@ -205,7 +234,7 @@ def scripted_browser(sandbox, files, check, **kwargs):
     return {"passed": True, "viewports": []}, None
 
 
-async def exercise(case, sandbox, factory):
+async def exercise(case, sandbox, factory, *, initial=GOAL):
     proposals = iter([
         {"action": "write", "path": "src/App.tsx", "content": APP.replace("(0)", '("bad")')},
         {"action": "write", "path": "src/Vote.tsx", "content": VOTE},
@@ -229,6 +258,9 @@ async def exercise(case, sandbox, factory):
             case.assertNotIn("useState", str(payload))
             answer = {"design": "Check score transitions", "browser": {"actions": next(plans)}}
         else:
+            case.assertIn("import", messages[0]["content"].lower())
+            case.assertIn("React.", messages[0]["content"])
+            case.assertIn("global", messages[0]["content"])
             if "failure_evidence" in payload:
                 errors.append(payload["failure_evidence"])
             answer = next(proposals)
@@ -244,7 +276,7 @@ async def exercise(case, sandbox, factory):
             created = (await api.post(route, json={"title": "Votes"})).raise_for_status().json()
             chat = f"{route}/{created['id']}"
             parent = None
-            for goal in (GOAL, FOLLOW):
+            for goal in (initial, FOLLOW):
                 response = await api.post(chat + "/messages", json={"prompt": goal, "mode": "auto"})
                 row, events = await observe_run(api, f"{chat}/runs/{response.raise_for_status().json()['id']}",
                                                 timeout=90)
@@ -283,6 +315,11 @@ async def exercise(case, sandbox, factory):
 
 
 class AutoTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reviewed_setup_survives_repair_follow_up_and_recheck(self):
+        instruction = GOAL + " Keep package.json and tsconfig.json unchanged. Preserve the entry point."
+        await exercise(self, ScriptedTools(), lambda *args: Broker(*args, browser=scripted_browser),
+                       initial=instruction)
+
     async def test_create_repair_and_continue(self):
         await exercise(self, ScriptedTools(), lambda *args: Broker(*args, browser=scripted_browser))
 
@@ -332,6 +369,42 @@ class AutoTests(unittest.IsolatedAsyncioTestCase):
 
 @unittest.skipUnless(os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE"), "Requires an enforcing OCI engine")
 class WebOCITests(unittest.IsolatedAsyncioTestCase):
+    async def test_two_missing_modules_are_repaired_cumulatively_under_real_typecheck(self):
+        import asyncio
+        from orchestration.candidate_loop import verify_candidates
+
+        sandbox = ContainerSandbox(image=os.environ["RELAY_TEST_PRIVATE_SERVICE_IMAGE"],
+                                   socket_path=os.environ["RELAY_TEST_PRIVATE_SERVICE_SOCKET"])
+        with TemporaryDirectory(dir="/tmp") as root:
+            broker = Broker(Path(root), sandbox, Mock())
+            base = broker.dispatch("demo", "engineering.inspect", {})["base"]
+            app = 'import { display } from "./format";\n' + APP.replace("{votes}", "{display(votes)}")
+            files = {**starter(), "src/App.tsx": app.encode(), "src/theme.css": CSS.encode()}
+            missing = [("src/format.ts", b"export const display = String;"), ("src/Vote.tsx", VOTE.encode())]
+            browser = {"entry": "dist", "actions": [{"type": "click_expect_change", "selector": "#vote",
+                                                      "result_selector": "#score", "text": "1"}]}
+            outcomes = []
+
+            async def verify(draft):
+                result = await asyncio.to_thread(broker.dispatch, "demo", "engineering.verify", {
+                    "base": base, "edits": draft, "browser": browser, "build_outputs": list(REACT.outputs),
+                })
+                outcomes.append((result["ok"], result["commands"][0]["stdout"].count("TS2307")))
+                return result
+
+            async def repair(draft, failure, attempt):
+                self.assertEqual(draft, edits(files))
+                path, body = missing[attempt]
+                files[path] = body
+                return edits(files)
+
+            result = await verify_candidates(
+                edits(files), base=base, verify=verify, repair=repair, recover=None, blocker=lambda _: None,
+                failure_text=lambda _: "compiler", emit=lambda *_: None, node_id="verification")
+            self.assertEqual(outcomes, [(False, 2), (False, 1), (True, 0)])
+            self.assertTrue(result["evidence"]["browser"]["passed"])
+            self.assertEqual(result["edits"], edits(files))
+
     async def test_create_repair_and_continue(self):
         sandbox = ContainerSandbox(image=os.environ["RELAY_TEST_PRIVATE_SERVICE_IMAGE"],
                                    socket_path=os.environ["RELAY_TEST_PRIVATE_SERVICE_SOCKET"])

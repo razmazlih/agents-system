@@ -323,6 +323,67 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([action["text"] for action in result["browser"]["actions"]], ["Low", "High"])
             self.assertEqual(runner._generate.await_count, 2)
 
+    async def test_action_limit_retry_preserves_opening_and_refuses_an_impossible_first_change(self):
+        from orchestration.engineering import _ground_button_checks, _static_plan_schema
+
+        goal = "Build a weather page. #forecast starts at Hazy. A Cycle button #cycle changes it to Rain."
+        long_plan = [["expect_text_exact", "#forecast", "Hazy"]] + [
+            ["click_expect_change", "#cycle", "#forecast", f"Sample {i}"] for i in range(11)]
+        first = {"design": "Weather", "browser": {"actions": long_plan}}
+        run = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+
+        async def retry(value):
+            second = {"design": "Weather", "scenarios": [
+                {"fields": {}, "button": "#cycle", "result": "#forecast", "after": value}]}
+            run._generate = AsyncMock(side_effect=[SimpleNamespace(
+                text=json.dumps(proposal), model="local", output_tokens=120) for proposal in (first, second)])
+            return await run._model(
+                EngineeringPlan().nodes[0], "Design", {"requirements": goal}, Design, 1200,
+                RunBudget(24000), lambda *_: None, scenario_retry=True, attempts=2,
+                response_schema=_static_plan_schema(4),
+                validate=lambda v: run._check_design(_ground_button_checks(v, goal), goal))
+
+        result = await retry("Rain")
+        self.assertEqual([a["text"] for a in result["browser"]["actions"]], ["Hazy", "Cycle", "Rain"])
+        request = run._generate.await_args
+        self.assertEqual(json.loads(request.args[2])["retained_opening"],
+                         [{"selector": "#forecast", "text": "Hazy"}])
+        self.assertNotIn("Sample", request.args[2])
+        self.assertIn("before the first", request.args[1])
+        with self.assertRaises(InvalidReport):
+            await retry("Hazy")
+        self.assertEqual(run._generate.await_count, 2)
+
+    async def test_revision_retry_can_express_an_unchanged_boundary_and_a_separate_real_effect(self):
+        from orchestration.engineering import _static_plan_schema
+
+        goal = "Extend the dashboard. Click #limit to switch #rate to Low. More clicks leave it unchanged."
+        run = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        initial = [["expect_text_exact", "#rate", "High"], ["click_expect_change", "#limit", "#rate", "Low"]]
+        rejected = initial + [initial[-1]]
+        corrected = initial + [["click", "#limit"], ["expect_text_exact", "#rate", "Low"]]
+        def reply(actions):
+            return SimpleNamespace(text=json.dumps({"design": "Check boundary", "browser": {"actions": actions}}),
+                                   model="local", output_tokens=71)
+        async def retry(next_actions):
+            run._generate = AsyncMock(side_effect=[reply(rejected), reply(next_actions)])
+            return await run._model(
+                EngineeringPlan().nodes[0], "Design", {"requirements": goal, "previous_browser_entry": "."},
+                Design, 1200, RunBudget(24000), lambda *_: None,
+                validate=lambda value: run._check_design(value, goal, check_static_plan=True),
+                response_schema=_static_plan_schema(4), scenario_retry=True, attempts=2,
+            )
+        result = await retry(corrected)
+        correction = run._generate.await_args
+        self.assertEqual(json.loads(correction.args[2])["rejected_actions"], rejected)
+        self.assertIn("browser", correction.kwargs["response_schema"]["required"])
+        self.assertIn("plain click", correction.args[1])
+        self.assertEqual([a["type"] for a in result["browser"]["actions"]],
+                         ["expect_text_exact", "click_expect_change", "click", "expect_text_exact"])
+        for invalid in (rejected, [["expect_text_exact", "#rate", "Low"], *corrected[2:]]):
+            with self.subTest(invalid=invalid), self.assertRaises(InvalidReport):
+                await retry(invalid)
+
     async def test_compact_checks_inherit_a_retained_entry_and_reject_a_different_one(self):
         plan = EngineeringPlan(adaptive=True)
         runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
@@ -347,10 +408,127 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidReport):
             await revise(entry=".")
 
+    async def test_revision_verifier_can_set_real_checkbox_state_without_replacing_prior_checks(self):
+        plan = EngineeringPlan(adaptive=True)
+        runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        workspace = {"base": BASE, "files": [{"path": "index.html", "sha256": "a" * 64}],
+                     "verification": {"browser": {"server": "static", "entry": ".", "actions": [
+                         {"type": "expect_text_exact", "selector": "#status", "text": "Closed"}]}}}
+        goal = "Extend the site to show Open on activation. Show Closed on deactivation."
+        actions = [["expect_text_exact", "#status", "Closed"], ["set_checked", "#enable", True],
+                   ["expect_text_exact", "#status", "Open"], ["set_checked", "#enable", False],
+                   ["expect_text_exact", "#status", "Closed"]]
+        source = {"path": "index.html", "content": '<input type="checkbox" id="enable"><output id="status">private</output>'}
+        runner._generate = AsyncMock(return_value=SimpleNamespace(
+            text=json.dumps({"design": "Check both states", "browser": {"actions": actions}}),
+            model="local", output_tokens=100))
+        with patch("orchestration.engineering.develop", AsyncMock(return_value=[source])):
+            result = await runner._work(plan.nodes[1], goal, workspace, SCOPE, "home", "run",
+                                        RunBudget(24000), lambda *args: None, context=[], replies=None,
+                                        memory=None, state=None, persist=None)
+        request = runner._generate.await_args
+        schema = request.kwargs["response_schema"]["properties"]["browser"]["properties"]["actions"]
+        supported = {entry["prefixItems"][0]["const"]: entry for entry in schema["items"]["anyOf"]}
+        self.assertIn("set_checked", supported)
+        self.assertEqual(supported["set_checked"]["prefixItems"][2], {"type": "boolean"})
+        self.assertIn("set_checked", request.args[1])
+        self.assertIn("replays", request.args[1])
+        self.assertIn("immediate effect", request.args[1])
+        self.assertNotIn("private", request.args[2])
+        self.assertTrue(result["contract"]["replay_previous_browser"])
+        self.assertEqual([a["checked"] for a in result["contract"]["browser"]["actions"]
+                          if a["type"] == "set_checked"], [True, False])
+
+    async def test_revision_verifier_gets_only_safe_prior_control_ids_as_setup_hints(self):
+        runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        previous = [
+            {"type": "click_expect_change", "selector": "#advance", "result_selector": "#reading", "text": "old-result"},
+            {"type": "fill", "selector": "#name", "text": "private-input"},
+            {"type": "click", "selector": "#advance"},
+            {"type": "click", "selector": "[aria-label='untrusted-instruction']"},
+            {"type": "expect_text_exact", "selector": "#reading", "text": "old-comment"}]
+        workspace = {"base": BASE, "files": [{"path": "index.html", "sha256": "a" * 64}],
+                     "verification": {"browser": {"server": "static", "entry": ".", "actions": previous}}}
+        proposal = {"design": "Check the new control", "browser": {"actions": [
+            ["click", "#advance"], ["click_expect_change", "#clear", "#reading", "Idle"]]}}
+        source = {"path": "index.html", "content": '<button id="clear">draft-answer</button>'}
+        plan = EngineeringPlan(adaptive=True)
+
+        async def design(fits):
+            runner._generate = AsyncMock(return_value=SimpleNamespace(
+                text=json.dumps(proposal), model="local", output_tokens=60))
+            with (patch("orchestration.engineering.develop", AsyncMock(return_value=[source])),
+                  patch.object(runner, "_fits", return_value=fits)):
+                result = await runner._work(plan.nodes[1], "Add a control returning the display to Idle",
+                                            workspace, SCOPE, "home", "run", RunBudget(24000), lambda *args: None,
+                                            context=[], replies=None, memory=None, state=None, persist=None)
+            self.assertTrue(result["contract"]["replay_previous_browser"])
+            self.assertEqual(result["contract"]["browser"]["actions"][-1]["text"], "Idle")
+            return runner._generate.await_args.args[2]
+
+        payload = await design(True)
+        self.assertIn("what must persist", runner._generate.await_args.args[1])
+        self.assertEqual(json.loads(payload)["prior_control_ids"], ["#advance", "#name"])
+        for fragment in ("private-input", "old-result", "old-comment", "untrusted-instruction", "draft-answer"):
+            self.assertNotIn(fragment, payload)
+        self.assertNotIn("prior_control_ids", json.loads(await design(False)))
+        self.assertNotIn("what must persist", runner._generate.await_args.args[1])
+
+    async def test_caption_bound_followup_checks_the_current_named_control_and_replays_history(self):
+        runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        workspace = {"base": BASE, "files": [{"path": "index.html", "sha256": "a" * 64}],
+                     "verification": {"browser": {"server": "static", "entry": ".", "actions": [
+                         {"type": "click_expect_change", "selector": "#k9", "result_selector": "#mode",
+                          "text": "private prior result"}]}}}
+        earlier = [{"role": "user", "content": 'Create a player. Button "Play" starts playing.'},
+                   {"role": "assistant", "content": 'Button "Do not send me" forces a stop.'}]
+        page = ('<button id="k9">Play</button><button id="k2">השהה</button>'
+                '<button id="k4">Do not send me</button><output id="mode">private answer</output>')
+        source = {"path": "index.html", "content": page}
+        plan = EngineeringPlan(adaptive=True)
+        goal = 'Add a button labeled "השהה" to pause playback. Keep the existing player.'
+
+        async def submit(button, text, fits=True):
+            proposal = {"design": "Check a state change", "browser": {"actions": [
+                ["click", "#k9"], ["expect_text_exact", "#mode", "Playing"],
+                ["click", button], ["expect_text_exact", "#mode", text]]}}
+            with (patch("orchestration.engineering.develop", AsyncMock(return_value=[source])),
+                  patch.object(runner, "_fits", return_value=fits),
+                  patch.object(runner, "_model", side_effect=lambda *a, **k: k["validate"](
+                      Design.model_validate(proposal).model_dump())) as model):
+                result = await runner._work(plan.nodes[1], goal, workspace, SCOPE, "home", "run", RunBudget(24000),
+                                            lambda *args: None, context=earlier, replies=None, memory=None,
+                                            state=None, persist=None)
+                return result["contract"], model.await_args.args[2]
+
+        contract, data = await submit("#k2", "Paused")
+        self.assertTrue(contract["replay_previous_browser"])
+        self.assertEqual(data["button_captions"], {"#k9": "Play", "#k2": "השהה"})
+        for text in ("private answer", "Do not send me", "private prior result"):
+            self.assertNotIn(text, json.dumps(data))
+        actions = contract["browser"]["actions"]
+        self.assertEqual(actions[-2:], [
+            {"type": "expect_text_exact", "selector": "#k2", "text": "השהה"},
+            {"type": "click_expect_change", "selector": "#k2", "result_selector": "#mode", "text": "Paused"}])
+        limited, data = await submit("#k2", "Paused", fits=False)
+        self.assertNotIn("button_captions", data)
+        self.assertEqual(limited["browser"]["actions"], actions)
+        for button, text in (("#k9", "Paused"), ("#k4", "Paused"), ("#k2", "Playing")):
+            with self.subTest(button=button, text=text), self.assertRaises(InvalidReport):
+                await submit(button, text)
+        source["content"] += '<button id="k7">השהה</button>'
+        with self.assertRaises(InvalidReport):
+            await submit("#k2", "Paused")
+
     async def test_small_retained_source_finishes_its_read_before_the_next_decision(self):
-        content = "// " + "x" * 1060 + "\nlet value = 1;"
+        await self._finish_source("// " + "x" * 1060 + "\nlet value = 1;")
+
+    async def test_complete_a_larger_source_with_multibyte_characters_before_trying_a_patch(self):
+        await self._finish_source("// " + "א" * 1050 + "t" * 1450 + "\nlet value = 1;")
+
+    async def _finish_source(self, content):
         workspace = {"base": BASE, "files": [{"path": "a.js", "sha256": digest(content.encode()),
-                                             "bytes": len(content)}]}
+                                             "bytes": len(content.encode())}]}
 
         async def paged(project, op, args):
             row = await self.probe(project, op, args)
@@ -375,6 +553,7 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["observation"]["content"], content)
         self.assertNotIn("current_source", data)
         self.assertEqual([row["action"].get("offset") for row in self.calls], [0, 1000, None])
+        self.assertEqual(self.calls[1]["action"]["limit"], len(content[1000:].encode()))
 
     async def test_anchor_recovery_sends_one_verified_source_and_omits_unrelated_bodies(self):
         original, other = "let score = 12;", "let unrelated = 42;"
@@ -469,6 +648,293 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                                    memory=None, state=None, persist=None)
                 self.assertEqual(budget.calls, 2 if complete else 3)
                 runner._model.assert_awaited_once()
+
+    async def test_low_call_reserve_can_check_two_written_files_after_one_full_read(self):
+        from execution.web_builds import REACT
+        app, badge = "src/App.tsx", "src/Badge.tsx"
+        sources = {app: 'import Badge from "./Badge"; export default function App(){return <Badge/>}',
+                   badge: 'export default function Badge(){return <p>Open</p>}'}
+        workspace = {"base": BASE, "files": [], "selected_web_build": REACT.profile}
+        for more in (False, True):
+            with self.subTest(more=more):
+                self.calls.clear()
+                budget = RunBudget(24000)
+                budget.limit_calls(6)
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                actions = [{"action": "write", "path": p, "content": v} for p, v in sources.items()]
+                if more:
+                    actions[-1]["continue"] = True
+                actions.extend([{"action": "read", "path": app}, {"action": "submit"}])
+
+                async def decide(*args, **kwargs):
+                    action = actions[budget.calls]
+                    budget.calls += 1
+                    return SimpleNamespace(text=json.dumps(action), model="fixture")
+
+                async def observe(project, op, args):
+                    row = await self.probe(project, op, args)
+                    if row["action"] == "read":
+                        self.assertEqual(args["action"]["path"], app)
+                        row.update(path=app, offset=0, content=sources[app], next_offset=None)
+                    return row
+
+                runner._generate = decide
+                self.broker.call.side_effect = observe
+                events = []
+                result = await runner._work(EngineeringPlan().nodes[1],
+                    "Create a React app. Put components in separate files.", workspace, SCOPE, "home", "run",
+                    budget, lambda _, detail: events.append(detail), context=[], replies=None,
+                    memory=None, state=None, persist=None)
+                self.assertEqual(budget.calls, 4 if more else 3)
+                self.assertEqual([r["action"]["name"] for r in self.calls], ["inspect", "inspect", "read"])
+                self.assertFalse(any(x.get("reason") == "verify_inspected_draft" for x in events))
+                self.assertEqual({e["path"]: e["content"] for e in result["edits"] if e["path"] in sources},
+                                 sources)
+                runner._model.assert_awaited_once()
+
+    async def test_duplicate_framework_read_can_inspect_another_authored_file_before_design(self):
+        from execution.web_builds import REACT
+        for scenario in ("complete", "unresolved", "continue", "partial", "changed", "different", "low"):
+            with self.subTest(scenario=scenario):
+                self.calls.clear()
+                main, item, style = "src/App.tsx", "src/Row.tsx", "src/list.css"
+                sources = {
+                    main: 'import Row from "./Row"; import "./list.css"; export default () => <Row/>',
+                    item: 'export default function Row(){return <p>Open</p>}',
+                    style: 'p { line-height: 1.4; }',
+                }
+                if scenario == "unresolved":
+                    sources[main] = 'import More from "./More";' + sources[main]
+                actions = [{"action": "write", "path": p, "content": text} for p, text in sources.items()]
+                if scenario == "continue":
+                    actions[-1]["continue"] = True
+                read = {"action": "read", "path": main}
+                actions.append(read)
+                if scenario == "changed":
+                    actions.append({"action": "write", "path": style, "content": sources[style] + "\n"})
+                actions.append(dict(read, limit=1200) if scenario == "different" else read)
+                if scenario == "complete":
+                    actions.extend([read, read])
+                actions.append({"action": "submit"})
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(action), model="fixture") for action in actions])
+
+                async def observe(project, op, args):
+                    row = await self.probe(project, op, args)
+                    if row["action"] == "read":
+                        cmd = args["action"]
+                        path = cmd["path"]
+                        end = 8 if scenario == "partial" else None
+                        row.update(path=path, content=sources[path][:end], offset=0, next_offset=end)
+                    return row
+
+                self.broker.call.side_effect = observe
+                events = []
+                result = await runner._work(
+                    EngineeringPlan().nodes[1], "Create a React app with separate components.",
+                    {"base": BASE, "files": [], "selected_web_build": REACT.profile}, SCOPE, "home", "run",
+                    RunBudget(5000 if scenario == "low" else 24000),
+                    lambda _, detail: events.append(detail), context=[], replies=None, memory=None, state=None,
+                    persist=None,
+                )
+                paths = [row["action"]["path"] for row in self.calls if row["action"]["name"] == "read"]
+                self.assertEqual(paths[0], main)
+                self.assertEqual(paths.count(main), 2 if scenario in ("different", "changed") else 1)
+                expected = scenario == "complete"
+                self.assertEqual(set(paths[1:]) - {main}, {item, style} if expected else set())
+                self.assertEqual(sum(x.get("reason") == "inspect_next_source" for x in events), 2 if expected else 0)
+                self.assertEqual(sum(x.get("reason") == "verify_inspected_draft" for x in events), int(expected))
+                self.assertEqual(runner._generate.await_count, len(actions) - int(expected))
+                if expected:
+                    self.assertEqual(len(paths), 3)
+                    self.assertEqual({e["path"]: e["content"] for e in result["edits"] if e["path"] in sources},
+                                     sources)
+
+    async def test_full_framework_reinspection_goes_to_design_once_without_redispatch(self):
+        from execution.web_builds import REACT
+        app, badge = "src/App.tsx", "src/Badge.tsx"
+        sources = {app: 'import Badge from "./Badge"; export default function App(){return <Badge/>}',
+                   badge: 'export default function Badge(){return <p>Open</p>}'}
+        workspace = {"base": BASE, "files": [], "selected_web_build": REACT.profile}
+        for scenario in ("complete", "paged", "partial", "gap", "overlap", "mismatch", "edited", "missing_read",
+                         "continue", "different_range", "failed_probe"):
+            with self.subTest(scenario=scenario):
+                self.calls.clear()
+                edits = [{"action": "write", "path": p, "content": s} for p, s in sources.items()]
+                if scenario == "continue":
+                    edits[-1]["continue"] = True
+                paged = scenario in {"paged", "gap", "overlap", "mismatch"}
+                actions = edits + [{"action": "read", "path": app, "limit": 4 if paged else 1000}]
+                if paged:
+                    offset = {"gap": 5, "overlap": 3}.get(scenario, 4)
+                    actions.append({"action": "read", "path": app, "offset": offset})
+                if scenario != "missing_read":
+                    actions.append({"action": "read", "path": badge})
+                if scenario == "failed_probe":
+                    actions.append({"action": "typecheck"})
+                if scenario == "edited":
+                    actions.append({"action": "write", "path": badge, "content": sources[badge] + "\n"})
+                again = {"action": "read", "path": app}
+                if paged:
+                    again["limit"] = 4
+                if scenario == "different_range":
+                    again["limit"] = 2000
+                actions.extend([again, {"action": "submit"}])
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(action), model="fixture") for action in actions])
+
+                async def observe(project, op, args):
+                    row = await self.probe(project, op, args)
+                    if row["action"] == "read":
+                        path = args["action"]["path"]
+                        offset = args["action"]["offset"]
+                        end = 4 if (scenario == "partial" or paged) and path == app and offset == 0 else None
+                        text = sources[path][offset:end]
+                        if scenario == "mismatch" and offset:
+                            text = "x" * len(text)
+                        row.update(path=path, content=text, offset=offset, next_offset=end)
+                    elif row["action"] == "typecheck":
+                        row["ok"] = False
+                    return row
+
+                self.broker.call.side_effect = observe
+                events = []
+                result = await runner._work(EngineeringPlan().nodes[1],
+                    "Create a React app. Put components in separate files.", workspace, SCOPE, "home", "run",
+                    RunBudget(24000), lambda _, detail: events.append(detail), context=[], replies=None,
+                    memory=None, state=None, persist=None)
+                eligible = scenario in {"complete", "paged"}
+                self.assertEqual(runner._generate.await_count, len(actions) - int(eligible))
+                self.assertEqual(sum(x.get("reason") == "verify_inspected_draft" for x in events), int(eligible))
+                self.assertEqual(sum(r["action"].get("path") == app for r in self.calls),
+                                 2 if paged or scenario in {"different_range", "edited"} else 1)
+                expected = sources | ({badge: sources[badge] + "\n"} if scenario == "edited" else {})
+                self.assertEqual({e["path"]: e["content"] for e in result["edits"] if e["path"] in sources},
+                                 expected)
+                runner._model.assert_awaited_once()
+
+    async def test_explicit_component_files_cannot_be_satisfied_by_the_locked_bootstrap(self):
+        from execution.web_builds import REACT
+        from orchestration.source_actions import separate_component_files
+        for text in (
+            "Split the logic into independent components.",
+            "Use one file for all the components.",
+            'Display "separate components in different files".',
+            "Do not split components into multiple files.",
+            "Use separate CSS files for styling.",
+        ):
+            self.assertFalse(separate_component_files(text))
+        for goal in (
+            "Build a React app. Store the components in separate files.",
+            "Create a Vite site. Use different TSX files for the components.",
+            "בנה אתר React. פצל את הרכיבים לקבצים נפרדים.",
+        ):
+            with self.subTest(goal=goal):
+                self.assertTrue(separate_component_files(goal))
+                workspace = {"base": BASE, "files": [], "selected_web_build": REACT.profile}
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                actions = iter([
+                    {"action": "write", "path": "src/App.tsx", "content":
+                        'import Help from "./Help"; export default function App(){return <Help />} '},
+                    {"action": "submit"},
+                    {"action": "write", "path": "src/Help.tsx",
+                     "content": "export default function Help(){ return <p>Help</p> }"},
+                    {"action": "submit"},
+                ])
+                payloads = []
+
+                async def decide(_step, _instructions, payload, *_args, **_kwargs):
+                    payloads.append(json.loads(payload))
+                    return SimpleNamespace(text=json.dumps(next(actions)), model="fixture")
+
+                runner._generate = decide
+                result = await runner._work(
+                    EngineeringPlan().nodes[1], goal, workspace, SCOPE, "home", "run", RunBudget(24000),
+                    lambda *_: None, context=[], replies=None, memory=None, state=None, persist=None,
+                )
+                self.assertEqual(payloads[2]["feedback"], "missing_component_file")
+                self.assertIn("component", payloads[2]["next"])
+                self.assertEqual({e["path"] for e in result["edits"]} - REACT.starter().keys(),
+                                 {"src/Help.tsx", "src/App.tsx"})
+                runner._model.assert_awaited_once()
+
+    async def test_revised_draft_preserves_verification_tokens_after_a_stalled_edit(self):
+        source, first, revised = "let a = 0;", "let a = 1;", "let a = 2;"
+        workspace = {"base": BASE, "files": [
+            {"path": "main.js", "sha256": digest(source.encode()), "bytes": len(source), "excerpt": source},
+        ]}
+        for remaining, more, unread, expected_calls in (
+            (8500, False, False, 3), (8500, True, False, 4), (8500, False, True, 4), (20000, False, False, 4),
+        ):
+            with self.subTest(remaining=remaining, more=more, unread=unread):
+                project = workspace
+                if unread:
+                    extra = {"path": "other.js", "sha256": digest(b"let b = 1;")}
+                    project = dict(workspace, files=[*workspace["files"], extra])
+                budget = RunBudget(24000)
+                budget.limit_calls(14)
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                put = {"action": "write", "path": "main.js", "content": first}
+                edit = {**put, "content": revised, "continue": more}
+                choices = iter([put, put, edit, {"action": "submit"}])
+
+                async def decide(*args, **kwargs):
+                    budget.calls += 1
+                    if budget.calls == 3:
+                        budget.input_tokens = budget.max_tokens - remaining
+                    return SimpleNamespace(text=json.dumps(next(choices)), model="fixture")
+
+                runner._generate = decide
+                result = await runner._work(
+                    EngineeringPlan().nodes[1], "Adjust a constant", project, SCOPE, "home", "run", budget,
+                    lambda *_: None, context=[], replies=None, memory=None, state=None, persist=None,
+                )
+                self.assertEqual(budget.calls, expected_calls)
+                self.assertEqual(result["edits"][0]["content"], revised)
+                runner._model.assert_awaited_once()
+
+    async def test_unchanged_proposal_asks_for_a_decision_without_repeating_the_file(self):
+        initial = "export const subtotal = count => count"
+        updated = initial + " * 2"
+        workspace = {"base": BASE, "files": [
+            {"path": "cost.js", "sha256": digest(initial.encode()), "bytes": len(initial), "excerpt": initial},
+        ]}
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        runner._advice = AsyncMock(return_value=[])
+        runner._fits = lambda *_: True
+        runner._model = AsyncMock(return_value={"steps": []})
+        choices = [{"action": "write", "path": "cost.js", "content": updated},
+                   {"action": "patch", "path": "cost.js", "old": updated, "new": updated},
+                   {"action": "submit"}]
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(row), model="fixture")
+                                                  for row in choices])
+        await runner._work(EngineeringPlan().nodes[1], "Double the subtotal", workspace,
+                           SCOPE, "home", "run", RunBudget(24000), lambda *_: None,
+                           context=[], replies=None, memory=None, state=None, persist=None)
+        first, repeated, decision = [json.loads(c.args[2]) for c in runner._generate.await_args_list]
+        self.assertEqual(first["inspected_source"]["cost.js"], initial)
+        self.assertEqual(repeated["current_source"]["cost.js"], updated)
+        self.assertEqual(decision["feedback"], "unchanged_source")
+        self.assertEqual(decision["draft"], ["cost.js"])
+        self.assertNotIn(updated, json.dumps(decision))
+        self.assertIn("submit", decision["next"])
+        self.assertEqual(len(self.calls), 1)
+        runner._model.assert_awaited_once()
 
     async def test_closed_inventory_moves_to_verification_only_after_last_confirmed_write(self):
         manifest = ["index.html", "theme.css"]

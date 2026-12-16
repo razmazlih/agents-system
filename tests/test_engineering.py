@@ -297,6 +297,41 @@ class BrokerTests(unittest.TestCase):
 
 
 class StrategyTests(unittest.IsolatedAsyncioTestCase):
+    def test_long_model_plan_preserves_each_exact_result_and_no_op(self):
+        def outcome(value):
+            return ["expect_text_exact", "#mode", value]
+
+        values = ["A", "B", "B", "C", "D", "C", "B", "A", "A", "B", "C"]
+        steps = [outcome(values[0])]
+        for index, value in enumerate(values[1:]):
+            steps.extend([["click", "#option" + str(index)], outcome(value)])
+        self.assertGreater(len(steps), MAX_BROWSER_ACTIONS)
+
+        def check(actions):
+            proposal = Design(design="Cycle through choices", browser={"actions": actions}).model_dump()
+            return EngineeringRun._check_design(proposal, "Show the available choices")["browser"]["actions"]
+
+        result = check(steps)
+        self.assertLessEqual(len(result), MAX_BROWSER_ACTIONS)
+        self.assertEqual([a["text"] for a in result if "text" in a], values)
+        self.assertEqual([a["selector"] for a in result if a["type"].startswith("click")],
+                         [s[1] for s in steps if s[0] == "click"])
+        self.assertEqual([a["selector"] for a in result if a["type"] == "click"], ["#option1", "#option7"])
+        self.assertTrue(all(a.get("result_selector") == "#mode"
+                            for a in result if a["type"] == "click_expect_change"))
+        self.assertEqual(len(check(steps[:-2])), len(steps) - 2)
+        for invalid in (
+            [steps[0], {"type": "click", "selector": "#option", "path": "/bad"}, *steps[2:]],
+            [*steps[:2], {"type": "expect_text_exact", "selector": "#mode", "text": "Z", "extra": 1},
+             *steps[3:]],
+            [outcome("A")] * (MAX_BROWSER_ACTIONS + 1),
+            [outcome("A"), *(["click", "#set"], ["expect_text", "#mode", "B"]) * 10],
+            [outcome("A"), *(["click", "#set"], outcome("A")) * 10],
+            [outcome("A"), *(["click", "#set"], outcome("B"), outcome("A")) * 14],
+        ):
+            with self.subTest(first=invalid[1]), self.assertRaises(InvalidReport):
+                check(invalid)
+
     async def test_saved_verification_cannot_certify_different_edits_checks_or_zip(self):
         scope = {"conversation": "a" * 32, "fresh": True}
         base = "b" * 64
@@ -1006,6 +1041,173 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(standalone_manifest("Build a site and include index.html, theme.css and app/main.mjs."),
                          ((), None))
 
+    def test_closed_archive_counts_and_nonempty_file_qualifiers_are_binding(self):
+        from orchestration.source_actions import standalone_manifest
+
+        for request in (
+            "Provide a ZIP containing only index.html, paint.css and draw.js, all non-empty.",
+            "Deliver an archive with exactly three files: index.html, paint.css and draw.js.",
+            "ספק ארכיון עם 3 קבצים בלבד, index.html, paint.css ו־draw.js.",
+            "מסור תצוגה מקומית ו־ZIP עם שלושה קבצים בלבד בשם index.html, paint.css ו־draw.js, עם תוכן בכל אחד.",
+            "ספק תצוגה וקובץ ZIP עם שלושה קבצים בלבד: index.html, paint.css, draw.js.",
+        ):
+            with self.subTest(request=request):
+                self.assertEqual(standalone_manifest(request), (("index.html", "paint.css", "draw.js"), "."))
+        for unbound in (
+            "Provide a ZIP with only index.html, paint.css, all nonempty, and anything else.",
+            "Provide a ZIP with only index.html, paint.css, plus other files.",
+            "Deliver a description of a ZIP with exactly two files: index.html and paint.css.",
+            "מסור תיאור של ZIP עם שני קבצים בלבד בשם index.html ו־paint.css.",
+            "ספק ארכיון עם שני קבצים בלבד: index.html ו־paint.css, ועוד.",
+            "ספק ארכיון עם שני קבצים בשם index.html ו־paint.css.",
+        ):
+            self.assertEqual(standalone_manifest(unbound), ((), None))
+        for inconsistent in (
+            "Deliver a ZIP containing exactly four files: index.html and paint.css.",
+            "ספק ארכיון עם שלושה קבצים בלבד: index.html ו־paint.css.",
+        ):
+            with self.assertRaises(InvalidReport):
+                standalone_manifest(inconsistent)
+
+    async def test_new_page_preserves_requested_text_and_exact_change_with_literal_button_locators(self):
+        await self._verify_literal_button_locators(with_manifest=True)
+
+    async def test_adaptive_build_without_file_names_keeps_literal_button_checks(self):
+        await self._verify_literal_button_locators(with_manifest=False)
+
+    async def test_an_offered_id_must_still_prove_the_actual_caption_and_transition(self):
+        from orchestration.engineering import _ground_button_checks
+
+        goal = 'Build a website with a button "ימינה" and a button "שמאלה".'
+        workspace = {"base": "a" * 64, "files": [], "wheels": []}
+        broker = SimpleNamespace(call=AsyncMock(return_value=workspace))
+        offered = {}
+
+        async def generate(**kwargs):
+            ids = json.loads(kwargs["prompt"])["button_captions"]
+            offered.update(ids)
+            lookup = {caption: selector for selector, caption in ids.items()}
+            samples = [["expect_text_exact", "#offset", "0"],
+                       ["click_expect_change", lookup["שמאלה"], "#offset", "-1"],
+                       ["click_expect_change", lookup["ימינה"], "#offset", "0"]]
+            value = {"design": "Move", "browser": {"actions": samples}}
+            return SimpleNamespace(text=json.dumps(value), model="fixture", provider="local", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate, uses_ollama=True), AgentRegistry.load())
+        budget = RunBudget(24000)
+        plan = await runner.prepare(goal, [], "engineering", budget, lambda *_: None)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+                                           project="one", run_id="fixture", emit=lambda *_: None,
+                                           conversation="e" * 32, intent="build")
+        actions = result["design"]["browser"]["actions"]
+        self.assertEqual([a["text"] for a in actions], ["0", "שמאלה", "-1", "ימינה", "0"])
+        for index in (1, 3):
+            self.assertEqual(actions[index]["type"], "expect_text_exact")
+            self.assertEqual(actions[index]["selector"], actions[index + 1]["selector"])
+        raw = {"browser": {"actions": [["click_expect_change", next(iter(offered)), "#offset", "1"]]}}
+        self.assertEqual(_ground_button_checks(raw, goal, offered=offered), raw)
+        self.assertEqual(_ground_button_checks(raw, goal, new_page=True, offered={"#other": "ימינה"}), raw)
+
+    async def _verify_literal_button_locators(self, *, with_manifest):
+        paths = ["index.html", "site.css", "event.js"]
+        goal = ('Build a website with buttons. A button labeled "עצירה" pauses and a button labeled '
+                '"הפעלה" resumes playback. Provide a ZIP with only index.html, site.css and event.js.')
+        if not with_manifest:
+            goal = goal.split("Provide a ZIP")[0] + "Give me the download and preview."
+        workspace = {"base": "a" * 64, "files": [], "wheels": []}
+        broker = SimpleNamespace(call=AsyncMock(return_value=workspace))
+        proposal = {"design": "Check the player", "source_files": paths, "browser": {"actions": [
+            ["expect_text_exact", "#status", "Playing"],
+            ["click_expect_change", "button:has-text('עצירה')", "#status", "Paused"],
+            ["click_expect_change", 'button:has-text("הפעלה")', "#status", "Playing"],
+        ]}}
+        if not with_manifest:
+            del proposal["source_files"]
+        generate = AsyncMock(return_value=SimpleNamespace(text=json.dumps(proposal), provider="local",
+                             model="fixture", simulated=False, input_tokens=1, output_tokens=1,
+                             cost_usd=0, latency_ms=1))
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate, uses_ollama=not with_manifest), AgentRegistry.load())
+        budget = RunBudget(24000)
+        plan = await runner.prepare(goal, [], "engineering", budget, lambda *_: None)
+        checked = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+                                            project="one", run_id="fixture", emit=lambda *_: None,
+                                            conversation="a" * 32, intent="build")
+        generate.assert_awaited_once()
+        actions = checked["design"]["browser"]["actions"]
+        self.assertEqual([a["text"] for a in actions], ["Playing", "עצירה", "Paused", "הפעלה", "Playing"])
+        for pos, name in ((1, "עצירה"), (3, "הפעלה")):
+            selector = f'button[aria-label="{name}"]'
+            self.assertEqual(actions[pos], {"type": "expect_text_exact", "selector": selector, "text": name})
+            self.assertEqual(actions[pos + 1]["selector"], selector)
+            self.assertEqual(actions[pos + 1]["result_selector"], "#status")
+            self.assertEqual(actions[pos + 1]["type"], "click_expect_change")
+
+    async def test_named_button_with_explicit_source_files_keeps_caption_and_transition(self):
+        paths = ["index.html", "site.css", "event.js"]
+        goal = ("Build a website with a Publish button #publish that updates #status. "
+                "Provide a ZIP with only index.html, site.css and event.js.")
+        workspace = {"base": "a" * 64, "files": [], "wheels": []}
+        broker = SimpleNamespace(call=AsyncMock(return_value=workspace))
+        captures = []
+
+        async def generate(**kwargs):
+            captures.append(json.loads(kwargs["prompt"]))
+            proposal = {"design": "Check the published state", "source_files": paths, "browser": {"actions": [
+                ["click", selector], ["expect_text_exact", "#status", "Published"],
+            ]}}
+            return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget(24000)
+        plan = await runner.prepare(goal, [], "engineering", budget, lambda *_: None)
+
+        async def design():
+            return await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+                                             project="one", run_id="fixture", emit=lambda *_: None,
+                                             conversation="a" * 32, intent="build")
+
+        selector = "#publish"
+        first = await design()
+        self.assertEqual(len(captures), 1)
+        self.assertEqual(captures[0]["required_control_labels"], ["Publish"])
+        self.assertEqual(first["design"]["browser"]["actions"], [
+            {"type": "expect_text_exact", "selector": "#publish", "text": "Publish"},
+            {"type": "click_expect_change", "selector": "#publish", "result_selector": "#status", "text": "Published"},
+        ])
+        selector = "#other"
+        with self.assertRaises(InvalidReport):
+            await design()
+
+    async def test_named_control_in_a_new_static_plan_keeps_the_authored_selector_and_change(self):
+        workspace = {"base": "e" * 64, "files": [], "wheels": []}
+        broker = SimpleNamespace(call=AsyncMock(return_value=workspace))
+        goal = ("Build an offline web app with a Restore button #restore and a result #state. "
+                "Use local HTML and JS. Provide index.html and local resources.")
+        calls = []
+
+        async def generate(**kwargs):
+            calls.append(json.loads(kwargs["prompt"]))
+            proposal = {"design": "Restore defaults", "source_files": ["index.html"],
+                        "browser": {"server": "static", "entry": ".", "actions": [
+                            ["click", "#restore"], ["expect_text_exact", "#state", "Restored"],
+                        ]}}
+            return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        runner = EngineeringRun(broker, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget = RunBudget(24000)
+        plan = await runner.prepare(goal, [], "engineering", budget, lambda *_: None)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+                                           project="one", run_id="fixture", emit=lambda *_: None,
+                                           conversation="e" * 32, intent="build")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result["design"]["browser"]["actions"], [
+            {"type": "expect_text_exact", "selector": "#restore", "text": "Restore"},
+            {"type": "click_expect_change", "selector": "#restore", "result_selector": "#state", "text": "Restored"},
+        ])
+
     async def test_incomplete_manifest_is_corrected_before_any_build(self):
         calls = []
         paths = ("index.html", "styles.css", "app.js", "build.js", "package.json")
@@ -1436,6 +1638,50 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 design, goal, require_state=False, manifest=(), entry=None, compact_browser=True,
             )
 
+    def test_named_input_and_live_event_must_use_the_requested_fields(self):
+        goal = ("Build a web app. Add a product in #entry with the #put button. "
+                "While I type in #term, filter the list.")
+        sequence = [
+            ["fill", "#entry", "Berry"], ["click_expect_change", "#put", "#rows", "Berry"],
+            ["type_text", "#term", "z"], ["expect_text_exact", "#rows", "None"],
+            ["type_text", "#term", "err"], ["expect_text_exact", "#rows", "Berry"],
+        ]
+
+        def check(actions):
+            return EngineeringRun._check_delivery_design(
+                Design(design="Find items", browser={"actions": actions}).model_dump(), goal,
+                require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+
+        self.assertEqual(len(check(sequence)["browser"]["actions"]), len(sequence))
+        for wrong in (
+            [sequence[0], ["click_expect_change", "#wrong", "#rows", "Berry"], *sequence[2:]],
+            [sequence[1], sequence[0], *sequence[2:]],
+            [["fill", "#different", "Berry"], *sequence[1:]],
+            [["expect_value_exact", "#entry", "Berry"], *sequence[1:]],
+            [*sequence[:2], ["fill", "#term", "z"], *sequence[3:]],
+            [*sequence[:2], ["type_text", "#other", "z"], *sequence[3:]],
+            [*sequence[:2], ["type_text", "#term", "z"], ["click", "#put"], *sequence[3:]],
+        ):
+            with self.subTest(actions=wrong), self.assertRaises(InvalidReport):
+                check(wrong)
+
+    def test_live_correction_identifies_both_strict_operations_without_reusing_predictions(self):
+        goal = "Build a store in the browser. While I type in #query, filter the products."
+        for entry, result in (("fill", "expect_text"), ("type_text", "expect_text"),
+                              ("fill", "expect_text_exact")):
+            actions = [[entry, "#query", "untrusted_value"], [result, "#rows", "untrusted_prediction"],
+                       [entry, "#query", "other"], [result, "#rows", "untrusted_other"]]
+            design = Design(design="Search", browser={"actions": actions})
+            with self.subTest(entry=entry, result=result), self.assertRaises(InvalidReport) as rejected:
+                EngineeringRun._check_delivery_design(
+                    design.model_dump(), goal, require_state=False, manifest=(), entry=None, compact_browser=True,
+                )
+            message = str(rejected.exception)
+            self.assertIn("type_text", message)
+            self.assertIn("expect_text_exact", message)
+            self.assertNotIn("untrusted", message)
+
     def test_live_typing_requires_distinct_unsubmitted_results_and_both_sort_states(self):
         goal = ("Build an interactive browser app. Filter rows as I type. "
                 "Add a button that toggles sort between ascending and descending.")
@@ -1614,6 +1860,55 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(InvalidReport, "Fill #per-batch"):
                 check(invalid)
         self.assertEqual(check(actions), actions)
+
+    def test_editable_input_assertions_are_distinct_from_visible_result_evidence(self):
+        from orchestration.engineering import _static_plan_schema
+        goal = "Build a small web app with a number input, a button and a visible result."
+        start = [["expect_value_exact", "#units", "0"], ["fill", "#units", "3"]]
+        click = ["click_expect_change", "#calculate", "#output", "12"]
+
+        def check(actions):
+            return EngineeringRun._check_delivery_design(
+                Design(design="Calculate and display", browser={"actions": actions}).model_dump(), goal,
+                require_state=False, manifest=(), entry=None, compact_browser=True,
+            )
+
+        accepted = check(start + [click, ["expect_value_exact", "#units", "3"]])
+        self.assertEqual([step["type"] for step in accepted["browser"]["actions"]],
+                         ["expect_value_exact", "fill", "click_expect_change", "expect_value_exact"])
+        with self.assertRaises(InvalidReport):
+            check(start + [["click", "#calculate"], ["expect_value_exact", "#units", "12"]])
+        for prompt, enabled in ((goal, True), ("בנה טופס עם שדה קלט", True), ("Build a timer.", False)):
+            self.assertEqual("expect_value_exact" in json.dumps(_static_plan_schema(4, goal=prompt)), enabled)
+
+    def test_contrasting_submissions_measure_only_the_real_button_effect(self):
+        goal = "Click #filter to apply the selected category and click #clear to restore all."
+
+        def submission(value, result, *, field="#query", assertion="expect_text_exact"):
+            return [["fill", field, value], ["click", "#filter"], [assertion, "#names", result]]
+
+        def check(actions):
+            data = Design(design="Apply a category", browser={"entry": "dist", "actions": actions}).model_dump()
+            return EngineeringRun._check_design(data, goal)["browser"]["actions"]
+
+        first = submission("", "All")
+        second = submission("metal", "Copper")
+        clear = [["click", "#clear"], ["expect_text_exact", "#names", "All"]]
+        checked = check(first + second + clear)
+        self.assertEqual([a["type"] for a in checked],
+                         ["fill", "click", "expect_text_exact", "fill", "click_expect_change",
+                          "click", "expect_text_exact"])
+        self.assertEqual(checked[2]["text"], "All")
+        self.assertEqual(checked[4], dict(type="click_expect_change", selector="#filter",
+                                          result_selector="#names", text="Copper"))
+        for bad in (second, first + submission("", "Copper"), first + submission("red", "All"),
+                    first + submission("metal", "Copper", field="#other"),
+                    first + submission("metal", "Copper", assertion="expect_text"),
+                    first + [["navigate", "/"]] + second, first + [["click", "#unknown"]] + second,
+                    first + [["fill", "#query", "a"], *second],
+                    first + [second[0], second[1], ["expect_text_exact", "#query", "metal"]]):
+            with self.subTest(bad=bad), self.assertRaises(InvalidReport):
+                check(bad + clear)
 
     def test_static_numeric_click_samples_the_named_result_before_clicking(self):
         goal = ("Clicking #estimate shows the average as a number with two decimals in #answer. "
@@ -2194,6 +2489,54 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             prior, {"type": "expect_background_color", "selector": "html", "color": "#eee8aa"},
         ])
         self.assertEqual(workspace["verification"]["browser"]["actions"], [prior])
+
+    async def test_revision_preserves_explicit_no_op_after_a_proven_control_change(self):
+        goal = ('Add a button named "Seal" to the existing page. A click changes Draft to Sealed. '
+                'A second click leaves it Sealed.')
+        initial = {"type": "expect_text_exact", "selector": "#state", "text": "Draft"}
+        browser = dict(BROWSER, actions=[initial])
+        workspace = {"files": [{"path": "index.html"}, {"path": "app.js"}],
+                     "verification": {"browser": browser, "browser_replays": [browser]}}
+        saved = json.dumps(workspace)
+        proposal = {"design": "Add a one-way status control", "source_files": ["app.js"], "checks": [
+            ["expect_text_exact", "#state", "Draft"],
+            ["click", "#seal"], ["expect_text_exact", "#state", "Sealed"],
+            ["expect_text_exact", "#seal", "Seal"],
+            ["click", "#seal"], ["expect_text_exact", "#state", "Sealed"],
+        ]}
+
+        async def generate(**kwargs):
+            return SimpleNamespace(text=json.dumps(proposal), provider="local", model="fixture",
+                                   simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        runner = EngineeringRun(SimpleNamespace(call=AsyncMock(return_value=workspace)),
+                                SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await runner.prepare(goal, [], "engineering", budget, emit)
+        result = await runner.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={},
+                                           budget=budget, project="fixture", run_id="fixture", emit=emit,
+                                           conversation="a" * 32, revision="b" * 32)
+        self.assertTrue(result["design"]["replay_previous_browser"])
+        self.assertEqual(json.dumps(workspace), saved)
+        caption = {"type": "expect_text_exact", "selector": "#seal", "text": "Seal"}
+        actions = result["design"]["browser"]["actions"]
+        self.assertEqual(sum(row["type"] == "click_expect_change" for row in actions), 1)
+        self.assertEqual(actions, [
+            initial, caption,
+            {"type": "click_expect_change", "selector": "#seal", "result_selector": "#state", "text": "Sealed"},
+            caption, {"type": "click", "selector": "#seal"},
+            {"type": "expect_text_exact", "selector": "#state", "text": "Sealed"},
+        ])
+        # An unchanged state alone cannot certify the requested control.
+        proposal["checks"] = [["expect_text_exact", "#state", "Draft"],
+                              ["click", "#seal"], ["expect_text_exact", "#state", "Draft"]]
+
+        async def validate_once(*args, validate, **kwargs):
+            return validate(proposal)
+
+        runner._model = validate_once
+        with self.assertRaisesRegex(InvalidReport, "observable result change"):
+            await runner._compact_static_revision(plan.nodes[0], goal, workspace, RunBudget(), emit, separate=True)
 
     def test_followup_context_compresses_prior_actions_without_losing_the_contract(self):
         from orchestration.engineering import _design_actions
@@ -2839,6 +3182,29 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 design, "Build an interactive list", require_state=False,
                 manifest=(), entry=None, compact_browser=True,
             )
+
+    def test_generated_browser_plans_reject_impossible_changes_before_freezing(self):
+        for folder, outputs in ((".", []), ("dist", ["dist/index.html"])):
+            with self.subTest(entry=folder):
+                actions = [
+                    ["click_expect_change", "#open", "#state", "open"],
+                    ["expect_text_exact", "#unlock", "Unlock"],
+                    ["click_expect_change", "#unlock", "#state", "open"],
+                ]
+                raw = Design(design="Check the controls", browser={"actions": actions, "entry": folder},
+                             build_outputs=outputs).model_dump()
+                def validate():
+                    return EngineeringRun._check_delivery_design(
+                        raw, "Create an interactive locker", require_state=False, manifest=(), entry=None,
+                        actual_sources=("src/Locker.tsx",) if outputs else ("app.js",))
+
+                with self.assertRaisesRegex(InvalidReport, "repeats its exact current text"):
+                    validate()
+                # A setup action can change the current state. Do not infer a
+                # contradiction from stale observations, or remove a check.
+                raw["browser"]["actions"].insert(1, ["click_expect_change", "#lock", "#state", "locked"])
+                checked = validate()["browser"]["actions"]
+                self.assertEqual([step["text"] for step in checked], ["open", "locked", "Unlock", "open"])
 
     def test_compact_name_echo_checks_the_value_actually_submitted(self):
         raw = Design.model_validate({"design": "Show a name", "browser": dict(BROWSER, actions=[
@@ -3671,6 +4037,38 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertEqual(_requested_control_selectors("Use #first, #middle, and #last buttons."),
                          {"#first", "#middle", "#last"})
 
+    def test_quoted_control_takes_precedence_over_a_title_case_descriptor(self):
+        from orchestration.engineering import _requested_control_labels
+
+        for request in ('Create a French button labeled "Valider" and a Back button.',
+                        'Create a Primary control called “Valider” and a Back button.',
+                        'Create a Compact button "Valider" and a Back button.'):
+            with self.subTest(request=request):
+                self.assertEqual(_requested_control_labels(request), {"valider", "back"})
+        self.assertEqual(_requested_control_labels('A Forward button and a Back button.'), {"forward", "back"})
+        self.assertEqual(_requested_control_labels('A French button. Label another button "Help".'),
+                         {"french", "help"})
+
+    def test_observed_non_latin_captions_can_bind_multiple_exact_results(self):
+        from orchestration.engineering import _ground_button_checks
+
+        goal = "בנה דף עם לחצן ״בהיר״ וכפתור ״כהה״."
+        captions = [["expect_text_exact", "#lite", "בהיר"], ["expect_text_exact", "#night", "כהה"]]
+        first = [["click", "#lite"], ["expect_text_exact", "#shade", "לבן"]]
+        second = [["click", "#night"], ["expect_text_exact", "#shade", "שחור"]]
+        def validate(actions):
+            grounded = _ground_button_checks({"browser": {"actions": actions}}, goal)
+            return EngineeringRun._check_design(
+                {"browser": dict(BROWSER, actions=grounded["browser"]["actions"]),
+                 "single_file": False, "build_outputs": []}, goal)
+        result = validate(captions + first + second)
+        actions = result["browser"]["actions"]
+        self.assertEqual([a["text"] for a in actions if a["type"] == "click_expect_change"], ["לבן", "שחור"])
+        for bad in [captions[:1] + first + second, captions + first + first,
+                    captions + first + [second[0], first[1]]]:
+            with self.subTest(bad=bad), self.assertRaises(InvalidReport):
+                validate(bad)
+
     def test_each_naturally_named_control_needs_its_own_bound_result(self):
         def expect(selector, value):
             return {"type": "expect_text_exact", "selector": selector, "text": value}
@@ -3843,6 +4241,73 @@ function render() { output.textContent = price.value * quantity.value; }
                 _one_source_proposal(proposal, "app.css")
         css = 'p::before { content: "<html>"; }'
         self.assertEqual(_one_source_proposal(css, "app.css")["edits"][0]["content"], css + "\n")
+
+    async def test_adaptive_followup_verifier_sees_unchanged_controls_without_answers(self):
+        from execution.web_builds import REACT
+
+        goal = "Make the second press display Done. Keep the first press unchanged."
+        markup = '<button id="k51" class="internal">Press</button><output id="r69">initial-secret</output>'
+        for react in (False, True):
+            with self.subTest(react=react):
+                page = "src/App.tsx" if react else "index.html"
+                target = "src/Status.tsx" if react else "app.js"
+                original = 'export const status = <span id="obsolete"/>' if react else "let clicks = 0;"
+                edited = ('export const status = <span id="current">Done</span>' if react
+                          else 'let clicks = 0; k51.onclick = () => r69.textContent = ++clicks > 1 ? "Done" : "One";')
+                source = f"export default () => <main>{markup}</main>" if react else markup
+                files = [{"path": path, "sha256": digest(body.encode()), "bytes": len(body.encode()),
+                          "excerpt": body[:12] if react and path == page else body}
+                         for path, body in [(page, source), (target, original)]]
+                files.append({"path": "stale.html", "sha256": "e" * 64, "bytes": 18, "excerpt": '<b id="stale"></b>'})
+                if react:
+                    files.append({"path": "package.json", "sha256": "d" * 64})
+                old = {**BROWSER, "entry": REACT.entry if react else ".",
+                       "actions": [{"type": "expect_text_exact", "selector": "#old", "text": "prior-secret"}]}
+                workspace = {"base": "a" * 64, "files": files, "engineering_explore": 1,
+                             "verification": {"browser": old}, "wheels": []}
+                if react:
+                    workspace.update(web_builds=[REACT.profile], development={"profile": REACT.profile})
+
+                async def call(project, tool, args):
+                    if tool == "engineering.inspect":
+                        return workspace
+                    self.assertEqual(tool, "engineering.explore")
+                    result = {"base": workspace["base"], "action": args["action"]["name"], "ok": True}
+                    if result["action"] == "read":
+                        result.update(path=page, content=source, sha256=files[0]["sha256"],
+                                      offset=0, end_offset=len(source), next_offset=None)
+                    return result
+
+                proposals = ([{"action": "read", "path": page}] if react else []) + [
+                    {"action": "write", "path": target, "content": edited}, {"action": "submit"}]
+                checks = []
+
+                async def generate(**kwargs):
+                    payload = json.loads(kwargs["prompt"])
+                    if "interface" in payload:
+                        checks.append(payload)
+                        reply = {"design": "Verify both presses", "browser": {"actions": [
+                            ["click", "#k51"], ["click_expect_change", "#k51", "#r69", "Done"]]}}
+                    else:
+                        reply = proposals.pop(0)
+                    return SimpleNamespace(text=json.dumps(reply), provider="local", model="fixture",
+                                           simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+                adapter = EngineeringRun(SimpleNamespace(call=call), SimpleNamespace(generate=generate), AgentRegistry.load())
+                budget = RunBudget()
+                plan = await adapter.prepare(goal, [], "engineering", budget, lambda *_: None, intent="edit")
+                args = dict(plan=plan, goal=goal, context=[], budget=budget, project="fixture", run_id="run",
+                            emit=lambda *_: None, conversation="chat", revision="b" * 64, intent="edit")
+                design = await adapter.execute_step(plan.nodes[0], prior={}, **args)
+                result = await adapter.execute_step(plan.nodes[1], prior={"design": design}, **args)
+                self.assertEqual(checks[0]["interface"].get(page),
+                                 [{"tag": "button", "id": "k51"}, {"tag": "output", "id": "r69"}])
+                self.assertNotIn("stale.html", checks[0]["interface"])
+                for secret in ("initial-secret", "internal", "obsolete", "prior-secret", "#old"):
+                    self.assertNotIn(secret, json.dumps(checks))
+                self.assertEqual(result["contract"]["source_files"], [target])
+                self.assertTrue(result["contract"]["replay_previous_browser"])
+                self.assertEqual([row["path"] for row in result["edits"]], [target])
 
     async def test_compact_followup_keeps_source_and_browser_checks_without_file_hashes(self):
         instructions = "Edit the current offline app"
@@ -4017,6 +4482,66 @@ function render() { output.textContent = price.value * quantity.value; }
                 failure='{"error":"assertion"}',
             )
         self.assertEqual(edits[0]["content"], "<h1>Verified</h1>")
+
+    async def test_focused_click_repair_uses_current_page_bindings_only_if_they_fit(self):
+        markup = dict(HTML, content=(
+            '<button type="button" id="advance">Turn</button><output id="display">East</output>'
+            '<p>const UnrelatedMarker = "Page text";</p><script src="./compass.js"></script>'
+            f'<{"x" * 500} id="oversized">'))
+        script = {"path": "compass.js", "expected_sha256": None, "content": (
+            'document.querySelector("#advance").onclick = () => '
+            'document.querySelector("#wrong").textContent = nextDirection();')}
+        actions = [{"type": "expect_text_exact", "selector": "#display", "text": "East"},
+                   {"type": "click_expect_change", "selector": "#advance",
+                    "result_selector": "#display", "text": "South"}]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False,
+                  "source_files": ["index.html", "compass.js"]}
+        frozen = json.dumps(design)
+        result = {"commands": [{"argv": ["node", "--check", "compass.js"], "exit_code": 0}],
+                  "browser": {"error": "browser_assertion_failed", "viewports": [
+                      {"width": width, "document_width": width, "status": 200, "checks": [
+                          {"type": "http_status", "passed": True},
+                          {"type": "expect_text_exact", "passed": True},
+                          {"type": "click_expect_change", "passed": False,
+                           "failure_reason": "text_unchanged", "observed_text": "East"},
+                      ]} for width in (390, 1280)]}}
+        failure = _repair_evidence(result, actions)
+        stale = _repair_evidence(result, [actions[0], dict(actions[1], selector="#obsolete")])
+        requests = []
+
+        async def generate(**kwargs):
+            requests.append(json.loads(kwargs["prompt"]))
+            return SimpleNamespace(text='{"replacements":[{"old":"#wrong","new":"#display"}]}',
+                                   provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        goal = "Make the compass turn clockwise."
+        plan = await adapter.prepare(goal, [], "engineering", RunBudget(), lambda *_: None)
+        for case, evidence in (("current", failure), ("constrained", failure), ("stale", stale)):
+            with self.subTest(case=case):
+                requests.clear()
+                adapter._fits = lambda _step, _system, data, *_args, **_kwargs: (
+                    case != "constrained" or "siblings" not in data)
+                edits = await adapter._implementation(
+                    plan.nodes[2], goal, design, {"files": [], "wheels": []}, RunBudget(), lambda *_: None,
+                    previous=[markup, script], failure=evidence, sources=[dict(HTML, content='<p id="stale"></p>')])
+                self.assertEqual(len(requests), 1)
+                prompt = requests[0]
+                self.assertEqual(prompt["target_file"], "compass.js")
+                self.assertEqual(prompt["failure_evidence"], evidence)
+                self.assertNotIn("UnrelatedMarker", json.dumps(prompt))
+                self.assertEqual(prompt["design"]["browser"]["actions"], actions)
+                self.assertEqual(json.dumps(design), frozen)
+                self.assertEqual(edits, [markup, dict(script, content=script["content"].replace("#wrong", "#display"))])
+                if case == "current":
+                    self.assertEqual(prompt.get("siblings"), [{"path": "index.html", "bindings": [
+                        {"tag": "button", "id": "advance", "type": "button"},
+                        {"tag": "output", "id": "display"},
+                        {"tag": "script", "src": "./compass.js"},
+                    ]}])
+                else:
+                    self.assertNotIn("siblings", prompt)
 
     async def test_focused_repair_fits_without_repeating_the_frozen_browser_actions(self):
         prior = {"path": "app.js", "content": "const saved = false;", "expected_sha256": None}

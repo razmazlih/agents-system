@@ -297,6 +297,7 @@ function describe(event, t) {
         inspect_existing: ["Inspecting existing files", "בודק את הקבצים הקיימים"],
         plan_rejected: ["Revising the draft before planning checks", "ממשיך בטיוטה לפני תכנון הבדיקות"],
         truncated_design: ["Splitting the work into smaller actions", "מחלק את העבודה לפעולות קטנות יותר"],
+        inspect_next_source: ["Reading another file in the draft", "קורא קובץ נוסף בטיוטה"],
         verify_inspected_draft: ["Checking the draft after inspection", "עובר לבדיקת הטיוטה אחרי קריאת הקבצים"],
         local_context: ["Working with shorter file excerpts", "עובר לקריאת קטעי קבצים קצרים יותר"],
       };
