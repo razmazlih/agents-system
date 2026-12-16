@@ -24,20 +24,41 @@ _OPT_OUT = re.compile(
 # Match the scope of a prohibition before interpreting a search command. An
 # intervening verb, quantifier or possessive can separate the two in either
 # language. Do not infer a ban from a topic that happens to mention the web.
+_LOCAL_KNOWLEDGE = (r"(?:(?:your|the) )?(?:(?:own|existing|prior|local|current|stored) )?"
+                    r"(?:knowledge|training data|memory|what you (?:already )?know)")
+_LOCAL_KNOWLEDGE_HE = (r"(?:ה?ידע (?:ה?קיים|שלך|ה?פנימי|שכבר (?:אצלך|יש לך))|ה?זי?כרון(?: שלך)?|"
+                       r"מה (?:שאתה|שאת) כבר יודעת?|מה שכבר ידוע לך)")
 _RESTRICTED_ACCESS = re.compile(
-    r"\b(?:avoid|without|no|never|do not|don['’]t|must not|refrain from)\s+"
+    r"\b(?:avoid|without|no|zero|never|do not|don['’]t|must not|refrain from)\s+"
     r"(?:(?!but\b|except\b|and\b|other\b)[\w'-]+\s+){0,7}"
-    r"(?:web(?:sites?)?|internet|network|brows\w+|search\w*|external (?:sources?|calls?|access)|lookups?|"
-    r"online (?:research|sources?|lookup))\b|"
-    r"\b(?:(?:from|using) (?:your )?(?:own |existing |prior )?knowledge only|"
-    r"only (?:from|using) (?:your )?(?:own |existing |prior )?knowledge|"
+    r"(?:web(?:sites?)?|internet|network|brows\w+|search\w*|lookups?|"
+    r"(?:https?|external|outbound|outgoing|outside|online|remote|internet) (?:requests?|calls?|access|connections?|"
+    r"research|sources?|information|lookups?|services?|sites?|apis?)|look(?:ing)? (?:\w+ ){0,2}up|"
+    r"(?:contact(?:ing)?|reach(?:ing)? out to|visit(?:ing)?|open(?:ing)?) (?:(?:the|any|a|an) )?sites?|"
+    r"(?:fetch|send|transfer|contact)(?:ing)? (?:\w+ ){0,3}(?:outside(?: (?:this|the) (?:device|computer))?|online)|"
+    r"leaving (?:this|the) (?:device|computer))\b|"
+    r"\b(?:block|prevent|disable) (?:(?:all|any) )?(?:external|outbound|outgoing|network) "
+    r"(?:requests?|calls?|connections?|access)\b|"
+    rf"\b(?:{_LOCAL_KNOWLEDGE} (?:only|alone)|"
+    rf"(?:only|just|solely|exclusively) (?:(?:from|use|using|on) )?(?:{_LOCAL_KNOWLEDGE}|"
+    r"(?:sources|materials?) already provided)|"
+    r"(?:stick to|use|using) local (?:knowledge|answers only)|"
+    r"keep (?:\w+ ){1,4}on (?:this|the) (?:device|computer)|"
+    r"(?:stay|staying|remain|remaining) (?:\w+ ){0,2}off (?:the )?(?:web|internet|line)|"
+    r"(?:browsing|network access) (?:turned |switched )?off|disconnected from the internet|"
     r"(?:respond|answer|work) (?:only locally|locally only))\b|"
-    r"\b[ול]?(?:אל|לא|בלי|ללא|אין|אסור|הימנע[וי]?|להימנע|תימנע[וי]?|אוסר(?:ת)?)\s+"
+    r"\b[ולמש]?(?:אל|לא|בלי|ללא|אין|אסור|הימנע[וי]?|להימנע|תימנע[וי]?|אוסר(?:ת)?)\s+"
     r"(?:(?!אבל\b|למעט\b|אלא\b)[א-ת]+\s+){0,5}"
     r"(?:[מלב]?ה?(?:רשת|אינטרנט|גוגל|ווב|אונליין|חיפוש(?:ים)?|גלישה|מנועי? חיפוש|אתרים|אתרי אינטרנט|"
-    r"שאילתות|מקורות (?:חיצוניים|מבחוץ|מהרשת|באינטרנט))|[תל]חפש[וי]?|[תל]גלו?ש[וי]?)\b|"
-    r"\b(?:ו?רק (?:לפי ה|על סמך ה|מה?|על ה)ידע (?:שלך|קיים|הקיים|פנימי|הפנימי)|"
-    r"מה?ידע (?:הקיים|שלך|הפנימי) בלבד|(?:במצב |הישאר |תישאר )(?:לא מקוון|אופליין)|"
+    r"שאילתות|מקורות (?:חיצוניים|מבחוץ|מהרשת|באינטרנט))|[תל]חפש[וי]?|[תל]גלו?ש[וי]?|"
+    r"(?:בקשות?|פני(?:י?ה|ות)|(?:קריא|בדיק)(?:ה|ות)|[למ]?שירות(?:ים)?) (?:חיצוני(?:ת|ים|ות)?|https?|api|החוצה|מחוץ)|"
+    r"(?:לפתוח|לפנות|להיכנס|לגשת|לשלוח|שליחה) (?:[א-ת]+ ){0,2}ל?אתר|"
+    r"(?:לצאת|[יתנ]צאו?|יוצאת?) מה?(?:מכשיר|מחשב)|"
+    r"(?:להעביר|להוציא|לשלוח|לפנות) (?:[א-ת]+ ){0,3}(?:החוצה|מחוץ))\b|"
+    rf"\b(?:ו?רק (?:לפי |על סמך |מ(?:תוך )?|על (?:בסיס )?){_LOCAL_KNOWLEDGE_HE}|"
+    rf"(?:לפי |מ)?{_LOCAL_KNOWLEDGE_HE} בלבד|"
+    r"ת?שאיר[וי]? (?:[א-ת]+ ){0,4}(?:על |ב)ה?(?:מכשיר|מחשב) בלבד|"
+    r"גישה לרשת כבויה|(?:במצב |הישאר |תישאר )(?:לא מקוון|אופליין)|"
     r"(?:אל|לא|אין) (?:[א-ת]+ ){0,2}(?:לחפש|תחפש|תבדוק) מחוץ ל|"
     r"(?:ללא|בלי|הימנע[וי]?|תימנע[וי]?|להימנע) מ?(?:גלישה|חיפושים?|אינטרנט|רשת))\b")
 _PRIVATE_CONTEXT = re.compile(
@@ -382,6 +403,7 @@ def _private_payload(prose: str, *, source_read=False) -> bool:
     # must never become a search-provider query when URL validation fails.
     return bool(carries_private_data(original) or _LINK_LIKE.search(decoded)
                 or original != prose and (_PRIVATE_CONTEXT.search(decoded) or network_excluded(decoded)
+                                         or ambiguous_recipient(original)
                                          or _PERSONAL_CONTEXT.search(decoded) or _NARRATIVE.search(decoded)))
 
 
@@ -440,10 +462,14 @@ _ADDRESS_QUERY = re.compile(
     r"|(?:מה|מהו|מהי|איזה|איזו)\s+(?:שם\s+)?ה?(?:דומיין|מתחם|פרוטוקול|מארח|נתיב|פורט)\b"
     r"|האם\s+(?:ה?(?:קישור|כתובת|לינק)\s+)?(?:משתמשת?\s+ב[-־]?)?(?:https?|תקינ[ה]?)\b)")
 _NO_REDIRECT = re.compile(
-    r"\b(?:stay|remain|keep|stick) (?:on|at|within|to) (?:this|the|that) (?:exact |same )?(?:page|url|address)\b|"
+    r"\b(?:stay|remain|keep|stick) (?:on|at|within|to) (?:this|the|that) (?:exact |same |supplied |provided )?"
+    r"(?:page|url|address|path)\b|"
+    r"\b(?:(?:stop|halt|abort) (?:if|on|when) (?:\w+ ){0,3}(?:redirect\w*|moves?|changes?)|"
+    r"ו?עצור אם (?:[א-ת]+ ){0,3}(?:מפנה|מועבר[ת]?))\b|"
     r"\b(?:no|not|never|don't|without|disable|prevent|avoid|skip|decline|deny|reject|block|refuse|"
     r"[ו]?(?:אל|לא|בלי|ללא|מנע|אסור|חסום|דחה))\s+"
-    r"(?:[\w'-]+\s+){0,5}(?:redirect(?:s|ion|ions|ing)?|ה?הפני(?:ה|ות)|[לב]?(?:עמוד|כתובת|דף) אחר[ת]?)\b")
+    r"(?:[\w'-]+\s+){0,5}(?:redirect(?:s|ion|ions|ing)?|ה?הפני(?:ה|ות)|[לב]?(?:עמוד|כתובת|דף|יעד) אחר[ת]?|"
+    r"(?:chang(?:e|ing)|switch(?:ing)?) (?:the |its )?(?:address|location|url|path|destination))\b")
 
 
 # The automatic path can change engines, reformulate a query and read other
@@ -466,11 +492,21 @@ _QUERY_RESTRICTION = re.compile(
 _PAGE = r"(?:address|url|link|location|page|document|resource)"
 _HE_PAGE = r"(?:כתובת|דף|עמוד|קישור|מסמך|לינק)"
 _EXACT_SOURCE = re.compile(
-    rf"\b(?:only|just|solely|exclusively|limit\w* to|confine\w* to|one|single|exact|precise|original|no other) "
+    rf"\b(?:only|just|solely|exclusively|limit\w* to|confine\w* to|one|single|exact(?:ly)?|precise(?:ly)?|original|pasted|supplied|no other) "
     rf"(?:[a-z'-]+ ){{0,3}}{_PAGE}\b|\b{_PAGE} (?:[a-z'-]+ ){{0,2}}(?:only|alone|exclusively)\b|"
-    rf"\b(?:ו?רק|הגבל[וי]?|היצמד[וי]?|אל|לא|אין) (?:[א-ת]+ ){{0,4}}[בלמ]?ה?{_HE_PAGE}\b|"
+    rf"\b(?:ו?רק|הגבל[וי]?|היצמד[וי]?|אל|לא|אין|מ?בלי|ללא) (?:[א-ת]+ ){{0,4}}[בלמ]?ה?{_HE_PAGE}\b|"
     rf"\b[בלמ]?ה?{_HE_PAGE} (?:[א-ת]+ ){{0,3}}(?:בלבד|אח[דת]|המקורי[ת]?|המדויק[ת]?)\b|"
     r"\b(?:no navigation|without (?:leaving|navigating|visiting another)|(?:do not|don't|never) (?:navigate|leave))\b")
+
+
+# Retain the position of a literal address while ignoring its contents.
+# "Only <URL>" narrows the address. "Only this site" narrows the host.
+_EXCLUSIVE_URL = re.compile(
+    r"\b(?:only|just|exclusively|solely|exactly|precisely|ו?רק|בדיוק) "
+    r"(?:(?:from|at|on|via|read|check|open|use|the|following|את|לפי|קרא|בדוק) ){0,3}@|"
+    r"@ (?:and )?(?:alone|only|exclusively|solely|(?:nothing|nowhere) else|בלבד|ותו לא|ו?לא (?:עוד|יותר|מעבר))\b")
+_SITE_ONLY = re.compile(r"\b(?:(?:site|website|domain|host) (?:only|alone|exclusively)|"
+                        r"ב?ה?אתר (?:הזה |זה )?בלבד)\b")
 
 
 def redirects_allowed(question: str) -> bool:
@@ -478,7 +514,12 @@ def redirects_allowed(question: str) -> bool:
     text = _policy_text(_URL.sub(" ", question))
     # The user can constrain the destination without knowing how a redirect
     # works. This restriction includes navigation within the same host.
-    return not (_NO_REDIRECT.search(text) or "://" in question and _EXACT_SOURCE.search(text))
+    if _NO_REDIRECT.search(text):
+        return False
+    if "://" not in question:
+        return True
+    marked = " ".join(re.findall(r"@|\w+", _policy_text(_URL.sub(" @ ", question))))
+    return not (_EXACT_SOURCE.search(text) or _EXCLUSIVE_URL.search(_SITE_ONLY.sub(" ", marked)))
 
 
 def linked_site_question(question: str) -> bool:
@@ -486,7 +527,10 @@ def linked_site_question(question: str) -> bool:
     if individual_query_review(question) or not redirects_allowed(question):
         return False
     text = user_intent_text(question)
-    if re.search(r"\b(?:only|solely|exclusively|just|nowhere else|confin(?:e|ed)|limit(?:ed)? to|"
+    if _SITE_ONLY.search(text) or re.search(
+                 r"\b(?:only|solely|exclusively|just|nowhere else|confin(?:e|ed)|limit(?:ed)? to|"
+                 r"(?:within|restrict\w*|keep to) (?:\w+ ){0,4}(?:site|website|domain|host)|"
+                 r"ו?ת?י?צמד|בתחו(?:ם|מי) ה?אתר|"
                  r"restrict(?:ed)? to|this (?:page|link|document)|(?:stay|remain|keep|stick) (?:on|in|within|to)|"
                  r"(?:same|single) (?:site|domain|host|page)|[ו]?(?:הגבל|תתמקד|היצמד|הסתמך|הישאר|תישאר|השאר)[וי]?|"
                  rf"{_ATTRIBUTION}|no|not|never|don't|without|summari[sz]e|translate|quote|"
@@ -542,7 +586,9 @@ def followup_query(previous: str, prompt: str) -> str | None:
         if re.search(r"\b(?:instead of|במקום)\b", prompt, re.I):
             return None
         query = f"{previous} {prompt}"
-    if len(query) <= SEARCH_QUERY_LIMIT and not public_question_private(query):
+    # A service on the previous turn and a recipient on this turn can
+    # form a private disclosure only when joined. Recheck at dispatch too.
+    if len(query) <= SEARCH_QUERY_LIMIT and not public_question_private(query) and not ambiguous_recipient(query):
         return query
     return None
 
@@ -631,12 +677,12 @@ def conversation_web_exclusion(message: str) -> bool:
     return network_excluded(text) and not translation_payload(message) and bool(standing or re.search(
             r"\b(?:never (?:use|search|browse|look|go online)|"
             r"(?:until|unless) (?:further notice|(?:i|we) (?:allow|approve|authori[sz]e|give|say|ask|permit))|"
-            r"(?:all|any) (?:of )?(?:my |our |the )?(?:next|future|remaining|subsequent) "
-            r"(?:responses|replies|turns|questions|answers|messages)|"
+            r"(?:all|any) (?:of )?(?:my |our |the )?(?:next|future|following|remaining|subsequent) "
+            r"(?:responses|replies|turns|questions|answers|messages|exchanges)|"
             r"(?:this|our|the whole|the entire) (?:discussion|session|exchange[s]?|thread|conversation|chat)|"
             r"לעולם|תמיד|מכאן ואילך|עד (?:ש(?:א|נ)[א-ת]+|להודעה (?:חדשה|נוספת))|"
             r"(?:עד ל?סיום|בשאר|עד ש[א-ת]+ את|ל(?:כל )?אורך|במשך|למשך) (?:כל )?ה?(?:דיון|דו שיח|שיח|שיחה|התכתבות|צ['׳]?אט)|"
-            r"ב?כל (?:עוד (?:אנו|אנחנו) (?:מדברים|מתכתבים)|ה(?:תשובות|שאלות|הודעות|פניות|תגובות) (?:של[ינ]ו?|הבאות)))\b|"
+            r"[בל]?כל (?:עוד (?:אנו|אנחנו) (?:מדברים|מתכתבים)|ה(?:תשובות|שאלות|הודעות|פניות|תגובות) (?:של[ינ]ו?|הבאות)))\b|"
             r"\b(?:from (?:now|this point|here) (?:on|onward[s]?|forward)|for the rest of (?:this|the) (?:chat|conversation)|"
             r"(?:this|the)(?: (?:current|entire|whole))? (?:chat|conversation)|"
             r"until (?:i|we) (?:say|ask|request) otherwise|all (?:future|subsequent|further) (?:messages|turns|replies)|"

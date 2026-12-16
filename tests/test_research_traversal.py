@@ -447,6 +447,8 @@ class ResearchTraversalTests(TestCase):
         portal, details, deeper = (home + path for path in ("/portal", "/details", "/deeper"))
         sentence = f"{subject} adult admission price €18."
         papers = [f"https://press.example.org/record-{i}" for i in range(9)]
+        website = "{{Infobox\n| website = " + home + "\n}}\n"
+        citations = [(paper, question) for paper in papers]
         pages = {
             home: (f"<title>{subject}</title>" + link(portal, "Quick adult admission")
                    + link(details, "Detailed adult admission") + link(home + "/history", "History")
@@ -464,8 +466,8 @@ class ResearchTraversalTests(TestCase):
                 if "list" in parse_qs(parts.query):
                     payload = {"search": [{"title": subject, "snippet": "Public garden"}]}
                 else:
-                    markup = "{{Infobox\n| website = " + home + "\n}}\n" + " ".join(
-                        "<ref>{{cite web|url=" + paper + "|title=" + question + "}}</ref>" for paper in papers)
+                    markup = website + " ".join(
+                        "<ref>{{cite web|url=" + url + "|title=" + title + "}}</ref>" for url, title in citations)
                     payload = {"pages": [{"title": subject, "pageid": 432, "ns": 0,
                                          "extract": "A public garden.",
                                          "extlinks": [{"url": u} for u in [home, *papers]],
@@ -488,6 +490,54 @@ class ResearchTraversalTests(TestCase):
         self.assertEqual(assessment["status"], "partial")
         finding, = assessment["findings"]
         self.assertEqual((finding["source"], finding["quote"]), (page["id"], sentence))
+
+        # When no literal site URL is supplied, the local model may choose a
+        # cited deep link. A separately useful publisher must remain available.
+        website = "{{Infobox\n| website = {{Official website}}\n}}\n"
+        citations = [(paper, subject + " history") for paper in papers[:-1]]
+        citations += [(home, "Gallery collection"), (papers[-1], "New admission prices")]
+        self.model_for("No confirmed offer.")
+        decisions = []
+        decline = False
+
+        async def select(**args):
+            self.assertFalse(args["allow_external"])
+            if args["prompt"] == question:
+                return SimpleNamespace(text='{"sources":3}', simulated=False)
+            data = json.loads(args["prompt"])
+            if "candidates" in data:
+                entry = next(item["id"] for item in data["candidates"] if item["publisher"] == "venue.example.org")
+                result = {"ids": [entry], "entry": entry}
+                decisions.append("entry")
+            elif "navigation" in data:
+                self.assertNotIn("private", args["prompt"])
+                result = {"id": next(row["id"] for row in data["navigation"] if row["path"].endswith("/details"))}
+                if decline:
+                    result = {"id": -1, "alternate": -1}
+                decisions.append("menu")
+            else:
+                result = {"claims": []}
+            return SimpleNamespace(text=json.dumps(result), simulated=False)
+
+        self.app.state.integrations.gateway.generate = select
+        self.transport.requests.clear()
+        result = self.direct(question)["result"]
+        self.assertEqual(decisions, ["entry", "menu"])
+        observed = [url for url in self.transport.requests if url in pages or url in papers]
+        self.assertEqual(observed[:2], [home, details])
+        self.assertIn(papers[-1], observed)
+        self.assertFalse(set(papers[:-1]) & set(observed))
+        self.assertNotIn(deeper, observed)
+        self.assertEqual(result["research"]["assessment"]["status"], "partial")
+
+        decline = True
+        decisions.clear()
+        self.transport.requests.clear()
+        rejected = self.direct(question)["result"]
+        self.assertEqual(decisions, ["entry", "menu"])
+        self.assertEqual([url for url in self.transport.requests if url in pages or url in papers],
+                         [home, papers[-1]])
+        self.assertFalse(rejected["research"]["assessment"]["findings"])
 
     def wikipedia_fixture(self, *, full_text_available):
         titles = {"Citrus trees": 14, "Ambergrove census": 27}

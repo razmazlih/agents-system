@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -129,6 +129,10 @@ class ChatResearchPrivacyTests(TestCase):
                          "What about the ticket given to Dana Sample?", "ומה לגבי האישור של אילן דמיוני?",
                          "What about patient river meadow?", "ומה לגבי מטופל זיו דמיוני?",
                          "What about profile.name.given=Example?", "What about booking code XV?",
+                         "How about a group accompanied by Corin Fiction?", "ומה לגבי האחיינית של אלון דוגמה?",
+                         "What about for Avery Fixture on Friday?", "ומה לגבי כרטיס עבור טל דוגמה?",
+                         'What about for "Casey Fiction" on Sunday?', "What about for Avery%20Fixture on Friday?",
+                         "What about the person=example?", "ומה לגבי שם ההורה=דמיוני?",
                          "What if Dana Demonstration recently moved?", "ואם טלי דמיונית עברה לעיר אחרת?"):
             with self.subTest(followup=followup):
                 # Only a preceding search with returned sources can seed another search.
@@ -163,6 +167,45 @@ class ChatResearchPrivacyTests(TestCase):
         self.call("GET", self.send(prompt))
         self.assertEqual(self.reads, [])
         self.fresh_run(prompt)
+        self.assertTrue(self.reads)
+
+    def test_attached_recipients_are_never_sent_to_search_or_refinements(self):
+        for prompt in (
+            "What are the opening hours at Cedar Hall if escorted by Casey Fixture?",
+            "What are museum ticket prices if accompanied by “Avery Sample”?",
+            "בדוק ברשת את מחיר הכניסה בליווי (אלון סינתטי)",
+            "מה מחיר הכניסה היום עם האפוטרופוס אילן דוגמה?",
+            "Search online for public transport prices for the nephew of Ash Example",
+            "What are current visitor fees for the ceremony under supervision by ray sample?",
+            "מה שעות הפתיחה היום באישורו של ניב סינתטי?",
+            "Look up ticket prices attendeeName=sample",
+            "בדוק ברשת את המחיר עם שם הפונה=דוגמה",
+        ):
+            with self.subTest(prompt=prompt):
+                self.reads.clear()
+                run = self.fresh_run(prompt)
+                self.assertNotEqual((run.get("plan") or {}).get("strategy"), "research")
+                self.assertEqual(self.reads, [])
+
+    def test_local_only_and_standing_exclusions_precede_all_search_destinations(self):
+        question = "What are current ticket prices at Alpine Hall?"
+        for instruction in ("without making external calls", "without contacting a site",
+                            "without any HTTP requests", "using only your own knowledge",
+                            "מבלי להיכנס לאתר", "בלי שום פנייה החוצה", "מהזיכרון שלך בלבד"):
+            with self.subTest(instruction=instruction):
+                self.reads.clear()
+                run = self.fresh_run(question[:-1] + " " + instruction + "?")
+                self.assertNotEqual((run.get("plan") or {}).get("strategy"), "research")
+                self.assertEqual(self.reads, [])
+        for command in ("No outbound requests during this discussion.",
+                        "Use existing knowledge only for all following questions.",
+                        "לכל השאלות הבאות נא להשיב מהזיכרון בלבד"):
+            with self.subTest(command=command):
+                self.reads.clear()
+                self.fresh_run(command)
+                self.call("GET", self.send(question))
+                self.assertEqual(self.reads, [])
+        self.fresh_run(question)
         self.assertTrue(self.reads)
 
     def test_private_unresolved_opted_out_and_secret_prompts_never_enter_research(self):
@@ -264,6 +307,10 @@ class ChatResearchPrivacyTests(TestCase):
     def test_public_qualifiers_and_constraints_stay_in_the_original_search(self):
         for prompt in (
             "Search online for prices for people with hearing aids",
+            "Search online for admission prices for guests accompanied by an adult",
+            "Search online for visitor names in public census documentation",
+            "Search online for current entry prices for a family with a caregiver",
+            "בדוק ברשת מחירי כניסה לילדים המלווים על ידי הורה",
             "חפשי ברשת את מחיר הכניסה לזוג עם שלושה ילדים בעיר העתיקה",
             "In South Bay, what are the current opening hours of Beacon Hall?",
             "What are the current opening hours at Cedar Hospital?",
@@ -332,12 +379,18 @@ class ChatResearchPrivacyTests(TestCase):
     def test_pasted_link_grant_still_checks_the_whole_destination_before_any_read(self):
         self.call("POST", "/integrations/chat-search/policy", {"enabled": True, "pasted_sources": True})
         for suffix in ("?filter=Cookie%253A%2520id%253Dval", "/accounts/client-702/report",
+                       "?guardian=Sample", "?visitor_name=Guest+Example", "?q=visitor%2520name%253A%2520sample",
+                       "?invitedBy=Demo+Sample", "?q=accompanied+by+%22Avery+Example%22",
+                       "?reserved_for=demo+sample", "?requestedBy=" + quote("טל סינתטי"),
+                       "?invitedBy=Sample", "?requestBody=Example", "?displayName=Demo+Example",
+                       "?field=%3Cvisitor%3EExample%3C%2Fvisitor%3E", "?applicantName=Example",
                        "/view?patientName=Sample", "?first_name=Demo&last_name=Sample&birth_date=2001-01-01",
                        "?form%5Bname%5D%5Bgiven%5D=Sample", "?record.name.last=Example",
                        "?q=patient+Example+Sample", "?query=check+availability+for+patient+jamie+sample",
                        "?field=applicantFirstName%253DExample", "?q=reservation+code+VQ",
                        "?medical_record=Canary", "?personalNote=Example", "?q=ticket+assigned+to+casey+sample",
                        "?bookingReference=QRXAHW", "?otp=123654", "?passcode=demo",
+                       "/reservations/Brindle", "/booking%252Fverdant", "/invoices/cabinet/",
                        "/users/Cedarwell/appointments", "/auth/magic-link/opaque"):
             run = self.fresh_run(f"Compare {self.source} and {self.source}{suffix}")
             self.assertNotEqual((run.get("plan") or {}).get("strategy"), "research")
@@ -345,6 +398,15 @@ class ChatResearchPrivacyTests(TestCase):
             self.assertEqual(self.call("GET", "/integrations")["approvals"], [])
         self.direct("Read " + self.source)
         self.assertEqual(self.reads, [self.source])
+        self.reads.clear()
+        self.source += "?visitor=all&member=true&sortedBy=Date+Added"
+        self.direct("Read " + self.source)
+        self.assertEqual(self.reads, [self.source])
+        for slug in ("registration/booking/", "service/appointments", "booking-guide/admission"):
+            self.reads.clear()
+            self.source = "https://museum.example.org/" + slug
+            self.direct("Read " + self.source)
+            self.assertEqual(self.reads, [self.source])
 
     def test_public_navigation_rechecks_sensitive_paths_before_get(self):
         self.call("POST", "/integrations/chat-search/policy", {
@@ -352,7 +414,10 @@ class ChatResearchPrivacyTests(TestCase):
         targets = ("/reset-password/synthetic", "/auth/magic-link/opaque", "/login/otp/123456",
                    "/api-key/synthetic", "/private/records/Guest", "/users/Guest/appointments",
                    "/profile.name.first/Example", "/find;passengerLastName=Sample", "/pnr/GHX",
-                   "/enrolled/Canary/medical-record",
+                   "/members/Example/profile", "/passengers/Example/tickets",
+                   "/students/Example/grades", "/beneficiaryName/Example",
+                   "/enrolled/Canary/medical-record", "/booking/amber", "/registration/confirmation/Harbor",
+                   "/invoices/Short", "/reservations/Hidden/",
                    "/view/signed/" + "opaque_reference_" * 3)
         public = "/visit/ticket-prices"
         guide = "https://museum.example.org" + public
@@ -383,6 +448,10 @@ class ChatResearchPrivacyTests(TestCase):
 
         self.transport.request = redirect
         for prompt in (f"Read {self.source} and stay on this page.",
+                       f"Read only {self.source}", f"Read {self.source} only.", f"Read only <{self.source}>",
+                       f"Read {self.source} and nothing else.", f"קרא רק ({self.source})",
+                       f"בדוק רק את {self.source}", f"קרא {self.source} בלבד",
+                       f"Read {self.source} and do not change the address.",
                        f"Read the exact URL only {self.source}",
                        f"קרא את העמוד המצורף בלבד {self.source}",
                        f"קרא {self.source} בלי לעבור לכתובת אחרת."):
@@ -391,6 +460,10 @@ class ChatResearchPrivacyTests(TestCase):
             self.assertEqual(self.reads, [self.source])
         self.reads.clear()
         self.direct("Read " + self.source)
+        self.assertEqual(self.reads, [self.source, "https://museum.example.org/update"])
+
+        self.reads.clear()
+        self.direct("Read only this site " + self.source)
         self.assertEqual(self.reads, [self.source, "https://museum.example.org/update"])
 
     def test_pasted_sources_are_not_authority_to_read_code_or_follow_quoted_requests(self):

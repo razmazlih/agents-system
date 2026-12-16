@@ -28,9 +28,10 @@ _FACETS = {
 }
 _FACETS = {key: (re.compile(ask, re.I), re.compile(support, re.I), en, he)
            for key, (ask, support, en, he) in _FACETS.items()}
-_HOURS = re.compile(r"\b(?:(?:opening|operating|business|visiting|office) hours|"
+_HOURS = re.compile(r"\b(?:(?P<period>(?:opening|operating|business|visiting|office) hours|"
+                    r"ו?שעות (?:ה?פתיחה|ה?פעילות|ה?ביקור))|"
                     r"(?:when|what time) (?:does|do|will) [^?.!]{1,72} (?:open|close)|"
-                    r"ו?שעות (?:ה?פתיחה|ה?פעילות|ה?ביקור)|מתי [^?.!]{1,64} (?:נפתח\w*|נסגר\w*))\b", re.I)
+                    r"מתי [^?.!]{1,64} (?:נפתח\w*|נסגר\w*))\b", re.I)
 _TRANSIENT = re.compile(r"\b(?:available|availability|inventory|stock|today|right now|prices?|pricing|costs?|fees?|charges?|bookable)\b|היום|כרגע|מלאי|מחיר|עלות|תעריף|זמינות|להזמין", re.I)
 _LATEST = re.compile(r"\b(?:latest|currently|current|now)\b|עדכני|כיום|הנוכח", re.I)
 _DOCUMENT = re.compile(r"\b(?:manual|documentation|architecture|specification|historical|annual report)\b|תיעוד|מפרט|היסטורי|דוח שנתי", re.I)
@@ -58,7 +59,8 @@ _UNCONFIRMED = re.compile(
     r"לא (?:ברור|ידוע) אם|לא (?:אושר|אומת) ש[א-ת]*)\b", re.I)
 _AMOUNT = re.compile(_MONEY + r"(?:[\d.,]*)", re.I)
 # Keep observation timestamps in the comparison frame. Only compare the reported times.
-_TIME = r"\d{1,2}:\d{2}(?::\d{2})?(?:[ \t]*[ap]\.?m\b)?"
+_TIME = (r"(?:\d{1,2}:\d{2}(?::\d{2})?(?:[ \t]*[ap]\.?m\b)?|"
+         r"(?<![\d.:])(?:0?[1-9]|1[0-2])[ \t]*[ap]\.?m\b)")
 _CLOCK = re.compile(r"(?<!\d)(?<!\d:)" + _TIME + r"(?!\d)", re.I)
 _PERCENT = r"(?:%|percent\b|אחוז(?:ים)?\b)"
 _RATE = re.compile(r"(?<![\d.,])(?:[−-])?\d+(?:[.,]\d+)*\s*" + _PERCENT, re.I)
@@ -81,10 +83,10 @@ def figures(text):
     """Keep a signed value, date, time or percentage together across both citation checks."""
     result = set()
     for value, percent in _FIGURE.findall(text):
-        ampm = re.fullmatch(r"(\d{1,2})(:\d{2}(?::\d{2})?)[ \t]*([ap])\.?m", value, re.I)
+        ampm = re.fullmatch(r"(\d{1,2})(:\d{2}(?::\d{2})?)?[ \t]*([ap])\.?m", value, re.I)
         if ampm and 1 <= int(ampm[1]) <= 12:
             hour = int(ampm[1]) % 12 + (12 if ampm[3].casefold() == "p" else 0)
-            value = f"{hour:02}{ampm[2]}"
+            value = f"{hour:02}{ampm[2] or ':00'}"
         elif re.match(r"\d:", value):
             value = "0" + value
         # A dated event still supports a year-only answer. Do not release day/month
@@ -157,24 +159,41 @@ def _comparable(value):
     return re.sub(r"(?<![\d.,])\d+\.\d{1,2}(?![\d,])", lambda m: m[0].rstrip("0").rstrip("."), value)
 
 
+_DYNAMIC_VALUES = {"deadline": _TIMESTAMP, "effective": _TIMESTAMP,
+                   "release": re.compile(r"(?<![\w.])v?\d+(?:\.\d+){1,4}(?!\.\d|\w)")}
+
+
 def source_conflicts(sources, question=""):
     # Compare only matching sentence frames, context and units. Different tiers,
     # quantities or locations must not be collapsed just because a number differs.
     comparisons = {}
     conflicts = []
+    prose = _prose(question)
+    requested = [(k, pattern) for k, pattern in _DYNAMIC_VALUES.items() if _FACETS[k][0].search(prose)]
     compared = terms(question) if _COMPARE.search(question) else set()
     for row in sources:
         for match in _SENTENCE.finditer(row["excerpt"]):
-            sentence = " ".join(match[0].casefold().split())
+            original = " ".join(match[0].split())
             for field, pattern in (("stock", _STATUS_VALUE), ("eligibility", _ELIGIBILITY_VALUE),
-                                   ("price", _AMOUNT), ("time", _CLOCK), ("percentage", _RATE)):
-                values = list(pattern.finditer(sentence))
+                                   ("price", _AMOUNT), ("time", _CLOCK), ("percentage", _RATE),
+                                   ("measurement", _FIGURE), *requested):
+                # Preserve case-sensitive unit prefixes (e.g. mW versus MW).
+                sentence = original if field == "measurement" else original.casefold()
+                scope = sentence
+                if field in _DYNAMIC_VALUES:
+                    if not _FACETS[field][0].search(sentence):
+                        continue
+                    # Observation dates belong to the comparison frame. Keep
+                    # offsets stable while looking only for the reported value.
+                    scope = _OBSERVATION.sub(lambda m: " " * len(m[0]), sentence)
+                values = [v for v in pattern.finditer(scope) if field != "measurement" or _quantity_suffix(v)]
                 if field == "time" and values:
                     stamps = [m.span() for m in _TIMESTAMP.finditer(sentence)]
                     values = [v for v in values if not any(start <= v.start() < end for start, end in stamps)]
-                if not values or len(values) != 1 and field not in {"time", "percentage"}:
+                multiple = field in {"time", "percentage", "measurement"}
+                if not values or len(values) != 1 and not multiple:
                     continue
-                if field in {"time", "percentage"}:
+                if multiple:
                     normalized = tuple(figures(_comparable(item[0])) for item in values)
                     frame = sentence
                     for item in reversed(values):
@@ -185,7 +204,10 @@ def source_conflicts(sources, question=""):
                         normalized = _comparable(value[0])
                         replacement = re.sub(r"[\d.,]+", "#", normalized)
                     else:
-                        normalized = "negative" if value["negative"] else "positive"
+                        if field in _DYNAMIC_VALUES:
+                            normalized = value[0].removeprefix("v")  # Version components are not decimals.
+                        else:
+                            normalized = "negative" if value["negative"] else "positive"
                         replacement = "#" + field
                     frame = sentence[:value.start()] + replacement + sentence[value.end():]
                 # 'Price: $...' alone lacks a subject. Include title for short rows.
@@ -267,10 +289,12 @@ _YEAR = re.compile(r"(?<!\d)(?:19|20)\d{2}(?!\d)")
 _UNIT = (r"(?P<unit>[KMGT]?[Bb](?:/s|ps)?|[GMkcmnµμ]?(?:m|s|g|Hz|Pa|J|W|V|Wh)(?:/[sh]|[²³])?|mi|min|h|"
          r"(?i:kilomet(?:er|re)s?|met(?:er|re)s?|miles?|milliseconds?|seconds?|minutes?|hours?|days?|lit(?:er|re)s?)|"
          r"קילומטר(?:ים)?|מטר(?:ים)?|שניות|דקות|שעות|ימים)")
-_UNITS = re.compile(r"\s*(?:(?P<scale>thousand|million|billion|אלף|מיליון|מיליארד)\b\s*)?" + _UNIT + r"?\b")
+_UNITS = re.compile(r"\s*(?:(?P<scale>(?i:thousand|million|billion)|אלף|מיליון|מיליארד)\b\s*)?" + _UNIT + r"?\b")
 _REQUESTED_UNIT = re.compile(r"\b(?:in |ב[־-]?)" + _UNIT + r"\b")
-_SCALAR_ALIASES = {"kilometer": "km", "kilometre": "km", "קילומטרים": "km", "mile": "mi",
-                   "meter": "m", "metre": "m", "מטרים": "m", "millisecond": "ms", "second": "s",
+_SCALES = {"אלף": "thousand", "מיליון": "million", "מיליארד": "billion"}
+_SCALAR_ALIASES = {"kilometer": "km", "kilometre": "km", "קילומטר": "km", "קילומטרים": "km", "mile": "mi",
+                   "meter": "m", "metre": "m", "מטר": "m", "מטרים": "m", "millisecond": "ms", "second": "s",
+                   "day": "day", "litre": "liter", "liter": "liter",
                    "שניות": "s", "minute": "min", "דקות": "min", "hour": "h", "שעות": "h", "ימים": "day"}
 
 
@@ -278,13 +302,19 @@ def _unit_name(name):
     return _SCALAR_ALIASES.get(name.casefold().removesuffix("s"), name)
 
 
+def _quantity_suffix(number):
+    suffix = _UNITS.match(number.string, number.end())
+    if suffix and (suffix["scale"] or suffix["unit"]):
+        return suffix
+
+
 def _units(statement):
     """Do not let matching digits license a new scale, unit or conversion."""
     units = set()
     for number in _FIGURE.finditer(statement):
-        suffix = _UNITS.match(statement, number.end())
-        if suffix and (suffix["scale"] or suffix["unit"]):
-            units.add((number[0], suffix["scale"], _unit_name(suffix["unit"] or "")))
+        if suffix := _quantity_suffix(number):
+            scale = (suffix["scale"] or "").casefold()
+            units.add((number[0], _SCALES.get(scale, scale), _unit_name(suffix["unit"] or "")))
     return units
 
 
@@ -328,6 +358,44 @@ def _parts(statement):
                 yield clause
 
 
+def current_restatement(text, query, excerpt, limit):
+    """A keyword-rich heading can leave a newer reading of the same fact outside the window."""
+    if len(text) <= limit or not (stale := _status_date(excerpt)):
+        return None
+    prose = _prose(query)
+    today = datetime.now(timezone.utc).date()
+    if (stale >= today or today.isoformat() not in text or not (_NOW.search(prose) or _LATEST.search(prose))
+            or _COMPARE.search(prose) or _HISTORICAL.search(prose) or _FIGURE.search(prose)):
+        return None
+    topic = _HOURS.sub(" ", _NOW.sub(" ", _LATEST.sub(" ", prose)))
+    for field, _ in _question_checks(prose)[0]:
+        topic = _FACETS[field][0].sub(" ", topic)
+    wanted = subject_words(topic)
+    if not wanted:
+        return None
+
+    def frame(line):
+        # Keep subject, tier, qualifiers and units. Don't guess which of several
+        # numbers is the observation, or let publication dates supply freshness.
+        report = _OBSERVATION.sub("#", line.strip())
+        shape, count = _FIGURE.subn(lambda m: "#" + (m[2] or ""), report)
+        if count == 1 and not re.search(r"\w#|#\w", shape) and wanted <= _matches(wanted, report):
+            return shape
+
+    prior = {frame(m[0]) for m in _SENTENCE.finditer(excerpt) if _status_date(m[0]) == stale} - {None}
+    if len(prior) != 1:
+        return None
+    line = None
+    for m in _SENTENCE.finditer(text):
+        if today.isoformat() in m[0] and _status_date(m[0]) == today and frame(m[0]) in prior:
+            if line or len(m[0]) > limit:
+                return None
+            line = m
+    if line:
+        start = max(0, min(line.start() - (limit - len(line[0])) // 2, len(text) - limit))
+        return text[start:start + limit].strip()
+
+
 def qualified_passage(text, query, limit=900):
     """Select a literal window, not a verdict, if clipping can hide the requested statistic."""
     if len(text) <= limit or not (match := _measurement_matcher(query)):
@@ -359,12 +427,16 @@ def _measurement_supported(question, text, quote, context, title):
             if _STATISTIC.search(label):
                 added = re.sub(r"(?<!\w)" + re.escape(label) + r"(?!\w)", " ", added, flags=re.I)
         match = _measurement_matcher(added)
-    if not match:
-        return True
     values = figures(text)
+    units = _units(text)
+    if not match:
+        # Plain quantities also need their units. A cropped quote can turn
+        # '11 million' into '11' or '11 m'. Recheck the full source sentence.
+        observed = _units(context)
+        bare = values - {v for v, _, _ in units}
+        return units <= _units(quote) and units <= observed and not any(v in bare for v, _, _ in observed)
     stats = {m.lastgroup for m in _STATISTIC.finditer(text)}
     periods = {m.lastgroup for m in _PERIOD.finditer(text)}
-    units = _units(text)
     dimensions = {(scale, unit) for _, scale, unit in units}
     prose = _prose(question)
     requested = {_unit_name(m["unit"]) for m in _REQUESTED_UNIT.finditer(prose)}
@@ -404,6 +476,11 @@ def _measurement_supported(question, text, quote, context, title):
 
 def claim_context_supported(text, quote, passage, *, question="", title=""):
     context = nearby_context(passage, quote)
+    if _HOURS.search(_prose(question)):
+        cited = _weekdays(quote)
+        if _weekdays(text) - cited or _clock_roles(text) - _clock_roles(quote) or (len(cited) > 1 and
+                _schedule_slots(text, _weekdays(_prose(question))) - _schedule_slots(quote)):
+            return False
     if _POS_ORDER.search(text) and (not _POS_ORDER.search(quote) or _NEG_ORDER.search(context)):
         return False
     start = passage.index(quote)
@@ -496,6 +573,8 @@ def _interpretation(question, row, source, checks, conflicts, volatile, today):
                 return None
     if any(source["id"] in c["sources"] and (c["field"] in mentions
            or c["field"] == "time" and _CLOCK.search(claim)
+           or c["field"] == "measurement" and _units(claim)
+           or c["field"] in {"deadline", "effective"} and _TIMESTAMP.search(_OBSERVATION.sub("", claim))
            or c["field"] == "percentage" and _RATE.search(claim)) for c in conflicts):
         return None
     if live_topic(question):
@@ -708,15 +787,34 @@ def _price_section(source, start, line):
 
 def _weekdays(text):
     result = discovery_terms(text) & set(_WEEKDAYS.values())
-    for name in re.findall(r"\b[וב]?(?:יום|ימי) ([א-ת]+)\b", text):
-        if name in _WEEKDAYS:
-            result.add(_WEEKDAYS[name])
-    if re.search(r"\b[וב]?שבת\b", text):
+    for name in re.finditer(r"\bו?ב?(?:יום|ימי) ([א-ת]+)\b", text):
+        if name[1] in _WEEKDAYS:
+            result.add(_WEEKDAYS[name[1]])
+            joined = re.match(r"\s+ו([א-ת]+)\b", text[name.end():])
+            if joined and joined[1] in _WEEKDAYS:
+                result.add(_WEEKDAYS[joined[1]])
+    if re.search(r"\bו?ב?שבת\b", text):
         result.add(_WEEKDAYS["שבת"])
     return result
 
 
-def _excerpt_matches(question, checks, *, proposed=None):
+def _schedule_slots(text, implied=()):
+    """Bind clocks in a multi-day quote, including ranges and trailing day labels."""
+    text = _TIMESTAMP.sub(" ", text)
+    clocks = _CLOCK.findall(text)
+    labels = [_weekdays(part) for part in _CLOCK.split(text)]
+    if not labels[0] and labels[-1]:
+        labels.reverse()
+        clocks.reverse()
+    active = implied if len(implied) == 1 else ()
+    slots = set()
+    for days, clock in zip(labels, clocks):
+        active = days or active
+        slots.update((day, time) for day in active for time in figures(clock))
+    return slots
+
+
+def _excerpt_matches(question, checks, *, proposed=None, explicit=()):
     """Screen clause scope. A keyword or a title cannot verify an answer."""
     prose = _prose(question)
     measurement = _measurement_matcher(prose)
@@ -771,6 +869,11 @@ def _excerpt_matches(question, checks, *, proposed=None):
         if (hours and _CLOCK.search(_TIMESTAMP.sub("", clause)) and _BUSINESS_TIME.search(clause)
                 and (not days or days & _weekdays(clause))):
             covered.add("hours")
+            # On a supplied page the weekday can be the only shared concept
+            # across languages. Keep the original clause, including exceptions.
+            # A day match alone cannot authorize an interpretation or currency.
+            if not proposed and source["url"] in explicit:
+                hits |= days & _weekdays(clause)
         if fields or hours:
             if not covered or not (hits or required or names and names <= title):
                 return None
@@ -783,7 +886,7 @@ def _excerpt_matches(question, checks, *, proposed=None):
             # A short, directly supplied page may use another language. It can
             # still be shown as a literal quote, never as a verified translation.
             translated = bool(re.search("[א-ת]", question)) != bool(re.search("[א-ת]", clause))
-            supplied = (source["url"] in question and len(source["excerpt"]) <= 420
+            supplied = (source["url"] in explicit and len(source["excerpt"]) <= 420
                         and (not wanted or translated and source.get("complete_excerpt")))
             if not supplied and (not hits or len(hits | title) < min(2, len(wanted))):
                 return None
@@ -793,7 +896,31 @@ def _excerpt_matches(question, checks, *, proposed=None):
 
 _OPERATING_STATE = re.compile(
     r"\b(?:(?P<closed>closed|סגור\w*)|(?P<continuous>24(?:/7|\s*(?:hours?|שעות)))|"
-    r"(?P<opens>opens?|פתוח\w*|נפתח\w*)|(?P<closes>closes?|נסגר\w*))\b", re.I)
+    r"(?P<opens>opens?|פתוח\w*|נפתח\w*)|(?P<closes>closes?|ו?נסגר\w*))\b", re.I)
+_CLOCK_RANGE = re.compile(r"\s*(?:[–—-]|to|until|עד)\s*", re.I)
+
+
+def _clock_roles(text):
+    """Keep an opening, closing or closed interval bound to its own clock."""
+    parts = _TIMESTAMP.sub(" ", text)
+    matches = list(_CLOCK.finditer(parts))
+    roles = set()
+    previous, state = 0, None
+    for i, match in enumerate(matches):
+        prefix = parts[previous:match.start()]
+        previous = match.end()
+        # A coordinated list of days may share one governing verb.
+        if not _weekdays(prefix) or re.search(r"[.;!?]", prefix):
+            state = None
+        for marker in _OPERATING_STATE.finditer(prefix):
+            state = marker.lastgroup
+        if (i and _CLOCK_RANGE.fullmatch(prefix)) or re.search(r"\b(?:until|עד)\s*$", prefix, re.I):
+            state = "closes"
+        elif not state and i + 1 < len(matches) and _CLOCK_RANGE.fullmatch(parts[previous:matches[i + 1].start()]):
+            state = "opens"
+        if state:
+            roles.update((state, bool(_NEGATION.search(prefix)), stamp) for stamp in figures(match[0]))
+    return roles
 
 
 def _states_hours(row, days):
@@ -810,12 +937,37 @@ def _states_hours(row, days):
             and ("closed" in states or bool(_FIGURE.search(answer))))
 
 
-def _detail_gaps(question, *, findings=(), hours=False, measurement=False):
+def _unreported_hours(schedules, time, by_id):
+    reported = {role for row in schedules for role in _clock_roles(row["text"])}
+    if not time["period"]:
+        requested = "closes" if re.search(r"(?:close|נסגר\w*)$", time[0], re.I) else "opens"
+        return bool(reported) and not any(role == requested for role, _, _ in reported)
+    for row in schedules:
+        # Include the rest of the cited sentence. A cropped opening time
+        # cannot stand for both endpoints of an observed operating period.
+        passage = by_id[row["source"]]["excerpt"]
+        start = row["start"]
+        for sentence in _SENTENCE.finditer(passage):
+            if sentence.start() >= row["end"] or sentence.end() <= start or len(_weekdays(sentence[0])) > 1:
+                continue
+            endpoints = {item for item in _clock_roles(sentence[0]) if item[0] in {"opens", "closes"}}
+            if len({item[0] for item in endpoints}) == 2 and endpoints - reported:
+                return True
+    return False
+
+
+def _detail_gaps(question, *, findings=(), hours=False, measurement=False, by_id=None):
     """Measure coverage of the answer, including details outside the field ledger."""
     required = _PREFERENCE.sub(" ", _SCOPE.sub(" ", _prose(question)))
     time = _HOURS.search(required)
-    if time and not hours and not any(_states_hours(row, _weekdays(required)) for row in findings):
-        yield _gap("opening_hours_missing", literal=time[0])
+    if time and not hours:
+        days = _weekdays(required)
+        schedules = [row for row in findings if _states_hours(row, days)]
+        # A single day may be implicit in the question. Several need an
+        # explicit mapping to their own evidence, not just one valid clock.
+        covered = {day for row in schedules for day in _weekdays(row["text"]) & _weekdays(row["quote"])}
+        if not schedules or len(days) > 1 and days - covered or _unreported_hours(schedules, time, by_id):
+            yield _gap("opening_hours_missing", literal=time[0], weekdays=sorted(days - covered))
     stat = _STATISTIC.search(required)
     if not stat or measurement:
         return
@@ -830,12 +982,12 @@ def _detail_gaps(question, *, findings=(), hours=False, measurement=False):
 
 def _partial_quotes(question, sources, checks, duplicates, volatile, day, gaps):
     """Preserve whole qualifying sentences and exact offsets, with no arbitrary filler."""
-    match = _excerpt_matches(question, checks)
+    explicit = {url.rstrip(".,;:!?)]>") for url in re.findall(r"https?://\S+", question)}
+    match = _excerpt_matches(question, checks, explicit=explicit)
     seen = {row["source"] for row in duplicates}
     scoped = {}
     selections = []
     current = False
-    explicit = {url.rstrip(".,;:!?)]>") for url in re.findall(r"https?://\S+", question)}
     price = any(c.get("field") == "price" and c["required"] for c in checks)
     stat = _STATISTIC.search(_SCOPE.sub(" ", _prose(question)))
     pattern = _MEASUREMENT_LINE if stat else _EXCERPT
@@ -919,7 +1071,7 @@ def assess(question, sources, claims, *, as_of=None, score_summary=None, require
     if claims and (len(findings) < len(claims) or any(row.get("partial") for row in claims)):
         gaps.append(_gap("incomplete_support"))
     if findings:
-        gaps.extend(_detail_gaps(question, findings=findings))
+        gaps.extend(_detail_gaps(question, findings=findings, by_id=by_id))
         mentioned = {label for finding in findings for label in finding["mentions"]}
         for check in checks:
             label = check.get("field", check.get("literal"))
@@ -1048,7 +1200,9 @@ def render_answer(question, sources, ledger, *, score_summary=None):
         if gap["reason"] in {"unlocated", "unconfirmed"}:
             missing.append(_FACETS[gap["field"]][3 if he else 2] if "field" in gap else gap["literal"])
         elif gap["reason"] == "opening_hours_missing":
-            missing.append("שעות הפתיחה" if he else "opening hours")
+            days = [f"יום {name}" if he else day.title() for name, day in _WEEKDAYS.items()
+                    if day in gap.get("weekdays", ())]
+            missing.append(("שעות הפתיחה" if he else "opening hours") + (" (" + ", ".join(days) + ")" if days else ""))
         elif gap["reason"] == "measurement_missing":
             label = literal(gap["literal"])
             lines.append(f"לא נמצא ערך שמוגדר במקור במפורש כ״{label}״ עבור הנושא המבוקש." if he else

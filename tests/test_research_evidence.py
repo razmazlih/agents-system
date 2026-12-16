@@ -19,6 +19,198 @@ def model_claim(source, text, quote):
 
 
 class ResearchEvidenceTests(unittest.TestCase):
+    def test_a_valid_time_cannot_be_reassigned_to_a_different_operating_state(self):
+        query = "What are the Tuesday opening hours of Apex?"
+        page = source(1, "As of 2025-02-14, Apex opens Tuesday at 8am and closes at 5pm.")
+        opening = model_claim(page, "Apex opens Tuesday at 8am.", "Apex opens Tuesday at 8am")
+        closing = model_claim(page, "Apex closes Tuesday at 5pm.", page["excerpt"])
+        for claims in ([opening], [closing]):
+            self.assertEqual(assess(query, [page], claims, as_of=DAY)["status"], "partial")
+        self.assertEqual(assess(query, [page], [opening, closing], as_of=DAY)["status"], "supported")
+        endpoint = "When does Apex close on Tuesday?"
+        self.assertEqual(assess(endpoint, [page], [opening], as_of=DAY)["status"], "partial")
+        self.assertEqual(assess(endpoint, [page], [closing], as_of=DAY)["status"], "supported")
+        for schedule in ("Apex opens Tuesday at 8am and closes at 5pm.", "Apex is open 8am–5pm Tuesday."):
+            page = source(1, "As of 2025-02-14, " + schedule)
+            for answer, ok in (
+                ("Apex opens Tuesday at 08:00 and closes at 17:00.", True),
+                ("Apex closes at 5pm and opens at 8am Tuesday.", True),
+                ("Apex ביום שלישי נפתח בשעה 08:00 ונסגר בשעה 17:00.", True),
+                ("Apex opens Tuesday at 5pm and closes at 8am.", False),
+                ("Apex is open 17:00–08:00 Tuesday.", False),
+                ("Apex is closed Tuesday at 8am.", False),
+                ("Apex does not open at 8am Tuesday.", False),
+            ):
+                with self.subTest(schedule=schedule, answer=answer):
+                    row = model_claim(page, answer, page["excerpt"])
+                    result = assess(query, [page], [row], as_of=DAY)
+                    self.assertEqual(result["status"] == "supported", ok)
+                    if not ok:
+                        self.assertFalse(any(f.get("text") == answer for f in result["findings"]))
+
+    def test_compact_clocks_preserve_meridiem_day_and_observation_scope(self):
+        from integrations.research_evidence import figures
+
+        self.assertEqual(figures("12am, 12 PM, 3:25p.m., 8 AM"), {"00:00", "12:00", "15:25", "08:00"})
+        self.assertEqual(figures("A 12 amp fuse and 10 items"), {"12", "10"})
+        query = "What are the visiting hours of Apex on Tuesday?"
+        sentence = "Apex closes Tuesday at 8pm."
+        page = source(1, "As of 2025-02-14, " + sentence)
+        for clock, supported in (("8 PM", True), ("20:00", True), ("8am", False), ("8", False), ("08:00", False)):
+            with self.subTest(clock=clock):
+                row = model_claim(page, sentence.replace("8pm", clock), page["excerpt"])
+                verdict = assess(query, [page], [row], as_of=DAY)
+                self.assertEqual(verdict["status"] == "supported", supported)
+        schedule = "Open daily 11am–5pm, Wednesday until 8pm (closed on public holidays)."
+        page = source(1, schedule)
+        query = f"לפי {page['url']} מהן שעות הפעילות ביום רביעי?"
+        ledger = assess(query, [page], [], as_of=DAY)
+        self.assertEqual(ledger["status"], "partial")
+        self.assertEqual([item["quote"] for item in ledger["findings"]], [schedule])
+        self.assertEqual(ledger["findings"][0]["kind"], "excerpt")
+        self.assertIn("current_observation_missing", {g["reason"] for g in ledger["gaps"]})
+        for other in (query.replace("רביעי", "חמישי"), query.replace(page["url"], "https://other.example/"),
+                      query.replace(page["url"], page["url"] + "/different")):
+            self.assertFalse(assess(other, [page], [], as_of=DAY)["findings"])
+        unrelated = source(1, "The Wednesday talk begins at 4pm.")
+        self.assertFalse(assess(query, [unrelated], [], as_of=DAY)["findings"])
+
+    def test_plain_quantities_keep_units_and_scales_in_claim_and_peer(self):
+        from integrations.research import _anchored_claim
+        from integrations.research_evidence import peer_anchor
+
+        question = "What did the report find?"
+        for original, stated, supported in (
+            ("11 kilometres", "11 km", True), ("11 kilometres", "11 מטרים", False),
+            ("11 metres", "11 מטרים", True), ("11 metres", "11 קילומטרים", False),
+            ("11 million", "11 מיליון", True), ("11 million", "11 billion", False),
+            ("11 million", "11", False), ("11", "11 m", False),
+            ("11 Mb/s", "11 MB/s", False), ("11 km/h", "11 km", False),
+            ("11 m and 12 km", "11 km and 12 m", False),
+            ("11 days", "11 ימים", True), ("11 days", "11 hours", False),
+        ):
+            with self.subTest(original=original, stated=stated):
+                quote = f"The report states {original}."
+                text = f"The result is {stated}."
+                page, peer = source(1, text), source(2, quote, url="https://independent.example/news")
+                claim = model_claim(peer, text, quote)
+                self.assertEqual(bool(_anchored_claim(claim, question, {"S2": quote})), supported)
+                self.assertEqual(bool(peer_anchor(page, peer, text, text, quote, question=question)), supported)
+                ledger = assess(question, [peer], [claim], as_of=DAY)
+                self.assertEqual(ledger["status"] == "supported", supported)
+        page = source(1, "The report states 11 million.")
+        for cut in ("The report states 11", "The report states 11 m"):
+            self.assertIsNone(_anchored_claim(model_claim(page, cut, cut), question, {"S1": page["excerpt"]}))
+
+    def test_conflicting_quantities_require_matching_context_and_units(self):
+        question = "What is the current output from Iris?"
+        base = "As of 2025-02-14, the output from Iris is 14 MW."
+        first = source(1, base)
+        for modified, conflict in (
+            ("17 MW", True), ("14.0 MW", False), ("17 mW", False),
+            ("17 MW during testing", False), ("17 MW at night", False),
+        ):
+            with self.subTest(modified=modified):
+                second = source(2, base.replace("14 MW", modified))
+                ledger = assess(question, [first, second], [model_claim(first, base, base)], as_of=DAY)
+                self.assertEqual(bool(ledger["conflicts"]), conflict)
+                self.assertEqual(ledger["status"] == "partial", conflict)
+                if conflict:
+                    self.assertTrue(all(item["kind"] == "excerpt" for item in ledger["findings"]))
+        old = source(2, base.replace("14 MW", "17 MW").replace("02-14", "02-10"))
+        self.assertFalse(assess(question, [first, old], [], as_of=DAY)["conflicts"])
+
+    def test_current_lookup_recovers_matching_observation_beyond_lexical_window(self):
+        from datetime import datetime, timezone
+        from integrations.research import extract_excerpt
+
+        today = datetime.now(timezone.utc).date().isoformat()
+        query = "What is the current flow of the north channel?"
+        old = "As of 2019-03-03, north channel flow was 14 liters."
+        fresh = f"As of {today}, north channel flow was 27 liters."
+        intro = "The current flow of the north channel. " + old + "\n" + "Introduction. " * 90
+        for sentence, expected in (
+            (fresh, fresh),
+            (fresh.replace("north", "south"), old),
+            (fresh.replace("flow", "capacity"), old),
+            (fresh.replace("As of", "Page updated"), old),
+            (fresh.replace("27", "27 or 31"), old),
+            (fresh.replace(today, "2018-01-04"), old),
+            (fresh + " " + fresh.replace("27", "31"), old),
+        ):
+            with self.subTest(sentence=sentence):
+                source_text = intro + "\n" + sentence
+                result, _ = extract_excerpt({"text": source_text}, query, 170)
+                self.assertIn(expected, result)
+                self.assertIn(result, source_text)
+                self.assertLessEqual(len(result), 170)
+        unrelated = intro.replace(old, old.replace("north", "east")) + fresh.replace("north", "east")
+        result, _ = extract_excerpt({"text": unrelated}, query, 170)
+        self.assertNotIn(today, result)
+        result, _ = extract_excerpt({"text": intro + "\n" + fresh}, query + " Compare with March 2019.", 170)
+        self.assertIn(old, result)
+
+    def test_named_weekdays_remain_bound_to_their_claim_and_coverage(self):
+        tue = "As of 2025-02-14, Luma opens on Tuesday at 08:15."
+        fri = "As of 2025-02-14, Luma opens on Friday at 12:30."
+        page = source(1, tue + "\n" + fri)
+        correct = [model_claim(page, quote, quote) for quote in (tue, fri)]
+        unscoped = "מה שעות הפתיחה ביום שלישי וביום שישי?"
+        self.assertEqual(assess(unscoped, [page], correct, as_of=DAY)["status"], "partial")
+        for language, question in (
+            ("en", "What are the opening hours of Luma on Tuesday and Friday?"),
+            ("he", "מה שעות הפתיחה של Luma ביום שלישי וביום שישי?"),
+        ):
+            with self.subTest(question=question):
+                both = assess(question, [page], correct, as_of=DAY)
+                self.assertEqual(both["status"], "supported")
+                partial = assess(question, [page], correct[:1], as_of=DAY)
+                self.assertEqual(partial["status"], "partial")
+                self.assertIn("Friday" if language == "en" else "שישי", render_answer(question, [page], partial))
+                wrong = model_claim(page, tue.replace("Tuesday", "Friday"), tue)
+                swapped = assess(question, [page], [wrong, correct[0]], as_of=DAY)
+                self.assertEqual(swapped["status"], "partial")
+                self.assertNotIn(wrong["text"], [r.get("text") for r in swapped["findings"]])
+        combined = "As of 2025-02-14, Luma opens Tuesday at 08:15 and Friday at 12:30."
+        page = source(1, combined)
+        query = "What are the opening hours of Luma on Tuesday and Friday?"
+        for text, success in (
+            ("Luma opens at 12:30 Friday and 08:15 Tuesday.", True),
+            ("Luma opens Tuesday at 12:30 and Friday at 08:15.", False),
+            ("Luma opens Tuesday and Friday at 08:15.", False),
+        ):
+            row = model_claim(page, text, combined)
+            self.assertEqual(assess(query, [page], [row], as_of=DAY)["status"] == "supported", success)
+        page = source(1, tue)
+        single = "What are the opening hours of Luma on Tuesday?"
+        implicit = model_claim(page, "Luma opens at 08:15.", tue)
+        self.assertEqual(assess(single, [page], [implicit], as_of=DAY)["status"], "supported")
+
+    def test_named_dates_and_versions_conflict_only_with_the_same_observation_and_scope(self):
+        for field, query, report, different in (
+            ("deadline", "What is the current deadline for Harbor permits?",
+             "The deadline for Harbor permits is 2026-05-13.", "2026-05-20"),
+            ("effective", "What is the current effective date of the Harbor rules?",
+             "The effective date of the Harbor rules is 2026-05-13.", "2026-05-20"),
+            ("release", "What is the latest stable release of Harbor?",
+             "The latest stable release of Harbor is 3.10.1.", "3.1.1"),
+            ("release", "What is the latest stable release of Harbor?",
+             "The latest stable release of Harbor is 3.10.1.", "3.10.2"),
+        ):
+            with self.subTest(question=query, different=different):
+                statement = "As of 2025-02-14, " + report
+                other = statement.rsplit(" ", 1)[0] + " " + different + "."
+                page = source(1, statement)
+                claim = model_claim(page, statement, statement)
+                for text, conflict in ((other, True), (statement, False),
+                                       (other.replace("2025-02-14", "2025-01-21"), False),
+                                       (other.replace("Harbor", "Forest"), False)):
+                    ledger = assess(query, [page, source(2, text)], [claim], as_of=DAY)
+                    self.assertEqual([c["field"] for c in ledger["conflicts"]], [field] if conflict else [])
+                    self.assertEqual(ledger["status"] == "partial", conflict)
+                    if conflict:
+                        self.assertFalse(any(row.get("text") for row in ledger["findings"]))
+
     def test_measurement_qualifiers_bind_to_the_value_and_its_original_clause(self):
         from integrations.research import _anchored_claim
         from integrations.research_evidence import peer_anchor

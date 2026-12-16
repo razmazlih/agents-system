@@ -74,6 +74,8 @@ The arithmetic route evaluates a fully matched expression using a closed grammar
 
 The public research classifier treats declarative corrections as local data. A freshness cue after a supplied value cannot send that correction into the web search flow.
 
+The combined public follow-up is screened again because separate turns can identify a recipient only when joined. The check covers named relationships, structured recipient fields and opaque paths below transaction resources, including discovered links. It may withhold legitimate public subpages or group names. A page-only request remains bound to the literal page. A site-only request can use the approved same-site scope. Neither model selection nor a publisher label can add hosts, follow hidden links, extend depth or change the outbound question.
+
 The built-in search screens the whole question for private circumstances and attributed material. It checks explicit exclusions again against the stored request before dispatch. A local research plan can additionally veto a request. The planner may be absent or miss a disclosure. Language checks can both miss personal information in free text and prevent a legitimate public search. Keep sensitive details in offline turns and use a separate, self-contained question for public research.
 
 An exact-page restriction on a pasted source withholds both the redirect and linked-site grants, including redirects to a second path on the same host. An ongoing offline instruction recorded in the thread survives unrelated turns. A new explicit public lookup remains subject to the project's search settings and disclosure checks. It does not remove the thread restriction for later implicit lookups.

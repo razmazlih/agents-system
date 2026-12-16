@@ -47,10 +47,11 @@ _REFERENCE_VALUE = re.compile(
     rf"\s+(?-i:[A-Z]{{4,24}}\b|[A-Z]{{2,3}}(?=\s*(?:$|[?.!,;&/])))|"
     rf"\s+(?:is|הוא|היא)\s+(?!(?:required|needed|mandatory|optional)\b)\w)|"
     rf"\b(?:using|with|under|via|לפי|עם|באמצעות)\s+(?:(?:this|the|a|flight)\s+){{0,2}}{_REFERENCE_FIELD}\s+[\w-]{{2,}}", re.I)
+_TRANSACTION = r"(?:tracking|bookings?|orders?|invoices?|receipts?|session|reservations?|confirmation|appointments?|הזמנות|הזמנה)"
 _LABELED_ID = re.compile(
     rf"(?<!\w)(?:{_REFERENCE_FIELD}|otp|pass[ _-]?code|"
     r"(?:accounts?|customers?|clients?|passport|member|user|patient)(?:[ _-]?(?:id|number|no\.?|ref(?:erence)?))?|"
-    r"(?:tracking|bookings?|orders?|invoices?|receipts?|session)(?:[ _-]?(?:id|number|ref(?:erence)?)|(?=\s*[:#=/]))|"
+    rf"{_TRANSACTION}(?:[ _-]?(?:id|number|ref(?:erence)?)|(?=\s*[:#=/]))|"
     r"[והלבכמ]?(?:חשבון|לקוח|דרכון|תעודת זהות|מנוי|הזמנה|ת[.״\"]?ז)(?: (?:מספר|מזהה))?|"
     r"date of birth|dob|תאריך לידה)"
     r"(?:\s*[:#=/]\s*|\s+)(?=[\w./-]{3})(?=[\w.-]{0,30}\d)", re.I)
@@ -100,12 +101,14 @@ _NAME_PAIR = rf"{_TITLE_WORD}\s+{_TITLE_WORD}\b"
 # before extracting terms. Preserve questions about unnamed groups and places.
 _WORD = r"[^\W\d_][\w'’׳-]*"
 _PAIR = rf"{_WORD}\s+{_WORD}\b"
-_RELATIVE = (r"(?:parent|father|mother|siblings?|sister|brother|daughter|son|wife|husband|friend|"
-             r"relative|partner|guardian|carer|colleague|neighbor|neighbour|spouse|dependent)")
+_RELATIVE = (r"(?:(?:step|grand)?(?:parent|father|mother|daughter|son|child)|siblings?|sister|brother|"
+             r"aunt|uncle|niece|nephew|wife|husband|friend|caregiver|relative|partner|guardian|carer|"
+             r"colleague|neighbor|neighbour|spouse|dependent)")
 _PERSONAL_RELATION = re.compile(
     rf"\b(?:his|her|my|our)\s+{_WORD}\b|\btheir\s+{_RELATIVE}\b|"
     rf"\b(?:{_RELATIVE}\s+(?:named|called)|in the (?:care|custody|charge) of|living with|staying with|"
     rf"under the [\w-]+ of|on behalf of)\s+(?!after\b|a\b|the\b){_PAIR}|"
+    rf"\b{_PAIR}['’]s\s+{_RELATIVE}\b|"
     rf"\b(?:for|with|about|to|of|if|when|while|given|because)\s+"
     rf"(?!(?:a|an|the|any|all|each|some|people|whoever|someone)\b){_PAIR}\s+"
     r"(?:who|has|had|was|needs?|aged?|under age|born|lives?|moved|suffers?|recently)\b|"
@@ -113,6 +116,7 @@ _PERSONAL_RELATION = re.compile(
     r"\b(?<!קרוי )(?<!קרויה )(?<!נקרא )(?<!נקראת )על שמ(?:ו|ה|ם|ן) של\s+\w+|"
     r"\b[ולבשמ]{0,2}(?:אח(?:ות)?|אב|אמ|אימ|חבר|זוג|אשת)(?:י|יו|יה|תו|תה|נו|כם|כן|ה)\b(?! (?:מועדון|קבוצה)\b)|"
     rf"\b[לו]ב(?:נ|ת)[וה]\s+{_PAIR}|"
+    rf"\b[להוב]?(?:נכד|דוד|אחיי?(?:ן|נ(?:ית)?)|סב)(?:ת?[אוה])? של\s+{_PAIR}|"
     r"\b[הש]?(?:גר|גרה|מתגורר[ת]?|שוהה|נמצא[ת]?) עם\s+\w+|"
     r"\b[ולבמ]?(?:הוא|היא|שלו|שלה|שלכם|שלכן|שלהם|שלהן|בשבילו|בשבילה)\s+\w+",
     re.I,
@@ -139,7 +143,7 @@ _ROLE_NAME = re.compile(
 # field and the rest of the question only asks for public information.
 _PERSONAL_ITEM = r"(?:documents?|tickets?|vouchers?|records?|referrals?|appointments?|permits?|certificates?|receipts?|bookings?|reports?)"
 _ATTRIBUTED_ITEM = re.compile(
-    rf"\b(?i:{_PERSONAL_ITEM})\s+(?:(?:[a-z]+ed\s+)?(?:of|from|for|to)|bearing the name)\s+{_NAME_PAIR}|"
+    rf"\b(?i:{_PERSONAL_ITEM})\s+(?:(?:[a-z]+ed\s+)?(?:of|from|for|to)|(?:[a-z]+ed|made) by|bearing the name)\s+{_NAME_PAIR}|"
     rf"\b(?i:with|via|using)\s+(?:(?:the|an?)\s+)?{_PERSONAL_ITEM}\s+of\s+\w+\s+\w+|"
     rf"\b{_NAME_PAIR}['’]s\s+(?:[\w'-]+\s+){{0,2}}{_PERSONAL_ITEM}\b|"
     r"\b[לבוה]?ה?(?:כרטיס|מסמך|אישור|תעודה|קוד|הזמנה|הפניה|רשומה|חסות[וה]?)\s+"
@@ -148,8 +152,31 @@ _ATTRIBUTED_ITEM = re.compile(
 # another script or surrounded by explanatory prose. Look for adjacent
 # words rather than treating a prepositional phrase as an identity.
 _PARTICIPANT = r"(?:מטופל|נוסע|תלמיד|לקוח|אורח|מועמד|סטודנט|מבקר|ילד)(?:ה|ת)?"
+# Check a *bound* field, not a role used as a public audience filter. For
+# paths require a typed identity component, not merely a section like /visitors.
+_PERSON_KEY = (rf"(?:{_PARTY}|{_RELATIVE}|holder|owner|registrant|person|representative|recipient|"
+               r"payer|custodian|contact|coordinator|companion|delegate)")
+_HE_KEY = rf"(?:{_PARTICIPANT}|הורה|מלווה|פונה|מבקש[ת]?|מדרי(?:ך|כה)|אפוטרופוס|מוטב|מגישת? הבקשה|מקבל[ת]? השירות)"
+# A bound actor can have one name, in any script or case. Match a
+# role-bearing action here, not a sorting key that also ends in "By".
+_PERSON_SLOT = re.compile(
+    rf"\b(?:{_PERSON_KEY}|ה?{_HE_KEY}|display name|"
+    r"(?:assigned|given|invited|issued|reserved|booked|registered|approved|referred|requested|submitted) "
+    r"(?:by|to|for)|[א-ת]+ על ידי|יחד עם)$", re.I)
+_TYPED_IDENTITY = re.compile(
+    rf"\b(?:(?:{_PERSON_KEY}|legal|real) (?:name|identifier|id)|(?:home|mailing|billing) address|שם ה?{_HE_KEY}|"
+    r"(?:request|message) (?:body|payload)|(?:גוף|תוכן) ה?(?:בקשה|הודעה))$", re.I)
+_ASSIGNED_PERSON = re.compile(
+    rf"\b(?:{_PERSON_KEY} name|שם ה?{_HE_KEY}|ה?{_HE_KEY}(?=\s*[:=])|{_PERSON_KEY}(?=\s*:))\s*[:=]\s*\S", re.I)
+_GROUP_FLAG = re.compile(r"(?:true|false|all|[01])(?=[&;]|$)", re.I)
 _RECIPIENT_WORD = (r"(?!(?:with|without|at|on|in|for|to|of|by|from|and|or|under|over|the|a|an|"
                    r"עם|ללא|בלי|או|אחרי|לפני|על|של|ליד)\b)[^\W\d_][\w׳'’-]*")
+_INDIVIDUAL = rf"(?!(?:(?:{_PARTY}|{_RELATIVE}|adult|volunteer)s|children)\b){_RECIPIENT_WORD}"
+_NAMED_ASSOCIATE = re.compile(
+    rf"\b(?i:(?:{_RELATIVE} of|in the company of|(?:accompanied|escorted|supervised|represented) by|"
+    rf"(?:listed|registered) as)\s+(?!(?:their|other)\b){_INDIVIDUAL}\s+{_INDIVIDUAL})\b|"
+    rf"\b{_NAME_PAIR} (?i:is (?:the |an? )?(?:[\w-]+ )?{_RELATIVE})\b|"
+    rf"\b(?i:(?:{_PERSON_KEY}|caretaker)(?:['’]s name)? is) {_NAME_PAIR}\b")
 _BENEFICIARY = re.compile(
     rf"\b(?:(?:for|of|to|about)\s+(?:(?:the\s+)?patient|(?:an?\s+)?{_PARTY})"
     rf"(?P<association>\s+(?:[\w'’-]+\s+){{1,4}}(?:with|by))?|"
@@ -164,7 +191,9 @@ _REPRESENTATION = re.compile(
     rf"supervision|intermediary) (?:for|of|to|by))\s+{_PAIR}|"
     rf"\b(?:[והלבכמ]?(?:נציג[תה]?|שליח[הת]?|אפוטרופוס|אחראי[ת]?|מיופ[הת] כוח|משפחה) (?:של|על)|"
     rf"[כלב]קרוב[הת]? של|"
-    rf"בליווי|ביחד עם|בנוכחות|מטעם|בשם|במקום|בשביל|בהשגחת|בייצוג|בתיווך של|"
+    rf"בליווי|ב?יחד עם|בנוכחות|מטעם|בשם|במקום|בשביל|בהשגחת|בייצוג|בתיווך של|"
+    rf"[בלה]?(?:השגחה|ליווי|המלצה|אישור[וה]?|היתר|הסכמה) (?:של|מאת)|"
+    rf"באחריות|ש?(?:מלווה|מיוצג[ת]?) על ידי|עם (?:ה(?:אפוטרופוס|מלווה)|ה?(?:אבא|אי?מא|סבת?א|דודת?[וה]))|"
     rf"ב[ןת] הזוג של|[של]?מי שמכונה|identified as)\s+{_PAIR}\b", re.I)
 _DESCRIPTOR = (r"(?!(?:at|in|on|by|of|and|near|from|for|a|an|the|latest|current|next|newest|most|named|called)\b)"
                r"[a-z-]+ ")
@@ -198,13 +227,16 @@ _CONTACT_OR_PAYMENT = re.compile(
     r"(?:\d{4}[ -]){3}\d{4}|\d{4}[ -]\d{6}[ -]\d{5}|[3-6]\d{14,18}|"
     r"[a-z]{2}\d{2}(?=[ -]?[a-z\d]{0,4}[ -]?\d)(?:[ -]?[a-z\d]{4}){3,7}(?:[ -]?[a-z\d]{1,3})?)(?!\w)", re.I)
 # A credential-bearing operation followed by a value, or an identified
-# person's records. Public landing pages and ordinary article slugs stay valid.
+# person's records. An untyped transaction key can be short and entirely
+# alphabetic. Withhold ambiguous descendants, including public-looking slugs.
 _PRIVATE_PATH = re.compile(
     rf"/[^/]+/[^/]+/{_PERSONAL_RECORD}(?:/|$)|"
     r"(?:^|/)(?:(?:reset[-_/]?password|password[-_/]?reset|magic[-_]?link|api[-_]?key|access[-_]?token|"
     r"signed|passcode|otp)/[^/]+|private/[^/]+/[^/]+|"
-    r"(?:users?|patients?|customers?|members?)/[^/]+/(?:appointments?|bookings?|payments?|records?|messages?|"
-    r"orders?|billing|history)(?:/|$))", re.I)
+    rf"{_TRANSACTION}/[^/]+|"
+    rf"(?:users?|accounts?|people|children|beneficiaries|recipients?|{_PARTY}s?)/[^/]+/"
+    r"(?:appointments?|bookings?|payments?|records?|messages?|orders?|billing|history|receipts?|tickets?|"
+    r"grades?|profile|details)(?:/|$))", re.I)
 
 
 def _private_assignment(text: str) -> bool:
@@ -220,16 +252,34 @@ def _private_assignment(text: str) -> bool:
         # can identify a person, unlike a bare value or a longer article slug.
         name = field[1]
         words = _FIELD_WORDS.sub(" ", name)
-        if _IDENTITY_FIELD.search(words):
+        if _IDENTITY_FIELD.search(words) or _TYPED_IDENTITY.search(words):
             return True
         # An ordinary path segment or a prose label such as "code: 404"
         # alone is insufficient evidence of a credential assignment.
         # Withhold nested records regardless of the names or language of their
         # fields. Simple public filters and unbound field names still work.
         if field["binding"] and ("." in name.rstrip(".") or _CONTACT_FIELD.search(words) or _PRIVATE_FIELD_END.search(name)
+                                 or _PERSON_SLOT.search(words) and not _GROUP_FLAG.match(text, field.end())
                                  or any(_PRIVATE_PARAMETER.fullmatch(word) for word in re.split("[ .]", words))):
             return True
     return False
+
+
+_DISPLAY_MARKS = re.compile(r"""(?<!\w)['"‘’“”«»]|['"‘’“”«»](?!\w)|[()\[\]]""")
+
+
+def _associated_person(fields):
+    folded = fields.casefold().replace("’", "'")
+    service = " " in fields and VISITOR_INFO.search(fields)
+    recipient = " " in fields and any(
+        item["association"] or not fields[item.end():].strip(" \t.?!,;") and not VISITOR_INFO.search(item[0])
+        for item in _BENEFICIARY.finditer(fields))
+    return bool(_PERSONAL_RELATION.search(fields) or _CONDITION.search(fields)
+                or _REPRESENTATION.search(fields) or _AFFILIATION.search(fields) or _NAMED_ASSOCIATE.search(fields)
+                or _SUPPORTING_RECORD.search(fields)
+                or _PERSONAL_DETAIL.search(fields) or _ATTACHED_VALUE.search(fields) or _ATTRIBUTED_ITEM.search(fields)
+                or THIRD_PARTY.search(folded) or _NAMED_RECIPIENT.search(folded) or _ROLE_NAME.search(fields)
+                or recipient or service and _BENEFICIARY.search(fields, service.end()))
 
 
 def carries_private_data(value: str) -> bool:
@@ -237,32 +287,36 @@ def carries_private_data(value: str) -> bool:
     fields = unicodedata.normalize("NFKC", value).replace("+", " ")
     fields = re.sub("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]", "", fields)
     fields = " ".join(fields.split())
-    folded = fields.casefold().replace("’", "'")
-    service = " " in fields and VISITOR_INFO.search(fields)
-    recipient = " " in fields and any(
-        item["association"] or not fields[item.end():].strip(" \t.?!,;") and not VISITOR_INFO.search(item[0])
-        for item in _BENEFICIARY.finditer(fields))
+    # A quotation around a name changes its presentation, not its privacy.
+    # Keep punctuation inside a name and always inspect the original too.
+    words = " ".join(_DISPLAY_MARKS.sub(" ", fields).split())
     # Pasted records (including encoded ones in URLs) are data. An unknown key or
     # writing system must not make a nested object safe to forward as free text.
     return bool("{" in fields and (":" in fields or "=" in fields)
+                or "<" in fields and re.search(r"<[\w:.-]+(?:\s+[^>]*)?>[^<]+</[\w:.-]+>", fields)
                 or "@" in value and _EMAIL_ADDRESS.search(value)
                 or _KEY_VALUE.search(value) or _CONTACT_OR_PAYMENT.search(value)
-                or _PERSONAL_RELATION.search(fields) or _CONDITION.search(fields)
-                or _REPRESENTATION.search(fields) or _AFFILIATION.search(fields)
-                or _SUPPORTING_RECORD.search(fields)
-                or _PERSONAL_DETAIL.search(fields) or _ATTACHED_VALUE.search(fields) or _ATTRIBUTED_ITEM.search(fields)
-                or THIRD_PARTY.search(folded) or _NAMED_RECIPIENT.search(folded) or _ROLE_NAME.search(fields)
-                or recipient or service and _BENEFICIARY.search(fields, service.end())
-                or _ASSIGNED_DATA.search(fields) or _LABELED_ID.search(fields)
+                or _associated_person(fields) or words != fields and _associated_person(words)
+                or _ASSIGNED_DATA.search(fields) or _ASSIGNED_PERSON.search(fields) or _LABELED_ID.search(fields)
                 or _REFERENCE_VALUE.search(fields) or _private_assignment(fields)
                 or "/" in fields and _PRIVATE_PATH.search(fields))
 
 
-def ambiguous_recipient(value: str) -> bool:
-    text = value.replace("+", " ")
+def _service_recipient(text):
     service = VISITOR_INFO.search(text)
+    # A bare two-word subject can be a public place. A separate unnamed
+    # beneficiary after an already named service needs review.
+    if service and (party := re.search(rf"\bfor\s+{_NAME_PAIR}\s*[?!.]?$", text)):
+        if re.search(rf"\b(?:of|at|in|for|to)\s+{_NAME_PAIR}", text[:party.start()]):
+            return True
     return bool(service and any(not (VISITOR_INFO.search(party[0]) or GROUP_DETAIL.fullmatch(party[0]))
                                 for party in _UNQUALIFIED_PARTY.finditer(text, service.end())))
+
+
+def ambiguous_recipient(value: str) -> bool:
+    text = value.replace("+", " ")
+    words = " ".join(_DISPLAY_MARKS.sub(" ", text).split())
+    return _service_recipient(text) or words != text and _service_recipient(words)
 
 
 def private_parameter(name: str, value: str) -> bool:
