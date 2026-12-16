@@ -503,23 +503,55 @@ def confirmed_draft(state, observation):
                 and last.get("content") and state["files"].get(last["path"]) == last["content"])
 
 
-def _continue_duplicate_read(state, action, base):
-    """A repeated range can advance only an observed contiguous read of the same source."""
-    path = action["path"]
+def _observed_boundary(state, path):
+    """Advance only from a contiguous window confirmed by the broker."""
     last = state.get("observation") or {}
     end = last.get("next_offset")
-    journal = state["action_engine"]
-    if (journal["pending"] is not None or last.get("action") != "read" or last.get("ok") is not True
-            or last.get("path") != path or type(end) is not int or not 0 < end <= 262144
-            or action["offset"] >= end or not last.get("content")
+    if (state["action_engine"]["pending"] is not None
+            or last.get("action") != "read" or last.get("ok") is not True or last.get("path") != path
+            or type(end) is not int or not 0 < end <= 262144 or not last.get("content")
+            or type(last.get("offset")) is not int or not 0 <= last["offset"] < end
             or last["offset"] + len(last["content"]) != end):
         return None
     if path in state["files"]:
         record = state.get("draft_inspections", {}).get(path, {})
-        if record.get("through") != end or action_key(state["files"], action) not in record.get("requests", ()):
+        body = state["files"][path]
+        if (state.get("continue_editing") or record.get("through") != end or end >= len(body)
+                or body[last["offset"]:end] != last["content"]
+                or "sha256" in last and last["sha256"] != digest(body.encode())):
             return None
     elif len(state["partial"].get(path, "")) != end:
         return None
+    return end
+
+
+def _bound_draft_read(state, action):
+    """Offer a bounded next page inside a requested range of the same draft."""
+    if not isinstance(action, dict) or action.get("action") != "read" or not isinstance(action.get("path"), str):
+        return None
+    path = action["path"]
+    if path not in state["files"]:
+        return None
+    end = _observed_boundary(state, path)
+    offset, limit = action.get("offset", 0), action.get("limit")
+    if (end is None or type(offset) is not int or type(limit) is not int
+            or limit <= MAX_READ_CHARS or not 0 <= offset <= end < offset + limit):
+        return None
+    count = min(MAX_READ_CHARS, offset + limit - end, len(state["files"][path]) - end)
+    return {"action": "read", "path": path, "offset": end, "limit": count}
+
+
+def _continue_duplicate_read(state, action, base):
+    """A repeated range can advance only an observed contiguous read of the same source."""
+    path = action["path"]
+    end = _observed_boundary(state, path)
+    journal = state["action_engine"]
+    if end is None or action["offset"] >= end:
+        return None
+    if path in state["files"]:
+        record = state.get("draft_inspections", {}).get(path, {})
+        if action_key(state["files"], action) not in record.get("requests", ()):
+            return None
     revision = action_key(base, state["files"])
     followup = dict(action, offset=end)
     if (action_key(revision, action) in journal["seen"]
@@ -663,6 +695,13 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
             if investigation_only and action["action"] not in {"inspect", "read", "search", "write", "submit"}:
                 raise Correction("investigate_source_before_verification")
             return action
+        except Correction as error:
+            # _checked already validated the path and field set. Never forward
+            # an invalid range or use it as evidence of coverage or completion.
+            if error.reason != "invalid_read_range" or not (page := _bound_draft_read(current, raw)):
+                raise
+            emit("engineering.adapting", {"node_id": node_id, "reason": "bound_observed_read"})
+            return _checked(page, current, existing, manifest, required)
         except (ValidationError, UnicodeError):
             raise Correction("invalid_action_format") from None
 

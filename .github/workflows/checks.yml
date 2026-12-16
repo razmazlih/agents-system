@@ -261,6 +261,13 @@ jobs:
           dockerd-rootless-setuptool.sh install --force
           test -S "$XDG_RUNTIME_DIR/docker.sock"
           echo "RELAY_OCI_DOCKER_HOST=unix://$XDG_RUNTIME_DIR/docker.sock" >> "$GITHUB_ENV"
+      # Both builds use only public, digest-pinned base images. Do not inherit
+      # registry credentials or contexts from the hosted runner.
+      - name: Isolate Docker client settings for public validation builds
+        if: matrix.tier == 'container' || matrix.tier == 'oci'
+        run: |
+          config=$(mktemp -d "$RUNNER_TEMP/relay-docker.XXXXXXXX")
+          echo "DOCKER_CONFIG=$config" >> "$GITHUB_ENV"
       - name: Build pinned fixture and verify Compose restart on the rootless engine
         if: matrix.tier == 'oci'
         run: bash scripts/prepare_oci_checks

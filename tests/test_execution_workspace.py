@@ -1,5 +1,6 @@
 from pathlib import Path
 import os
+import runpy
 import shutil
 import tempfile
 import unittest
@@ -89,11 +90,15 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(result[-1]["dependencies"]), 1)
 
     def test_pyproject_extra_named_dependencies_preserves_required_entries(self):
-        self.write("pyproject.toml", '[project]\nname = "sample"\ndependencies = ["httpx>=0.28"]\n'
-                   '[project.optional-dependencies]\ndependencies = ["rich"]\ntest = ["pytest"]\n')
+        contents = ('[project]\nname = "sample"\ndependencies = ["httpx>=0.28"]\n'
+                    '[project.optional-dependencies]\ndependencies = ["rich"]\ntest = ["pytest"]\n')
+        self.write("pyproject.toml", contents)
         manifest, = self.workspace.invoke("code.dependencies", {})["manifests"]
         self.assertEqual([(item["name"], item["group"]) for item in manifest["dependencies"]],
                          [("httpx", "dependencies"), ("rich", "optional:dependencies"), ("pytest", "test")])
+        # The isolated repository audit loads only the index, without the broker package.
+        index = runpy.run_path(str(Path(__file__).resolve().parents[1] / "execution" / "source_index.py"))
+        self.assertEqual(index["dependencies"]({"pyproject.toml": contents.encode()})["manifests"], [manifest])
 
     def test_import_validates_every_file_before_publishing_to_a_fresh_tree(self):
         for paths in ({"index.html": "safe", "../sibling": "outside"},

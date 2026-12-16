@@ -104,7 +104,7 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             _checked(dict(edit, old="#balance"), state, {"panel.js": digest(source.encode())}, (), set())
 
     def test_paging_counts_bytes_without_overrunning_read_budget_or_advancing_a_gap(self):
-        from orchestration.engineering_actions import next_read_page
+        from orchestration.engineering_actions import MAX_READ_CHARS, Correction, _bound_draft_read, _checked, next_read_page
         read = {"action": "read", "path": "story.py", "ok": True}
         state = {"partial": {"story.py": "עבר"}, "read": {}, "files": {},
                  "action_engine": {"feedback": None, "decisions": 2},
@@ -118,6 +118,24 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(next_read_page(low, {"story.py": 10}))
         self.assertIsNone(next_read_page(dict(state, observation=dict(read, next_offset=4)), {"story.py": 10}))
         self.assertIsNone(next_read_page(dict(state, files={"story.py": "edited"}), {"story.py": 10}))
+
+        source = "עבר" + "א" * 6000
+        window = {**read, **source_excerpt("story.py", source, 0, 3)}
+        draft = dict(state, files={"story.py": source}, observation=window, action_engine={"pending": None},
+                     draft_inspections={"story.py": {"through": 3}})
+        large = {"action": "read", "path": "story.py", "limit": MAX_READ_CHARS + 1}
+        # Neither the raw validator nor the broker accepts an oversized window.
+        with self.assertRaisesRegex(Correction, "invalid_read_range"):
+            _checked(large, draft, {}, (), set())
+        self.assertEqual(_bound_draft_read(draft, large), dict(large, offset=3, limit=MAX_READ_CHARS - 2))
+        self.assertEqual(_bound_draft_read(draft, dict(large, offset=3)), dict(large, offset=3, limit=MAX_READ_CHARS))
+        for invalid in (dict(offset=-1), dict(offset=4), dict(offset=True), dict(limit="9000"),
+                        dict(limit=-1), dict(path="other.py")):
+            self.assertIsNone(_bound_draft_read(draft, {**large, **invalid}))
+        for invalid in (dict(action_engine={"pending": large}), dict(continue_editing=True),
+                        dict(draft_inspections={}), dict(files={"story.py": source + "!"}),
+                        dict(observation=dict(window, offset=1)), dict(observation=dict(window, ok=False))):
+            self.assertIsNone(_bound_draft_read({**draft, **invalid}, large))
 
     def test_budgeted_windows_never_displace_search_or_anchors_from_a_failed_patch(self):
         from orchestration.engineering_actions import inspected_patch_plan
@@ -1451,7 +1469,7 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                  "browser": {"server": "static", "entry": ".", "actions": [opening,
                      ["expect_text_exact", "#next", "Advance"], ["click_expect_change", "#next", "#month", "October"]]}}
         incomplete = dict(check, browser=dict(check["browser"], actions=[opening]))
-        for mode in ("paged", "sibling", "full", "observed", "overlap"):
+        for mode in ("paged", "sibling", "full", "observed", "overlap", "oversized"):
             with self.subTest(mode=mode), TemporaryDirectory() as root:
                 sandbox = SimpleNamespace(image="sha256:" + "e" * 64, run=Mock())
                 broker = Broker(Path(root), sandbox, None)
@@ -1470,12 +1488,15 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 review = {"paged": [inspect] * 3, "sibling": [read, read],
                           "observed": [dict(inspect, limit=7), inspect, inspect, inspect],
                           "overlap": [narrow, inspect, narrow, narrow],
+                          "oversized": [inspect, dict(inspect, limit=8000), inspect],
                           "full": [dict(inspect, limit=1000)] * 2}[mode]
                 designs = iter([incomplete, check])
                 decisions = iter([show, read, theme, read, *review, review[-1]])
 
                 async def reply(step, *args, **kwargs):
                     row = next(designs if step.id == "design" else decisions)
+                    if mode == "oversized" and step.id != "design" and row == inspect and reads[-1] == ("sea.css", 0):
+                        row = dict(inspect, limit=8000)
                     return SimpleNamespace(text=json.dumps(row), model="fixture", output_tokens=32)
 
                 runner._generate = AsyncMock(side_effect=reply)
@@ -1490,13 +1511,14 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("browser_effect_missing", [e.get("category") for e in events])
                 result = await runner.execute_step(plan.nodes[1], prior={"design": first}, **args)
                 # The first read belongs to an older draft and cannot cover this revision.
-                extra = {"paged": [18], "observed": [0, 18], "overlap": [0, 18]}.get(mode, [])
+                extra = {"paged": [18], "observed": [0, 18], "overlap": [0, 18], "oversized": [18]}.get(mode, [])
                 self.assertEqual(reads, [("index.html", 0), ("index.html", 0), ("sea.css", 0)]
                                  + [("sea.css", offset) for offset in extra])
                 reasons = [e.get("reason") for e in events]
                 self.assertEqual(reasons.count("verify_inspected_draft"), 1)
                 self.assertEqual(reasons.count("inspect_next_source"), int(mode == "sibling"))
-                self.assertEqual(reasons.count("continue_observed_read"), int(18 in extra))
+                self.assertEqual(reasons.count("continue_observed_read"), int(18 in extra and mode != "oversized"))
+                self.assertEqual(reasons.count("bound_observed_read"), int(mode == "oversized"))
                 self.assertEqual(runner._generate.await_count, 6 + len(review))
                 self.assertEqual(set(result), {"edits", "contract"})
                 self.assertEqual(result["contract"]["browser"]["actions"][-1]["type"], "click_expect_change")

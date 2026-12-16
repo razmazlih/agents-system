@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 import tomllib
 from pathlib import PurePosixPath
-
-from .protocol import digest
 
 
 _MAX_HITS = 40
@@ -24,7 +23,7 @@ _PYTHON_REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*)$")
 
 def source_excerpt(path, text, offset, limit):
     end = min(len(text), offset + limit)
-    return {"path": path, "content": text[offset:end], "sha256": digest(text.encode("utf-8")),
+    return {"path": path, "content": text[offset:end], "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             "offset": offset, "end_offset": max(offset, end),
             "next_offset": end if end < len(text) else None}
 
