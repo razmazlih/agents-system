@@ -9,7 +9,7 @@ from execution.web_builds import requested as web_build_requested
 from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget
 from orchestration.model_requirements import action_route, depth_receipt, emit_model_call, route_event
 from orchestration.delivery_intent import (
-    capability_question, conversation_text_reference, delivery_intent, explicitly_read_only_check,
+    DeliveryIntent, capability_question, conversation_text_reference, delivery_intent, explicitly_read_only_check,
     likely_delivery_request, project_recall_question, prose_intent, requested_source_inventory, short_factual_question, work_directive,
 )
 from orchestration.conversation_math import explanation_source, math_request, quantity_question
@@ -89,7 +89,8 @@ def parse_delivery_decision(text):
     return intent, target
 
 
-async def _classify(gateway, capacity, limits, model_call_limit, prompt, context, *, strength=None, scoped=False):
+async def _classify(gateway, capacity, limits, model_call_limit, prompt, context, *, strength=None, scoped=False,
+                    complete=False):
     if getattr(getattr(gateway, "settings", None), "provider", None) != "local":
         return None, None, "A local inference provider is required to classify the software request."
     # Reserve enough of the total task allowance for actual work after routing.
@@ -113,7 +114,7 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
     serialized = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     if not Gateway.local_request_fits(budget, system, serialized, 96):
         data["recent_user_turns"] = []
-        for boundary in ((len(prompt),) if scoped else (900, 520, 240)):
+        for boundary in ((len(prompt),) if scoped or complete else (900, 520, 240)):
             data["request"] = prompt if len(prompt) <= boundary else prompt[:boundary * 3 // 4] + " … " + prompt[-boundary // 4:]
             serialized = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             if Gateway.local_request_fits(budget, system, serialized, 96):
@@ -186,11 +187,22 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
     return None, dict(budget.snapshot(), intent_events=route_events), detail
 
 
-async def select_strategy(message, context, *, gateway, capacity, limits, model_call_limit=None):
+async def select_strategy(message, context, *, gateway, capacity, limits, model_call_limit=None, ambiguous_page=False):
     if message.mode not in EXECUTION_MODES and (message.mode != "auto" or message.replies):
         return Strategy(message.mode)
     fast = delivery_intent(message.prompt, mode=message.mode, check_workspace=True)
     previous = (context["artifact"] or {}).get("mode")
+    if ambiguous_page:
+        # Only a fresh source build can supersede a request for clarification.
+        # Do not infer authority to interact, edit an existing target or use the network.
+        if (fast != DeliveryIntent() or previous or explicitly_read_only_check(message.prompt)
+                or translation_payload(message.prompt) or capability_question(message.prompt)):
+            return Strategy("local_page")
+        decision, usage, _ = await _classify(gateway, capacity, limits, model_call_limit, message.prompt,
+                                             context, strength=message.strength, complete=True)
+        if decision == ("build", "source"):
+            return Strategy("engineering", "build", model_usage=usage)
+        return Strategy("local_page", model_usage=usage)
     if fast.mode != "repository" and explicitly_read_only_check(message.prompt):
         if message.mode in EXECUTION_MODES:
             return Strategy(message.mode, "test")

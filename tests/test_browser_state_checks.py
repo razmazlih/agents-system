@@ -84,6 +84,25 @@ class ReverseChecks(unittest.TestCase):
                           {"#shelf": "#shelf > li:first-child"}})
         self.assertEqual(form_locators("Keep #shelf unchanged.", setup), {"prior_form": setup})
 
+        # An exact aggregate does not imply that a label is the entire text
+        # of a row. Keep row locators separate and never copy submitted data.
+        def locate(tag, selector="#shelf > li:first-child", *, duplicate=False, form=setup):
+            nodes = [{"tag": tag, "id": "shelf"}] * (2 if duplicate else 1)
+            return form_locators("Inspect " + selector, form, first + second, interface={"x.html": nodes})
+
+        for tag, target in (("ol", "li:first-child"), ("ul", ".match"), ("tbody", "tr:last-child")):
+            selector = "#shelf > " + target
+            hints = locate(tag, selector)
+            self.assertEqual(hints["prior_form"], setup)
+            self.assertEqual(hints["record_label_checks"][0]["under_requested_condition"],
+                             ["expect_text", selector, "matching label"])
+            self.assertNotIn("private", str(hints))
+            self.assertNotIn("confidential", str(hints))
+        for hints in (locate("output"), locate("ul", duplicate=True), locate("ul", "#shelf > li > .value"),
+                      locate("ul", form=dict(setup, result="#shelf")),
+                      locate("ul", form=dict(setup, fields=["#topic"]))):
+            self.assertNotIn("record_label_checks", hints)
+
     def test_prior_submit_comparisons_disclose_only_stable_ids_and_preserve_match_kind(self):
         from orchestration.browser_state_checks import form_locators, repeated_form
 

@@ -461,6 +461,13 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                                               {"recent": [], "artifact": None})
         self.assertEqual(decision, ("edit", "current"), error)
         self.assertEqual(requests[0]["format"], "json")
+        # Disambiguating an actual page operation from a new build must
+        # never lose the middle of a directive to a shortened prompt.
+        decision, _, error = await _classify(gateway, JobCapacity(limits), limits, None, "אבג" * 1200,
+                                              {"recent": [], "artifact": None}, complete=True)
+        self.assertIsNone(decision)
+        self.assertIn("cannot fit", error)
+        self.assertEqual(len(requests), 1)
         with self.assertRaises(InvalidReport):
             parse_delivery_decision('{"intent":"edit","target":"current","approved":true}')
 

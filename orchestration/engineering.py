@@ -5240,7 +5240,8 @@ class EngineeringRun:
                 prior = list(exercised)[:MAX_BROWSER_ACTIONS]
                 setup = repeated_form(saved["browser"].get("actions", ()))
                 if setup and not literal:
-                    enriched = dict(data, **form_locators(goal, setup, saved["browser"].get("actions", ())))
+                    enriched = dict(data, **form_locators(goal, setup, saved["browser"].get("actions", ()),
+                                                          interface=data["interface"]))
                     form = enriched["prior_form"]
                     if "result" in form:
                         submit_check = (f'use ["click_expect_change","{form["submit"]}","{form["result"]}",'
@@ -5261,7 +5262,8 @@ class EngineeringRun:
                                 "each with expect_text on the parent container ID alone. A row cannot stand for "
                                 "the entire collection. Omit redundant checks.")
                     if "record_label_checks" in enriched:
-                        guidance += ("\nUse record_label_checks for the applicable state only. "
+                        guidance += ("\nUse record_label_checks for labels within composite records only. "
+                                     "Keep exact checks for whole values and any explicitly required exact text. "
                                      "Immediately after setup apply the condition. Assert only matches "
                                      "using the restricted selector and expect_text. After clearing, use "
                                      "only the collection selector with expect_text for each restored label.")

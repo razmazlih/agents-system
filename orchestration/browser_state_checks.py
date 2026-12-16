@@ -33,13 +33,14 @@ def repeated_form(actions):
     return None
 
 
-def form_locators(goal, setup, actions=()):
+def form_locators(goal, setup, actions=(), *, interface=None):
     """Keep the comparison semantics of verified form outputs without their values."""
     pairs = {}
     for parent, sub in re.findall(r"(#[A-Za-z][\w-]{0,63})((?:[ \t]*>[ \t]*[A-Za-z.:#][\w.:#-]{0,63}){1,3})", goal):
         if len(parent + sub) <= 160 and len(pairs) < 4:
             pairs[parent] = parent + sub
     result = {"prior_form": setup, **({"container_to_restricted_selector": pairs} if pairs else {})}
+    rows = []
     if "result" not in setup:
         # A plain click has no exact result locator. Do not imply that an
         # assertion about part of a record was an exact match for its owner.
@@ -68,10 +69,24 @@ def form_locators(goal, setup, actions=()):
                  if len(samples) > 1 and selector != setup["submit"] and selector not in partial]
         if len(exact) == 1:
             result["prior_form"] = dict(setup, result=exact[0])
-        if rows := [s for s in partial if s in pairs]:
-            result["record_label_checks"] = [
-                {"under_requested_condition": ["expect_text", pairs[s], "matching label"],
-                 "whole_collection": ["expect_text", s, "each visible label"]} for s in rows]
+        rows = [s for s in partial if s in pairs]
+    elif pairs and interface and len(setup["fields"]) > 1:
+        # A known exact aggregate says nothing about the text of an entire
+        # record. Offer label locators only for unambiguous collection rows.
+        tags = {}
+        for group in interface.values():
+            for item in group:
+                if item.get("id"):
+                    tags.setdefault("#" + item["id"], []).append(item.get("tag"))
+        for parent, restricted in pairs.items():
+            if (parent in (*setup["fields"], setup["result"], setup["submit"])
+                    or tags.get(parent) not in (["ol"], ["ul"], ["tbody"]) or restricted.count(">") != 1):
+                continue
+            rows.append(parent)
+    if rows:
+        result["record_label_checks"] = [
+            {"under_requested_condition": ["expect_text", pairs[s], "matching label"],
+             "whole_collection": ["expect_text", s, "each visible label"]} for s in rows]
     return result
 
 

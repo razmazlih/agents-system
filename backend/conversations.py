@@ -18,7 +18,7 @@ from execution.protocol import ExecutionError
 from integrations.public_data import carries_private_data
 from memory.conversations import ConversationConflict, ProjectConflict, build_project
 from orchestration.delivery_intent import build_subject
-from orchestration.local_page_intent import local_page_intent
+from orchestration.local_page_intent import ambiguous_source_brief, local_page_intent
 from orchestration.web_intent import conversation_web_exclusion, explicit_web_lookup, web_intent
 from security.ingress import writer
 
@@ -215,7 +215,15 @@ async def _route_message(request, project, conversation, message, submission, su
     page_action = local_page_intent(message.prompt) if (
         message.mode == "auto" and not message.replies and message.editable_paths is None
     ) else None
-    if page_action is not None:
+    selected = None
+    if page_action is None or (page_action == {} and message.quick_start and ambiguous_source_brief(message.prompt)):
+        selected = await select_strategy(
+            message, context, gateway=getattr(supervisor.orchestrator, "gateway", None), capacity=supervisor.capacity,
+            limits=supervisor.limits, model_call_limit=supervisor.model_call_limit,
+            ambiguous_page=page_action is not None)
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
+    if selected is None or selected.mode == "local_page":
         source = page_action.pop("source", None)
         artifact = context["artifact"] or {}
         revision = (artifact.get("revision") if source != "import" and artifact.get("mode") == "engineering"
@@ -226,13 +234,9 @@ async def _route_message(request, project, conversation, message, submission, su
                         **({"project_scope": context["project_build"]["project_scope"]}
                            if revision and context.get("project_build") else {})},
             delivery_route={"head": context["head"], "mode": "local_page", "intent": "interact"},
+            routing_usage=selected.model_usage if selected else None,
             submission=submission, submission_diagnostic=submission_diagnostic,
         )
-    selected = await select_strategy(
-        message, context, gateway=getattr(supervisor.orchestrator, "gateway", None), capacity=supervisor.capacity,
-        limits=supervisor.limits, model_call_limit=supervisor.model_call_limit)
-    if asyncio.current_task().cancelling():
-        raise asyncio.CancelledError
     mode, blocker = selected.mode, selected.blocker
     if selected.local_answer:
         submission_diagnostic["answer_policy"] = selected.intent

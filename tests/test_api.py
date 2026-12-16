@@ -370,6 +370,59 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([p["id"] for p in projects], ["default", existing["id"]])
             self.assertEqual((await client.get(f"{chats}/{chat}", headers=headers)).json()["messages"], [])
 
+    async def test_quick_start_disambiguates_page_behavior_without_authorizing_existing_actions(self):
+        headers = self.auth()
+        chats = "/api/projects/default/conversations"
+        briefs = (
+            "A keyboard practice tool would help. Save it as index.html. Press a key to start.",
+            "חסר לי כלי לתרגול. בקובץ index.html יהיה אפשר ללחוץ על כרטיס כדי להפוך אותו.",
+            "Build an interactive notebook as index.html. Click a row to expand.",
+            "תבנה לי אפליקציה ב-index.html. אפשר ללחוץ על מספר.",
+        )
+        async with self.server() as client:
+            state = self.app.state
+            broker = state.execution_broker = AsyncMock()
+            broker.strategies.return_value = {"engineering"}
+            broker.call.return_value = {"files": []}
+            state.conversation_runs.engineering = object()
+
+            async def submit(prompt, decision, *, classify=True):
+                key = secrets.token_hex(16)
+                created = await client.post(chats, headers=headers, json={"request_id": key, "title": "Draft"})
+                chat = created.raise_for_status().json()["id"]
+                path = f"{chats}/{chat}/messages"
+                message = {"request_id": key, "quick_start": True, "prompt": prompt}
+                with patch.object(state.conversation_runs, "_dispatch", side_effect=lambda run: run), \
+                        patch("backend.strategy_routing._classify", return_value=(decision, {"calls": 1}, None)) as infer:
+                    response = await client.post(path, headers=headers, json=message)
+                    result = response.raise_for_status().json()
+                self.assertEqual(infer.await_count, int(classify))
+                if classify:
+                    self.assertTrue(infer.await_args.kwargs["complete"])
+                    self.assertEqual(infer.await_args.args[4], prompt)
+                if classify and decision == ("build", "source"):
+                    self.assertEqual((result["strategy"], result["project"]), ("engineering", "quick-" + chat))
+                else:
+                    self.assertEqual((result["strategy"], result["project"]), ("local_page", "default"))
+
+            for decision in (None, ("other", "none"), ("edit", "current"), ("build", "managed")):
+                await submit(briefs[0], decision)
+            for prompt in (
+                "On index.html, press #go.",
+                "From an earlier step. Click #go on the imported page.",
+                "The preview is ready. On index.html, press the green control.",
+                "My request follows. Please click #add in index.html.",
+                "Enter the value. Set #rate to 5 in index.html and click #run.",
+                "Click a button. The target is index.html.",
+                "Run the test on index.html. Press #start.",
+                "פתח את index.html. לחץ על הכפתור.",
+            ):
+                await submit(prompt, ("build", "source"), classify=False)
+            broker.strategies.assert_not_awaited()
+            for prompt in briefs:
+                await submit(prompt, ("build", "source"))
+            self.assertEqual(broker.call.await_count, len(briefs))
+
     async def test_project_builds_survive_chats_and_serialize_writers_without_sharing_turns(self):
         # Inject verified receipt fields at the worker boundary. No model is evaluated here.
         from backend.conversation_runs import ConversationRuns
