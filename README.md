@@ -81,7 +81,11 @@ cd agents-system
 
 ## איך בקשה עוברת במערכת
 
-אפשר לבקש ב־Auto תיקון בקובץ קיים ולציין מה לשמור. לדוגמה, ״תקן את העיגול בקובץ invoice.py. אל תשנה את הבדיקות.״ Relay בודקת שהקובץ שייך לפרויקט ושה־Broker מאפשר לערוך אותו. בקשת הסבר או הוראה להמתין לאישור נשארת בשיחה. אחרי אימות אפשר לעיין בשינוי המוצע לפני אימוץ.
+אפשר לבקש ב־Auto תיקון בקובץ קיים ולציין מה לשמור. לדוגמה, ״תקן את העיגול בקובץ invoice.py. אל תשנה את הבדיקות.״ Relay בודקת שהקובץ שייך לפרויקט ושה־Broker מאפשר לערוך אותו. בקשת הסבר נשארת בשיחה. אם מבקשים להמתין לאישור, העריכה נעצרת. אחרי אימות אפשר לעיין בשינוי המוצע לפני אימוץ.
+
+בקובץ Python עם פונקציה אחת אפשר לבקש לשמור גם על החתימה. אם Relay מזהה הגבלה כזאת, ה־Broker בודק שכל מה שמחוץ לגוף הפונקציה נשאר זהה. כשאי אפשר לקבוע באיזו פונקציה מדובר, העריכה נעצרת. כשמבקשים במפורש גוף פונקציה ללא ייבואים, הבדיקה מחמירה וחלה על המודול כולו. גם ייבוא שכבר קיים עלול לעצור את התיקון.
+
+בקשה ישירה לבנות או לעדכן פרויקט ולמסור ZIP עלולה לכלול הוראות סותרות. כש־Auto מזהה סתירה כזו, היא מבקשת הבהרה לפני יצירת התוצר. בקשת הסבר על מסירת ZIP עדיין יכולה לקבל תשובה בשיחה.
 
 כשמבקשים לעדכן אתר שנמסר באותה שיחה, Relay בודקת את השינוי ומריצה שוב את בדיקות הגרסה הקודמת. אם תוכנית הבדיקות סותרת את עצמה, המודל יכול לתקן אותה בתוך התקציב שנשאר. ב[ניסוי המקומי](docs/validation/relay-adaptive-mac-2026-12-16.md) נבדקו גם תוצרים שהורדו מהצ׳אט. רמז המבוסס על בדיקה מוצלחת משיחה קודמת באותו פרויקט לא הראה שיפור עקבי ונשאר מחוץ לצ׳אט.
 
@@ -118,8 +122,8 @@ cd agents-system
 | ממשק, שיחה ומקורות | [ממשק השיחה](frontend/conversations.js) · [תצוגת המקורות](frontend/chat-sources.js) · [API לשיחות](backend/conversations.py) · [אחסון שיחות](memory/conversations.py) |
 | סביבת פיתוח ותוצרים | [ניווט וכלי הפרויקט](docs/UNIFIED_FRONTEND.md) · [פעולות בסביבת הפיתוח](frontend/development.js) · [פרופיל React/Vite](execution/web_builds.py) · [כפתורים ובדיקות דפדפן](orchestration/browser_control_binding.py) · [מצב אימות](frontend/delivery-state.js) · [תצוגה והורדה](frontend/engineering.js) |
 | בחירת מסלול, מודלים ואימות | [ניתוב תוכנה](backend/strategy_routing.py) · [תכנון אדפטיבי](orchestration/adaptive.py) · [שער המודלים](models/gateway.py) |
-| עריכת מאגר קיים | [מטרת הבקשה והגבלות](orchestration/delivery_intent.py) · [כשירות קובצי המקור](execution/repository_edits.py) · [גבולות שינוי בפונקציה](execution/function_scope.py) · [לולאת תיקון](orchestration/repository_agent.py) |
-| המשך פרויקט ובדיקת תוצר | [החלטות עריכה](orchestration/engineering_actions.py) · [ייבואים בטיוטת React](orchestration/draft_imports.py) · [בחירת גרסה לתיקון](orchestration/candidate_loop.py) · [בדיקות שינוי מצב בדפדפן](orchestration/browser_state_checks.py) · [בדיקת עומס מחודשת](models/thermal_recovery.py) |
+| עריכת מאגר קיים | [מטרת הבקשה והגבלות](orchestration/delivery_intent.py) · [כשירות קובצי המקור](execution/repository_edits.py) · [גבולות שינוי בפונקציה](execution/function_scope.py) · [אימות במתווך](execution/repository_checks.py) · [לולאת תיקון](orchestration/repository_agent.py) |
+| המשך פרויקט ובדיקת תוצר | [החלטות עריכה](orchestration/engineering_actions.py) · [ייבואים בטיוטת React](orchestration/draft_imports.py) · [בחירת גרסה לתיקון](orchestration/candidate_loop.py) · [תכנון בדיקות מצב](orchestration/browser_state_checks.py) · [בדיקת תיבות סימון בדפדפן](execution/browser_driver.py) · [בדיקת עומס מחודשת](models/thermal_recovery.py) |
 | ניסוי ושימוש במדיניות | [למידה מקומית](docs/CONTINUOUS_LEARNING.md) · [איתותים ללא תוכן השיחה](memory/task_observations.py) · [ניסוי בחירת מודל](lab/model_study.py) · [בדיקה על משימות חדשות](lab/model_retest.py) · [תחום האישור](lab/learning/policies.py) · [בחירת מדיניות](backend/runtime_policy.py) · [אפשרויות הצ׳אט](frontend/chat-strategy.js) |
 | ביצוע תוכנה ומסירה | [מתזמן השיחות](backend/conversation_runs.py) · [מנוע הפעולות](orchestration/action_engine.py) · [פעולות בניית מקור](orchestration/source_actions.py) · [גרסאות מאומתות](execution/engineering_revisions.py) |
 | חקירה ותיקון של טיוטה | [בחירת פעולה ושמירת התקדמות](orchestration/engineering_actions.py) · [תצפיות בסביבה מבודדת](execution/engineering_explore.py) · [אימות חוזר](orchestration/candidate_loop.py) |

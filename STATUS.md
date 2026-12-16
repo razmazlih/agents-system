@@ -2,7 +2,7 @@
 
 ## Scoped Auto repairs and local learning · 2026-12-16
 
-The [Mac development runs](docs/validation/relay-adaptive-mac-2026-12-16.md) verified more scoped repairs on a fixed model. A separate unseen internal set improved from three to four verified deliveries out of five. The first transfer attempt on another set lost a delivery. A new paired replay recovered it. Multiple-turn edits, model selection and transfer of learned strategies still need independent evidence. No runtime policy was promoted.
+The [Mac development runs](docs/validation/relay-adaptive-mac-2026-12-16.md) improved reviewable Python fixes with a fixed model and delivered both versions of a release checklist. A familiar mixed set went from 1 to 4 of 5 on replay. First-use results were mixed. The internal 20-task comparison went from 7 to 6 at `b06415e`. A later set of five new repairs tied at 3 with both discussion controls passing at `e2fe7c0`. Six tagged Auto pairs tied at 3 correct per arm with unchanged worker counts. No policy was promoted. The branch remains under review. The installed service was not replaced.
 
 ## Verified arithmetic in Auto · 2026-12-15
 

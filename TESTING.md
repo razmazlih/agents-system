@@ -30,8 +30,9 @@ For the [Mac Auto and learning changes](docs/validation/relay-adaptive-mac-2026-
 ```sh
 python -m unittest tests.test_auto_delivery_acceptance tests.test_repository_agent tests.test_repository_checks tests.test_repository_edits tests.test_engineering
 python -m unittest tests.test_runtime_policy tests.test_lab_model_policy tests.test_lab_model_retest tests.test_adaptive_gateway tests.test_automations_api
-python -m unittest tests.test_execution_strength tests.test_engineering_actions tests.test_native_acceptance
+python -m unittest tests.test_execution_strength tests.test_engineering_actions tests.test_native_acceptance tests.test_web_builds.WebPolicyTests
 python -m unittest tests.test_exact_checks tests.test_adaptive tests.test_lab_observations
+python -m unittest tests.test_browser_state_checks tests.test_execution_delivery
 ```
 
 For supplemental native runs, choose an installed tag, its canonical `sha256:` manifest digest, a literal loopback API URL ending in `/v1`, a private fresh output directory and the existing execution image ID. The first command also needs the execution broker prerequisites. The automation check uses a disposable server and synthetic events.
