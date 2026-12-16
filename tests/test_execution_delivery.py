@@ -16,8 +16,10 @@ import os
 from pydantic import ValidationError
 
 from execution import delivery
+from execution.broker import Broker
 from execution.browser import MAX_BROWSER_ACTIONS, BrowserCheck, check_browser
 from execution.browser_driver import BROWSER_DRIVER
+from execution.protocol import ExecutionError
 from execution.sandbox import ContainerSandbox
 
 
@@ -63,6 +65,207 @@ class DeliveryTests(TestCase):
         self.assertNotIn("allow-same-origin", headers["Content-Security-Policy"])
         self.assertEqual(self.response(base + "content/app.js")[2]["Access-Control-Allow-Origin"], "null")
         self.assertEqual(self.response(base + "content/app.py")[0], 404)
+
+    def test_retained_preview_follows_the_checked_page_on_delivery_reopen_and_interaction(self):
+        with TemporaryDirectory() as root:
+            conversation = "7" * 32
+            browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+            broker = Broker(Path(root), SimpleNamespace(), self.service, browser=browser)
+
+            def deliver(scope, filename, text, path):
+                base = broker.dispatch("demo", "engineering.inspect", scope)["base"]
+                edit = dict(path=filename, content=f"<h1>{text}</h1>", expected_sha256=None)
+                action = dict(type="expect_text_exact", selector="h1", text=text)
+                proof = broker.dispatch("demo", "engineering.verify", dict(
+                    scope, base=base, edits=[edit], browser=dict(path=path, actions=[action]),
+                    replay_previous_browser="revision" in scope))
+                result = broker.dispatch("demo", "engineering.deliver", dict(
+                    conversation=conversation, ticket=proof["ticket"]))
+                archive = self.response(result["download_url"])[1]
+                self.assertEqual(sha256(archive).hexdigest(), proof["archive_sha256"])
+                with ZipFile(BytesIO(archive)) as files:
+                    self.assertEqual(files.read(filename), edit["content"].encode())
+                return result
+
+            old = deliver(dict(conversation=conversation, fresh=True), "index.html", "Prior", "/")
+            path = "/reports/current.html?view=totals&unit=kg"
+            updated = deliver(dict(conversation=conversation, revision=old["revision"]),
+                              "reports/current.html", "Current", path)
+            self.assertEqual([c.args[2].path for c in browser.call_args_list], ["/", "/", path])
+            retained = dict(conversation=conversation, revision=updated["revision"])
+            broker = Broker(Path(root), SimpleNamespace(), self.service, browser=browser)
+            reopened = broker.dispatch("demo", "engineering.reopen", retained)
+            self.assertEqual(reopened["sha256"], updated["sha256"])
+            self.assertIn(b'src="content/index.html"', self.response(old["preview_url"])[1])
+            for receipt in (updated, reopened):
+                wrapper = self.response(receipt["preview_url"])[1]
+                self.assertIn(b'src="content/reports/current.html?view=totals&amp;unit=kg"', wrapper)
+                self.assertEqual(self.response(receipt["preview_url"] + "content" + path,
+                                               dest="iframe")[:2], (200, b"<h1>Current</h1>"))
+            action = dict(type="fill_click_read_number", selector="#count", unchanged_selector="#limit",
+                          control_selector="#sum", result_selector="#result", text="3")
+            broker.dispatch("demo", "browser.check", dict(retained, check=dict(viewports=[1280], actions=[action])))
+            self.assertEqual(browser.call_args.args[2].path, path)
+            browser.reset_mock()
+            with self.assertRaises(ExecutionError) as denied:
+                broker.dispatch("demo", "browser.check", dict(
+                    retained, check=dict(path="/index.html", viewports=[1280], actions=[action])))
+            self.assertEqual(denied.exception.code, "page_target_required")
+            browser.assert_not_called()
+
+    def test_reverified_revision_keeps_each_tickets_own_browser_evidence(self):
+        with TemporaryDirectory() as root:
+            conversation = "9" * 32
+            browser = Mock()
+            broker = Broker(Path(root), SimpleNamespace(), self.service, browser=browser)
+            scope = dict(conversation=conversation, fresh=True)
+            base = broker.dispatch("demo", "engineering.inspect", scope)["base"]
+            edits = [dict(path="ui/index.html", content="<h1>Live</h1>", expected_sha256=None)]
+            action = dict(type="expect_text", selector="h1", text="Live")
+            args = dict(scope, base=base, edits=edits, browser=dict(entry="ui", actions=[action]))
+            first = None
+            for suffix in (b"first", b"second", None):
+                image = b"\x89PNG\r\n\x1a\n" + suffix if suffix else None
+                browser.return_value = ({"passed": True, "viewports": []}, image)
+                verified = broker.dispatch("demo", "engineering.verify", args)
+                delivery_args = dict(conversation=conversation, ticket=verified["ticket"])
+                result = broker.dispatch("demo", "engineering.deliver", delivery_args)
+                self.assertEqual(result, broker.dispatch("demo", "engineering.deliver", delivery_args))
+                first = first or result
+                self.assertEqual(first["revision"], result["revision"])
+                if image:
+                    self.assertEqual(self.response(result["screenshot"]["screenshot_url"])[1], image)
+                else:
+                    self.assertNotIn("screenshot", result)
+            retained = dict(conversation=conversation, revision=first["revision"])
+            self.assertEqual(broker.dispatch("demo", "engineering.reopen", retained), first)
+            interaction = dict(type="fill_click_read_number", selector="#n", unchanged_selector="#x",
+                               control_selector="#button", result_selector="#out", text="8")
+            check = dict(viewports=[390], actions=[interaction])
+            broker.dispatch("demo", "browser.check", dict(retained, check=check))
+            self.assertEqual(browser.call_args.args[2].entry, "ui")
+            with self.assertRaises(ExecutionError):
+                broker.dispatch("demo", "browser.check", dict(retained, check=dict(check, entry="other")))
+
+    def test_passing_browser_on_non_html_never_issues_a_ticket_for_another_page(self):
+        with TemporaryDirectory() as root:
+            browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+            broker = Broker(Path(root), SimpleNamespace(), self.service, browser=browser)
+            base = broker.dispatch("demo", "engineering.inspect", {})["base"]
+            edits = [dict(path=name, content=body, expected_sha256=None)
+                     for name, body in (("index.html", "Other"), ("status.txt", "Ready"))]
+            action = dict(type="expect_text", selector="body", text="Ready")
+            proof = broker.dispatch("demo", "engineering.verify", dict(
+                base=base, edits=edits, browser=dict(path="/status.txt", actions=[action])))
+            self.assertTrue(proof["browser"]["passed"])
+            self.assertFalse(proof["ok"])
+            self.assertEqual(proof["error"], "preview_entry_unavailable")
+            self.assertNotIn("ticket", proof)
+
+    def test_checked_directory_entry_keeps_build_scope_in_storage_and_rejects_missing_html(self):
+        source = {"index.html": b"unbuilt", "dist/index.html": b"other", "dist/views/index.htm": b"checked",
+                  "dist/app.js": b"script", "dist/debug.txt": b"not a document"}
+        result = self.service.publish("project", source, entry="dist/index.html", checked_path="/views/?filter=%22&title=<note>",
+                                      isolated_storage=True)
+        wrapper = self.response(result["preview_url"])[1]
+        child = re.search(rb'src="([^"]+)"', wrapper)[1].decode()
+        host = urlsplit(child).netloc
+        self.assertTrue(child.endswith("/content/dist/views/index.htm?filter=%22&amp;title=&lt;note&gt;"))
+        self.assertEqual(self.response(child, host=host, dest="iframe")[:2], (200, b"checked"))
+        prefix = child.partition("?")[0].removesuffix("dist/views/index.htm")
+        self.assertEqual(self.response(prefix + "dist/app.js", host=host)[0], 200)
+        self.assertEqual(self.response(prefix + "index.html", host=host, dest="iframe")[0], 404)
+        for path in ("/missing/", "/debug.txt", "/%2e%2e/index.html", "//example.org/index.html"):
+            with self.subTest(path=path):
+                receipt = self.service.publish("project", source, entry="dist/index.html", checked_path=path)
+                self.assertIsNone(receipt["preview_url"])
+
+    def test_checked_local_assets_match_the_document_directory_and_type_before_browser(self):
+        browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+        job = SimpleNamespace(exit_code=0, stdout="", stderr="", duration_ms=1, artifacts={})
+        with TemporaryDirectory() as root:
+            def verify(markup):
+                broker = Broker(Path(root), SimpleNamespace(run=Mock(return_value=job)), self.service, browser=browser)
+                scope = dict(conversation="8" * 32, fresh=True)
+                base = broker.dispatch("demo", "engineering.inspect", scope)["base"]
+                source = {"public/index.html": '<h1>Summary</h1>', "outside.js": "void 0",
+                          "public/views/report.html": '<h1>Report</h1>\n' + markup,
+                          "public/lib/view.mjs": "void 0", "public/views/ui/theme.css": "h1{color:navy}"}
+                actions = [dict(type="navigate", path="/views/report.html"),
+                           dict(type="expect_text", selector="h1", text="Report")]
+                edits = [dict(path=name, content=value, expected_sha256=None) for name, value in source.items()]
+                proof = broker.dispatch("demo", "engineering.verify", dict(
+                    scope, base=base, edits=edits, browser=dict(entry="public", actions=actions)))
+                return broker, proof
+
+            for tag, kind in (
+                ('<script src="/lib/view.mjs"></script>', "script"),
+                ('<script src="../lib/missing.js?cache=redacted"></script>', "script"),
+                ('<script src="../../outside.js"></script>', "script"),
+                ('<script src="bad.js" src="../lib/view.mjs"></script>', "script"),
+                ('<script src="../lib%2f..%2flib%2fview.mjs"></script>', "script"),
+                ('<script src="%2e%2e/%2e%2e/outside.js"></script>', "script"),
+                ('<script src="ui/theme.css"></script>', "script"),
+                ('<script src="https://example.invalid/a.js?cache=redacted"></script>', "script"),
+                ('<link rel="StyleSheet" href="/views/ui/theme.css">', "stylesheet"),
+                ('<link rel="stylesheet" href="theme.css">', "stylesheet"),
+                ('<link rel="stylesheet" href="../lib/view.mjs">', "stylesheet"),
+            ):
+                with self.subTest(tag=tag):
+                    _, proof = verify(tag)
+                    self.assertFalse(proof["ok"])
+                    self.assertNotIn("ticket", proof)
+                    self.assertIn("public/views/report.html", proof["error"])
+                    self.assertIn("line 2", proof["error"])
+                    self.assertIn(kind, proof["error"])
+                    self.assertNotIn("redacted", str(proof))
+            browser.assert_not_called()
+            broker, proof = verify('<script type="module" src="../lib/view.mjs?v=2"></script>'
+                           '<link href="./ui/%74heme.css#main" rel="StyleSheet">'
+                           '<script type="application/json" src="/ignored.json"></script>'
+                           '<script nomodule src="legacy.js"></script>'
+                           '<template><script src="/unused.js"></script></template>')
+            self.assertTrue(proof["ok"])
+            self.assertIn("ticket", proof)
+            browser.assert_called_once()
+
+            old = broker.dispatch("demo", "engineering.deliver", dict(conversation="8" * 32, ticket=proof["ticket"]))
+            scope = dict(conversation="8" * 32, revision=old["revision"])
+            retained = broker.dispatch("demo", "engineering.inspect", scope)
+            prior = next(row for row in retained["files"] if row["path"] == "public/views/report.html")
+            broken = dict(path=prior["path"], content='<script src="/missing.js"></script>',
+                          expected_sha256=prior["sha256"])
+            action = dict(type="expect_text", selector="h1", text="Summary")
+            result = broker.dispatch("demo", "engineering.verify", dict(
+                scope, base=retained["base"], edits=[broken], replay_previous_browser=True,
+                browser=dict(entry="public", actions=[action])))
+            self.assertFalse(result["ok"])
+            self.assertIn(prior["path"], result["error"])
+            self.assertNotIn("ticket", result)
+            browser.assert_called_once()
+            self.assertEqual(self.response(old["preview_url"])[0], 200)
+
+    def test_static_assets_use_built_output_and_withhold_broken_legacy_preview(self):
+        built = {"dist/index.html": b'<script src="./app.js"></script><link rel="stylesheet" href="./app.css">',
+                 "dist/app.js": b"void 0", "dist/app.css": b"body{}"}
+        job = SimpleNamespace(exit_code=0, stdout="", stderr="", duration_ms=1, artifacts=built)
+        with TemporaryDirectory() as root:
+            browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+            broker = Broker(Path(root), SimpleNamespace(run=Mock(return_value=job)), self.service, browser=browser)
+            source = {"index.html": '<script src="/source.js"></script>',
+                      "package.json": '{"scripts":{"build":"fixture"}}'}
+            proof = broker.dispatch("demo", "engineering.verify", dict(
+                base=broker.dispatch("demo", "engineering.inspect", {})["base"],
+                edits=[dict(path=name, content=value, expected_sha256=None) for name, value in source.items()],
+                browser=dict(entry="dist", actions=[dict(type="expect_text", selector="body", text="App")]),
+                build_outputs=list(built)))
+            receipt = broker.dispatch("demo", "engineering.deliver", dict(ticket=proof["ticket"]))
+            self.assertEqual(self.response(receipt["preview_url"] + "content/dist/app.js")[:2], (200, b"void 0"))
+            legacy = dict(built)
+            del legacy["dist/app.js"]
+            old = self.service.publish("demo", legacy, entry="dist/index.html")
+            self.assertIsNone(old["preview_url"])
+            self.assertEqual(self.response(old["download_url"])[0], 200)
 
     def test_browser_storage_preview_has_its_own_origin_and_no_network_or_downloads(self):
         files = {"index.html": b"<h1>Stored notes</h1>", "app.js": b"void 0", "server.py": b"print(1)"}
@@ -559,6 +762,8 @@ class BrowserProtocolTests(TestCase):
         self.assertEqual(BrowserCheck(actions=[step]).actions[0].result_selector, "#selection")
         for before, after, expected in (("waiting", "ready", True),
                                         ("ready", "ready", "text_unchanged"),
+                                        (False, "ready", True),
+                                        ("waiting", False, "control_hidden"),
                                         ("waiting", "other", "text_mismatch")):
             with self.subTest(before=before, after=after):
                 namespace = {"__name__": "browser_driver_fixture"}
@@ -752,6 +957,34 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_text_proof_needs_rendered_output_and_reachable_controls(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        button = '<button id="pick">Pick</button>'
+        click = {"type": "click_expect_change", "selector": "#pick", "result_selector": "#out", "text": "Blue"}
+        exact = {"type": "expect_text_exact", "selector": "#out", "text": "Blue"}
+        script = (b"document.querySelector('#pick').onclick=()=>{const out=document.querySelector('#out');"
+                  b"out.hidden=false;out.textContent='Blue'}")
+        for source, actions, failure in (
+            ('<p id="out" hidden>Blue</p>', [exact], "control_hidden"),
+            ('<p id="out">Red<span hidden>Blue</span></p>', [dict(exact, type="expect_text")], "text_mismatch"),
+            ('<p id="out" style="height:0;overflow:hidden">Blue</p>', [exact], "text_mismatch"),
+            ('<p id="out">Bl<span style="display:contents">ue</span></p>', [exact], None),
+            ('<p id="out" style="position:fixed;inset:0;z-index:3;margin:0">Red</p>', [click], "control_hidden"),
+            ('<div inert><input id="out"></div>', [dict(exact, type="fill")], "control_hidden"),
+            ('<style>#pick{margin-top:1600px}</style><p id="out">Red</p>', [click], None),
+            ('<p id="out" style="visibility:hidden">Red</p>', [click], "control_hidden"),
+            ('<input id="out" hidden>', [dict(exact, type="fill")], "control_hidden"),
+            ('<p id="out" hidden>Blue</p>', [click, exact], None),
+            ('<p id="out"></p>', [dict(exact, text=""), click], None),
+        ):
+            with self.subTest(source=source, actions=actions):
+                files = {"index.html": (button + source + '<script src="ui.js"></script>').encode(),
+                         "ui.js": script}
+                report, _ = check_browser(sandbox, files, BrowserCheck(viewports=[390], actions=actions))
+                self.assertEqual(report["passed"], failure is None, report)
+                self.assertEqual(report["viewports"][0]["checks"][1].get("failure_reason"), failure)
+
     def test_expect_checked_reads_live_state_without_clicking_or_dispatching_events(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
                                    socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))

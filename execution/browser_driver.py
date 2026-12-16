@@ -29,15 +29,55 @@ HEIGHT = 800
 PRIVATE_INPUT_CHECKS = ("expect_value_exact", "expect_checked")
 EVIDENCE = Path("/tmp/relay-controller/browser-evidence")
 EXACT_TEXT = r"""
+var visible = element => element && element.checkVisibility({
+    opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
+});
+var reachable = element => {
+    if (!visible(element) || element.closest('[inert]')) return false;
+    element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    const {x, y, width, height} = element.getBoundingClientRect();
+    return width > 0 && height > 0 && element.contains(document.elementFromPoint(
+        (Math.max(0, x) + Math.min(innerWidth, x + width)) / 2,
+        (Math.max(0, y) + Math.min(innerHeight, y + height)) / 2));
+};
+var renderedText = element => {
+    // Keep DOM whitespace and the existing list contract, but never count
+    // script source, hidden descendants or an opacity-zero decoy as output.
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const parts = [];
+    for (let node; (node = walker.nextNode());) {
+        let box = node.parentElement;
+        while (box && getComputedStyle(box).display === 'contents') box = box.parentElement;
+        if (!visible(box)) continue;
+        if (node.data.trim()) {
+            range.selectNodeContents(node);
+            const rect = range.getBoundingClientRect();
+            if (!rect.width || !rect.height) continue;
+            for (; box; box = box.parentElement) {
+                const style = getComputedStyle(box);
+                const clipped = axis => ['hidden', 'clip'].includes(style[axis]);
+                if (!clipped('overflowX') && !clipped('overflowY')) continue;
+                const bounds = box.getBoundingClientRect();
+                if ((clipped('overflowY') && (!bounds.height || rect.bottom <= bounds.top || rect.top >= bounds.bottom)) ||
+                    (clipped('overflowX') && (!bounds.width || rect.right <= bounds.left || rect.left >= bounds.right)))
+                    break;
+            }
+            if (box) continue;
+        }
+        parts.push(node.data);
+    }
+    return parts.join('');
+};
 var exactText = (element, expected) => {
-    if (!element) return null;
-    const raw = element.textContent.trim();
+    if (!visible(element)) return null;
+    const raw = renderedText(element).trim();
     if (!expected.includes('\n') || !element.matches('ul, ol')) return raw;
     const nodes = Array.from(element.childNodes).filter(node =>
-        node.nodeType === Node.ELEMENT_NODE ||
+        (node.nodeType === Node.ELEMENT_NODE && visible(node)) ||
         (node.nodeType === Node.TEXT_NODE && node.textContent.trim()));
     if (!nodes.every(node => node.nodeName === 'LI')) return raw;
-    const rows = nodes.map(node => node.textContent.trim()).join('\n');
+    const rows = nodes.map(node => renderedText(node).trim()).join('\n');
     return raw === expected ? raw : rows;
 };
 """
@@ -287,23 +327,22 @@ class Chrome:
                 ) || 'control_visible';
             }
             if (!element) return 'selector_missing';
+            if (!visible(element)) return 'control_hidden';
             if (ACTION.type === 'expect_direction') {
                 return getComputedStyle(element).direction === ACTION.direction || 'direction_mismatch';
             }
-            if (ACTION.type === 'expect_text') return element.textContent.includes(ACTION.text) || 'text_mismatch';
+            if (ACTION.type === 'expect_text') return renderedText(element).includes(ACTION.text) || 'text_mismatch';
             if (ACTION.type === 'expect_text_exact') return exactText(element, ACTION.text) === ACTION.text || 'text_mismatch';
+            if (element.matches(':disabled') || element.closest('[aria-disabled="true" i]')) return 'control_disabled';
+            if (!reachable(element)) return 'control_hidden';
             if (ACTION.type === 'set_checked') {
                 if (document.querySelectorAll(ACTION.selector).length !== 1) return 'selector_ambiguous';
                 if (!(element instanceof HTMLInputElement) || element.type !== 'checkbox')
                     return 'control_not_fillable';
-                if (element.matches(':disabled')) return 'control_disabled';
-                if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return 'control_hidden';
                 if (element.checked !== ACTION.checked) element.click();
                 return element.checked === ACTION.checked || 'value_rejected';
             }
             if (ACTION.type === 'click') {
-                if (element.disabled) return 'control_disabled';
-                if (!element.getClientRects().length) return 'control_hidden';
                 element.click();
                 return true;
             }
@@ -347,13 +386,13 @@ class Chrome:
         prefix += """
         function sampleResult() {
             const element = document.querySelector(ACTION.result_selector);
+            if (!element) return null;
+            if (!visible(element)) return false;
             if (!ACTION.text_parts?.length) {
                 return exactText(element, ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null;
             }
-            if (!element) return null;
-            if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
-            const text = element.innerText ?? '';
-            return ACTION.text_parts.every(part => text.includes(part));
+            const text = renderedText(element);
+            return ACTION.text_parts.every(part => text.includes(part)) ? true : 'mismatch';
         }
         """
         click = """(() => {
@@ -361,8 +400,8 @@ class Chrome:
             try {
                 const control = document.querySelector(ACTION.selector);
                 if (!control) return 'selector_missing';
-                if (control.disabled) return 'control_disabled';
-                if (!control.getClientRects().length) return 'control_hidden';
+                if (control.matches(':disabled') || control.closest('[aria-disabled="true" i]')) return 'control_disabled';
+                if (!reachable(control)) return 'control_hidden';
                 const before = sampleResult();
                 control.click();
                 return [before];
@@ -390,6 +429,8 @@ class Chrome:
             if isinstance(after, list) and len(after) == 1:
                 if after[0] is None:
                     outcome = "selector_missing"
+                elif after[0] is False:
+                    outcome = "control_hidden"
                 elif step.get("text_parts"):
                     if after[0] is True and before[0] is not True:
                         return True
@@ -407,7 +448,7 @@ class Chrome:
 
     def fill_click_read_number(self, step):
         """Validate one form interaction and measure its DOM result in this viewport."""
-        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; "
+        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; " + EXACT_TEXT
         find = r"""const select = key => {
             const selector = ACTION[key];
             if (!selector.startsWith('label:')) return document.querySelectorAll(selector);
@@ -445,7 +486,7 @@ class Chrome:
             if (matches.some(nodes => nodes.length === 0)) return 'selector_missing';
             const nodes = matches.map(found => found[0]);
             if (new Set(nodes).size !== nodes.length) return 'selector_ambiguous';
-            if (nodes.some(node => !node.getClientRects().length || getComputedStyle(node).visibility !== 'visible'))
+            if (nodes.some(node => !visible(node) || !node.getClientRects().length))
                 return 'control_hidden';
             const [field, preserved, control, result] = nodes;
             const fieldPrototype = node => {
@@ -465,13 +506,14 @@ class Chrome:
             if (control.matches(':disabled') || control.getAttribute('aria-disabled') === 'true')
                 return 'control_disabled';
             const snapshot = () => {
-                const value = result.textContent.trim();
+                const value = renderedText(result).trim();
                 if (value.length > 160 || preserved.value.length > 256) return 'observation_limit';
                 return [value, preserved.value];
             };
             """
         fill_and_click = """const initial = snapshot();
             if (typeof initial === 'string') return initial;
+            if (!reachable(field)) return 'control_hidden';
             if (field instanceof HTMLSelectElement &&
                     !Array.from(field.options).some(option => option.value === ACTION.text && !option.matches(':disabled')))
                 return 'value_rejected';
@@ -485,8 +527,7 @@ class Chrome:
             })) return 'wrong_document';
             if (control.matches(':disabled') || control.getAttribute('aria-disabled') === 'true')
                 return 'control_disabled';
-            if (!control.getClientRects().length || getComputedStyle(control).visibility !== 'visible')
-                return 'control_hidden';
+            if (!reachable(control)) return 'control_hidden';
             const before = snapshot();
             if (typeof before === 'string') return before;
             if (before[1] !== initial[1]) return 'protected_field_changed';
@@ -506,11 +547,11 @@ class Chrome:
             if (results.length > 1 || preserved.length > 1) return 'selector_ambiguous';
             if (results.length !== 1 || preserved.length !== 1) return 'selector_missing';
             if (results[0] === preserved[0]) return 'selector_ambiguous';
-            if (!results[0].getClientRects().length || getComputedStyle(results[0]).visibility !== 'visible')
+            if (!visible(results[0]) || !results[0].getClientRects().length)
                 return 'control_hidden';
             if (typeof preserved[0].value !== 'string' || ['password', 'hidden'].includes(preserved[0].type))
                 return 'control_not_fillable';
-            const value = results[0].textContent.trim();
+            const value = renderedText(results[0]).trim();
             if (value.length > 160 || preserved[0].value.length > 256) return 'observation_limit';
             return [value, preserved[0].value];
         })()"""
@@ -542,8 +583,8 @@ class Chrome:
         return {"observation": observation, "failure_reason": outcome} if observation is not None else outcome
 
     def observed_text(self, selector):
-        return self.evaluate("document.querySelector(" + json.dumps(selector, ensure_ascii=True)
-                             + ")?.textContent?.trim().slice(0, 160) ?? null")
+        return self.evaluate(EXACT_TEXT + "(node => visible(node) ? renderedText(node).trim().slice(0, 160) : null)"
+                             + "(document.querySelector(" + json.dumps(selector, ensure_ascii=True) + "))")
 
     def probe_text(self, selector):
         # Read rendered text only in the isolated world. Never inspect control values or page JS.

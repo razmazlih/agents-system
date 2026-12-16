@@ -246,28 +246,56 @@ def _test_layout(s):
 
 class _HTMLAssets(HTMLParser):
     external = False
+    inert_tags = {"template", "noscript", "textarea", "title"}
+
+    def __init__(self):
+        super().__init__()
+        self.references = []
+        self.inert = 0
+
+    def handle_endtag(self, tag):
+        if tag in self.inert_tags and self.inert:
+            self.inert -= 1
 
     def handle_starttag(self, tag, attrs):
-        attributes = dict(attrs)
+        if tag in self.inert_tags:
+            self.inert += 1
+            return
+        attributes = dict(reversed(attrs))  # HTML keeps the first duplicate.
         if tag == "script":
-            value = attributes.get("src")
-        elif tag == "link" and "stylesheet" in (attributes.get("rel") or "").lower().split():
-            value = attributes.get("href")
+            key, kind = "src", "script"
+        elif tag == "link" and any(
+                k == "rel" and "stylesheet" in (v or "").lower().split() for k, v in attrs):
+            key, kind = "href", "stylesheet"
         else:
             return
-        if value and re.match(r"^(?:[a-z][a-z0-9+.-]*:|//)", value.strip(), re.I):
+        if any(k == key and v and re.match(r"^(?:[a-z][a-z0-9+.-]*:|//)", v.strip(), re.I) for k, v in attrs):
             self.external = True
+        if key not in attributes or self.inert:
+            return
+        if tag == "link" and "stylesheet" not in (attributes.get("rel") or "").lower().split():
+            return
+        if tag == "script":
+            mime = (attributes.get("type") or "").partition(";")[0].strip().lower()
+            if mime != "module" and ("nomodule" in attributes or mime and not re.fullmatch(
+                    r"(?:text|application)/(?:x-)?(?:javascript|ecmascript)(?:1\.\d)?", mime)):
+                return
+        self.references.append((self.getpos()[0], kind, attributes[key] or ""))
+
+
+def html_assets(data):
+    parser = _HTMLAssets()
+    try:
+        parser.feed(data.decode("utf-8"))
+        parser.close()
+    except (ValueError, AssertionError):
+        _problem("invalid_source_text")
+    return parser
 
 
 def _assets(s):
     for path in s.html:
-        parser = _HTMLAssets()
-        try:
-            parser.feed(s.files[path].decode("utf-8"))
-            parser.close()
-        except (ValueError, AssertionError):
-            _problem("invalid_source_text")
-        if parser.external:
+        if html_assets(s.files[path]).external:
             s.issues.add("external_web_asset")
 
 

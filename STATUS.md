@@ -1,5 +1,9 @@
 # Status
 
+## Static verification and delivery · 2026-12-16
+
+An isolated project with two HTML pages passed the original sandbox checks but opened its old index in Chrome. The candidate opened the checked nested page on delivery and reopen. Both archives had the same digest. Removing a linked stylesheet now prevents publication. The local Chromium checks also refused covered controls and invisible output. These are delivery diagnostics with authored fixtures, not model task completions.
+
 ## Adaptive conversation candidate · 2026-12-16
 
 The follow-up binds automatic research to its user turn, ranks permitted sources against missing evidence and returns failed probes to the draft. Three synthetic traffic sets found privacy failures on first use. The fixes passed the sensitive-marker replays with some public requests withheld. The real browser, local chat and repository runs described in the record used the earlier feature checkpoint. Both website development cases stalled on that revision. Full candidate model evaluation, autonomous learning transfer and comparative product claims remain open.

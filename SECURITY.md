@@ -36,6 +36,8 @@ Local SQLite metrics never authorize a skipped case. Temporary in-memory unit ev
 
 ## Engineering drafts
 
+Static preview resolution uses the verified document under the recorded mount, including when reopening a revision. Queries are escaped in the frame URL. A script or stylesheet outside the mount, missing from the publication or served under an incompatible type stops new verification. A legacy archive with a broken entry link remains downloadable without exposing a broken preview. This preflight covers explicit HTML references only. Network denial, per-publication URLs, frame restrictions and the separate storage origin still apply. Browser observations remain untrusted. Visibility and hit testing cannot prove the absence of all visual deception.
+
 The [React/Vite profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) moves npm acquisition to operator provisioning of the execution image. The broker checks the complete approved lock and fixed compiler configuration. The driver checks the image lock hash, uses immutable tools, disables Vite configuration and environment file discovery and ignores package scripts. Every build still needs the existing sandbox checks. Treat compiled code as untrusted. Preview serves only registered output files under the existing content policy. A successful browser probe grants no ticket or adoption authority.
 
 User file restrictions can narrow repository work. Relay asks the broker for the original scope first. Named targets must already be visible and editable. A missing file, protected test or target outside the operator's list cannot be enrolled through prose. On resume, the same source, scope and request checks apply. Conflict with a wider prohibition keeps the operation out of execution.
