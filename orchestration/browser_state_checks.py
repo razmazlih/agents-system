@@ -1,4 +1,4 @@
-"""Discriminating transition checks for revisions to existing static pages."""
+"""Discriminating transition checks for static pages and their revisions."""
 
 from collections import Counter
 from copy import deepcopy
@@ -208,12 +208,57 @@ def weak_reverse_check(actions, checkbox, *, pending=None):
     return pending or (target if trivial else None)
 
 
+def named_buttons(data, result):
+    """Match explicit user IDs to unique locators without consulting draft text."""
+    names = set(data.get("requested_ids", ()))
+    if result not in names:
+        return None
+    tags = {}
+    for group in data.get("interface", {}).values():
+        for field in group:
+            tag = field.get("tag")
+            if tag in {"input", "select", "textarea"}:
+                return None
+            key = "#" + field.get("id", "")
+            if key in names:
+                if key in tags or not _ID.fullmatch(key):
+                    return None
+                tags[key] = tag
+    if tags.get(result) in {None, "button"} or set(tags) != names:
+        return None
+    buttons = names - {result}
+    if all(tags[key] == "button" for key in buttons):
+        return sorted(buttons)
+
+
+def retained_button_plan(data, references):
+    """Offer exact parent comparisons only on a named, single-output button panel."""
+    outputs = {target for _, target in references}
+    if (len(outputs) != 1 or data.get("required_control_labels") or data.get("input_selectors")
+            or data.get("operator_checks") or data.get("replies")):
+        return None
+    target = next(iter(outputs))
+    buttons = named_buttons(data, target)
+    if not buttons or len(buttons) <= len(references):
+        return None
+    options, required = [], set()
+    for key in buttons:
+        if (key, target) in references:
+            row = [{"const": "click_expect_previous"}, {"const": key}, {"const": target}]
+        else:
+            required.add((key, target))
+            row = [{"const": "click_expect_change"}, {"const": key}, {"const": target},
+                   {"type": "string", "minLength": 1, "maxLength": 256}]
+        options.append({"type": "array", "minItems": len(row), "maxItems": len(row),
+                        "prefixItems": row})
+    return options, required
+
+
 def button_retry(data, actions):
     """Recognize a rejected single-output button plan, never operator-prescribed actions."""
     buttons = data.get("button_captions")
     labels = data.get("required_control_labels")
-    if (not buttons or not labels or not set(labels) <= set(buttons.values())
-            or data.get("operator_checks") or data.get("replies") or data.get("input_selectors")
+    if (data.get("operator_checks") or data.get("replies") or data.get("input_selectors")
             or not isinstance(actions, list) or len(actions) < 2
             or not all(isinstance(a, list) and all(isinstance(v, str) for v in a) for a in actions)):
         return None
@@ -221,11 +266,20 @@ def button_retry(data, actions):
     if len(opening) != 3 or opening[0] != "expect_text_exact":
         return None
     _, result, before = opening
-    if not _ID.fullmatch(result) or result in buttons:
+    if not _ID.fullmatch(result):
         return None
-    required = {key for key, caption in buttons.items() if caption in labels}
-    required.update(data.get("required_control_selectors", ()))
     scope = {"result_selector": result}
+    if buttons or labels:
+        if not buttons or not labels or result in buttons or not set(labels) <= set(buttons.values()):
+            return None
+        required = {key for key, caption in buttons.items() if caption in labels}
+    else:
+        buttons = named_buttons(data, result)
+        if not buttons:
+            return None
+        scope["required_buttons"] = buttons
+        required = set(buttons)
+    required.update(data.get("required_control_selectors", ()))
     boundaries, repeated = set(), set()
     previous = None
     while steps:
@@ -297,6 +351,8 @@ def expand_button_sequence(raw, scope, buttons):
         before = after
     if pending:
         raise InvalidReport("Repeat the same button immediately after its change to verify the unchanged result")
+    if not set(scope.get("required_buttons", ())) <= changed:
+        raise InvalidReport("Show a change from each requested button")
     if not set(scope["boundary_buttons"]) <= unchanged <= changed:
         raise InvalidReport("Check both the changed and unchanged states of the control")
     return {"design": "Verify the requested button interactions and boundaries", "browser": {"actions": actions}}

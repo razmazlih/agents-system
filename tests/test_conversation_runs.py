@@ -10,7 +10,8 @@ from pathlib import Path
 
 from agents import AgentRegistry
 from backend.conversation_runs import ConversationRuns
-from memory.conversations import ConversationConflict
+from memory.conversations import ConversationConflict, ProjectConflict
+from memory.knowledge import Knowledge
 from memory.store import SCHEMA, SCHEMA_VERSION, Store
 from models import ProviderUnavailable
 from models.budget import Usage
@@ -45,6 +46,22 @@ class ConversationStorageTests(unittest.TestCase):
             _, fixture = writer()
             chats.finish(fixture, "completed", result=dict(result, simulated=True))
             self.assertEqual(chats.builds(project), [])
+            # A second writer can revise a consulted decision after the last
+            # node check, before the transaction that advances the project.
+            knowledge = Knowledge(store)
+            fields = dict(title="Gallery order", content="Newest first", evidence_key="order",
+                          model_context=True, actor="operator")
+            entry = knowledge.create(project, category="decision", trust="user_recorded", **fields)
+            stale_chat, stale_run = writer()
+            selected = {"items": [{"id": entry["id"], "revision": entry["revision"]}]}
+            updated = knowledge.update(project, entry["id"], expected_revision=entry["revision"],
+                                       status="active", **dict(fields, content="Oldest first"))
+            with self.assertRaises(ProjectConflict):
+                chats.finish(stale_run, "completed", result=dict(result, memory=selected))
+            self.assertEqual(chats.run(project, stale_chat, stale_run)["status"], "running")
+            self.assertEqual(chats.builds(project), [])
+            chats.finish(stale_run, "failed", error={"code": "conflict", "retryable": False})
+            result["memory"] = {"items": [{"id": entry["id"], "revision": updated["revision"]}]}
             chat, run_id = writer()
             with self.assertRaises(ValueError):
                 chats.finish(run_id, "completed", result=dict(result, delivery=dict(delivery, sha256="1" * 64)))

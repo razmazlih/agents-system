@@ -923,14 +923,14 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         source = {"path": "index.html", "content": '<button id="clear">draft-answer</button>'}
         plan = EngineeringPlan(adaptive=True)
 
-        async def design(fits):
+        async def design(fits, memory=None):
             runner._generate = AsyncMock(return_value=SimpleNamespace(
                 text=json.dumps(proposal), model="local", output_tokens=60))
             with (patch("orchestration.engineering.develop", AsyncMock(return_value=[source])),
                   patch.object(runner, "_fits", return_value=fits)):
                 result = await runner._work(plan.nodes[1], "Add a control returning the display to Idle",
                                             workspace, SCOPE, "home", "run", RunBudget(24000), lambda *args: None,
-                                            context=[], replies=None, memory=None, state=None, persist=None)
+                                            context=[], replies=None, memory=memory, state=None, persist=None)
             self.assertTrue(result["contract"]["replay_previous_browser"])
             self.assertEqual(result["contract"]["browser"]["actions"][-1]["text"], "Idle")
             return runner._generate.await_args.args[2]
@@ -942,6 +942,19 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(fragment, payload)
         self.assertNotIn("prior_control_ids", json.loads(await design(False)))
         self.assertNotIn("what must persist", runner._generate.await_args.args[1])
+        self.assertNotIn("project_evidence", json.loads(payload))
+        decision = {"reference": "memory:" + "a" * 32 + "@7", "excerpt": "Use the approved idle state.",
+                    "category": "decision", "trust": "user_recorded"}
+        memory = engineering_memory({"items": [
+            dict(decision, source={"locator": "private-locator"}),
+            {"reference": "memory:" + "b" * 32 + "@1", "category": "repository", "excerpt": "private-code"},
+            {"reference": "memory:" + "c" * 32 + "@1", "excerpt": "password=fixture"},
+        ]})
+        verifier = await design(True, memory)
+        for value in ("private-locator", "private-code", "password=fixture", "draft-answer", "private-input"):
+            self.assertNotIn(value, verifier)
+        self.assertEqual(json.loads(verifier)["project_evidence"], [decision])
+        self.assertEqual(runner._compact_payload(json.loads(verifier))["project_evidence"], [decision])
 
     async def test_caption_bound_followup_checks_the_current_named_control_and_replays_history(self):
         runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
@@ -1070,6 +1083,24 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["frozen_checks"], contract["cli"])
         self.assertEqual(result["edits"][0], previous[0])
         self.assertEqual(result["edits"][1]["content"], target.replace("str(x)", "str(x).upper()"))
+
+        # A deferred submission is still the same repair. The diagnostic
+        # belongs to the failed bytes, not the draft just staged.
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(choice), model="fixture")
+            for choice in (dict(edit, **{"continue": True}), {"action": "submit"})])
+        staged = await runner._work(EngineeringPlan().nodes[2], goal, {"base": BASE, "files": []},
+                                    SCOPE, "home", "run", RunBudget(24000), lambda *_: None,
+                                    context=[], replies=None, memory=None, state=None, persist=None,
+                                    contract=contract, previous=previous, failure=json.dumps({"error": "output"}))
+        first, second = [json.loads(call.args[2]) for call in runner._generate.await_args_list]
+        self.assertEqual(second["current_source"], {"run.py": result["edits"][1]["content"]})
+        self.assertEqual(second["frozen_checks"], contract["cli"])
+        self.assertEqual(first["failure_evidence"], second["failure_evidence"])
+        self.assertNotIn("unverified_edits", first)
+        self.assertEqual(second["unverified_edits"], ["run.py"])
+        self.assertIn("Repair it before submitting", runner._generate.await_args_list[0].args[1])
+        self.assertNotIn("Repair it before submitting", runner._generate.await_args_list[1].args[1])
+        self.assertEqual(staged["edits"], result["edits"])
 
     async def test_rejected_inspection_edit_leaves_no_coverage_for_a_different_decision(self):
         original = "export const size = 12;"
@@ -1538,6 +1569,22 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repaired[0]["content"], "let x = 1")
         self.assertIn("repair_before_resubmitting", [row.get("reason") for _, row in self.events])
 
+        # An auto-submitting patch must not bypass the same guard. Declining
+        # the reversion keeps the in-progress edit intact for verification.
+        retry = {"contract": {"source_files": ["entry.js"]}, "failure": "diagnostic",
+                 "previous": [{"path": "entry.js", "content": "let x = 0"}]}
+        undo = {"action": "patch", "path": "entry.js", "old": "1", "new": "0"}
+        before = len(self.calls)
+        result = await self.work({**put, "continue": True}, undo, **retry)
+        self.assertEqual(result, repaired)
+        self.assertIn("verify_staged_repair", [row.get("reason") for _, row in self.events])
+        self.assertEqual(len(self.calls), before + 1)
+        # A deliberate intermediate undo to try a different fix remains legal.
+        again = await self.work({**put, "continue": True}, {**undo, "continue": True},
+                                dict(put, content="let x = -1"), **retry)
+        self.assertEqual(again[0]["content"], "let x = -1")
+        self.assertEqual(len(self.calls), before + 4)
+
     async def test_no_missing_or_failed_browser_replays_and_large_evidence(self):
         runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
         receipts = [{"id": str(i).zfill(32), "argv": ["node", "--check", f"file{i}.js"],
@@ -1618,9 +1665,18 @@ class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
     async def test_auto_medium_resumes_the_same_recovery_without_rechecking_failed_drafts(self):
         await self._exercise_candidate_recovery(can_fix=True, interrupt=True)
 
-    async def _exercise_candidate_recovery(self, *, can_fix, interrupt=False):
+    async def test_recovery_checks_the_consulted_project_revision_before_continuing(self):
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                await self._exercise_candidate_recovery(can_fix=True, interrupt=True, memory_changed=changed)
+
+        await self._exercise_candidate_recovery(can_fix=True, revoke_during_edit=True)
+
+    async def _exercise_candidate_recovery(self, *, can_fix, interrupt=False, memory_changed=None,
+                                           revoke_during_edit=False):
         goal = "Build a Python CLI script named answer.py that prints the number 81."
         original, repeated, fixed = "print(9*2)", "print(9+2)", "print(9**2)"
+        dispatched = []
         observed, corrections = [], []
         interrupted = False
 
@@ -1652,9 +1708,16 @@ class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
                 return SimpleNamespace(exit_code=result.returncode, stderr=result.stderr, stdout=result.stdout,
                                        duration_ms=1, artifacts={})
 
-        def send(request):
+        async def send(request):
             messages = json.loads(request.content)["messages"]
             payload = json.loads(messages[-1]["content"])
+            if revoke_during_edit:
+                dispatched.append(payload)
+                if "failure_evidence" in payload and not corrections:
+                    self.assertTrue(payload["project_evidence"])
+                    (await api.put("/api/projects/default/memory/" + decision["id"], json=dict(
+                        record, status="active", expected_revision=decision["revision"],
+                        model_context=False))).raise_for_status()
             if messages[0]["content"].startswith("Software delivery intent"):
                 answer = {"intent": "build", "target": "source"}
             elif "browser_test_date" in payload:
@@ -1685,18 +1748,43 @@ class AdaptiveChatTests(unittest.IsolatedAsyncioTestCase):
             async with services(Path(root), Commands(), broker_factory=ObservedBroker,
                                 client_role="OPERATOR") as (api, publication):
                 route = "/api/projects/default/conversations"
+                if memory_changed is not None or revoke_during_edit:
+                    record = {"title": "Python CLI output", "content": "The Python CLI script answer.py prints 81.",
+                              "model_context": True}
+                    decision = (await api.post("/api/projects/default/memory", json=dict(
+                        record, category="decision"))).raise_for_status().json()
                 created = (await api.post(route, json={"title": "Adaptive recovery"})).raise_for_status().json()
                 chat = f"{route}/{created['id']}"
                 response = await api.post(chat + "/messages", json={"prompt": goal, "mode": "auto", "strength": "medium"})
                 run_path = f"{chat}/runs/{response.raise_for_status().json()['id']}"
                 row, events = await observe_run(api, run_path, timeout=12)
+                if revoke_during_edit:
+                    revoked = next(i for i, item in enumerate(dispatched) if "failure_evidence" in item)
+                    self.assertEqual(len(dispatched), revoked + 1)
+                    self.assertEqual(row["usage"]["calls"], len(dispatched))
+                    self.assertEqual(row["error"]["code"], "conflict")
+                    self.assertEqual(publication.publish_count, 0)
+                    return
                 if interrupt:
                     self.assertTrue(interrupted)
                     self.assertEqual(row["error"]["code"], "broker_unavailable")
                     self.assertTrue(row["resumable"])
                     self.assertEqual(publication.publish_count, 0)
+                    if memory_changed is not None:
+                        self.assertEqual(corrections[0]["project_evidence"][0]["excerpt"], record["content"])
+                        self.assertEqual(corrections[0]["project_evidence"][0]["category"], "decision")
+                        before = list(observed)
+                        if memory_changed:
+                            (await api.put("/api/projects/default/memory/" + decision["id"], json=dict(
+                                record, status="stale", expected_revision=decision["revision"]))).raise_for_status()
                     (await api.post(run_path + "/resume", json={})).raise_for_status()
                     row, events = await observe_run(api, run_path, timeout=12)
+                    if memory_changed:
+                        self.assertEqual(row["error"]["code"], "conflict")
+                        self.assertFalse(row["resumable"])
+                        self.assertEqual(observed, before)
+                        self.assertEqual(publication.publish_count, 0)
+                        return
                 checked = [edits for action, edits in observed if action == "verify"]
                 strategies = [(event["detail"]["strategy"], event["detail"]["attempt"]) for event in events
                               if event["kind"] == "run.stage" and event["detail"].get("reason") == "repeated_candidate"]

@@ -141,7 +141,7 @@ def fit_work_sources(data, sources, *, preferred, fits):
         if fits(trial):
             data = trial
         elif path in preferred:
-            reduced = {k: v for k, v in trial.items() if k not in ("history", "advice", "project_evidence")}
+            reduced = {k: v for k, v in trial.items() if k not in ("history", "advice")}
             if fits(reduced):
                 data = reduced
     return data
@@ -251,6 +251,17 @@ def edit_schema(inspected=None, paths=None, *, development=None, coordinated=Fal
         action("read", path={"type": "string", "enum": list(inspected)}, offset={"type": "integer"}),
         action("submit"), action("search", query=string), action("inspect"),
     ]}
+
+
+def state_edit_schema(development):
+    """Plan the display states together with one ordinary, checked draft action."""
+    item = {"type": "string", "maxLength": 100, "minLength": 1}
+    return {"type": "object", "required": ["states", "operation"], "additionalProperties": False,
+            "properties": {
+                "states": {"type": "array", "minItems": 1, "maxItems": 8, "items": {
+                    "type": "array", "minItems": 3, "maxItems": 3, "items": item}},
+                "operation": edit_schema(development=development),
+            }}
 
 
 def inspected_patch_plan(current, inputs, sizes, *, fits, typed):
@@ -490,10 +501,11 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
     base = workspace["base"]
     existing = {row["path"]: row["sha256"] for row in workspace["files"]}
     required = set(required)
+    initial_files = {e["path"]: e["content"] for e in previous}
     signature = action_key([project, scope, base, goal, binding, list(manifest), sorted(required)],
                            [contract, previous, failure])
     if state is None:
-        state = {"version": 2, "signature": signature, "files": {e["path"]: e["content"] for e in previous},
+        state = {"version": 2, "signature": signature, "files": initial_files.copy(),
                  "partial": {}, "read": {}, "observation": None, "history": [], "submitted": False}
     elif state.get("version") != 2 or state.get("signature") != signature:
         raise ExecutionError("conflict", "The saved draft belongs to another execution or check contract")
@@ -509,10 +521,18 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
 
     def validate(raw, current):
         try:
-            if failure and raw == {"action": "submit"} and current["files"] == {
-                    edit["path"]: edit["content"] for edit in previous}:
+            if failure and raw == {"action": "submit"} and current["files"] == initial_files:
                 raise Correction("repair_before_resubmitting")
             action = _checked(raw, current, existing, manifest, required)
+            # A final repair can implicitly submit. If it would restore the
+            # exact failed bytes, verify the staged alternative instead.
+            # Explicit intermediate undos and all normal checks remain valid.
+            if (failure and contract and action["action"] == "write" and not action.get("continue")
+                    and current["files"] != initial_files
+                    and {**current["files"], action["path"]: action["content"]} == initial_files):
+                submit = _checked({"action": "submit"}, current, existing, manifest, required)
+                emit("engineering.adapting", {"node_id": node_id, "reason": "verify_staged_repair"})
+                return submit
             # Unfinished construction has its own inspection/submission policy.
             # Advance only retained sources and drafts under a real repair.
             if (action["action"] == "read" and (failure or action["path"] not in current["files"])

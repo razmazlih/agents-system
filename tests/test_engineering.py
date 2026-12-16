@@ -5135,18 +5135,25 @@ function render() { output.textContent = price.value * quantity.value; }
             self.assertEqual(data["target_file"], "app.js")
             self.assertEqual(data["failure_evidence"], failure)
             self.assertEqual(data["siblings"], [{"path": "index.html", "bindings": [{"tag": "h1", "id": "result"}]}])
+            if source_fits and not retry:
+                self.assertEqual(data["current_source"], prior[0]["content"])
+            else:
+                self.assertNotIn("current_source", data)
             return SimpleNamespace(text="function render() {}", provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
 
         adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
-        adapter._fits = lambda *_args, **kwargs: kwargs.get("structured") is False
         plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
-        edits = await adapter._implementation(
-            plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
-            lambda *_: None, previous=prior, failure=failure,
-        )
-        self.assertEqual(edits[0]["content"], "function render() {}\n")
-        self.assertEqual(edits[1], prior[1])
+        for source_fits, retry in ((False, 0), (True, 0), (True, 1)):
+            with self.subTest(source_fits=source_fits, retry=retry):
+                adapter._fits = lambda *args, **kwargs: kwargs.get("structured") is False and (
+                    source_fits or "current_source" not in args[2])
+                edits = await adapter._implementation(
+                    plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+                    lambda *_: None, previous=prior, failure=failure, repair_round=retry,
+                )
+                self.assertEqual(edits[0]["content"], "function render() {}\n")
+                self.assertEqual(edits[1], prior[1])
 
     def test_backend_startup_failure_keeps_its_log_tail_and_command_status(self):
         log = "Earlier backend output\n" * 100 + "Could not start the server"

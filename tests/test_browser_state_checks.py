@@ -264,6 +264,51 @@ class RevisionCheckTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(repeated_effects(previous, focus), [])
         self.assertEqual(repeated_effects([old], {"#other"}), [])
 
+        from orchestration.browser_persistence import stable_results, restore_results
+
+        def bind(*checks):
+            return stable_results(checks, ["#lock"])
+
+        saved = {"server": "static", "entry": "dist", "actions": _design_actions([
+            observe("Original"), ["click_expect_change", "#lock", "#item", "Private"],
+            ["click", "#lock"], observe("Private")])}
+        refs = bind(saved)
+        self.assertEqual(refs, {("#lock", "#item"): "Private"})
+        value = {"actions": [["click_expect_change", "#other", "#item", "Else"],
+                             ["click_expect_previous", "#lock", "#item"]]}
+        required = {("#other", "#item")}
+        bound = restore_results(value, refs, required)
+        self.assertEqual(bound["actions"], [value["actions"][0], ["click_expect_change", "#lock", "#item", "Private"]])
+        self.assertNotIn("Private", str(value))
+        for other in (["click_expect_previous", "#other", "#item"], ["click_expect_previous", "#lock"],
+                      ["click_expect_previous", "#lock", "#other"], ["click_expect_previous", [], "#item"]):
+            with self.subTest(other=other), self.assertRaises(InvalidReport):
+                restore_results({"actions": [value["actions"][0], other]}, refs, required)
+        sentence = {"category": "decision", "trust": "user_recorded", "excerpt": "Use the label On call."}
+        literal = dict(sentence, excerpt='Use the label "On call."')
+        ambiguous = {"actions": [["click_expect_change", "#other", "#item", "On call."], value["actions"][1]]}
+        with self.assertRaisesRegex(InvalidReport, "sentence delimiter"):
+            restore_results(ambiguous, refs, required, evidence=[sentence])
+        for data in ({"evidence": [literal]}, {"evidence": [sentence], "goal": 'Set it to "On call."'},
+                     {"evidence": [dict(sentence, trust="model_assumption")]}, {}):
+            checked = restore_results(ambiguous, refs, required, **data)
+            self.assertEqual(checked["actions"][0][-1], "On call.")
+        for controls in ([old], [form], [dict(saved, path="/page")],
+                         [dict(saved, actions=saved["actions"][:2])],
+                         # Two one-off checks with different openings do
+                         # not establish a repeat on the same page.
+                         [dict(saved, actions=saved["actions"][:2]),
+                          dict(saved, actions=history("#lock", "Different", "Private")["actions"])],
+                         [dict(saved, actions=saved["actions"][1:])],
+                         [dict(saved, actions=_design_actions([
+                             ["expect_text_exact", "#lock", "Original"],
+                             ["click_expect_change", "#lock", "#lock", "Private"],
+                             ["click", "#lock"], ["expect_text_exact", "#lock", "Private"]]))],
+                         [saved, dict(saved, actions=history("#lock", "One", "Two", "Two")["actions"])],
+                         [dict(saved, actions=[{"type": "fill", "selector": "#name", "text": "Hi"},
+                                               *saved["actions"]])]):
+            self.assertEqual(bind(*controls), {})
+
     def test_replay_conflict_requires_the_same_page_inputs_action_prefix_and_exact_target(self):
         from orchestration.browser_persistence import replay_conflict
 
@@ -312,6 +357,59 @@ class RevisionCheckTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["contract"]["browser"]["actions"], _design_actions([change]))
         self.assertTrue(result["contract"]["replay_previous_browser"])
         self.assertNotIn("Prior project text", str([call.args[1:3] for call in runner._generate.await_args_list]))
+
+        # A retained, verified, idempotent effect can be used in a new
+        # interaction without sending the old assertion to the planner.
+        from execution.web_builds import REACT, starter
+
+        workspace["selected_web_build"] = REACT.profile
+        workspace["files"] = [{"path": path, "sha256": "b" * 64} for path in starter()]
+        prior.update(entry="dist", actions=_design_actions([
+            observe("Opening label"), ["click_expect_change", "#archive", "#item", "Prior project text"],
+            ["click", "#archive"], observe("Prior project text")]))
+        source = {"path": "src/App.tsx", "content": (
+            '<button id="archive">Store</button><button id="restore">Restore</button>'
+            '<output id="item">Draft output</output>')}
+        binding = ["click_expect_previous", "#archive", "#item"]
+        proposed = json.dumps({"design": "Check both effects", "browser": {"actions": [change, binding]}})
+        goal = "Add button #restore setting #item to Ready. Check #archive works afterwards."
+
+        async def update(revision):
+            replies = [proposed] * 2 if isinstance(proposed, str) else proposed
+            runner._generate = AsyncMock(side_effect=[
+                SimpleNamespace(text=text, model="local", output_tokens=80) for text in replies])
+            with patch("orchestration.engineering.develop", AsyncMock(return_value=[source])):
+                return await runner._work(EngineeringPlan(adaptive=True).nodes[1], goal,
+                    workspace, {"conversation": "a" * 32, "revision": revision},
+                    "home", "run", RunBudget(24000), lambda *_: None,
+                    context=[], replies=None, memory=None, state=None, persist=None)
+
+        planned = await update(workspace["revision"])
+        self.assertTrue(planned["contract"]["replay_previous_browser"])
+        self.assertEqual(planned["contract"]["browser"]["actions"], _design_actions([
+            change, ["click_expect_change", "#archive", "#item", "Prior project text"]]))
+        request = runner._generate.await_args.args[2]
+        self.assertEqual(json.loads(request)["unchanged_actions"], [binding])
+        for untrusted in ("Prior project text", "Opening label", "Draft output"):
+            self.assertNotIn(untrusted, request)
+        with self.assertRaises(InvalidReport):
+            await update("c" * 32)
+        # Replaying only an old button cannot prove the newly requested effect.
+        proposed = json.dumps({"design": "Check old only", "browser": {"actions": [binding]}})
+        with self.assertRaises(InvalidReport):
+            await update(workspace["revision"])
+        # A change can disable old controls only in the new state. Running
+        # the parent in a fresh browser does not exercise that transition.
+        guess = ["click_expect_change", "#archive", "#item", "Invented"]
+        for actions in ([change], [binding, change], [change, guess]):
+            proposed = json.dumps({"design": "Incomplete return", "browser": {"actions": actions}})
+            with self.assertRaises(InvalidReport):
+                await update(workspace["revision"])
+        # A generic scenario cannot express the parent's verified effect.
+        proposed = [proposed, json.dumps({"design": "Check both effects", "browser": {"actions": [change, binding]}})]
+        recovered = await update(workspace["revision"])
+        self.assertEqual(recovered["contract"], planned["contract"])
+        self.assertEqual(json.loads(runner._generate.await_args.args[2])["unchanged_actions"], [binding])
 
     async def verify(self, second, *, explicit=False, no_revision=False, replies=None):
         self.runner = runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())
@@ -401,6 +499,32 @@ class ButtonSequenceRetryTests(unittest.IsolatedAsyncioTestCase):
         for rows in ([add, clear, clear], [clear, add, clear], [clear, clear, add, clear]):
             with self.subTest(rows=rows), self.assertRaises(InvalidReport):
                 expand_button_sequence({"initial": "Zero", "sequence": rows}, scope, buttons)
+
+    def test_requested_ids_preserve_real_change_and_repeat_without_captions(self):
+        from orchestration.browser_state_checks import button_retry, expand_button_sequence
+        controls = [{"id": "open", "tag": "button"}, {"id": "lock", "tag": "button"}]
+        interface = {"a.tsx": controls, "b.tsx": [{"id": "item", "tag": "output"}]}
+        data = {"interface": interface, "requested_ids": ["#item", "#open", "#lock"]}
+        cycle = [["#open", "Unlocked"], ["#open", "Unlocked"], ["#lock", "Locked"]]
+        bad = [observe("Locked"), *[["click_expect_change", button, "#item", text] for button, text in cycle]]
+        scope = button_retry(data, bad)
+        self.assertEqual(scope["repeated_buttons"], ["#open"])
+        self.assertEqual(scope["required_buttons"], ["#lock", "#open"])
+        self.assertNotIn("Unlocked", json.dumps(scope))
+        def expand(rows):
+            return expand_button_sequence({"initial": "Locked", "sequence": rows}, scope, scope["required_buttons"])
+        self.assertEqual(expand(cycle)["browser"]["actions"],
+                         [*bad[:2], ["click", "#open"], observe("Unlocked"), bad[-1]])
+        for rows in (cycle[1:], cycle[:-1], [["#open", "Locked"], ["#lock", "Other"]]):
+            with self.subTest(rows=rows), self.assertRaises(InvalidReport):
+                expand(rows)
+        for other in ({"operator_checks": [{}]}, {"replies": [{}]}, {"input_selectors": ["#query"]},
+                      {"required_control_labels": ["Close"]}, {"requested_ids": ["#open", "#lock"]},
+                      {"requested_ids": ["#item", "#open"]}, {"interface": {"a": controls}},
+                      {"interface": dict(interface, dup=controls)},
+                      {"interface": dict(interface, field=[{"tag": "input", "id": "query"}])}):
+            with self.subTest(other=other):
+                self.assertIsNone(button_retry({**data, **other}, bad))
 
     def test_selector_and_caption_can_each_require_their_own_repeat(self):
         from orchestration.browser_state_checks import button_retry, expand_button_sequence

@@ -2,7 +2,7 @@
 
 ## Project continuity
 
-Use the [two-chat protocol](validation/project-continuity-2026-12-16.md). Keep the original and changed behavior checks separate. A stale write, lost parent, missing browser replay, leaked message or inaccessible old source blocks qualification. Repeat with a dependency-backed project and a project memory decision. Direct access to user-selected host folders requires separate containment and revocation tests.
+Use the [two-chat protocol](validation/project-continuity-2026-12-16.md). Keep the original and changed behavior checks separate. A stale write, lost parent, missing browser replay, leaked message or inaccessible old source blocks qualification. The [React continuation diagnostics](validation/project-evidence-2026-12-16.md) exercise a locked framework and revised project decisions. Repeat on the frozen revision under independent custody, including fresh names, changes to the dependency set and an actual permission revocation mid-run. Direct access to user-selected host folders requires separate containment and revocation tests.
 
 ## Adaptive regression
 

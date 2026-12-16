@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Measure how often both the developer and verifier preserve a relevant, revised decision in a new chat. Track incorrect verified claims separately from blocked drafts.
+
 Keep the project as the unit of version ownership. Test multi-chat edits with concurrent writers, recovery from old backups, renewed ZIPs and explicit user decisions. Before supporting [linked host folders](docs/ENGINEERING.md#project-continuity), qualify directory grants, revocation, import checks and safe publication on each supported host.
 
 Prioritize open-work recovery when outputs are cut short, preservation of requirements across revisions and proof against the delivered artifact. Keep the restricted SDK comparison distinct from user-facing product evaluation. Coordinate execution and admission changes with the infrastructure owner.

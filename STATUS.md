@@ -1,5 +1,9 @@
 # Status
 
+## Evidence across project chats · 2026-12-16
+
+A real browser run caught a false delivery when a check designer guessed the value of a saved project decision. The editor and designer now receive the same bounded evidence. A corrected decision was retrieved after restart in a second project, and the downloaded revision passed 38 external browser assertions. In a controlled repair replay Relay preserved a useful change when the model tried to restore the exact failed files. [Development results, counterexamples and limits](docs/validation/project-evidence-2026-12-16.md)
+
 ## Project continuity · 2026-12-16
 
 Two internal [Quick Start exercises](docs/validation/project-continuity-2026-12-16.md) used a real local model and isolated Chrome. A new chat retained a verified build across a restart, and the old ZIP and files remained accessible. The first attempts exposed wrong predictions in generated verification plans. These are development results. Host directory grants, independent product qualification and a live upgrade are still open.

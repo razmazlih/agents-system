@@ -2,6 +2,9 @@
 
 ## Workspace continuity
 
+- [x] Give the development and verification steps the same bounded project evidence. Reject a stale decision on resume or promotion.
+- [ ] Qualify new multi-state interactions across unrelated applications, ambiguous decision text and larger repositories.
+
 - [x] Preserve named engineering revisions across new chats and application restarts. Bind stale drafts and block competing writers. Keep each transcript private to its chat.
 - [x] Exercise cold recovery of a retained revision after deleting the source chat, with project and role denials.
 - [ ] Qualify [host-selected folders](docs/ENGINEERING.md#project-continuity), independent per-root grants, revocation and conflict-safe synchronization.

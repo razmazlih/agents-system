@@ -59,7 +59,14 @@ def project_evidence(memory):
             continue
         excerpt = " ".join(text.split()).encode("utf-8", "ignore")[:384].decode("utf-8", "ignore")
         if excerpt and excerpt.isprintable():
-            result.append({"reference": reference, "excerpt": excerpt})
+            row = {"reference": reference, "excerpt": excerpt}
+            # Keep only the distinction between a recorded requirement and
+            # a hypothesis. Titles, source locators and file mirrors stay out.
+            if item.get("trust") in ("user_recorded", "user_approved", "observed", "model_assumption", "untrusted"):
+                row["trust"] = item["trust"]
+                if item.get("category") in ("decision", "constraint", "requirement", "preference"):
+                    row["category"] = item["category"]
+            result.append(row)
         if len(result) == 2:
             break
     return result
@@ -79,6 +86,9 @@ def engineering_memory(memory, *, lookup=None):
                     or current["conflict"] or not current["model_context"] or current["category"] == "repository"
                     or _CREDENTIAL.search(current["content"])):
                 continue
+            if "trust" in row and (row["trust"] != current.get("trust")
+                                   or row.get("category", current["category"]) != current["category"]):
+                row = {"reference": row["reference"], "excerpt": row["excerpt"], "trust": "untrusted"}
         items.append({**row, "id": item_id, "revision": int(revision), "title": row["reference"]})
     return {"method": memory.get("method", "lexical"), "items": items}
 

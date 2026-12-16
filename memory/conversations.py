@@ -8,6 +8,7 @@ import uuid
 
 from . import project_revisions
 from .conversation_research import expire_review
+from .knowledge import Knowledge
 from .passages import PassageQuery
 from .scope import PROJECT_ID
 from .store import checked_limit, decoded, identifier, now, packed, text_field
@@ -853,8 +854,20 @@ class ConversationStore:
             if row["status"] != "running":
                 raise RuntimeError("Cannot complete a run before execution")
             if row["route"]:
-                project_revisions.record(self._db, row["project"], run_id, json.loads(row["route"]),
-                                         result, timestamp)
+                route = json.loads(row["route"])
+                if route.get("project_scope") and result.get("simulated") is False:
+                    # Check the same pinned decisions in the transaction that
+                    # promotes the files. A late edit cannot race this read.
+                    knowledge = Knowledge(self._store)
+                    for pin in (result.get("memory") or {}).get("items", ()):
+                        try:
+                            current = knowledge.get(row["project"], pin["id"])
+                        except KeyError:
+                            raise ProjectConflict("project_changed") from None
+                        if (current["revision"] != pin["revision"] or current["status"] != "active"
+                                or current["conflict"] or not current["model_context"]):
+                            raise ProjectConflict("project_changed")
+                project_revisions.record(self._db, row["project"], run_id, route, result, timestamp)
             answer = text_field(result["answer"], "assistant answer", 131_072)
             self._db.execute("""
                 INSERT INTO conversation_messages(conversation,run_id,role,content,created_at)

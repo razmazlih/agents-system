@@ -2,6 +2,8 @@
 
 import re
 
+from orchestration.reports import InvalidReport
+
 
 def _exact_observations(browser):
     """Map identical interaction prefixes and targets to exact text assertions.
@@ -35,13 +37,14 @@ def _exact_observations(browser):
             yield (tuple(prefix), selector), action["text"]
 
 
-def repeated_effects(retained, controls):
+def _observed_pairs(retained, controls):
     """Capture repeated relationships without sending prior strings or test cases.
 
     Use only isolated, exactly checked clicks. Never infer a rule from one
     example, mix in a form's data or extrapolate an observed effect as proof.
     """
     observations = {}
+    repeats = set()
     for previous in retained:
         exact = dict(_exact_observations(previous))
         for (prefix, target), after in exact.items():
@@ -51,8 +54,69 @@ def repeated_effects(retained, controls):
                 continue
             before = exact.get((prefix[:-1], target))
             if before is not None:
-                observations.setdefault((prefix[-1][1], target), set()).add((before, after))
+                key = (prefix[-1][1], target)
+                observations.setdefault(key, set()).add((before, after))
+                opening = exact.get(((), target))
+                if (len(prefix) == 2 and opening is not None and opening != after
+                        and before == after and key[0] != target):
+                    repeats.add(key)
+    return observations, repeats
 
+
+def stable_results(retained, controls):
+    """Keep exact text local. Offer a reference only for repeated, convergent effects."""
+    if not retained or any(plan.get("server") != "static" or plan.get("path", "/") != "/"
+                           or plan.get("entry") != retained[0].get("entry") for plan in retained):
+        return {}
+    results = {}
+    observations, repeats = _observed_pairs(retained, controls)
+    for key, pairs in observations.items():
+        outputs = {after for _, after in pairs}
+        if key in repeats and len(pairs) == 2 and len(outputs) == 1:
+            results[key] = outputs.pop()
+    return results
+
+
+def restore_results(browser, refs, required, *, evidence=(), goal=""):
+    """Bind the new transitions to the same verified parent as the replay."""
+    actions = browser.get("actions")
+    if not isinstance(actions, list):
+        raise InvalidReport("Supply the new interactions and a return to the retained controls")
+    resolved = []
+    pending = set(refs)
+    seen = set()
+    for row in actions:
+        if isinstance(row, list) and row[:1] == ["click_expect_previous"]:
+            if (len(row) != 3 or not all(isinstance(s, str) for s in row)
+                    or browser.get("path", "/") != "/" or tuple(row[1:]) not in refs):
+                raise InvalidReport("Choose a retained control and result pair on the same page")
+            if seen:
+                pending.discard(tuple(row[1:]))
+            row = ["click_expect_change", row[1], row[2], refs[tuple(row[1:])]]
+        else:
+            if (not isinstance(row, list) or len(row) != 4 or not all(isinstance(s, str) for s in row)
+                    or row[0] != "click_expect_change" or tuple(row[1:3]) not in required):
+                raise InvalidReport("Use a new effect or an exact retained reference")
+            # Never strip punctuation, infer a label from the implementation
+            # or let an ambiguous prose suffix drive a source repair. Quoted
+            # literals, standalone values and direct instructions are distinct.
+            label = row[3]
+            if (label not in goal and re.search(r"\w\w\.$", label)
+                    and any(item.get("category") == "decision" and item.get("trust") in ("user_recorded", "user_approved")
+                            and item["excerpt"].endswith(" " + label) for item in evidence)):
+                raise InvalidReport(
+                    "The proposed label includes the period ending a longer project decision. "
+                    "Separate the literal display value from the final sentence delimiter. "
+                    "Exclude that final period unless explicitly required. Keep the same controls.")
+            seen.add(tuple(row[1:3]))
+        resolved.append(row)
+    if seen != required or pending:
+        raise InvalidReport("Show each new effect and test each retained control after a new effect")
+    return dict(browser, actions=resolved)
+
+
+def repeated_effects(retained, controls):
+    observations, _ = _observed_pairs(retained, controls)
     effects = []
     for (control, target), pairs in observations.items():
         if len({before for before, _ in pairs}) < 2:

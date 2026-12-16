@@ -20,7 +20,7 @@ from backend.pending_delivery import publish_pending_deliveries
 from backend.schemas import valid_runtime_route
 from memory.conversation_research import cancel_review
 from execution.protocol import ExecutionError, source_path
-from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, AttemptLimit, ConversationConflict
+from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, AttemptLimit, ConversationConflict, ProjectConflict
 from memory.continuity import compact
 from memory.store import packed
 from models import BudgetExceeded, ModelError, ProviderIdentityError, ProviderUnavailable, RunBudget
@@ -84,8 +84,13 @@ class DurableBudget(RunBudget):
         self.previous_elapsed_ms = usage.get("elapsed_ms", 0)
         self.pending_calls = self.reserved_input_tokens = self.reserved_output_tokens = 0
         self.persist = persist
+        self.check_project_context = None
 
     def reserve(self, estimate):
+        # Every provider attempt reserves after queueing, including retries
+        # within one node. Revocation must take effect before that dispatch.
+        if self.check_project_context:
+            self.check_project_context()
         super().reserve(estimate)
         self.pending_calls += 1
         self.reserved_input_tokens += estimate.input_tokens
@@ -135,6 +140,8 @@ def _failure(error):
         return {"code": error.code, "reason": error.reason, "message": str(error), "retryable": False,
                 "recovery": {"checked_candidates": error.checked_candidates, "repair_attempts": error.repair_attempts,
                              "strategy_switches": error.strategy_switches}}
+    if isinstance(error, ProjectConflict):
+        return {"code": "conflict", "message": str(error), "retryable": False}
     if isinstance(error, ExecutionError):
         return {"code": error.code, "message": str(error),
                 "retryable": error.code in {"broker_unavailable", "sandbox_unavailable", "sandbox_timeout", "review_expired",
@@ -645,6 +652,13 @@ class ConversationRuns:
                        if data["checkpoint"] is not None}
         memory = None
         compaction = None
+
+        def project_context(evidence, *, pinned):
+            selected = engineering_memory(evidence, lookup=lambda key: self.memory.knowledge.get(record["project"], key))
+            if pinned and selected["items"] != evidence["items"]:
+                raise ExecutionError("conflict", "The project context changed. Start again with the current records.")
+            return selected
+
         if self.memory and exact is None and not read_only:
             if history_policy != "fresh":
                 compaction = compact(self.database, conversation, run_id, user_only=history_policy == "user")
@@ -667,7 +681,9 @@ class ConversationRuns:
                     memory = {**memory, "items": [item for item in memory["items"]
                                                  if item.get("trust") != "model_assumption"]}
             if engineering and memory:
-                memory = engineering_memory(memory, lookup=lambda key: self.memory.knowledge.get(record["project"], key))
+                memory = project_context(memory, pinned="design" in checkpoints)
+                if memory["items"]:
+                    budget.check_project_context = lambda: project_context(memory, pinned=True)
             if memory and memory["items"]:
                 emit("memory.retrieved", {"method": memory["method"], "sources": [
                     {"id": row["id"], "revision": row["revision"]} for row in memory["items"]
@@ -704,6 +720,10 @@ class ConversationRuns:
                 raise InactiveRuntimePolicy()
 
         async def check_assignment():
+            if engineering and memory and memory["items"]:
+                # Changes to a consulted record can invalidate the draft or its
+                # checks. A different project's records never join this run.
+                project_context(memory, pinned=True)
             if not assignment:
                 return
             if not await asyncio.to_thread(self.runtime_policies.identity_current, runner.gateway, assignment):
