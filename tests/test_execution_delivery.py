@@ -393,6 +393,54 @@ class BrowserProtocolTests(TestCase):
         self.assertTrue(receipt["passed"])
         self.assertEqual(screenshot, bitmap)
 
+    def test_input_previews_wait_for_all_viewports_and_api_checks(self):
+        from base64 import b64encode
+        from functools import partial
+
+        for failure in ("mobile", "desktop", "api", "ordinary", None):
+            with self.subTest(failure=failure), TemporaryDirectory() as root:
+                namespace = {"__name__": "browser_driver_fixture"}
+                exec(BROWSER_DRIVER, namespace)
+                driver = namespace["Chrome"]
+                mobile, desktop = Mock(), Mock()
+                evidence = Path(root) / "evidence"
+                preview = evidence / "preview.png"
+                bitmap = b"\x89PNG\r\n\x1a\nfixture"
+                for location, chrome in (("mobile", mobile), ("desktop", desktop)):
+                    chrome.navigate.return_value = 200
+                    chrome.evaluate.return_value = 380
+                    chrome.action.return_value = "value_mismatch" if location == failure else True
+                    if failure == "ordinary" and location == "mobile":
+                        chrome.action.return_value = "text_mismatch"
+                    chrome.call.return_value = {"data": b64encode(bitmap).decode("ascii")}
+                    chrome.screenshot.side_effect = partial(driver.screenshot, chrome)
+                chrome_lib = Mock()
+                chrome_lib.CDLL.return_value.prctl.return_value = 0
+                namespace.update(EVIDENCE=evidence, CHROMIUM=(__file__,), ctypes=chrome_lib,
+                                 Chrome=Mock(side_effect=[mobile, desktop]), wait_for_server=Mock())
+
+                def api_request(*_):
+                    self.assertFalse(preview.exists())
+                    return {"status": 200, "passed": failure != "api"}
+
+                namespace["check_api"] = api_request
+                action = "expect_text_exact" if failure == "ordinary" else "expect_value_exact"
+                check = BrowserCheck(server="python", entry="app.py",
+                                     actions=[{"type": action, "selector": "#amount", "text": "1"}],
+                                     api_checks=[{"method": "GET", "path": "/v", "status": 200, "expect": 1}])
+                report = namespace["run"](check.model_dump(), True)
+                self.assertEqual(report["passed"], failure is None)
+                expected_image = failure in (None, "ordinary")
+                self.assertEqual(report["screenshot"], expected_image)
+                self.assertEqual(preview.exists(), expected_image)
+                if failure:
+                    expected = "api_assertion_failed" if failure == "api" else "browser_assertion_failed"
+                    self.assertEqual(report["error"], expected)
+                    if failure != "api":
+                        self.assertNotIn("api_results", report)
+                if expected_image:
+                    self.assertEqual(preview.read_bytes(), bitmap)
+
     def test_viewports_use_distinct_browser_profiles(self):
         namespace = {"__name__": "browser_driver_fixture"}
         exec(BROWSER_DRIVER, namespace)
@@ -678,6 +726,55 @@ class PreviewBrowserOCITests(TestCase):
             self.assertIsNone(failed["screenshot_sha256"])
             self.assertEqual(failed["viewports"][0]["checks"][1]["failure_reason"], "value_mismatch")
             publication.publish.assert_called_once()
+
+    def test_input_failure_on_a_single_viewport_keeps_the_reason_and_no_preview(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        files = {"index.html": b"""<!doctype html><meta name="viewport" content="width=device-width">
+                 <input id="amount" value="0"><script src="screen.js"></script>""",
+                 "screen.js": b"if (innerWidth < 600) document.querySelector('#amount').value = '451029';"}
+        action = {"type": "expect_value_exact", "selector": "#amount", "text": "0"}
+        for widths in ([390, 1280], [1280, 390], [1280]):
+            with self.subTest(widths=widths):
+                check = BrowserCheck(viewports=widths, actions=[action])
+                receipt, png = check_browser(sandbox, files, check)
+                self.assertEqual(receipt["passed"], 390 not in widths, receipt)
+                self.assertEqual([v["width"] for v in receipt["viewports"]], widths, receipt)
+                if len(widths) == 1:
+                    self.assertTrue(png)
+                    self.assertEqual(receipt["screenshot_sha256"], sha256(png).hexdigest())
+                else:
+                    self.assertEqual(receipt["error"], "browser_assertion_failed")
+                    self.assertIsNone(png)
+                    self.assertIsNone(receipt["screenshot_sha256"])
+                    self.assertNotIn("451029", json.dumps(receipt))
+                    steps = {v["width"]: v["checks"][1] for v in receipt["viewports"]}
+                    self.assertEqual(steps[390]["failure_reason"], "value_mismatch")
+                    self.assertTrue(steps[1280]["passed"])
+
+    def test_input_preview_with_a_failed_backend_api_check_stays_private(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        source = b"""from http.server import BaseHTTPRequestHandler, HTTPServer
+class Server(BaseHTTPRequestHandler):
+    def do_GET(self):
+        api = self.path == "/state"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json" if api else "text/html")
+        self.end_headers()
+        self.wfile.write(b'{"count":3}' if api else b'<input id="amount" value="3">')
+HTTPServer(("127.0.0.1",4173), Server).serve_forever()
+"""
+        check = BrowserCheck(server="python", entry="app.py", viewports=[390],
+                             actions=[{"type": "expect_value_exact", "selector": "#amount", "text": "3"}],
+                             api_checks=[{"method": "GET", "path": "/state", "status": 200, "expect": {"count": 4}}])
+        report, png = check_browser(sandbox, {"app.py": source}, check)
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["error"], "api_assertion_failed", report)
+        self.assertTrue(report["viewports"][0]["checks"][1]["passed"])
+        self.assertIsNone(png)
+        self.assertIsNone(report["screenshot_sha256"])
+        self.assertNotIn("backend_log_excerpt", report)
 
     def test_exact_value_denies_unsafe_inputs_and_preserves_text_semantics(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,

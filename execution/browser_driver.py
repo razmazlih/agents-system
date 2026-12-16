@@ -80,6 +80,12 @@ def pipe():
             os.close(fd)
 
 
+def save_preview(data):
+    fd = os.open(EVIDENCE / "preview.png", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+
+
 class Chrome:
     def __init__(self, executable, profile, deadline):
         source, self.writer = pipe()
@@ -560,14 +566,12 @@ class Chrome:
         })"""
         return self.evaluate(script + "(" + json.dumps(ORIGIN) + ", " + json.dumps(args) + ")") is True
 
-    def screenshot(self):
+    def screenshot(self, save=save_preview):
         result = self.call("Page.captureScreenshot", {"format": "png", "fromSurface": True})
         data = base64.b64decode(result["data"], validate=True)
         if len(data) > 2 * 1024 * 1024:
             raise BrowserError("screenshot_limit")
-        fd = os.open(EVIDENCE / "preview.png", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
+        save(data)
 
 
 def static_server(spec):
@@ -623,7 +627,7 @@ def run_actions(chrome, actions, *, ready=True):
     return checks
 
 
-def run_viewport(executable, width, spec, deadline, *, screenshot):
+def run_viewport(executable, width, spec, deadline, *, screenshot, save=save_preview):
     with TemporaryDirectory(dir="/tmp", prefix="relay-chrome-") as profile:
         chrome = Chrome(executable, profile, deadline)
         try:
@@ -637,7 +641,7 @@ def run_viewport(executable, width, spec, deadline, *, screenshot):
                 checks.append({"type": "responsive", "passed": isinstance(width_css, int) and width_css <= width + 1})
             if screenshot and (all(check["passed"] for check in checks)
                                or not any(step["type"] == "expect_value_exact" for step in spec["actions"])):
-                chrome.screenshot()
+                chrome.screenshot(save)
             row = {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}
             if "observe_selector" in spec and all(check["passed"] for check in checks):
                 text = chrome.probe_text(spec["observe_selector"])
@@ -728,24 +732,32 @@ def run(spec, isolated_backend):
         if not isolated_backend:
             server = static_server(spec)
         wait_for_server(server, deadline)
+        # Capture at most one bounded bitmap. A later successful viewport
+        # cannot make a failed input sequence safe to export.
+        private = any(step["type"] == "expect_value_exact" for step in spec["actions"])
+        pending = []
+        views_passed = True
         for index, width in enumerate(spec["viewports"]):
             last = index == len(spec["viewports"]) - 1
-            result["viewports"].append(run_viewport(executable, width, spec, deadline, screenshot=last))
-        result["screenshot"] = True
-        result["passed"] = all(check["passed"] for row in result["viewports"] for check in row["checks"])
+            row = run_viewport(executable, width, spec, deadline,
+                               screenshot=last and (views_passed or not private), save=pending.append)
+            result["viewports"].append(row)
+            views_passed = views_passed and all(check["passed"] for check in row["checks"])
+        result["passed"] = views_passed
         if not result["passed"]:
             result["error"] = "browser_assertion_failed"
         elif spec.get("api_checks"):
             run_api(spec, result, deadline)
+        if pending and (result["passed"] or not private):
+            save_preview(pending[0])
+            result["screenshot"] = True
     except BrowserError as error:
-        result["error"] = str(error)
+        result.update(passed=False, error=str(error))
     except (OSError, ValueError, KeyError):
-        result["error"] = "browser_runtime_error"
+        result.update(passed=False, error="browser_runtime_error")
     finally:
         if server is not None:
             stop(server)
-    if result["error"] and any(step["type"] == "expect_value_exact" for step in spec["actions"]):
-        result["screenshot"] = False
     return result
 
 
