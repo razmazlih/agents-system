@@ -3,9 +3,9 @@
 import asyncio
 from collections import Counter
 
-from .evaluation import evaluate_models
+from .evaluation import evaluate_models, policy_binding
 from .local_inventory import installed_identities
-from .model_policy import derive_policies
+from .model_policy import check_study_prompts, derive_policies
 from .pipeline import _dataset, _failure, _report
 from .state import report_directory
 
@@ -48,8 +48,10 @@ async def run_model_study(ledger, *, model, alternate=None, url, max_tokens, tim
     if type(max_tokens) is not int or not 1536 <= max_tokens <= 64000 or type(timeout) is not int or not 1 <= timeout <= 180:
         raise ValueError("Use 1536–64000 total tokens and a 1–180 second study deadline")
     dataset = _dataset(ledger, dataset_path)
+    check_study_prompts(dataset)
     config = {"model": model, "prompt": "compact", "agent_profile": "general"}
     incumbent = {"checklist": [], "routes": {}}
+    bindings = {"incumbent": policy_binding(config, incumbent)}
     names = {model, *([alternate] if alternate else [])}
     protocol = "ollama" if native_ollama else "chat_completions"
     allowance = {"allowed_models": names, "url": url, "max_tokens": max_tokens // 6,
@@ -60,12 +62,13 @@ async def run_model_study(ledger, *, model, alternate=None, url, max_tokens, tim
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
 
-    async def measure(policies, split):
+    async def measure(policies, split, kind=None):
         if loop.time() >= deadline:
             raise TimeoutError
         async with asyncio.timeout_at(deadline):
+            expected = [bindings["incumbent"]] + ([bindings[kind]] if kind else [])
             return await evaluate_models(dataset, [config] * len(policies), split=split, policies=policies,
-                                         expected_pins=pins, **allowance)
+                                         expected_pins=pins, expected_bindings=expected, **allowance)
 
     with report_directory(ledger.home, run) as directory:
         try:
@@ -85,13 +88,15 @@ async def run_model_study(ledger, *, model, alternate=None, url, max_tokens, tim
                 repeats.append(observed["reports"][0])
             reproduced = len(repeats) == 2 and all(r["metrics"]["completed"] == r["metrics"]["cases"] for r in repeats)
             issues, proposals = derive_policies(dataset, repeats, alternate=alternate) if reproduced else ({}, [])
+            bindings.update({kind: policy_binding(config, policy) for kind, policy in proposals})
             ledger.checkpoint(run, "reproduce", {"checks_failed_twice": issues, "completed": reproduced,
+                                                  "policy_bindings": bindings,
                                                   "evidence": [r["evidence"] for r in repeats],
                                                   "metrics": [r["metrics"] for r in repeats]})
             results = []
             for kind, policy in proposals:
                 try:
-                    observed = await measure([incumbent, policy], "heldout")
+                    observed = await measure([incumbent, policy], "heldout", kind)
                 except TimeoutError:
                     results.append({"kind": kind, "policy": policy, "verdict": "blocked", "reason": "study_deadline",
                                     "comparison": None, "arms": [], "metrics": []})
@@ -115,6 +120,7 @@ async def run_model_study(ledger, *, model, alternate=None, url, max_tokens, tim
                 "transport_fixture" if transport is not None else "no_completed_arm")
             report = {"run_id": run, "verdict": "blocked" if reason else verdict, "reason": reason,
                       "reproduced_checks": issues, "candidates": results, "model_identities": pins,
+                      "policy_bindings": bindings,
                       "evidence": evidence, "dataset_sha256": dataset.digest, "model_protocol": protocol}
             digest = _report(directory, report)
             ledger.finish(run, dict(report, report_sha256=digest))

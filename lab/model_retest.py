@@ -4,11 +4,10 @@ import asyncio
 from hashlib import sha256
 import re
 from tempfile import NamedTemporaryFile
-import unicodedata
 
-from .evaluation import _normalize, evaluate_models, load_dataset
+from .evaluation import evaluate_models, load_dataset, policy_binding
 from .local_inventory import installed_identities, validate_inventory_target
-from .model_policy import CHECKLIST, input_class, validate_policy
+from .model_policy import CHECKLIST, check_study_prompts, input_class, prompt_key, validate_policy
 from .model_study import _assess_candidate
 from .pipeline import _dataset, _failure, _report
 from .state import encoded, report_directory
@@ -71,6 +70,12 @@ def _source(ledger, run, kind, model, alternate, protocol, names):
         raise ValueError("The selected policy did not qualify on measured local arms")
 
     policy = validate_policy(candidate["policy"], names)
+    bindings = reproduction.get("policy_bindings")
+    config = {"model": model, "prompt": "compact", "agent_profile": "general"}
+    if (not bindings or bindings != report.get("policy_bindings")
+            or bindings.get("incumbent") != policy_binding(config, {"checklist": [], "routes": {}})
+            or bindings.get(kind) != policy_binding(config, policy)):
+        raise ValueError("Study policy binding missing or changed")
     if kind == "prompt":
         if policy["routes"] or policy["checklist"] != sorted(issues, key=lambda key: (-issues[key], key)):
             raise ValueError("Prompt policy does not match the reproduced failures")
@@ -85,19 +90,13 @@ def _source(ledger, run, kind, model, alternate, protocol, names):
     if (old != dict.fromkeys(prompts, model) or new != selected or not set(comparison["gains"]) <= prompts.keys()
             or kind == "model-routing" and not any(new[key] == alternate for key in comparison["gains"])):
         raise ValueError("Original confirmed model routes do not support this policy")
-    return original, digest, pins, policy
-
-
-def _prompt_key(case):
-    text = unicodedata.normalize("NFKC", case.request["prompt"])
-    text = "".join(c for c in text if unicodedata.category(c) not in {"Cf", "Mn"})
-    return " ".join(_normalize(text).split())
+    return original, digest, pins, policy, [bindings["incumbent"], bindings[kind]]
 
 
 def _check_disjoint(original, future):
-    seen = {_prompt_key(case) for case in original.cases if "prompt" in case.request}
-    seen.update(_prompt_key(case) for case in future.cases if case.split == "visible" and "prompt" in case.request)
-    keys = [_prompt_key(case) for case in future.cases if case.split == "heldout" and "prompt" in case.request]
+    seen = check_study_prompts(original)
+    seen.update(prompt_key(case) for case in future.cases if case.split == "visible" and "prompt" in case.request)
+    keys = [prompt_key(case) for case in future.cases if case.split == "heldout" and "prompt" in case.request]
     if not keys or not all(keys) or len(set(keys)) != len(keys) or seen.intersection(keys):
         raise ValueError("Provide distinct heldout prompts disjoint from all study and visible prompts")
 
@@ -137,7 +136,7 @@ async def run_model_retest(ledger, *, source_run, kind, model, alternate, url, m
     with report_directory(ledger.home, run) as directory:
         try:
             try:
-                original, digest, pins, policy = _source(ledger, source_run, kind, model, alternate, protocol, names)
+                original, digest, pins, policy, bindings = _source(ledger, source_run, kind, model, alternate, protocol, names)
             except (KeyError, TypeError, AttributeError, IndexError):
                 raise ValueError("Invalid original study evidence") from None
             # register_dataset preserves existing evidence for a digest. Check it before dispatch.
@@ -145,7 +144,8 @@ async def run_model_retest(ledger, *, source_run, kind, model, alternate, url, m
                 raise ValueError("Retest dataset version changed")
             _check_disjoint(original, dataset)
             source = {"source_run": source_run, "source_report_sha256": digest,
-                      "source_dataset_sha256": original.digest, "kind": kind, "policy": policy}
+                      "source_dataset_sha256": original.digest, "kind": kind, "policy": policy,
+                      "policy_bindings": {"incumbent": bindings[0], kind: bindings[1]}}
             ledger.checkpoint(run, "source", source)
             report = dict(source, run_id=run, dataset_sha256=dataset.digest, model_protocol=protocol,
                           model_identities={}, verdict="blocked", evidence="inventory_only",
@@ -162,7 +162,7 @@ async def run_model_retest(ledger, *, source_run, kind, model, alternate, url, m
                             dataset, [config, config], allowed_models=names, url=url, max_tokens=max_tokens // 2,
                             timeout=timeout, max_output_tokens=160, split="heldout", transport=transport,
                             policies=[{"checklist": [], "routes": {}}, policy], native_ollama=native_ollama,
-                            expected_pins=pins,
+                            expected_pins=pins, expected_bindings=bindings,
                         )
                         if live and await asyncio.to_thread(installed_identities, url, names) != pins:
                             report.update(reason="model_identity_changed", evidence="unverified_local_model")

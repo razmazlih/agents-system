@@ -447,9 +447,26 @@ def _model_config(raw, allowed_models):
     return {"model": model, "provider": provider, "prompt": prompt, "agent_profile": agent}
 
 
+def _system_prompt(config, policy):
+    from .model_policy import CHECKLIST
+
+    return " ".join([_PROFILES[config["agent_profile"]], _PROMPTS[config["prompt"]],
+                     *(CHECKLIST[name] for name in policy["checklist"])])
+
+
+def policy_binding(config, policy):
+    """Bind the actual instructions and route table, including classes absent from one arm."""
+    from .model_policy import REFERENCE
+
+    contract = {"model": config["model"], "policy": policy, "system": _system_prompt(config, policy),
+                "reference": REFERENCE.pattern, "flags": REFERENCE.flags}
+    return sha256(json.dumps(contract, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0.0.1:11434/v1",
                           max_tokens=16_000, timeout=45, max_output_tokens=160, split="heldout",
-                          gpu=False, transport=None, policies=None, native_ollama=False, expected_pins=None):
+                          gpu=False, transport=None, policies=None, native_ollama=False, expected_pins=None,
+                          expected_bindings=None):
     """Evaluate one or two inert configurations with shared per-arm token and wall budgets."""
     from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, RunBudget
     from monitoring.report import measure_host, resources
@@ -465,13 +482,17 @@ async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0
     if not match or match.group(1) and int(match.group(1)) > 65535:
         raise ValueError("The laboratory model endpoint requires a literal loopback URL")
     validated = [_model_config(raw, set(allowed_models)) for raw in configs]
-    from .model_policy import CHECKLIST, input_class, validate_policy
+    from .model_policy import input_class, validate_policy
     policy_study = policies is not None
     if policies is None:
         policies = [{"checklist": [], "routes": {}} for _ in configs]
     if not isinstance(policies, (tuple, list)) or len(policies) != len(configs):
         raise ValueError("Each arm needs its own bounded policy")
     policies = [validate_policy(policy, allowed_models) for policy in policies]
+    systems = [_system_prompt(config, policy) for config, policy in zip(validated, policies)]
+    if expected_bindings is not None and expected_bindings != [
+            policy_binding(config, policy) for config, policy in zip(validated, policies)]:
+        raise ValueError("The policy binding changed before evaluation")
     cases = _cohort(dataset, split, {"answer", "research"})
     names = set()
     for config, policy in zip(validated, policies):
@@ -488,7 +509,7 @@ async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0
         # final inventory check. Never score or dispatch under that identity.
         local_error = "model_identity_changed"
     batches = []
-    for config, policy in zip(validated, policies):
+    for config, policy, system in zip(validated, policies, systems):
         live = transport is None and config["provider"] == "local"
         strict_identity = policy_study or live
         gateways = {
@@ -500,8 +521,6 @@ async def evaluate_models(dataset, configs, *, allowed_models, url="http://127.0
             }, transport=transport)
             for name in {config["model"], *policy["routes"].values()}
         }
-        system = " ".join([_PROFILES[config["agent_profile"]], _PROMPTS[config["prompt"]],
-                           *(CHECKLIST[name] for name in policy["checklist"])])
         budget = RunBudget(max_tokens=max_tokens, max_cost_usd=0, timeout_seconds=timeout)
         observations = {}
         confirmed_models = {}

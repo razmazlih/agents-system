@@ -122,6 +122,47 @@ class ModelRetestTests(unittest.IsolatedAsyncioTestCase):
         self.inventory.assert_not_called()
         self.assertEqual(self.calls, [])
 
+    async def test_exact_instructions_and_classifier_are_bound_before_temporal_replay(self):
+        from lab.evaluation import _PROFILES, _PROMPTS
+
+        for table, key, kind in ((CHECKLIST, "exact_answer", "prompt"), (_PROFILES, "general", "model-routing"),
+                                 (_PROMPTS, "compact", "prompt")):
+            with self.subTest(component=key), patch.dict(table, {key: table[key] + " (changed)"}):
+                with self.assertRaisesRegex(ValueError, "binding"):
+                    await self.retest(kind=kind)
+        self.inventory.assert_not_called()
+        self.assertEqual(self.calls, [])
+
+    async def test_disjoint_study_required_before_either_visible_or_heldout_inference(self):
+        from lab.model_retest import _check_disjoint
+        from lab.evaluation import load_dataset
+        old = self.ledger.home / "duplicate.json"
+        for repeated in (" Same   problem [Other]. ", "Different question"):
+            fixture(old, "same problem [Old]", repeated)
+            if repeated == "Different question":
+                document = json.loads(old.read_text())
+                document["cases"].append(dict(document["cases"][-1], id="third"))
+                old.write_text(json.dumps(document))
+            with patch("lab.model_study.installed_identities") as inventory:
+                with self.assertRaisesRegex(ValueError, "distinct"):
+                    await run_model_study(self.ledger, model="small", alternate="large", max_tokens=12000,
+                                          timeout=10, url=self.options["url"], dataset_path=old)
+                inventory.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                _check_disjoint(load_dataset(old), load_dataset(self.future))
+        self.assertEqual(self.calls, [])
+
+    async def test_missing_original_bindings_stay_historical(self):
+        record = self.ledger.inspect(self.run_id)
+        for row in record["checkpoints"]:
+            if row["step"] == "reproduce":
+                row["evidence"].pop("policy_bindings", None)
+        with patch.object(self.ledger, "inspect", return_value=record):
+            with self.assertRaisesRegex(ValueError, "binding"):
+                await self.retest()
+        self.inventory.assert_not_called()
+        self.assertEqual(self.calls, [])
+
     async def test_ledger_cannot_authorize_another_model_protocol_endpoint_or_budget(self):
         for options in ({"model": "other"}, {"alternate": None}, {"alternate": "new"}, {"native_ollama": True},
                         {"url": "https://example.org/v1"}, {"model": "small-cloud"}, {"max_tokens": 511},
@@ -136,6 +177,7 @@ class ModelRetestTests(unittest.IsolatedAsyncioTestCase):
         path = self.ledger.home / "reports" / self.run_id / "report.json"
         for field, value in (("verdict", "regressed"), ("comparison", {"measured": False}),
                              ("comparison", {"evidence": "transport_fixture"}),
+                             ("policy", {"checklist": [], "routes": {"plain": "large", "referenced": "large"}}),
                              ("policy", {"checklist": [], "routes": {"plain": "unauthorized"}})):
             report = json.loads(encoded(original))
             report.pop("report_sha256")
