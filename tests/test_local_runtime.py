@@ -2,7 +2,8 @@ import asyncio
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 import re
 import secrets
@@ -63,6 +64,59 @@ class OllamaFixture(BaseHTTPRequestHandler):
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_restart_rejects_invalid_configuration_before_stopping_and_redacts_values(self):
+        from scripts import local_runtime as runtime
+
+        keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
+        self.addCleanup(os.umask, os.umask(0o077))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for overrides in ({"OPERATOR_TOKEN": "private-sentinel"}, {"MODEL_LOCAL_MAX_MEMORY_MIB": "private-sentinel"},
+                          {"TASK_ACTIVE": "private-sentinel"}, {"RELAY_CHAT_MODEL_CALL_LIMIT": "0"},
+                          {"RELAY_PORT": "private-sentinel"}, {}):
+            env = {**keys, "DATA_DIR": str(root), "RELAY_PORT": "8780", **overrides}
+            with (self.subTest(fields=list(overrides)), patch.object(runtime, "runtime_environment", return_value=(env, None)),
+                  patch.object(runtime, "control_home", return_value=root),
+                  patch.object(runtime, "stop") as stop, patch.object(runtime, "start") as start,
+                  redirect_stderr(StringIO()) as error, redirect_stdout(StringIO())):
+                if overrides:
+                    with self.assertRaises(SystemExit) as stopped:
+                        runtime.main(["restart"])
+                    self.assertEqual(stopped.exception.code, 1)
+                    self.assertNotIn("private-sentinel", error.getvalue())
+                    stop.assert_not_called()
+                    start.assert_not_called()
+                else:
+                    self.assertEqual(runtime.main(["restart"]), 0)
+                    stop.assert_called_once()
+                    start.assert_called_once()
+
+    def test_status_distinguishes_control_socket_readiness_and_model_admission(self):
+        from scripts import local_runtime as runtime
+
+        env = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
+        running = {"port": 8780, "ready": True, "stopping": False}
+        ready = {"database": "readable", "scheduler": {"ready": True}}
+        model = {"selection_mode": "auto", "installed": ["fixture"], "service_ready": True, "inference_verified": False}
+        for code, body, state in (
+            (503, {"detail": "private-sentinel"}, None), (200, {}, None),
+            (200, {**ready, "models": {**model, "available": []}}, "unavailable"),
+            (200, {**ready, "models": {**model, "installed": [], "available": []}}, "missing"),
+            (200, {**ready, "models": {**model, "service_ready": False, "available": []}}, "unknown"),
+            (200, {**ready, "models": {**model, "available": ["fixture"]}}, "installed"),
+        ):
+            with (self.subTest(code=code, state=state), patch.object(runtime, "control", return_value=running),
+                  patch.object(httpx, "Client") as client, redirect_stdout(StringIO()) as output):
+                client.return_value.__enter__.return_value.get.return_value = httpx.Response(code, json=body)
+                if state is None:
+                    with self.assertRaises(RuntimeError) as failed:
+                        runtime.status(env, Path("fixture"))
+                    self.assertNotIn("launcher: ready", output.getvalue())
+                    self.assertNotIn("private-sentinel", str(failed.exception))
+                else:
+                    self.assertEqual(runtime.status(env, Path("fixture")), 0 if state == "installed" else 1)
+                    self.assertIn("launcher: ready", output.getvalue())
+                    self.assertIn(f"Routing: automatic ({state})", output.getvalue())
+
     def test_automatic_preflight_supplies_an_installed_candidate_for_verification(self):
         from scripts import local_runtime
 

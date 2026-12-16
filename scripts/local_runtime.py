@@ -111,6 +111,8 @@ def print_models(result, inference="not verified"):
     print(f"Inference: {inference}")
     if result["service"] != "available":
         print("Open the installed Ollama application or start its native service and check MODEL_LOCAL_URL.")
+    elif result["model_state"] == "unavailable":
+        print("No installed chat model is currently eligible. Check model compatibility and resource limits.")
     elif result["model_state"] != "installed":
         print("Ollama has no available chat model. Check its installed model inventory.")
 
@@ -166,10 +168,7 @@ def print_shared(value):
         print(f"PostgreSQL: schema {schema}, {tls}, read access {reads}", flush=True)
 
 
-async def serve(env, mac_path, port, path, listener):
-    from backend.app import create_app
-
-    app = create_app(env, mac_login_path=mac_path, local_port=port)
+async def serve(env, app, port, path, listener):
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, workers=1,
                                           limit_concurrency=64, timeout_graceful_shutdown=5,
                                           access_log=False, proxy_headers=False))
@@ -207,8 +206,7 @@ async def serve(env, mac_path, port, path, listener):
         path.unlink(missing_ok=True)
 
 
-def start(env, mac_path, port, home):
-    Access(env)
+def start(env, app, port, home):
     path = home / "control.sock"
     with InstanceLock(home), socket.socket() as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -217,7 +215,7 @@ def start(env, mac_path, port, home):
         except OSError as error:
             raise RuntimeError(f"Cannot bind 127.0.0.1:{port}: {error.strerror}. Stop the conflicting service or choose --port.") from None
         listener.listen()
-        asyncio.run(serve(env, mac_path, port, path, listener))
+        asyncio.run(serve(env, app, port, path, listener))
 
 
 def stop(home):
@@ -243,29 +241,38 @@ def status(env, home):
         return 1
     url = f'http://127.0.0.1:{running["port"]}'
     stage = "stopping" if running["stopping"] else "ready" if running["ready"] else "starting"
-    print(f'Relay native launcher: {stage} {url}/')
     if stage != "ready":
+        print(f'Relay native launcher: {stage} {url}/')
         return 1
     Access(env)
     with httpx.Client(base_url=url, timeout=6, trust_env=False,
                       headers={"Authorization": "Bearer " + env["VIEWER_TOKEN"]}) as client:
         response = client.get("/api/readiness", params={"components": "true"})
+        if response.status_code == 503:
+            raise RuntimeError("Relay readiness unavailable (HTTP 503). Check the server console.")
         if not response.is_success:
             raise RuntimeError(f"Local readiness failed (HTTP {response.status_code}). Check the server console and local viewer key.")
         result = response.json()
+        if (not isinstance(result, dict) or result.get("database") != "readable"
+                or not isinstance(result.get("scheduler"), dict) or result["scheduler"].get("ready") is not True):
+            raise RuntimeError("Relay has not confirmed database and scheduler readiness.")
+        models = result.get("models")
+        if not isinstance(models, dict) or not (models.get("selection_mode") == "auto" or models.get("status")):
+            raise RuntimeError("Relay did not report model availability.")
+        print(f'Relay native launcher: {stage} {url}/')
         print("SQLite and schedulers: ready")
         print_shared(result.get("shared_database"))
-        models = result.get("models", {})
         if models.get("selection_mode") == "auto":
-            available = models["service_ready"]
-            selected = bool(models["available"])
+            available = models.get("service_ready") is True
+            selected = available and bool(models.get("available"))
+            state = "unavailable" if models.get("installed") else "missing"
             print_models({
                 "service": "available" if available else "unreachable",
                 "model": models.get("selected_model"),
                 "selection_mode": models.get("selection_mode"),
-                "model_state": "installed" if selected else "missing" if available else "unknown",
+                "model_state": "installed" if selected else state if available else "unknown",
                 "installed": models.get("installed") or [],
-            }, inference="verified" if models["inference_verified"] else "not verified")
+            }, inference="verified" if models.get("inference_verified") is True else "not verified")
             return 0 if selected else 1
         print_catalog(models)
         return 0 if models["status"] == "listed" else 1
@@ -292,14 +299,26 @@ def main(argv=None):
             if current is not None:
                 args.port = current["port"]
         if args.action != "stop":
-            port = args.port if args.port is not None else int(env.get("RELAY_PORT", "8780"))
+            from backend.app import create_app
+
+            try:
+                port = args.port if args.port is not None else int(env.get("RELAY_PORT", "8780"))
+            except ValueError:
+                raise ValueError("Relay port must be between 1 and 65535") from None
             if not 1 <= port <= 65535:
                 raise ValueError("Relay port must be between 1 and 65535")
+            # Validate the same app we will serve before stopping an existing instance.
+            # Opening state, migrating and starting workers still belong to the locked lifespan.
+            try:
+                app = create_app(env, mac_login_path=mac_path, local_port=port)
+            except ValueError:
+                reason = "Restart cancelled before stopping" if args.action == "restart" else "Startup cancelled"
+                raise RuntimeError(f"{reason}. Check the configured role keys and server settings.") from None
         if args.action in {"stop", "restart"}:
             print("Relay stopped." if stop(home) else "Relay was already stopped.", flush=True)
             if args.action == "stop":
                 return 0
-        start(env, mac_path, port, home)
+        start(env, app, port, home)
         return 0
     except (OSError, ValueError, RuntimeError, httpx.HTTPError) as error:
         parser.exit(1, f"Relay: {error}\n")

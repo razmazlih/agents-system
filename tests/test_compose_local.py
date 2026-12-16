@@ -98,6 +98,55 @@ class ComposeSetupTests(unittest.TestCase):
 
 
 class ComposeBrowserAccessTests(unittest.TestCase):
+    def test_compose_session_does_not_infer_an_image_revision_from_a_checkout_or_environment(self):
+        keys = {role: secrets.token_urlsafe(32) for role in ROLES}
+        with TemporaryDirectory() as data, patch("backend.app.source_checkout", return_value={"commit": "a" * 40}) as git:
+            app = create_app({**keys, "DATA_DIR": data, "MODEL_PROVIDER": "mock", "RELAY_COMPOSE": "1",
+                              "GIT_COMMIT": "b" * 40, "RELAY_BUILD_SHA256": "e" * 64})
+            with TestClient(app) as client:
+                response = client.get("/api/session", headers={"Authorization": "Bearer " + keys["OPERATOR_TOKEN"]})
+                build = response.raise_for_status().json()["report_build"]
+                self.assertEqual(build, {"version": app.version, "bundle_state": "unknown"})
+                git.assert_not_called()
+
+    def test_compose_session_identifies_the_complete_installed_bundle_only_for_operators(self):
+        from backend.build_info import BUNDLE_STAMP, bundle_sha256
+
+        keys = {role: secrets.token_urlsafe(32) for role in ROLES}
+        with TemporaryDirectory() as data:
+            root = Path(data) / "app"
+            for path in ("frontend/index.html", "backend/app.py", "memory/schema.sql"):
+                (root / path).parent.mkdir(parents=True)
+                (root / path).write_text("original contents")
+            digest = bundle_sha256(root)
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            stamp = root / BUNDLE_STAMP
+            stamp.write_text(digest + "\n")
+            stamp.chmod(0o444)
+
+            def session():
+                with patch("backend.app.ROOT", root):
+                    app = create_app({**keys, "DATA_DIR": str(Path(data) / "state"),
+                                      "MODEL_PROVIDER": "mock", "RELAY_COMPOSE": "1"})
+                    with TestClient(app) as client:
+                        self.assertEqual(client.get("/healthz").json(), {"status": "ok"})
+                        self.assertEqual(client.get("/api/session").status_code, 401)
+                        builds = {k: client.get("/api/session", headers={"Authorization": "Bearer " + v})
+                                  .raise_for_status().json()["report_build"] for k, v in keys.items()}
+                        self.assertEqual(builds["VIEWER_TOKEN"], {"version": app.version})
+                        self.assertEqual(builds["OPERATOR_TOKEN"], builds["ADMIN_TOKEN"])
+                        return builds["ADMIN_TOKEN"]
+
+            original = session()
+            self.assertEqual(original, {"version": "0.1.0", "bundle_state": "matched", "bundle_sha256": digest})
+            (root / "backend/app.py").touch()
+            self.assertEqual(session(), original)
+            (root / "memory/schema.sql").write_text("modified contents")
+            self.assertEqual(session(), {"version": "0.1.0", "bundle_state": "mismatch"})
+            stamp.unlink()
+            stamp.symlink_to(root / "backend/app.py")
+            self.assertEqual(session(), {"version": "0.1.0", "bundle_state": "unknown"})
+
     def test_tls_broker_is_restricted_to_local_compose_without_unix_socket(self):
         keys = {role: secrets.token_urlsafe(32) for role in ROLES}
         for settings in ({}, {"RELAY_COMPOSE": "1", "MODEL_PROVIDER": "mock"}, {

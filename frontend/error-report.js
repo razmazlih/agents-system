@@ -93,17 +93,21 @@ export function setReportSession(session) {
     return;
   }
   const build = session?.report_build;
+  const packaged = ["admin", "operator"].includes(session?.role) && build?.bundle_state;
   reportSession = {
     version: typeof build?.version === "string" && /^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(build.version) ? build.version.trim() : null,
     commit: typeof build?.commit === "string" && /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(build.commit) ? build.commit.trim() : null,
     trackedChanges: typeof build?.tracked_changes === "boolean" ? build.tracked_changes : null,
+    bundle: packaged === "matched" && typeof build.bundle_sha256 === "string" && /^[a-f0-9]{64}$/.test(build.bundle_sha256)
+      ? build.bundle_sha256 : null,
+    mismatch: packaged === "mismatch",
     role: ["admin", "operator", "viewer"].includes(session?.role) ? session.role : null,
     provider: ["mock", "local", "external"].includes(session?.models?.provider) ? session.models.provider : null,
   };
 }
 
 function sourceContext() {
-  const {version, commit, trackedChanges, role, provider} = reportSession ?? {};
+  const {version, commit, trackedChanges, bundle, mismatch, role, provider} = reportSession ?? {};
   const source = commit
     ? [
         t("Server-reported checkout commit", "קומיט של עותק הקוד לפי השרת") + ": " + commit,
@@ -117,6 +121,8 @@ function sourceContext() {
     t("Relay source repository", "מאגר הקוד של Relay") + ": " + repository,
     version && "Relay " + version,
     ...source,
+    bundle && t("Installed source bundle", "קובצי היישום שהותקנו") + " · SHA-256 " + bundle,
+    mismatch && t("Installed files differ from the build stamp.", "קובצי היישום שונים מהקבצים שנכללו בבנייה."),
     role && t("Session role", "תפקיד המשתמש בהפעלה") + ": " + role,
     provider && t("Configured default model provider", "ספק המודל שמוגדר כברירת מחדל") + ": " + provider,
   ].filter(Boolean).join("\n");

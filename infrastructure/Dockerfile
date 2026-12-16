@@ -43,8 +43,10 @@ COPY tools tools
 COPY integrations integrations
 COPY frontend frontend
 # Native checkouts can have owner-only permissions (umask 077).
-RUN chmod -R a+rX /app
+RUN chmod -R a+rX /app && install -m 0600 -o relay /dev/null .relay-source.sha256
 USER relay
+# Stamp only the installed application after the last COPY. Git metadata and host settings stay outside.
+RUN python -IBS backend/build_info.py > .relay-source.sha256 && chmod 0444 .relay-source.sha256
 # Runtime adaptive learning imports these lazily; catch missing image sources at build time.
 RUN python -c "from backend.local_learning import LocalLearning; from lab.dynamic.artifacts.verify import candidate_snapshot, verify_artifact"
 CMD ["python", "-m", "uvicorn", "backend.app:create_app", "--factory", "--host", "0.0.0.0", "--port", "8780", "--workers", "1", "--limit-concurrency", "64", "--timeout-graceful-shutdown", "5", "--no-access-log", "--no-proxy-headers"]

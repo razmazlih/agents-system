@@ -239,5 +239,20 @@ async (page) => {
   await final.last().getByText(repaired, {exact:true}).waitFor();
   if (await final.count() !== before + 1 || await page.getByText(rejected, {exact:true}).count())
     throw Error("The saved conversation restored an invalid candidate");
+  // This disposable page ends here. Keep Compose file digests distinct from Git metadata.
+  for (const [role, state, allowed] of [["operator", "matched", true], ["viewer", "matched", false],
+                                      ["admin", "mismatch", false]]) {
+    const hash = "ab".repeat(32);
+    await page.evaluate(async ({role, state, hash}) => {
+      const {setReportSession, reportError} = await import("/error-report.js");
+      setReportSession({role, report_build:{version:"0.1.0", bundle_state:state, bundle_sha256:hash}});
+      reportError(new Error(), "Bundle check " + role);
+    }, {role, state, hash});
+    const report = await dialog.getByRole("textbox").inputValue();
+    if (report.includes(hash) !== allowed || (allowed && !report.includes("SHA-256 " + hash)) ||
+        !report.includes("קומיט השרת אינו זמין") || report.includes("קובצי היישום שונים") !== (state === "mismatch"))
+      throw new Error("Bundle diagnostics lost the role or build boundary");
+    await dialog.getByRole("button", {name:"סגירה"}).click();
+  }
   return "RELAY_CHAT_STREAMING_PASS";
 }

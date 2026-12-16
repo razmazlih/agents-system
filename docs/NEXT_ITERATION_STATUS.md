@@ -1,5 +1,11 @@
 # Engineering checkpoint
 
+## Unified candidate · 2026-12-16
+
+The approved branch is `codex/adaptive-conversation-intelligence` with upstream base `9e2e99fdb3f090fb5713f923410a0285620e4331`. The unified run started from `8f98f254a24b5838c616f5d957ae3d467a629d33`. Delivery and privacy changes through `4e01a0157759d597871b00c5b84c0aa8b9075c53` passed hosted checks. A fresh internal test still detected synthetic personal context at the mock search transport. Keep unattended use of private prompts out of acceptance until retested.
+
+The native launcher validates app settings before stopping an existing process. Real Mac sockets and a fixture model server passed restart testing. An isolated Compose smoke test reused a locally verified dependency layer and observed stable installed file hashes and project persistence across restart and replacement. Browser diagnostics use the operator role and a disposable provider. No operator instance, schema, permissions or learning policy changed. Hosted acceptance, real local model results and protected qualification remain separate.
+
 ## Adaptive regression · 2026-12-14
 
 The integration branch starts at `a1916acac766f59102845024fd86215aea6c6d4f`. Resume from the [validation record](validation/adaptive-regression-engine.md). Preserve the full per-revision gates and the independent evaluator's original ledger.
