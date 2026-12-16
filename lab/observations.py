@@ -25,6 +25,16 @@ _TRIAGE = {
         "Use a synthetic interaction to compare a real transition with a repeated action at its boundary. "
         "Check the opening value, each intervening input and the exact expected result.",
         "If a valid sequence is rejected, inspect how the adapter carries observations across actions."),
+    "browser_live_text_missing": (
+        "Distinct browser plans repeatedly failed to demonstrate a response to live text input.",
+        "The plan may use a fill or a partial text check where distinct results must follow typing.",
+        "Compare two typed values and exact results in the same element with a click-driven control.",
+        "If both pass, inspect recognition of the requested live field before changing model guidance."),
+    "browser_reverse_coverage": (
+        "The validator repeatedly rejected plans for a reversible checkbox change.",
+        "A check at the opening value may hide a reset, or a correction may lose the original setup.",
+        "Compare switching off at the opening value and at a different value after the same activation.",
+        "If the latter still fails, inspect setup coverage and the results on both sides of each switch."),
     "frozen_tests_failed": (
         "A returned repository verification receipt reported failing frozen tests.",
         "The candidate or its unchanged checking environment may violate a tested contract.",

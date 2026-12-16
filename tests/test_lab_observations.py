@@ -85,6 +85,28 @@ class ObservationTests(unittest.TestCase):
         for private in (PRIVATE, "a"*64, "b"*64, "c"*64, "d"*64):
             self.assertNotIn(private, json.dumps([projected, packet, report]))
 
+    def test_live_and_reverse_failures_have_distinct_evidence_and_no_payload(self):
+        def attempt(category, number, letter):
+            return self.design_attempt(number, letter * 64, category=category)
+
+        typing, switch = "browser_live_text_missing", "browser_reverse_coverage"
+        for code in (typing, switch):
+            events = attempt(code, 1, "a") + attempt(code, 2, "b")
+            self.task(code="verification_failed", events=events)
+            self.task(code="verification_failed", status="completed", events=events)
+            self.task(code="verification_failed", events=events, project="other")
+            self.task(code="verification_failed", events=attempt(code, 1, "c") + attempt(code, 2, "c"))
+            self.task(code=code)
+        self.task(code="verification_failed", events=attempt(typing, 1, "d") + attempt(switch, 2, "e"))
+        self.task(code="verification_failed", events=attempt("other", 1, "f") + attempt("other", 2, "a"))
+        packet = self.packet()
+        report = analyze_observations(packet)
+        self.assertEqual(report["categories"]["planning"], 2)
+        self.assertEqual({r["signal"]: r["count"] for r in report["findings"]}, {typing: 1, switch: 1})
+        self.assertEqual(report["unclassified_terminal_failures"], 6)
+        for private in (PRIVATE, "a" * 64, "b" * 64, "draft_digest"):
+            self.assertNotIn(private, json.dumps([packet, report]))
+
     def test_each_repeated_browser_signal_needs_its_own_pair_of_rejections(self):
         def conflict(n, letter):
             return self.design_attempt(n, letter * 64, category="browser_state_conflict")

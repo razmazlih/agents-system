@@ -16,7 +16,9 @@ _SHA = re.compile(r"[0-9a-f]{64}")
 SOURCES = {"task", "conversation", "automation"}
 STATES = {"completed", "failed", "interrupted", "cancelled", "expired", "uncertain", "skipped"}
 PROVENANCE = {"simulated", "local_reported", "external_reported", "deterministic", "unattributed"}
-_BROWSER_REJECTIONS = ("browser_effect_missing", "browser_state_conflict")
+_BROWSER_REJECTIONS = (
+    "browser_effect_missing", "browser_state_conflict", "browser_live_text_missing", "browser_reverse_coverage",
+)
 SIGNALS = {
     "invalid_plan": "planning",
     **dict.fromkeys(_BROWSER_REJECTIONS, "planning"),
@@ -64,7 +66,7 @@ _EVENT_SQL = """SELECT kind,
 # The design validator emits a diagnostic after a model call. Keep the window identical
 # to provenance collection, pair in event order and return only allowlisted signals.
 # An intervening malformed or unrelated call cannot supply evidence for a later draft.
-_REPEATED_BROWSER_REJECTION_SQL = """
+_REPEATED_BROWSER_REJECTION_SQL = f"""
     WITH recent AS (
         SELECT id,kind,detail FROM conversation_run_events WHERE run_id=? ORDER BY id DESC LIMIT ?
     ), evidence AS (
@@ -75,7 +77,7 @@ _REPEATED_BROWSER_REJECTION_SQL = """
     ), paired AS (
         SELECT kind,payload,lag(kind) OVER sequence AS previous,lag(payload) OVER sequence AS model
         FROM evidence WINDOW sequence AS (ORDER BY id)
-    ), allowed(signal) AS (VALUES (?), (?))
+    ), allowed(signal) AS (VALUES {", ".join("(?)" for _ in _BROWSER_REJECTIONS)})
     SELECT allowed.signal
     FROM paired JOIN allowed ON json_extract(payload,'$.category')=allowed.signal
     WHERE kind='engineering.draft_diagnostic' AND previous='model.call'
