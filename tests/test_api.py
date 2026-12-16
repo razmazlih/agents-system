@@ -554,6 +554,35 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 messages = (await client.get(path, headers=headers)).raise_for_status().json()["messages"]
                 self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], [corrected])
 
+    async def test_invalid_streamed_text_is_retracted_before_retry_and_never_restored(self):
+        bad = "הטקסט הזabcה שגוי."
+        fixed = "ההודעה הגיעה."
+        calls = 0
+
+        def answer(request):
+            nonlocal calls
+            calls += 1
+            self.assertTrue(json.loads(request.content)["stream"])
+            fragment = bad if calls == 1 else fixed
+            frame = {"choices": [{"index": 0, "delta": {"content": fragment}, "finish_reason": "stop"}]}
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=("data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n").encode())
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(answer))
+        with patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with self.server() as client:
+                path = await self.new_conversation(client)
+                sent = await client.post(path + "/messages", headers=self.auth(),
+                                         json={"prompt": "כתוב הודעה קצרה בעברית", "mode": "auto"})
+                run_path = path + "/runs/" + sent.json()["id"]
+                await client.get(run_path + "/stream", headers=self.auth())
+                events = (await client.get(run_path + "/events", headers=self.auth())).json()
+                self.assertEqual([e["kind"] for e in events if e["kind"] in ("answer_reset", "answer_delta")],
+                                 ["answer_delta", "answer_reset"])
+                messages = (await client.get(path, headers=self.auth())).json()["messages"]
+                self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], [fixed])
+
     async def test_local_route_outage_records_an_actionable_failed_run_and_recovers(self):
         # Reported failure: an Auto chat run on the local provider failed with the
         # generic model_unavailable record. The run must keep a retryable, actionable
@@ -751,6 +780,40 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([{"prompt": user["content"], "replies": user["replies"]} for user in messages[::2]],
                              submitted)
             self.assertTrue(all("replies" not in assistant for assistant in messages[1::2]))
+
+    async def test_auto_reviews_the_paired_excerpt_before_streaming_and_saving_only_the_repair(self):
+        pairs = [{"quote": "A translation was proposed. No funds were committed.",
+                  "comment": "What was approved?"}]
+        bad, fixed = "Translation funded.", "No funding was approved."
+        calls = []
+
+        def answer(request):
+            wire = json.loads(request.content)
+            data = json.loads(wire["messages"][-1]["content"])
+            self.assertEqual(data["replies"], pairs)
+            self.assertFalse(wire["stream"])
+            calls.append(data)
+            if "candidate" in data:
+                text = json.dumps({"grounding": "fail" if data["candidate"] == bad else "pass"})
+            else:
+                text = fixed if "correction" in data else bad
+            return httpx.Response(200, json={"choices": [{"message": {"content": text}}],
+                                             "usage": {"prompt_tokens": 30, "completion_tokens": 5}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(answer))
+        with patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with self.server() as client:
+                path = await self.new_conversation(client)
+                sent = await client.post(path + "/messages", headers=self.auth(),
+                                         json={"prompt": "", "mode": "auto", "strength": "medium", "replies": pairs})
+                run_path = path + "/runs/" + sent.json()["id"]
+                stream = await client.get(run_path + "/stream", headers=self.auth())
+                self.assertNotIn(bad, stream.text)
+                self.assertIn(fixed, stream.text)
+                self.assertEqual([call.get("candidate") for call in calls], [None, bad, None, fixed])
+                messages = (await client.get(path, headers=self.auth())).json()["messages"]
+                self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], [fixed])
 
     async def test_excerpt_limits_and_comments_are_validated_before_appending_a_turn(self):
         valid = {"quote": "fragment", "comment": "comment"}

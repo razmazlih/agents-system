@@ -7,12 +7,15 @@ import hashlib
 import re
 from urllib.parse import quote, urlencode
 
+from orchestration.web_intent import prefers_publisher
+
 from .adapter_support import clean_text, http_request, json_response
 from .net import MAX_RESPONSE_BYTES, NetworkDenied, NetworkUnavailable, PublicHTTP, host_of, public_resource_host
 from .research_destinations import wiki_endpoint
 from .research_links import MAX_LINKS, linked_url, publisher_url
 from .research_relevance import technical_identifiers
 from .research_traversal import discovery_terms
+from .secondary_discovery import publisher_query
 from .sdk import IntegrationError
 
 
@@ -42,19 +45,28 @@ def wikimedia_json(response):
     raise IntegrationError("invalid_response", "Wikimedia returned an API error.")
 
 
-def _references(article_url, rows):
+def _references(article_url, rows, website=None):
     if not isinstance(rows, list):
         return []
     links = []
     seen = {article_url}
-    for row in rows[:_EXTLINK_LIMIT]:
+    for index, row in enumerate(rows[:MAX_LINKS if website else _EXTLINK_LIMIT]):
         if not isinstance(row, dict):
             continue
         url = linked_url("", row.get("url"), public_resource_host)
         if url and url not in seen:
-            links.append({"url": url, "title": "External reference"})
+            if url == website:
+                links.insert(0, {"url": url, "title": "External reference", "website_hint": True})
+            elif index < _EXTLINK_LIMIT:
+                links.append({"url": url, "title": "External reference"})
             seen.add(url)
-    return links
+    if (website and website not in seen and len(rows) == MAX_LINKS
+            and any(host_of(url) == host_of(website) for url in seen if url != article_url)):
+        # A full API window may end before the public homepage appears.
+        # Require an exact independently listed host, and use the literal
+        # infobox link under the ordinary link quota, never citation recovery.
+        links.insert(0, {"url": website, "title": "External reference", "website_hint": True})
+    return links[:_EXTLINK_LIMIT]
 
 
 # Article markup is untrusted navigation metadata. Extract only public citation URLs;
@@ -64,6 +76,12 @@ _CITATION = re.compile(r"\{\{\s*(?:cite [^|}\n]+|citation)\s*\|", re.I)
 _FIELD = re.compile(r"(?:^|\|)\s*(title|url)\s*=\s*([^|}\n]+)", re.I)
 _REF = re.compile(r"""<ref\b[^>]*?\bname\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s/>]+))[^>]*>""", re.I)
 _FUTURE = re.compile(r"\b(?:delay\w*|preview|upcoming|scheduled|postpon\w*|plan(?:ned|s)?)\b", re.I)
+_INERT = re.compile(r"<!--.*?(?:-->|$)|<(nowiki|pre|code|ref)\b[^>]{0,512}(?<!/)>.*?(?:</\1\s*>|$)", re.I | re.S)
+_SITE_URL = r"(https://[^\s[\]{}|<>]{1,2040})"
+_SITE_FIELD = re.compile(r"\|\s*(?:website|homepage|official website|אתר(?: רשמי| אינטרנט)?)\s*=\s*(.+)", re.I)
+_URL_TEMPLATE = re.compile(r"\{\{url\s*\|\s*(?:1=)?" + _SITE_URL + r"\s*\}\}", re.I)
+_SITE_TEMPLATE = re.compile(r"\{\{(?:official[ _]website|אתר רשמי)\s*\|\s*(?:url=)?" + _SITE_URL + r"\s*\}\}", re.I)
+_SITE_LABEL = re.compile(r"\[" + _SITE_URL + r"\s+(?:official (?:web)?site|ה?אתר ה?רשמי)\]", re.I)
 
 
 def _context(markup, pos):
@@ -91,15 +109,50 @@ def rank_articles(items, question, subject):
     return sorted(items, key=score, reverse=True)
 
 
-def _article_references(page, question, *, upgrade_http=False):
+def _article_markup(page):
     revs = page.get("revisions", [])
     if not isinstance(revs, list) or not revs or not isinstance(revs[0], dict):
-        return []
+        return ""
     slots = revs[0].get("slots")
     main = slots.get("main") if isinstance(slots, dict) else None
     markup = main.get("content") if isinstance(main, dict) else None
-    if not isinstance(markup, str):
-        return []
+    return markup if isinstance(markup, str) else ""
+
+
+def _website_hint(markup, title, question):
+    """Find an explicit HTTPS homepage. _references checks it against the returned hosts."""
+    if not markup or not prefers_publisher(question):
+        return None
+    owner = publisher_query(question)
+    if owner and owner[0].casefold() != title.casefold():
+        return None
+    prefix = r"[בלמ]?" if re.match("[א-ת]", title) else ""
+    if not re.search(r"(?<!\w)" + prefix + re.escape(title) + r"(?!\w)", question, re.I):
+        return None
+    website = None
+    in_lead = True
+    for line in _INERT.sub(" ", markup).splitlines():
+        line = line.strip()
+        # A citation template may have its own website field naming a different
+        # publisher. Only consult bare fields in the lead before any citations.
+        if line.startswith("==") or _CITATION.search(line):
+            in_lead = False
+        field = in_lead and _SITE_FIELD.fullmatch(line)
+        value = field[1] if field else line.removeprefix("*").strip()
+        marker = _SITE_TEMPLATE.fullmatch(value) or _SITE_LABEL.fullmatch(value)
+        if field and not marker:
+            marker = _URL_TEMPLATE.fullmatch(value) or re.fullmatch(_SITE_URL, value)
+            if not marker:
+                return None
+        if marker:
+            url = linked_url("", marker[1], public_resource_host)
+            if not url or website and url != website:
+                return None
+            website = url
+    return website
+
+
+def _article_references(markup, question, *, upgrade_http=False):
     # A lead can cite a named reference whose URL is defined later in the article.
     by_name = defaultdict(list)
     for ref in _REF.finditer(markup):
@@ -221,10 +274,17 @@ async def read(language, item, capability, transport, activity, *, include_links
         "retrieved_at": datetime.now(timezone.utc).isoformat(), "media_type": "application/json",
     }
     if include_links:
-        leads = _article_references(page, citation_question, upgrade_http=upgrade_http) if citation_question else []
-        known = {row["url"] for row in leads}
+        markup = _article_markup(page) if citation_question else ""
+        leads = _article_references(markup, citation_question, upgrade_http=upgrade_http) if markup else []
+        website = _website_hint(markup, title, citation_question)
+        references = _references(url, page.get("extlinks"), website)
+        combined = {row["url"]: row for row in leads}
+        for row in references:
+            combined.setdefault(row["url"], row)
+        if references and references[0].get("website_hint"):
+            combined[website]["website_hint"] = True
+            combined = {website: combined[website], **combined}
+        source["links"] = list(combined.values())[:MAX_LINKS]
         if leads:
-            source["citation_links"] = leads
-        source["links"] = (leads + [row for row in _references(url, page.get("extlinks"))
-                                    if row["url"] not in known])[:MAX_LINKS]
+            source["citation_links"] = [row for row in leads if row in source["links"]]
     return source

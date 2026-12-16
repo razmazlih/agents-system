@@ -8,12 +8,15 @@ from security.integration_vault import redact, variants
 
 from . import browsing, github_delivery, public_discovery, research, secondary_discovery, sports, weather
 from .research_destinations import DEDICATED_FIRST, CITATION_READ_SCOPE, LINKED_SOURCE_SCOPE, REDIRECT_SCOPE, adaptive_scope, recovery_scope, fallback_routes, wiki_endpoint
+from .research_destinations import LINKED_SITE_SCOPE
 from .net import NetworkDenied, host_of, public_resource_host
 from .providers import ProviderRegistry
 from .public_sources import research_document_reader
 from .research_cache import SourceCache
 from .research_plan import ResearchLimits, refinement, refinement_scope
-from orchestration.web_intent import public_question_private, public_search_text, public_source_urls
+from orchestration.web_intent import (
+    linked_site_question, public_question_private, public_search_text, public_source_urls, redirects_allowed,
+)
 from .sdk import Capability, IntegrationError, SDK_VERSION, WriteNotSent, canonical, mutating_action, validate_value
 from .state import IntegrationState
 
@@ -93,7 +96,8 @@ class IntegrationService:
         return self.describe(self.state.rotate(project, key, secret, actor))
 
     def _scope_action(self, provider, capability, arguments, *, builtin=False, expanded=True,
-                      follow_links=True, one_use=True, adaptive_grant=False, secondary_grant=False, public_index=False):
+                      follow_links=True, one_use=True, adaptive_grant=False, secondary_grant=False, public_index=False,
+                      subject_hint=None):
         if capability.name == "research.run" and arguments.get("sources"):
             urls = arguments["sources"]
         elif capability.name == "research.run":
@@ -141,7 +145,9 @@ class IntegrationService:
                 query_text = secondary_discovery.search_query(primary)
                 destinations += (f"GET {secondary_discovery.SEARCH_ENDPOINT}", secondary_discovery.query_scope(query_text), REDIRECT_SCOPE)
                 if any(d.startswith("GET https://") and d.endswith(".wikipedia.org/w/api.php") for d in destinations):
-                    subject = public_discovery.article_terms(primary, wider=public_index and extended and not one_use)
+                    wider = public_index and extended and not one_use
+                    subject = (secondary_discovery.article_span(primary, subject_hint) if wider else None)
+                    subject = subject or public_discovery.article_terms(primary, wider=wider)
                     destinations += (secondary_discovery.wiki_query_scope(subject),)
                     if follow_links:
                         destinations += (CITATION_READ_SCOPE,)
@@ -178,7 +184,7 @@ class IntegrationService:
         profile, _, _, capability = self._configured_action(project, integration, name, arguments)
         return self.state.request(profile, capability, arguments, actor, idempotency_key=idempotency_key, chat_run_id=chat_run_id)
 
-    async def start_chat_research(self, selected, arguments, actor, run_id, *, policy):
+    async def start_chat_research(self, selected, arguments, actor, run_id, *, policy, subject=None):
         """Run ordinary built-in searches directly. Other web actions keep their review boundary."""
         project = selected["project"]
         profile, provider, base = self._available_action(project, selected["id"], "research.run", arguments)
@@ -196,7 +202,10 @@ class IntegrationService:
             raise IntegrationError("research_disabled", "Web search is off for this project.")
         if direct_links:
             scope = self._scope_action(provider, base, arguments, builtin=True)
-            scope = replace(scope, destinations=(*scope.destinations, REDIRECT_SCOPE))
+            if redirects_allowed(query):
+                scope = replace(scope, destinations=(*scope.destinations, REDIRECT_SCOPE))
+            if policy["linked_sites"] and linked_site_question(query):
+                scope = replace(scope, destinations=(*scope.destinations, LINKED_SITE_SCOPE))
         else:
             # Older, narrower scopes may never expand through a retry or a large model estimate.
             if not policy["adaptive_research"]:
@@ -205,8 +214,10 @@ class IntegrationService:
                 provider, base, arguments, builtin=True, one_use=False,
                 expanded=policy["expanded_discovery"], follow_links=policy["follow_links"],
                 adaptive_grant=policy["adaptive_research"], secondary_grant=policy["secondary_search"],
-                public_index=policy["public_index"],
+                public_index=policy["public_index"], subject_hint=subject,
             )
+            if not redirects_allowed(query):
+                scope = replace(scope, destinations=tuple(item for item in scope.destinations if item != REDIRECT_SCOPE))
 
         if self.slots.locked():
             raise IntegrationError("busy", "The integration worker pool is busy")

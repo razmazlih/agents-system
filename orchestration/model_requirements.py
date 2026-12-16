@@ -10,14 +10,17 @@ from models import BudgetExceeded, Gateway, Generation
 from models.routing import RouteRequest
 from orchestration.auto_routing import has_task_structure, task_affinity, warrants_deliberation
 from orchestration.delivery_intent import delivery_intent
-from orchestration.exact_checks import arithmetic_result
+from orchestration.exact_checks import arithmetic_result, instruction_text
 from orchestration.web_intent import needs_topic_context
 
 
 _LANGUAGE = re.compile(
-    r"\b(?:answer|respond|reply|write|explain)\b[^.!?\n]{0,64}?\bin (Hebrew|English)\b"
-    r"|(?:ענה|עני|כתוב|כתבי|הסבר|הסבירי)[^.!?\n]{0,48}?(בעברית|באנגלית)", re.I,
+    r"(?:\b(?:answer|respond|reply|write|draft|compose|summari[sz]e|translate|explain)\b[^.!?\n]{0,64}?"
+    r"|^(?:please\s+)?)\bin(?:to)?\s+(Hebrew|English)\b"
+    r"|(?:\b(?:ת?ענה|עני|ת?כתוב|ת?כתבי|השב|השיבי|הסבר|הסבירי|תסביר\w*|ת?נסח\w*|ת?סכ(?:ם|מי))"
+    r"[^.!?\n]{0,48}?|^(?:בבקשה\s+)?)\b(בעברית|באנגלית)\b", re.I,
 )
+_NEGATED = re.compile(r"\b(?:don't|don’t|do not|never|אל|לא)\s*$", re.I)
 _DOMAINS = {"software_engineer": "software", "research": "research", "data_analyst": "data_analysis"}
 # The gateway already tried eligible routes. Revising an agent's assignment
 # cannot repair these shared service, host admission, capability or timing failures.
@@ -90,11 +93,21 @@ def referenced_goal(goal, history):
 
 
 def language_preference(goal):
-    if language := _LANGUAGE.search(goal[:320]):
+    # An explicit instruction may follow the document. Do not route on a
+    # language request embedded in a quoted passage or code block.
+    instructions = instruction_text(goal).strip()
+    languages = [match for match in _LANGUAGE.finditer(instructions)
+                 if not _NEGATED.search(instructions[max(0, match.start() - 18):match.start()])]
+    if languages:
+        language = languages[-1]
         label = (language[1] or language[2]).casefold()
         return "he" if label in {"hebrew", "בעברית"} else "en"
-    hebrew = sum("א" <= char <= "ת" for char in goal[:320])
-    english = sum(char.isascii() and char.isalpha() for char in goal[:320])
+    sample = instructions[:320]
+    header = re.split(r"[:\n]", sample, maxsplit=1)[0]
+    if len(header.split()) >= 3:
+        sample = header
+    hebrew = sum("א" <= char <= "ת" for char in sample)
+    english = sum(char.isascii() and char.isalpha() for char in sample)
     return "he" if hebrew and hebrew * 2 >= english else "en" if english else None
 
 
@@ -142,7 +155,7 @@ def depth_receipt(reply, route):
     return {"requested_depth": route.strength, "action": route.action,
             **({"provider_ms": provider_ms} if (provider_ms := getattr(reply, "provider_ms", None)) else {}),
             **{name: value for name in ("reasoning_requested", "reasoning_applied", "reasoning_observed", "output_limit",
-                                         "response_model", "inventory_digest", "context_tokens",
+                                         "response_model", "inventory_digest", "context_tokens", "temperature",
                                          "resident_before_dispatch", "resource_wait_ms", "profile_evidence")
                if (value := getattr(reply, name, None)) is not None}}
 

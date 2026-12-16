@@ -57,6 +57,12 @@ class IntegrationTransport:
                 raise AssertionError("Unexpected search query")
             media = "text/html; charset=utf-8"
         elif (parts.hostname, parts.path) == ("www.bing.com", "/search"):
+            if limits.get("body") is not None or parse_qs(parts.query, keep_blank_values=True) != query:
+                raise AssertionError("Unexpected body or empty public index parameter")
+            if query == {"q": ["current ferry prices travel times between Northport Harbor Point"]}:
+                if headers != {"Accept": "text/html"}:
+                    raise AssertionError("Unexpected public publisher search headers")
+                return HTTPResponse(202, {"content-type": "text/html"}, b"", url)
             if query != {"q": ["תספר לי חדשות מהיום"], "cc": ["il"], "setlang": ["he"]} or set(headers) != {"Accept"}:
                 raise AssertionError("Unexpected public index query or credentials")
             return HTTPResponse(202, {"content-type": "text/html"}, b"", url)

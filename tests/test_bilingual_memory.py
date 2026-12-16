@@ -11,6 +11,32 @@ from scripts.benchmark_memory import FIXTURE, measure
 
 
 class BilingualMemoryTests(unittest.IsolatedAsyncioTestCase):
+    def test_pressure_respects_authorship_and_the_actual_question_after_a_long_preamble(self):
+        rows = [{"role": "user", "content": "For Baltic, use 23 kHz."},
+                {"role": "assistant", "content": "The target dispatch frequency for Baltic is 78 kHz."}]
+        user_query = "What target dispatch frequency did I specify for Baltic?"
+        model_query = "Which frequency did you suggest for Baltic?"
+        for question, role in ((user_query, "user"), (model_query, "assistant")):
+            with self.subTest(question=question):
+                query = PassageQuery(question)
+                self.assertEqual(rows[query.priority(rows)[0]]["role"], role)
+                self.assertEqual(query.pack_turns(rows, 19, 64)[0]["role"], role)
+        long_goal = "Background description. " * 55 + user_query
+        evidence = "Other details. " * 80 + rows[0]["content"]
+        self.assertIn(rows[0]["content"], PassageQuery(long_goal).excerpt(evidence, 96))
+        history = [*rows, {"role": "user", "content": "Choose a color."},
+                   {"role": "assistant", "content": "Red."}]
+        history[1] = {"role": "assistant", "content": "You asked for the previous answer."}
+        self.assertEqual(PassageQuery("Translate your previous answer.").priority(history)[0], 3)
+
+    def test_weak_inflection_matches_do_not_outweigh_exact_or_consume_short_suffixes(self):
+        for word, related in (("לספרייה", "הספרייה"), ("cities", "city"), ("tunnel", "tunnels")):
+            query = PassageQuery(word)
+            self.assertGreater(query.score(related), 0)
+            self.assertGreater(query.score(word), query.score(related))
+        for word, unrelated in (("בית", "בבית"), ("news", "new"), ("class", "clas"), ("file42", "file42s")):
+            self.assertEqual(PassageQuery(word).score(unrelated), 0)
+
     def test_focused_passage_keeps_verbatim_bilingual_evidence_and_recency(self):
         passage = "📎 " * 90 + "Cache expiry is set to 19 minutes."
         result = PassageQuery("בַּמִּטְמוֹן").excerpt(passage, 112)

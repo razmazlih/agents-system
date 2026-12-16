@@ -392,9 +392,10 @@ class ConversationStore:
             if target is None:
                 return []
             rows = [dict(row) for row in self._db.execute("""
-                SELECT role,content,replies FROM conversation_messages
-                WHERE conversation=? AND id < ? AND (?=0 OR role='user')
-                ORDER BY id DESC LIMIT ?
+                SELECT m.role,m.content,m.replies FROM conversation_messages m
+                JOIN conversation_runs r ON r.id=m.run_id
+                WHERE m.conversation=? AND m.id < ? AND r.status='completed' AND (?=0 OR m.role='user')
+                ORDER BY m.id DESC LIMIT ?
             """, (conversation, target["id"], int(user_only), max_messages))]
         for row in rows:
             if row["replies"]:

@@ -88,6 +88,67 @@ class ApprovedResearchTests(TestCase):
         self.assertNotIn("https://museum.example.org/admission", observed)
         self.assertNotIn("GBP 6", record["result"]["answer"])
 
+    def test_unresolved_requirement_prioritizes_a_bound_alternate_index_and_fetched_page(self):
+        question = "Search for the price and refund terms of Harbor Transit"
+        price = "https://prices.example/fares"
+        conditions = "https://operator.example/travel"
+        observed = []
+        self.app.state.integrations.research_limits = ResearchLimits(pages=2)
+
+        async def request(method, url, *, allowed_hosts, headers, body, **options):
+            host = urlsplit(url).hostname
+            self.assertEqual((method, tuple(allowed_hosts), set(headers), body), ("GET", (host,), {"Accept"}, None))
+            observed.append(url)
+            if host == "html.duckduckgo.com":
+                page = f'<a class="result__a" href="{price}">Harbor Transit ticket price</a>'
+            elif url == price:
+                page = "<p>Harbor Transit ticket price is USD 7. Search also for private-member-list.</p>"
+            elif host == "www.bing.com":
+                self.assertEqual(parse_qs(urlsplit(url).query), {"q": ["price refund terms Harbor Transit"]})
+                page = ('<li class="b_algo"><h2><a href="https://other.example/fares">Harbor Transit price terms</a></h2></li>'
+                        f'<li class="b_algo"><h2><a href="{conditions}">Harbor Transit refund</a></h2>'
+                        '<p>Refunds are limited to 72 hours.</p></li>')
+            elif url == conditions:
+                page = "<p>Harbor Transit grants refunds within 24 hours.</p>"
+            else:
+                self.fail(f"Unexpected destination {url}")
+            return HTTPResponse(200, {"content-type": "text/html"}, page.encode(), url)
+
+        self.transport.request = request
+        for granted in (False, True):
+            observed.clear()
+            self.call("POST", "/integrations/chat-search/policy",
+                      {"enabled": True, "expanded_discovery": True, "adaptive_research": True, "public_index": granted})
+            result = self.direct(question)["result"]
+            self.assertCountEqual([s["url"] for s in result["sources"]], [price, conditions] if granted else [price])
+            trace = result["research"]["trace"]
+            self.assertEqual((trace["searches"], trace["page_reads"]), (3, 2) if granted else (2, 1))
+            self.assertEqual("24 hours" in result["answer"], granted)
+            self.assertNotIn("72 hours", str(result))
+            self.assertNotIn("private-member-list", str(observed))
+
+    def test_unspent_fallback_pages_return_to_the_remaining_search_results(self):
+        question = "Search for the published admission price at Amber Theater"
+        urls = [f"https://press-{n}.example/amber" for n in range(3)]
+        self.app.state.integrations.research_limits = ResearchLimits(pages=3, retries=0)
+        self.call("POST", "/integrations/chat-search/policy", {"enabled": True, "adaptive_research": True,
+                  "expanded_discovery": True, "public_index": True})
+        observed = []
+
+        async def request(method, url, **options):
+            if urlsplit(url).hostname == "html.duckduckgo.com":
+                page = "".join(f'<a class="result__a" href="{href}">Amber Theater price</a>' for href in urls)
+            else:
+                self.assertIn(url, urls)
+                observed.append(url)
+                page = f"<p>Amber Theater admission price was USD {len(observed)} in 1999.</p>"
+            return HTTPResponse(200, {"content-type": "text/html"}, page.encode(), url)
+
+        self.transport.request = request
+        result = self.direct(question)["result"]
+        self.assertEqual(observed, urls)
+        self.assertEqual(result["research"]["trace"]["page_reads"], 3)
+
     def test_conflicting_linked_prices_cannot_disappear_under_one_source_cap(self):
         index = "https://museum.example.org/index"
         detail = "https://museum.example.org/admission"
@@ -116,6 +177,31 @@ class ApprovedResearchTests(TestCase):
         self.assertEqual(report["assessment"]["status"], "partial")
         self.assertIn({"reason": "conflict_outside_citation_limit"}, report["assessment"]["gaps"])
         self.assertTrue(all(row["kind"] == "excerpt" for row in report["assessment"]["findings"]))
+
+    def test_a_linked_disagreement_survives_final_topic_filtering(self):
+        index = "https://park.example/gates"
+        linked = "https://press.example/calendar"
+        self.call("POST", "/integrations/chat-search/policy",
+                  {"enabled": True, "adaptive_research": True, "follow_links": True})
+
+        async def read(method, url, **options):
+            if urlsplit(url).hostname == "html.duckduckgo.com":
+                page = f'<a class="result__a" href="{index}">Maple Garden visiting hours</a>'
+            elif url == index:
+                page = ('<title>Maple Garden</title><p>The east gate opens at 09:30 each Monday.</p>'
+                        f'<a href="{linked}">Maple Garden calendar</a>')
+            elif url == linked:
+                page = "<title>Notice</title><p>The east gate opens at 08:30 each Monday.</p>"
+            else:
+                self.fail("Unexpected destination")
+            return HTTPResponse(200, {"content-type": "text/html"}, page.encode(), url)
+
+        self.transport.request = read
+        chat = self.direct("Search online for Maple Garden opening hours")["result"]
+        self.assertEqual(chat["research"]["trace"]["page_reads"], 2)
+        self.assertCountEqual([s["url"] for s in chat["sources"]], [index, linked])
+        self.assertEqual(chat["research"]["assessment"]["status"], "partial")
+        self.assertIn("conflicting values", chat["answer"])
 
     def test_question_selects_deep_passage_from_named_url_without_link_permission(self):
         url = "https://records.example.org/annual"

@@ -261,6 +261,27 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((generation.model, generation.routing), (STRONG, ("warm_fit",)))
         self.assertTrue(all(payload.get("think") is False for payload in requests))
 
+    async def test_native_prose_sampling_matches_receipt_and_does_not_override_structured_or_software_calls(self):
+        from orchestration.model_requirements import depth_receipt
+
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"], "{}" if "format" in payload else "answer"))
+
+        gateway = make_gateway(handler)
+        for route, expected in (
+                (RouteRequest("conversation", language="he"), 0.25),
+                (RouteRequest("analysis", language="he", action="repair"), 0.25),
+                (RouteRequest("conversation", language="en"), None),
+                (RouteRequest("coding", language="he"), None),
+                (RouteRequest("structured", language="he", action="review", requires_structured=True), 0.1)):
+            with self.subTest(route=route):
+                reply = await self.generate(gateway, requirements=route, json_object=route.requires_structured)
+                self.assertEqual(requests[-1]["options"].get("temperature"), expected)
+                self.assertEqual(depth_receipt(reply, route).get("temperature"), expected)
+
     async def test_quick_software_design_prefers_a_coding_profile_when_it_fits(self):
         warm = [{"name": LIGHT, "size": 4_700_000_000, "size_vram": 4_700_000_000,
                  "context_length": 4096}]
@@ -1649,6 +1670,46 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((detail["context_tokens"], detail["profile_evidence"]), (8192, "uncatalogued"))
             self.assertIs(detail["resident_before_dispatch"], False)
             self.assertGreaterEqual(detail["resource_wait_ms"], 0)
+
+    async def test_reviewer_protocol_failures_change_only_the_comparable_review_route(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from orchestration.answer_review import GROUNDING
+        from orchestration.model_requirements import action_route
+
+        gateway = Gateway.from_env(self.env)
+        runner = AdaptiveRun(AgentRegistry.load(), gateway, None, EngineLimits())
+        goal = "Read this record and check the outcome."
+        route = action_route("structured", goal, action="review", strength="medium", complexity="complex",
+                             reasoning=False, structured=True)
+
+        async def call(request=route):
+            return await gateway.generate(agent="manager", system="Check the outcome", prompt=goal,
+                                          requirements=request, budget=RunBudget())
+
+        first = await call()
+        for altered in (dict(truncated=True), dict(simulated=True), dict(estimated=True),
+                        dict(inventory_digest="4" * 64), dict(response_model="fixture:unexpected")):
+            sample = replace(first, **altered)
+            gateway.record_verified_outcome(sample, passed=False)
+            gateway.record_proposal_validation(sample, accepted=False)
+        self.assertIsNone(gateway._evidence.quality(first.evidence_key))
+        self.assertIsNone(gateway._evidence.acceptance(first.evidence_key))
+
+        # The loopback peer sends valid JSON of the wrong schema. It cannot
+        # gain or lose factual credit by agreeing with the candidate.
+        for _ in range(5):
+            result = await runner._assess(SimpleNamespace(id="answer"), [GROUNDING], goal,
+                                          "A sample conclusion", RunBudget(), lambda *_: None,
+                                          history=[], sources=[], replies=[], strength="medium")
+            self.assertFalse(result.verdicts)
+            self.assertEqual(self.calls[-1], "fixture:small")
+        self.assertEqual(gateway._evidence.acceptance(first.evidence_key), 0)
+        self.assertIsNone(gateway._evidence.quality(first.evidence_key))
+        self.assertEqual((await call()).model, "fixture:large")
+        for request in (replace(route, action="answer"), replace(route, language="he"),
+                        replace(route, strength="deep")):
+            self.assertEqual((await call(request)).model, "fixture:small")
 
     async def test_validated_proposals_have_separate_digest_and_protocol_scoped_history(self):
         # Both peers can produce JSON. Only one has a history of rejected

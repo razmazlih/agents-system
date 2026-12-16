@@ -9,6 +9,7 @@ import logging
 import re
 import socket
 import ssl
+import unicodedata
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import certifi
@@ -84,33 +85,119 @@ def host_of(url: str) -> str:
 
 
 _PRIVATE_PARAMETER = re.compile(r"auth|token|secret|passw(?:or)?d|signature|credential|session|"
-                               r"(?:^|[-_])(?:key|sig|code|sid|email|phone|mobile)(?:$|[-_])|apikey", re.I)
-_EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.I)
+                               r"(?:^|[-_])(?:key|sig|code|sid|email|phone|mobile|otp|passcode)(?:$|[-_])|(?:api|access)key", re.I)
+_PRIVATE_FIELD_END = re.compile(rf"(?:{_PRIVATE_PARAMETER.pattern})\Z", re.I)
+_ASSIGNMENT = re.compile(r"""(?<![\w.-])([\w.-]+)\]?(?:["']?\s*=(?!=)|["']\s*:|:(?=\S))""")
+_EMAIL_ADDRESS = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.I)
 _KEY_VALUE = re.compile(r"(?:^|[^\w])(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|"
-                        r"github_pat_[A-Za-z0-9_]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)")
+                        r"github_pat_[A-Za-z0-9_]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)", re.I)
 _OPAQUE_PARAMETER = re.compile(r"[a-fA-F0-9]{32,}|[A-Za-z0-9_+/=-]{48,}")
+
+# A field carrying data is distinct from a question about account fees,
+# authentication or cookie policies. Apply the same shapes to prose and URLs.
+_REFERENCE_FIELD = (
+    r"(?:(?:booking|reservation|appointment|ticket)[ ._-]?(?:ref(?:erence)?|code|id|number)|"
+    r"record[ ._-]?locator|(?:קוד|מספר|מזהה|אסמכת[אה]) ה?(?:הזמנה|כרטיס))"
+)
+_PERSON_FIELD = (
+    r"(?:(?:patient|contact|customer|client|first|last|given|family|full|sur)[ ._-]?name|"
+    r"date[ ._-]?of[ ._-]?birth|birth[ ._-]?date|שם (?:פרטי|משפחה))"
+)
+_ASSIGNED_DATA = re.compile(
+    rf"(?:^|[\W_])(?:{_PERSON_FIELD}|{_REFERENCE_FIELD}|(?:pass[ _-]?code|otp)(?=\s*[:=])|"
+    r"(?:set[-_ ])?cookies?|authorization|(?:access[-_ ])?token|access[-_ ]?key(?=\s*[:=])|session(?:id)?|sid|"
+    r"(?:account|customer|member|user|client)[ _-]?(?:id|number|no)|"
+    r"(?:patient|contact|(?:איש|אשת) ה?קשר)(?=\s*[:=])|"
+    r"שם ה?(?:מטופל|לקוח|מנוי)(?:ה|ת)?|"
+    r"(?:personal|private) (?:notes?|address|details)|home address|dob|"
+    r"(?:מזהה|מספר) ה?(?:לקוח|מנוי|חשבון)|עוגיי?ה|(?:פתק|הערה|הודעה|הערות) אישי(?:ת|ות)?|כתובת מגורים|תאריך לידה)"
+    r"""\]?["']?\s*[:=/]\s*\S""", re.I)
+# Letter-only references need no numeric suffix. Preserve case for an isolated
+# locator and accept lowercase values with an explicit binding cue.
+_REFERENCE_VALUE = re.compile(
+    rf"(?<!\w){_REFERENCE_FIELD}(?:\s*#\s*\w|\s+(?-i:[A-Z]{{4,24}})\b|\s+(?:is|הוא|היא)\s+\w)|"
+    rf"\b(?:using|with|under|via|לפי|עם|באמצעות)\s+(?:(?:this|the|flight)\s+){{0,2}}{_REFERENCE_FIELD}\s+[\w-]{{3,}}", re.I)
+_LABELED_ID = re.compile(
+    rf"(?<!\w)(?:{_REFERENCE_FIELD}|otp|pass[ _-]?code|"
+    r"(?:accounts?|customers?|clients?|passport|member|user|patient)(?:[ _-]?(?:id|number|no\.?|ref(?:erence)?))?|"
+    r"(?:tracking|bookings?|orders?|invoices?|receipts?|session)(?:[ _-]?(?:id|number|ref(?:erence)?)|(?=\s*[:#=/]))|"
+    r"[והלבכמ]?(?:חשבון|לקוח|דרכון|תעודת זהות|מנוי|הזמנה|ת[.״\"]?ז)(?: (?:מספר|מזהה))?|"
+    r"date of birth|dob|תאריך לידה)"
+    r"(?:\s*[:#=/]\s*|\s+)(?=[\w./-]{3})(?=[\w.-]{0,30}\d)", re.I)
+_CONTACT_OR_PAYMENT = re.compile(
+    r"(?<!\w)(?:(?:card ending(?: in)? |[להב]?כרטיס (?:ה|ש)?מסתיים ב[־ -]?)\d{4}|"
+    r"\+\d{1,3}(?:[ .()-]?\d){7,14}|0(?:5\d|[23489])[-_. ]?\d{3}[-_. ]?\d{4}|"
+    r"(?:\+?1[- .]?)?\(?\d{3}\)?[- .]\d{3}[- .]\d{4}|"
+    r"(?:\d{4}[ -]){3}\d{4}|\d{4}[ -]\d{6}[ -]\d{5}|[3-6]\d{14,18}|"
+    r"[a-z]{2}\d{2}(?=[ -]?[a-z\d]{0,4}[ -]?\d)(?:[ -]?[a-z\d]{4}){3,7}(?:[ -]?[a-z\d]{1,3})?)(?!\w)", re.I)
+# A credential-bearing operation followed by a value, or an identified
+# person's records. Public landing pages and ordinary article slugs stay valid.
+_PRIVATE_PATH = re.compile(
+    r"(?:^|/)(?:(?:reset[-_/]?password|password[-_/]?reset|magic[-_]?link|api[-_]?key|access[-_]?token|"
+    r"signed|passcode|otp)/[^/]+|private/[^/]+/[^/]+|"
+    r"(?:users?|patients?|customers?|members?)/[^/]+/(?:appointments?|bookings?|payments?|records?|messages?|"
+    r"orders?|billing|history)(?:/|$))", re.I)
+
+
+def decoded_public_text(value: str) -> str:
+    """Inspect at most three layers of escaping. Never substitute this for the approved wire text."""
+    try:
+        value = unicodedata.normalize("NFKC", value)
+        for _ in range(3):
+            decoded = unquote(value, errors="strict")
+            if not decoded.isprintable():
+                raise NetworkDenied("Public text has ambiguous encoding")
+            if decoded == value:
+                break
+            value = unicodedata.normalize("NFKC", decoded)
+    except UnicodeError:
+        raise NetworkDenied("Public text has ambiguous encoding") from None
+    if unquote(value) != value or not value.isprintable():
+        raise NetworkDenied("Public text has ambiguous encoding")
+    return value
+
+
+def _private_assignment(text: str) -> bool:
+    """Inspect just the assigned field, including nested and matrix parameters."""
+    if "=" not in text and ":" not in text:
+        return False
+    for field in _ASSIGNMENT.finditer(text):
+        # The key in accessKey or access_key matters. An author field and
+        # unrelated words before an assignment such as format=json do not.
+        name = field[1]
+        components = re.split(r"[\W_]+|(?<=[a-z])(?=[A-Z])", name)
+        if _PRIVATE_FIELD_END.search(name) or any(_PRIVATE_PARAMETER.fullmatch(word) for word in components):
+            return True
+    return False
+
+
+def carries_private_data(value: str) -> bool:
+    """Check decoded public data without returning the matching values to callers."""
+    fields = value.replace("+", " ")
+    return bool("@" in value and _EMAIL_ADDRESS.search(value)
+                or _KEY_VALUE.search(value) or _CONTACT_OR_PAYMENT.search(value)
+                or _ASSIGNED_DATA.search(fields) or _LABELED_ID.search(fields)
+                or _REFERENCE_VALUE.search(fields) or _private_assignment(fields)
+                or "/" in fields and _PRIVATE_PATH.search(fields))
 
 
 def public_resource_host(url):
     """Validate a document URL before forwarding it to a public source or storing a citation."""
     host = host_of(url)
     parts = urlsplit(url)
-    path, query = parts.path, parts.query
-    # Inspect escaped parameter names/values as well as literal text. Keep the
-    # approved wire URL intact. Treat deeply nested encoding as ambiguous.
-    for _ in range(3):
-        decoded = unquote(path), unquote(query)
-        if decoded == (path, query):
-            break
-        path, query = decoded
-    if (unquote(path) != path or unquote(query) != query or not (path + query or "/").isprintable()
-            or _EMAIL_ADDRESS.search(path + " " + query) or _KEY_VALUE.search(path + " " + query)):
+    if re.search(r"%(?![0-9a-f]{2})", parts.path + " " + parts.query, re.I):
+        raise NetworkDenied("Source URL has ambiguous encoding")
+    path, query = decoded_public_text(parts.path), decoded_public_text(parts.query)
+    if (any(carries_private_data(part) for part in (host, path, query))
+            or re.search(r"//(?:Users|home|private|tmp)/", path, re.I)
+            or any(len(segment) >= 48 and segment.isascii() and segment.isalnum()
+                   and not segment.isalpha() for segment in path.split("/"))):
         raise NetworkDenied("Source URLs must not carry private data")
     try:
         parameters = parse_qsl(query.replace(";", "&"), keep_blank_values=True, max_num_fields=32)
     except ValueError:
         raise NetworkDenied("Source URL parameters exceed the reviewed limits") from None
-    if any(_PRIVATE_PARAMETER.search(name) or _OPAQUE_PARAMETER.search(value)
+    if any(_PRIVATE_PARAMETER.search(name) or _OPAQUE_PARAMETER.search(value) or carries_private_data(value)
            for name, value in parameters):
         raise NetworkDenied("Source URLs must not carry private data")
     return host

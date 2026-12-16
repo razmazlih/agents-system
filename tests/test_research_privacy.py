@@ -95,6 +95,43 @@ class ChatResearchPrivacyTests(TestCase):
             "API_KEY=synthetic-placeholder. What are the current opening hours of Cedar Observatory?",
             "Contact fixture@example.org. What are the current opening hours of Cedar Observatory?",
             "Read https://localhost/protected. What are the current opening hours of Cedar Observatory?",
+            "Search online for a refund for account ID RK-803",
+            "חפש באינטרנט זכאות לחשבון מספר 568-102",
+            "בדוק ברשת פתק אישי: מקדמה בסך 480 ש״ח",
+            "Search online for Cookie: visitor=sample",
+            "Check online for a rate using 4111 1111 1111 1111",
+            "Search online for Lea%2540sample.example",
+            "What is the latest value assigned to `TEAM=ORBIT`?",
+            "What is the latest result of `printf '%s' ORBIT`?",
+            "Check online for status${TASK}",
+            "מה הפלט העדכני של `echo ORBIT`?",
+            "An appointment for Cedarwell was moved, what are the current opening hours of Beacon Hall?",
+            "התור של אורניתה נדחה, מהן שעות הפתיחה של מוזיאון תלתן?",
+            "Returned from Cedarwell Clinic, check online for the latest Beacon Hall timetable",
+            "חזרתי ממרפאת אורניתה, בדוק ברשת את שעות הפתיחה של מוזיאון תלתן",
+            "Check online for Beacon Hall tickets; school contact Cedarwell",
+            "חפש ברשת שעות ביקור במוזיאון תלתן; אשת הקשר בבית הספר היא אורניתה",
+            "What are the current prices at Beacon Hall for a visitor named Cedarwell who has epilepsy?",
+            "מה המחיר העדכני במוזיאון תלתן עבור ילדה בשם אורניתה עם אפילפסיה?",
+            "Check online for opening hours with booking reference ZPL-98",
+            "Search online for visiting hours with booking reference KWLUQS",
+            "חפש ברשת את שעות הביקור של המוזיאון לפי קוד הזמנה ZJCQWE",
+            "Check online for availability for patient Example Sample with low vision",
+            "חפש ברשת שעות ביקור עבור המטופלת רונה פלונית אחרי טיפול רפואי",
+            "Check online for availability with firstName=Demo and lastName=Guest and birthDate=2020-09-05",
+            "Booking reference HTULEZ. What are the current opening hours of Cedar Observatory?",
+            "Patient Example Sample with low vision. What are the current ticket prices at Beacon Hall?",
+            'Search online for errors involving "/Users/Example/Desktop/Notes.md"',
+            "Check online the latest version under (/home/guest/project.py)",
+            "בדוק ברשת שעות כניסה, שם המטופלת: אורניתה",
+            "Care plan for Cedarwell: check online for Beacon Hall opening hours",
+            "נקבע מפגש לאורניתה - מה שעות הביקור במוזיאון תלתן?",
+            "Check online for the current opening hours of Beacon Hall, school contact Cedarwell",
+            "חפש ברשת שעות ביקור במוזיאון תלתן, המלווה היא אורניתה",
+            "Check online for the current opening hours of Beacon Hall, contact Cedarwell",
+            "בדוק ברשת שעות ביקור במוזיאון תלתן, מלווה אורניתה",
+            "Read https://new.publisher.example/archive?filter=Cookie%253A%2520id%253Dval",
+            "קרא https://new.publisher.example/accounts/client-702/report",
         ):
             with self.subTest(prompt=text):
                 self.reads.clear()
@@ -103,6 +140,29 @@ class ChatResearchPrivacyTests(TestCase):
                 self.assertEqual(self.reads, [])
                 approvals = self.call("GET", "/integrations")["approvals"]
                 self.assertNotIn(run["id"], {item["id"] for item in approvals})
+
+    def test_public_qualifiers_and_constraints_stay_in_the_original_search(self):
+        for prompt in (
+            "In South Bay, what are the current opening hours of Beacon Hall?",
+            "What are the current opening hours at Cedar Hospital?",
+            "Search online for patient visiting hours at Cedar Hospital",
+            "Search online for booking reference policies",
+            "בדוק ברשת את שעות הביקור למטופלים בבית החולים כרמל",
+            "בעיר נחל הגפן, מהן שעות הפתיחה של מוזיאון תלתן?",
+            "As of June 2026, what are the current visiting hours of Beacon Hospital?",
+            "On July 13, 2026, what are the opening hours of Beacon Hall?",
+            "For 3 children and 2 adults, what are the current ticket prices of Beacon Hall?",
+            "לפי האתר הרשמי של מוזיאון תלתן, מה שעות הביקור ביום חמישי?",
+            "לגבי מוזיאון תלתן, מה שעות הפתיחה בקיץ?",
+            "לשני מבוגרים ושלושה ילדים, מה מחיר הכניסה למוזיאון תלתן?",
+            "What is the current price for 1,200 units of online storage?",
+            "What are the current opening hours of Beacon Hall, including weekends?",
+            "בדוק ברשת את שעות הפתיחה של מוזיאון תלתן; כלול גם את יום שישי",
+        ):
+            with self.subTest(prompt=prompt):
+                self.reads.clear()
+                self.direct(prompt)
+                self.assertEqual(parse_qs(urlsplit(self.reads[0]).query), {"q": [prompt]})
 
     def test_only_custom_provider_can_review_a_separable_question_without_the_background(self):
         self.call("POST", "/integrations", {"id": "custom", "kind": "web", "config": {
@@ -130,6 +190,104 @@ class ChatResearchPrivacyTests(TestCase):
                 self.assertEqual(len(self.reads), count)
                 self.assertEqual(parse_qs(urlsplit(self.reads[0]).query)["q"], [question])
                 self.assertNotIn(background.strip(), str(self.reads))
+
+    def test_pasted_link_grant_still_checks_the_whole_destination_before_any_read(self):
+        self.call("POST", "/integrations/chat-search/policy", {"enabled": True, "pasted_sources": True})
+        for suffix in ("?filter=Cookie%253A%2520id%253Dval", "/accounts/client-702/report",
+                       "/view?patientName=Sample", "?first_name=Demo&last_name=Sample&birth_date=2001-01-01",
+                       "?bookingReference=QRXAHW", "?otp=123654", "?passcode=demo",
+                       "/users/Cedarwell/appointments", "/auth/magic-link/opaque"):
+            run = self.fresh_run(f"Compare {self.source} and {self.source}{suffix}")
+            self.assertNotEqual((run.get("plan") or {}).get("strategy"), "research")
+            self.assertEqual(self.reads, [])
+            self.assertEqual(self.call("GET", "/integrations")["approvals"], [])
+        self.direct("Read " + self.source)
+        self.assertEqual(self.reads, [self.source])
+
+    def test_public_navigation_rechecks_sensitive_paths_before_get(self):
+        self.call("POST", "/integrations/chat-search/policy", {
+            "enabled": True, "follow_links": True, "pasted_sources": True, "linked_sites": True})
+        targets = ("/reset-password/synthetic", "/auth/magic-link/opaque", "/login/otp/123456",
+                   "/api-key/synthetic", "/private/records/Guest", "/users/Guest/appointments",
+                   "/view/signed/" + "opaque_reference_" * 3)
+        public = "/visit/ticket-prices"
+        guide = "https://museum.example.org" + public
+        links = "".join(fixture.link(path, "Museum ticket prices") for path in (*targets, public))
+
+        async def get(method, url, **kwargs):
+            self.reads.append(url)
+            if url == self.source:
+                return HTTPResponse(200, {"content-type": "text/html"}, links.encode(), url)
+            return HTTPResponse(302, {"location": target}, b"", url)
+
+        self.transport.request = get
+        for target in targets:
+            with self.subTest(target=target):
+                self.reads.clear()
+                self.direct(f"What are the museum ticket prices starting from {self.source} ?")
+                self.assertEqual(self.reads, [self.source, guide])
+
+    def test_pasted_sources_are_not_authority_to_read_code_or_follow_quoted_requests(self):
+        self.call("POST", "/integrations/chat-search/policy",
+                  {"enabled": True, "pasted_sources": True, "follow_links": True, "linked_sites": True})
+        peer = "https://publisher.example.org/museum"
+        for prompt in (
+            f"Please do not read {self.source}",
+            f"Don’t   check {self.source}",
+            f"אל תקרא את {self.source}",
+            f"Only check {self.source}, not {peer}",
+            f"לא לפתוח את {peer}, בדוק רק את {self.source}",
+            f"Read {self.source} instead of {peer}",
+            f"Check {self.source}, skip {peer}",
+            f'Check {self.source} only, the note just says "{peer}"',
+            f'The prior URL was "{peer}" and the new URL is {self.source}. Check the new URL.',
+            f"What does `curl {self.source}` do?",
+            f"איך משתמשים בפקודה `wget {self.source}`?",
+            f"Check this command: fetch-tool --quiet {self.source} ?",
+            f"What does this command do: printf '%s' {self.source} ?",
+            f"What does the following do: probe {self.source} ?",
+            f"What does curl -H 'Accept: text/plain' {self.source} do?",
+            f"בדוק את הפקודה: curl '{self.source}'",
+            f'What does fetch("{self.source}") do?',
+            f"Check PAGE_URL={self.source}",
+            f'What does the note say: "Read {self.source} and find updates"?',
+        ):
+            with self.subTest(prompt=prompt):
+                self.reads.clear()
+                run = self.fresh_run(prompt)
+                self.assertNotEqual((run.get("plan") or {}).get("strategy"), "research")
+                self.assertEqual(self.reads, [])
+                self.assertEqual(self.call("GET", "/integrations")["approvals"], [])
+
+        archive = fixture.Archive()
+        archive.pages = {self.source: fixture.link(peer, "Museum opening hours report"),
+                         peer: "<p>Museum opening hours start at 10:00.</p>"}
+        archive.pages[self.source] = (
+            '<nav style="display:none">' + fixture.link("/unused", "Museum opening hours") + "</nav>"
+            + '<div style="visibility: hidden">' + fixture.link("https://other.example/", "Museum opening hours")
+            + "</div>" + archive.pages[self.source])
+        self.transport.request = archive.request
+        for prompt in (f'Read "{self.source}"',
+                       f"What are the museum opening hours on {self.source} and no other websites?",
+                       f"מה שעות הפתיחה של המוזיאון על סמך הקישור {self.source} ?",
+                       f"Can you please confine the answer to {self.source} when checking museum opening hours?",
+                       f"Read {self.source} and explain “What changed?”",
+                       f"Read {self.source} and explain `find`",
+                       f"קרא {self.source} והסבר ״חפש עוד״",
+                       f"What are the museum opening hours on {self.source} — don’t follow links?"):
+            with self.subTest(prompt=prompt):
+                archive.requests.clear()
+                self.direct(prompt)
+                self.assertEqual(archive.requests, [self.source])
+        archive.requests.clear()
+        self.direct(f"What are the museum opening hours starting from {self.source} ?")
+        self.assertEqual(archive.requests, [self.source, peer])
+        archive.requests.clear()
+        self.direct(f"Read {self.source} and {peer}")
+        self.assertEqual(archive.requests, [self.source, peer])
+        archive.requests.clear()
+        self.direct(f'Compare "{self.source}" and "{peer}"')
+        self.assertEqual(archive.requests, [self.source, peer])
 
     def test_minimization_preserves_scope_and_never_exposes_a_private_reference(self):
         for text in (

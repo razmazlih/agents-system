@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Track [adaptive conversation quality](docs/validation/adaptive-conversation-2026-12-16.md) on genuinely new tasks. Compare material errors, false rejections, latency, tokens and measured local identities. Retain separate gates for protected evaluation, public-source quality, long conversations under pressure and transfer of a learned strategy through a reviewed runtime release.
+
 Keep [arithmetic checks](docs/validation/relay-math.md) separate from unverified prose and symbolic algebra when evaluating future model changes.
 
 Track [Auto routing](docs/validation/relay-intent-local.md) on independent bilingual conversations. Keep intent accuracy, unnecessary actions, verified delivery, and stop latency separate. Validate public-source quality under an authorized research grant.

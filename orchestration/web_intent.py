@@ -3,19 +3,22 @@
 import re
 import unicodedata
 from typing import Literal
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
-from integrations.net import NetworkDenied, public_resource_host
+from integrations.net import NetworkDenied, carries_private_data, decoded_public_text, public_resource_host
 
 
 _OPT_OUT = re.compile(
-    r"\b(?:offline|from memory only|without (?:(?:using|accessing) )?(?:the )?(?:web|internet|network|browsing|searching)|"
+    r"\b(?:offline|from memory only|without going online|"
+    r"without (?:(?:using|accessing|connecting to) )?(?:the )?(?:web|internet|network|browsing|searching)|"
     r"(?:do not|don't|never|no) (?:(?:use|access) (?:the )?(?:web|internet|network)|go online|look online|look .*?up|browse|browsing|search|check online|web search|internet|network))\b|"
     r"(?:בלי|ללא) (?:גישה ל|שימוש ב|בדיקה ב)?(?:חיפוש|גלישה|ה?אינטרנט|ה?רשת|מקורות חיצוניים)|"
+    r"\b(?:בלי|ללא|לא) (?:להשתמש ב|(?:לצאת|להתחבר|לגשת|יציאה) ל)(?:ה?אינטרנט|ה?רשת)\b|"
+    r"\bלא (?:לחפש|לגלוש|לבדוק) ב(?:אינטרנט|רשת|גוגל)\b|"
     r"(?:בלי|ללא|אין צורך|אין) (?:לבדוק|לחפש|לגלוש)\b|אל (?:תבדוק|תבדקי|תחפש|תגלוש|תשתמש|תשלח|תעשה חיפוש)(?:י)?\b|מהידע שלך בלבד"
 )
 _PRIVATE_CONTEXT = re.compile(
-    r"@|```|(?:^|\s)(?:~/|/(?:users|home|private|etc|tmp)/)|"
+    r"@|```|(?<![\w./-])(?:~/|/(?:users|home|private|etc|tmp)/|[a-z]:[\\/]users[\\/])|"
     r"\b(?:localhost|127\.0\.0\.1|password|bearer|api[_ -]?key|access[_ -]?token|secret|"
     r"(?:sk-|ghp_|github_pat_)\w+|private|internal|confidential|this (?:chat|file|repo(?:sitory)?|project)|"
     r"(?:my|our) (?:app(?:lication)?|project|repo(?:sitory)?|files?|documents?|code|account|calendar|server|branch|messages?))\b|"
@@ -91,11 +94,11 @@ _NEWS_REQUEST = re.compile(
 )
 _TIMELY = re.compile(
     r"\b(?:latest|newest|most recent|currently|right now|today|yesterday|tomorrow|this (?:week|month|year)|as of now|"
-    r"what(?:'s| is) new|מה חדש|recent(?:ly)?|upcoming|still|this season|"
+    r"what(?:'s| is) new|מה חדש|recent(?:ly)?|upcoming|(?P<continuation>still|עדיין)|this season|"
     r"in stock|tickets available|on sale|out of stock|"
     r"(?:last|next|previous) (?:match|game|round|race|vote|election|release|update|meeting|launch|flight|train|season)|"
     r"(?:ב|ל|מ)?(?:ה)?[א-ת]+ (?:האחרו(?:ן|נה|נים|נות)|הקרוב(?:ה|ים|ות)?|הבא(?:ה|ים|ות)?)|"
-    r"לאחרונה|עדיין|בתוקף|במלאי|אזלו הכרטיסים|"
+    r"לאחרונה|בתוקף|במלאי|אזלו הכרטיסים|"
     r"היום|הערב|אתמול|מחר|כרגע|כעת|השבוע|נכון לעכשיו|(?:ה)?(?:עדכני|נוכחי)(?:ת|ות|ים)?|"
     r"(?:ה)?(?:גרס[הא]|מהדורה|חדשות|עדכונים) (?:הכי חדש(?:ה|ות|ים)|(?:ה)?אחרונ(?:ה|ות|ים)))\b|"
     r"\bcurrent (?:price|version|release|rate|law|guidelines?|president|prime minister|ceo)\b"
@@ -122,16 +125,48 @@ _REPLACEMENT = re.compile(
 _URL = re.compile(r"\b[a-z][a-z\d+.-]*://[^\s<>\"'`]+", re.I)
 _SOURCE_REQUEST = re.compile(r"\b(?:read|look up|summari[sz]e|verify|check|review|compare|cite|סכם|תסכם|סכמי|בדוק|תבדוק|קרא|השווה)\b")
 _CREDENTIAL_PARAM = re.compile(r"auth|token|key|secret|password|sign|credential|session|^sig$|^code$", re.I)
+_LINK_LIKE = re.compile(r"\b[a-z][a-z\d+.-]{0,30}:[/\\]|\bhttps?//|(?<!\S)//[a-z]", re.I)
 MAX_RESEARCH_QUESTION = 1200
 MAX_CHAT_SOURCE_URLS = 16
 SEARCH_QUERY_LIMIT = 360
 _OPAQUE = re.compile(r"\S{65,}|\b(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|[A-Fa-f0-9]{32,})\b")
-_SENTENCES = re.compile(r"(?<=[.!?])\s+")
+_SENTENCES = re.compile(r"""(?:(?<=[.!?])|(?<=[.!?]["'”’״»]))\s+""")
+_QUOTED_CLAUSE = re.compile(
+    r"""(?:(?<!\w)|(?<=\b[ובכלמשה]))"""
+    r"""(?:"[^"\n]+"|“[^”\n]+”|[‘'](?:[^'’\n]|(?<=\w)['’](?=\w))+[’']|״[^״\n]+״|«[^»\n]+»)(?!\w)""")
+_INLINE_CODE = re.compile(r"`+[^`\n]+`+")
+# Assignments, function calls and shell arguments make a URL part of supplied code.
+# This check can only withhold a request. No code here is executed or evaluated.
+_URL_ARGUMENT = re.compile(
+    r"""(?:\b[\w.]+\s*=\s*|\b[\w.]+\(\s*|\b(?:curl|wget)\s+|"""
+    r"""(?:(?<!\S)--?[\w-]+\s+|(?:^|\s)\$\s+|"""
+    r"""\b(?:(?:command|shell|[בהל]?פקוד[הת]|מה עושה)\b[^:!?;]{0,32}|what (?:does|will)\b[^:!?;]{1,48}\bdo)\s*[:：]\s*)"""
+    r"""(?:\S+\s+){0,8})["'`]?https?://""")
 _CORRECTION = re.compile(
     r"^(?:correction(?: to (?:the |my )?(?:previous|earlier|last) [a-z-]{2,32})?|"
     r"תיקון(?: ל[א-ת]{2,20} (?:הקודמ(?:ת|ים|ות)?|האחרו(?:ן|נה|נים|נות)))?)\s*[:：!.,–—-]\s*", re.I)
 # Delimit only complete clauses. A comma often joins the conditions of a single question.
-_BACKGROUND_BOUNDARY = re.compile(r"(?<=[.!?:;])\s+|\s+[—–]\s+")
+_BACKGROUND_BOUNDARY = re.compile(_SENTENCES.pattern + r"|(?<=[:;])\s+|\s+[—–]\s+")
+# A clause can make a request unsafe to send without making it safe to cut
+# out the rest. In particular, never extract a new search at a comma.
+_CLAUSE_BREAK = re.compile(r"[,،;]|:(?=\s)|(?<=\s)[—–-](?=\s)")
+_SCOPE_PREFIX = re.compile(
+    r"(?:please|hello|hi|hey|בבקשה|היי?|שלום)|"
+    r"(?:(?:in|at|near|on|during|for|regarding|about|לגבי)\s+|ב(?=[א-ת]))"
+    r"[\w׳'־-]+(?: (?!(?:for|with|של|עם|עבור)\b)[\w׳'־-]+){0,3}|"
+    r"for \d+ \w+(?: and \d+ \w+)+|ל\w+ \w+(?:ים|ות) ו\w+ \w+(?:ים|ות)|"
+    r"(?:(?:according to|based on|using|on|from)\b.{1,90}\b(?:website|site|page|report)\b.{0,65}|"
+    r"(?:לפי|על פי|באתר|בעמוד)\s+.{1,90})")
+_SCOPE_DETAIL = re.compile(r"(?:include|including|also|with|give|provide|כולל|כלול|הוסף|ציין|גם)\b")
+_COORDINATED = re.compile(r"\b(?:and|or|ו[א-ת]{2,})\b")
+_NAMED_RECIPIENT = re.compile(
+    r"\b(?:patient|visitor|child|student|guest|customer|client)\s+(?:named|called)\s+[\w'-]+|"
+    r"\b(?:patient|[לבה]?ה?מטופל(?:ת)?)\s+(?:[\w׳'-]+\s+){1,2}(?:with|who|whose|after|before|עם|אחרי|לאחר|לפני)\b|"
+    r"\b(?:(?:עבור|למען|של) ה?מטופל(?:ת)?|למטופל(?:ת)?)\s+(?!(?:עם|בלי|ללא)\b)[א-ת׳'-]+\s+[א-ת׳'-]+\b|"
+    r"\b(?:named|called)\s+[\w'-]+(?:\s+[\w'-]+){0,3}\s+(?:who|whose|with)\b|"
+    r"\b(?:(?:עבור|למען)\s+[א-ת]+|ל[א-ת]+)\s+בשם\s+[\w׳'-]+(?:\s+[\w׳'-]+){0,3}\s+(?:עם|ש[א-ת]+)\b|"
+    r"\b(?:for|to|עבור|למען)\s+[\w׳'-]+(?:\s+[\w׳'-]+){0,2},\s*(?:who|whose|ש[א-ת]{3,})\b")
+_PATIENT_NAME = re.compile(r"\b(?i:patient)\s+(?:[A-Z][a-z'’-]+\s+)[A-Z][a-z'’-]+\b")
 _BACKGROUND_CONSTRAINT = re.compile(
     r"\b(?:only|except|excluding|exclude|without|unless|must|required|instead of|subject to|"
     r"רק|למעט|מלבד|בתנאי|חובה|בלי|ללא|פרט ל)\b", re.I)
@@ -156,7 +191,7 @@ _PUBLIC_TERMS = re.compile(
     r"supported versions|opening hours|hours of operation|admission (?:fee|price|cost)|ticket prices?|"
     r"billing minimum|closing date|release notes|entry into force|"
     r"(?:next|upcoming) (?:concert|gig|performance|show)s?|(?:perform|play) next|"
-    r"(?:ה)?(?:הופעות קרובות|לוח הופעות|שעות ביקור|מחיר כניסה|דמי כניסה|מחיר כרטיס)|"
+    r"(?:ה)?(?:הופעות קרובות|לוח הופעות|שעות ה?ביקור|מחיר ה?(?:כניסה|כרטיס)|דמי ה?כניסה)|"
     r"מתי (?:יש |תתקיים |מתקיימת |תהיה )?(?:ה?הופעה|ה?מופע|הופעות) של|"
     r"תנאי (?:ה)?(?:זכאות|הרשמה|ביטול)|שעות (?:ה)?פתיחה|תאריך (?:ה)?תחולה|מועד (?:ה)?הגשה|"
     r"גרסה יציבה|גרסאות (?:מושפעות|נתמכות))\b"
@@ -201,16 +236,19 @@ def public_source_urls(message: str) -> list[str]:
         return []
     for match in matches:
         url = match.group().rstrip(".,;!")
+        if url.endswith("?") and url.count("?") == 1:
+            url = url[:-1]  # An empty query often doubles as the sentence's punctuation.
         if url.endswith(")") and url.count(")") > url.count("("):
             url = url[:-1]
         if len(url) > 512:
             return []
         try:
             public_resource_host(url)
+            decoded = decoded_public_text(url)
         except NetworkDenied:
             return []
         params = parse_qsl(urlsplit(url).query, keep_blank_values=True)
-        if _PRIVATE_CONTEXT.search(unquote(url).casefold()) or any(_CREDENTIAL_PARAM.search(key) for key, _ in params):
+        if _PRIVATE_CONTEXT.search(decoded.casefold()) or any(_CREDENTIAL_PARAM.search(key) for key, _ in params):
             return []
         if url not in urls:
             urls.append(url)
@@ -225,24 +263,203 @@ def _supplied_correction(text: str) -> bool:
     return not any(pattern.match(lead) for pattern in (_INFORMATION_REQUEST, _EXPLICIT, _NEWS_REQUEST, _TOPIC_QUERY))
 
 
+def _quoted_question(text: str) -> str | None:
+    """Return the user's separate question verbatim, excluding a quoted premise."""
+    if len(text) > MAX_RESEARCH_QUESTION or not text.endswith("?"):
+        return None
+    for passage in _QUOTED_CLAUSE.finditer(text):
+        lead = text[:passage.start()].casefold()
+        if _INFORMATION_REQUEST.match(lead) or _EXPLICIT.match(lead):
+            continue
+        question = text[passage.end():].lstrip(" .!?,;:–—")
+        if "?" in question[:-1] or _SENTENCES.search(question):
+            continue
+        # Without punctuation, require a new request after the quote. A quoted
+        # product name within a standalone public question is part of its scope.
+        if not (_SENTENCES.search(text, passage.end()) or _INFORMATION_REQUEST.match(question.casefold())
+                or _EXPLICIT.match(question.casefold())):
+            continue
+        return question
+    return None
+
+
+def _mixed_search_scope(text: str) -> bool:
+    """Check for a separate narrative around an otherwise standalone public question."""
+    # Multiple sentences already require individual review. Don't recast
+    # subordinate clauses in a long question as a new public request.
+    if not _CLAUSE_BREAK.search(text) or _SENTENCES.search(text):
+        return False
+    # Preserve numeric separators and commas before the year within a date.
+    text = re.sub(r"(?<=\d)[,،](?=\d|\s+\d{4}\b)", "", user_intent_text(text))
+    text = _AS_OF.sub("", _CORRECTION.sub("", text))
+
+    def request(clause):
+        return any(p.match(clause) for p in (_INFORMATION_REQUEST, _EXPLICIT, _SOURCE_REQUEST, _TOPIC_QUERY, _NEWS_REQUEST))
+
+    for marker in _CLAUSE_BREAK.finditer(text):
+        lead = text[:marker.start()].strip()
+        tail = text[marker.end():].strip()
+        if not lead or not tail:
+            continue
+        if request(tail):
+            if not (request(lead) or _TIMELY.fullmatch(lead) or _SCOPE_PREFIX.fullmatch(lead)):
+                return True
+        # A detached label and value can be as short as two words. Preserve
+        # coordinated lists, explicit constraints and ordinary query modifiers.
+        elif request(lead) and (marker[0] in ";—–-" or " " in tail and not _COORDINATED.search(tail)):
+            if not (_SCOPE_DETAIL.match(tail) or _BACKGROUND_CONSTRAINT.match(tail)
+                    or _SCOPE_PREFIX.fullmatch(tail) or _PUBLIC_TERMS.match(tail) or _VISITOR_INFO.match(tail)):
+                return True
+    return False
+
+
+def _private_payload(prose: str, *, source_read=False) -> bool:
+    """Check before shortening a query or isolating a public request from its background."""
+    try:
+        original = decoded_public_text(prose)
+        decoded = original.casefold().replace("’", "'")
+    except NetworkDenied:
+        return True
+    if (_NAMED_RECIPIENT.search(decoded) or _PATIENT_NAME.search(original)
+            or re.search(r"\$(?:\{[a-z_]\w*\}|\()", decoded)):
+        return True
+    # A direct page read never transmits the prose. A search would send it,
+    # including code. Permit inline formatting of a single name such as an API.
+    if not source_read and "`" in decoded:
+        if "`" in _INLINE_CODE.sub("", decoded) or any(
+                not _QUERY_WORD.fullmatch(m[0].strip("`").removesuffix("()")) for m in _INLINE_CODE.finditer(decoded)):
+            return True
+    # Valid literal links were removed separately. Encoded or malformed links
+    # must never become a search-provider query when URL validation fails.
+    return bool(carries_private_data(original) or _LINK_LIKE.search(decoded)
+                or original != prose and (_PRIVATE_CONTEXT.search(decoded) or _OPT_OUT.search(decoded)
+                                         or _PERSONAL_CONTEXT.search(decoded) or _NARRATIVE.search(decoded)))
+
+
+def _code_url(text: str) -> bool:
+    return bool(_URL_ARGUMENT.search(text) or any("://" in m[0] for m in _INLINE_CODE.finditer(text)))
+
+
+def user_intent_text(message: str) -> str:
+    """Project only the user's instructions. Never use this view for privacy checks or outbound text."""
+    text = unicodedata.normalize("NFKC", message).casefold().replace("’", "'")
+    if "://" in text and _code_url(text):
+        return ""
+    text = _INLINE_CODE.sub(" ", _QUOTED_CLAUSE.sub(" ", text))
+    # Retain a terminal question mark but never a URL's query parameters.
+    def punctuation(match):
+        token = match.group()
+        return " ? " if token.endswith("?") and token.count("?") == 1 else " "
+
+    return " ".join(_URL.sub(punctuation, text).split())
+
+
+_ATTRIBUTION = r"(?:according\s+to|based\s+on|לפי|על\s+(?:פי|סמך))"
+_DENIED_READ = re.compile(
+    r"\b(?:(?:not|don't|never|no|without)\s+(?:\w+\s+){0,2}(?:open|access|visit|read|fetch|use|check|"
+    r"consult|request|contact|load|go to|click|navigate to|retrieve)(?:ing)?|"
+    r"[ו]?(?:אל|לא|בלי|ללא|אסור)\s+(?:\w+\s+){0,2}(?:[תל]?(?:קרא|קרוא|פתח|פתוח|בדוק|היכנס|יכנס|"
+    r"גשת|גש|גלוש|שתמש|השתמש|בקר|לחץ)[וי]?|קריאה|גישה|כניסה|פתיחה))\b"
+)
+_EXCLUDED_URL = re.compile(
+    r"""\b(?:not|except|skip|ignore|exclude|excluding|instead of|rather than|[ו]?(?:לא|למעט|במקום|מלבד|דלג|התעלם))"""
+    r"""\s+(?:(?:the|את|על|מ)\s+)?["'(<]?https?://"""
+)
+
+
+def _source_excluded(text: str) -> bool:
+    """Source reads dispatch every listed URL. Never guess a subset after a veto."""
+    if _EXCLUDED_URL.search(text):
+        return True
+    prose = " ".join(_URL.sub(" ", text).split())
+    if _DENIED_READ.search(prose):
+        return True
+    if text.count("://") == 1:
+        return False
+    # A mixed narrative can quote a former target alongside the desired one.
+    # A simple list (including individually quoted addresses) is unambiguous.
+    return bool((individual_query_review(prose) or _SENTENCES.search(text)) and user_intent_text(text).strip(" ,;")
+                or re.search(r"\b(?:not|never|don't|except|instead|without|skip|exclude|ignore|"
+                             r"[ו]?(?:אל|לא|למעט|במקום|מלבד|בלי|ללא))\b", prose))
+
+
+_ADDRESS_QUERY = re.compile(
+    r"^(?:(?:what|which)\s+(?:(?:is|are)\s+)?(?:the\s+)?(?:url\s+)?"
+    r"(?:host(?:name)?|domain(?: name)?|subdomain|scheme|protocol|url path|query string|fragment|port number)\b"
+    r"|(?:does|is|has)\s+(?:(?:this|the|that|a)\s+)?(?:url|link|address)?\s*(?:use|using|contain|an?)?\s*"
+    r"(?:https?|a valid url|relative|absolute)\b"
+    r"|(?:מה|מהו|מהי|איזה|איזו)\s+(?:שם\s+)?ה?(?:דומיין|מתחם|פרוטוקול|מארח|נתיב|פורט)\b"
+    r"|האם\s+(?:ה?(?:קישור|כתובת|לינק)\s+)?(?:משתמשת?\s+ב[-־]?)?(?:https?|תקינ[ה]?)\b)")
+_NO_REDIRECT = re.compile(
+    r"\b(?:no|not|never|don't|without|disable|prevent|avoid|skip|[ו]?(?:אל|לא|בלי|ללא|מנע|אסור))\s+"
+    r"(?:[\w'-]+\s+){0,5}(?:redirect(?:s|ion|ions|ing)?|ה?הפני(?:ה|ות))\b")
+
+
+# The automatic path can change engines, reformulate a query and read other
+# hosts. A grant for that path does not cover a narrower transfer contract.
+_QUERY_RESTRICTION = re.compile(
+    r"\b(?:(?:without|don't|do not|never|avoid|no)\s+(?:\w+\s+){0,2}"
+    r"(?:send(?:ing)?|shar(?:e|ing)|forward(?:ing)?|submit(?:ting)?|transmit(?:ting)?|disclos(?:e|ing))"
+    r"|[ו]?(?:בלי|ללא|אל|לא|אין)\s+(?:\w+\s+){0,2}(?:[לת]?(?:שלוח|שלח|שתף|העביר|עביר|מסור|מסר)[וי]?|שיתוף|שליחת?)"
+    r"|(?:using|via|through|search|consult|use)\s+(?:only|exclusively|solely)\s+(?:the\s+)?[\w.-]+"
+    r"|(?:רק|בלבד)\s+(?:דרך|באמצעות|בעזרת|באתר)\s+[\w.-]+"
+    r"|(?:only|exclusively|solely|just|never|except|without|רק|בלבד|מלבד|בלי)\s+"
+    r"(?:(?:use|using|search|via|through|on|with|the|consult|[במ]?דרך|באמצעות|[במ]מנוע|חיפוש)\s+){0,3}"
+    r"[במ]?(?:duckduckgo|bing|google|mwmbl|brave search|yahoo|גוגל|בינג)"
+    r"|(?:using|via|through|on|דרך|באמצעות)\s+[^\s,.;!?]+\s+(?:only|exclusively|בלבד))\b")
+
+
+def redirects_allowed(question: str) -> bool:
+    """A per-request restriction can narrow an existing publisher-read grant."""
+    text = unicodedata.normalize("NFKC", question).casefold().replace("’", "'")
+    return not _NO_REDIRECT.search(_URL.sub(" ", text))
+
+
+def linked_site_question(question: str) -> bool:
+    """A URL alone or a request confined to supplied content stays on those pages."""
+    if individual_query_review(question) or not redirects_allowed(question):
+        return False
+    text = user_intent_text(question)
+    if re.search(r"\b(?:only|solely|exclusively|just|nowhere else|confin(?:e|ed)|limit(?:ed)? to|"
+                 r"restrict(?:ed)? to|this (?:page|link|document)|(?:stay|remain|keep|stick) (?:on|in|within|to)|"
+                 r"(?:same|single) (?:site|domain|host|page)|[ו]?(?:הגבל|תתמקד|היצמד|הסתמך|הישאר|תישאר|השאר)[וי]?|"
+                 rf"{_ATTRIBUTION}|no|not|never|don't|without|summari[sz]e|translate|quote|"
+                 r"רק|בלבד|בלי|ללא|[ו]?(?:אל|לא)|ב(?:עמוד|דף|קישור|מסמך)|ת?סכ[םמ]י?|ת?תרג[םמ]י?|צטט)\b", text):
+        return False
+    return bool(("?" in text and _INFORMATION_REQUEST.match(text))
+                or re.search(r"\b(?:find|search|explore|research|verify|ת?חפש[וי]?|מצא[וי]?|חקור|אמת)\b", text))
+
+
 def public_question_private(question: str) -> bool:
     """Inspect the entire question before producing any search terms."""
-    text = unicodedata.normalize("NFKC", question).casefold().replace("’", "'")
-    prose = _URL.sub("", text)
-    if "://" in text and not public_source_urls(question):
+    original = unicodedata.normalize("NFKC", question)
+    text = original.casefold().replace("’", "'")
+    # Keep the original case for structured fields, locator codes and names.
+    raw_prose = _URL.sub("", original)
+    prose = raw_prose.casefold().replace("’", "'")
+    if _QUERY_RESTRICTION.search(prose):
+        return True
+    if "://" in text and (not public_source_urls(question) or _source_excluded(text) or _code_url(text) or _quoted_question(text)
+            or any("://" in m[0] and not _URL.fullmatch(m[0][1:-1]) for m in _QUOTED_CLAUSE.finditer(text))):
         return True
     return bool(not question.isprintable() or _supplied_correction(text) or _OPT_OUT.search(text) or _PRIVATE_CONTEXT.search(text)
-                or _PERSONAL_CONTEXT.search(prose) or _NARRATIVE.search(prose) or _OPAQUE.search(prose))
+                or "://" not in text and _mixed_search_scope(text)
+                or _PERSONAL_CONTEXT.search(prose) or _NARRATIVE.search(prose) or _OPAQUE.search(raw_prose)
+                or _private_payload(raw_prose, source_read="://" in text))
 
 
 def individual_query_review(message: str) -> bool:
     """A standing grant covers a short, impersonal request, not arbitrary surrounding prose."""
+    normalized = unicodedata.normalize("NFKC", message)
     return bool(_FIRST_PERSON.search(message) or _NARRATIVE.search(message) or _REPLACEMENT.fullmatch(message.strip())
-                or _SENTENCES.search(message) or len(message.strip()) > SEARCH_QUERY_LIMIT)
+                or _SENTENCES.search(message) or len(message.strip()) > SEARCH_QUERY_LIMIT
+                or _SENTENCES.search(normalized) or _mixed_search_scope(normalized) or _quoted_question(message.strip()))
 
 
 def followup_query(previous: str, prompt: str) -> str | None:
     """Resolve a literal correction only against the immediately preceding public search."""
+    if _mixed_search_scope(prompt):
+        return None
     correction = _REPLACEMENT.fullmatch(prompt)
     if correction:
         old = re.compile(r"(?<!\w)" + re.escape(correction["old"]) + r"(?!\w)", re.I)
@@ -262,11 +479,15 @@ def reviewed_public_subquestion(message: str) -> str | None:
     """Pick one intact, separately reviewable public question from a mixed personal turn."""
     text = message.strip()
     folded = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
-    if (len(text) > MAX_RESEARCH_QUESTION or not text.isprintable() or "://" in text
+    if (len(text) > MAX_RESEARCH_QUESTION or not text.isprintable() or "://" in text or _QUERY_RESTRICTION.search(folded)
             or _supplied_correction(folded) or _OPT_OUT.search(folded) or _PRIVATE_CONTEXT.search(folded) or _OPAQUE.search(text)
+            or _private_payload(text)
             or any(any(ch.isdigit() for ch in m[0]) for m in _PERSONAL_CONTEXT.finditer(folded))):
         return None
-    sentences = _BACKGROUND_BOUNDARY.split(text)
+    quoted = _quoted_question(text)
+    if quoted and supplied_question(folded):
+        return None
+    sentences = [text[:-len(quoted)], quoted] if quoted else _BACKGROUND_BOUNDARY.split(text)
     intro = _AS_OF.sub("", sentences[0].casefold())
     if len(sentences) < 2 or _LOCAL_TASK.search(intro):
         return None
@@ -310,14 +531,17 @@ def network_excluded(message: str) -> bool:
 def conversation_web_exclusion(message: str) -> bool:
     """Carry only explicitly ongoing restrictions. Never grant web authority here."""
     text = " ".join(unicodedata.normalize("NFKC", message).casefold().replace("’", "'").split())
-    return network_excluded(text) and not translation_payload(message) and bool(re.search(
+    command = text.removeprefix("please ").rstrip(".!")
+    standing = command.startswith("never ") and _OPT_OUT.fullmatch(command)
+    return network_excluded(text) and not translation_payload(message) and bool(standing or re.search(
             r"\b(?:from now on|for the rest of (?:this|the) (?:chat|conversation)|"
             r"(?:in|throughout) this (?:chat|conversation)|מעכשיו|מעתה|בכל השיחה|בשיחה (?:זו|הזאת))\b", text))
 
 
 def explicit_web_lookup(message: str) -> bool:
     """A fresh explicit lookup still has to pass the normal policy and review."""
-    return bool(_EXPLICIT.search(message.strip().casefold()) and web_intent(message) == "current")
+    text = user_intent_text(message)
+    return bool(_EXPLICIT.search(text) and web_intent(message) == "current")
 
 
 def translation_payload(message: str) -> bool:
@@ -328,12 +552,39 @@ def translation_payload(message: str) -> bool:
         header.strip().casefold()))
 
 
+def supplied_question(text: str) -> bool:
+    """Is the freshness cue in the premises rather than in the question?
+
+    Narrow the route only. Explicit lookups and questions about real services
+    still pass through the ordinary public-query controls.
+    """
+    if question := _quoted_question(text):
+        # Dates and commands in the document cannot request a lookup. A
+        # continuation cue alone can refer to unresolved facts in the text.
+        return not (any(match.lastgroup != "continuation" for match in _TIMELY.finditer(question))
+                    or any(pattern.search(question) for pattern in (
+                        _EXPLICIT, _DATED, _PUBLIC_TERMS, _LIVE_TOPIC, _PUBLISHED_RATE, _SERVICE_LOOKUP,
+                        _PRODUCT_DISCOVERY, _DOCUMENT_REQUEST, _NEWS_REQUEST, _TOPIC_QUERY)))
+    if "?" not in text or "://" in text or _EXPLICIT.search(text) or _DATED.search(text):
+        return False
+    parts = _SENTENCES.split(text)
+    if len(parts) < 2 or "?" in text[:-1] or not text.endswith("?"):
+        return False
+    question = parts[-1]
+    if (not _INFORMATION_REQUEST.match(question) or _PUBLIC_TERMS.search(text)
+            or _LIVE_TOPIC.search(text) or _PUBLISHED_RATE.search(text) or _SERVICE_LOOKUP.search(text)
+            or _PRODUCT_DISCOVERY.search(text) or _DOCUMENT_REQUEST.search(text)):
+        return False
+    premises = " ".join(parts[:-1])
+    return not _TIMELY.search(question) and len(re.findall(r"\d+(?:[.,]\d+)?", premises)) >= 2
+
+
 def answer_request(message: str) -> bool:
     """Recognize conversation work independently of whether the web is available."""
     text = unicodedata.normalize("NFKC", message).strip().casefold().replace("’", "'")
-    return bool(_supplied_correction(text) or _CREATIVE_OR_EDUCATIONAL.search(text)
+    return bool(_supplied_correction(text) or supplied_question(text) or _CREATIVE_OR_EDUCATIONAL.search(text)
                 or _SMALL_TALK.fullmatch(text.rstrip("?!.,").strip())
-                or _LOCAL_TASK.search(text) and not _PUBLISHED_RATE.search(text))
+                or _LOCAL_TASK.search(text) and not _PUBLISHED_RATE.search(_QUOTED_CLAUSE.sub(" ", text)))
 
 
 _SITE_INQUIRY = re.compile(
@@ -381,20 +632,33 @@ def web_intent(message: str) -> Literal["local", "current", "followup", "ambiguo
     text = unicodedata.normalize("NFKC", query).casefold().replace("’", "'")
     if needs_topic_context(query) or _SMALL_TALK.fullmatch(text.rstrip("?!.,").strip()):
         return "local"
-    text = _CORRECTION.sub("", text)
+    supplied = _CORRECTION.sub("", text)
+    # Quoted names remain part of an authorized query. Commands, questions and
+    # freshness cues inside those quotes cannot themselves authorize research.
+    text = user_intent_text(supplied)
     remainder = _AS_OF.sub("", text)
     cost_lookup = bool(re.match(r"(?:calculate|compute|חשב(?:י)?|תחשב)\b", remainder)
                        and _PUBLISHED_RATE.search(remainder))
     if public_question_private(query) or (_LOCAL_TASK.search(remainder) and not cost_lookup):
         return "local"
-    if "://" in text:
+    if "://" in supplied:
+        # The address itself is enough evidence for questions about its
+        # structure. A URL appearing in a question does not imply a page read.
+        if _ADDRESS_QUERY.match(text):
+            return "local"
         sources = public_source_urls(query)
+        # A leading attribution identifies a supplied page, never a search
+        # grant. Require a question or request outside the URL and quotations.
+        if re.match(_ATTRIBUTION + r"\s+https://", supplied):
+            request = re.sub("^" + _ATTRIBUTION, "", text).lstrip(" ,")
+            if _INFORMATION_REQUEST.match(request) or re.match(r"(?:מצא[וי]?|ת?חפש[וי]?)\b", request):
+                return "current" if sources else "local"
         requests_sources = (not _URL.sub("", query).strip(" ,;") or _SOURCE_REQUEST.search(text)
                             or _INFORMATION_REQUEST.search(text))
         return "current" if sources and requests_sources else "local"
     if len(query) > SEARCH_QUERY_LIMIT and not public_search_text(query):
         return "local"
-    if _CREATIVE_OR_EDUCATIONAL.search(remainder):
+    if _CREATIVE_OR_EDUCATIONAL.search(remainder) or supplied_question(supplied):
         return "local"
     if (cost_lookup or public_site_inquiry(query) or _EXPLICIT.search(text) or _DOCUMENT_REQUEST.search(text)
             or _NEWS_REQUEST.search(text) or _TOPIC_QUERY.search(text) or _PRODUCT_DISCOVERY.search(text)

@@ -10,7 +10,7 @@ from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, Run
 from orchestration.model_requirements import action_route, depth_receipt, emit_model_call, route_event
 from orchestration.delivery_intent import (
     capability_question, conversation_text_reference, delivery_intent, explicitly_read_only_check,
-    likely_delivery_request, project_recall_question, requested_source_inventory, short_factual_question, work_directive,
+    likely_delivery_request, project_recall_question, prose_intent, requested_source_inventory, short_factual_question, work_directive,
 )
 from orchestration.conversation_math import explanation_source, math_request, quantity_question
 from orchestration.web_intent import answer_request, public_site_inquiry, translation_payload, web_intent
@@ -217,13 +217,16 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
     if (fast.mode == "auto" and not fast.confirm_scoped_edit and not message.editable_paths
             and (previous is None and public_site_inquiry(message.prompt)
                  or not work_directive(message.prompt, current_artifact=previous is not None))):
-        if (answer_request(message.prompt) or
+        prose = prose_intent(message.prompt) if previous is None else None
+        if (answer_request(message.prompt) and prose != "ambiguous" or
                 previous is None and history_scope(message.prompt) == "user"
                 and asks_for_single_value(message.prompt) and web_intent(message.prompt) == "local"):
             return Strategy("auto", "answer", local_answer=True)
         web = web_intent(message.prompt)
         if web != "local":
             return Strategy("auto", "lookup")
+        if prose == "prose":
+            return Strategy("auto", "answer", local_answer=True)
         if quantity_question(message.prompt, context["recent"]):
             return Strategy("auto", "answer", local_answer=True)
     if fast.discussion:

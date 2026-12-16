@@ -30,8 +30,8 @@ def venue_subject(question):
     if not target:
         target = re.search(
             r"\b(?:כרטיס(?:י|ים)? כניסה|כניסה|ביקור|כרטיס|נפתח|כרטיסים|שעות (?:ה)?פתיחה|שעות (?:ה)?ביקור)"
-            r"(?: (?:רגיל|רגילה|למבוגר|לילד|ליום|יומי|עבור|של)){0,3} [בל](.+?)"
-            r"(?= (?:לפי|בימי|ביום|היום|מחר|באתר|עבור|למבוגר|עם|ללא)\b|$)", text)
+            r"(?: (?:רגיל|רגילה|למבוגר|לילד|ליום|יומי|עבור|של)){0,3} (?!ב(?:ימי|יום|חודש|שנת)\b)[בל](.+?)"
+            r"(?= (?:לפי|בימי|ביום|בחודש|בשנת|היום|מחר|באתר|עבור|למבוגר|עם|ללא)\b|$)", text)
     if not target:
         return None
     name = target[1].strip().replace("״", '"')
@@ -41,6 +41,8 @@ def venue_subject(question):
 
 
 def article_terms(primary, wider=False):
+    if publisher := secondary_discovery.publisher_query(primary):
+        return publisher[0]
     if wider and (subject := venue_subject(primary)):
         return subject
     return secondary_discovery.entity_query(primary)
@@ -53,7 +55,14 @@ def keywords(question):
         return None
     if subject := event_evidence.artist(question):
         return subject + (" הופעות" if re.search("[א-ת]", subject) else " upcoming concerts")
+    if publisher := secondary_discovery.publisher_query(question):
+        return publisher[1]
     if subject := venue_subject(question):
+        before, found, after = question.rstrip(" .?!").rpartition(subject)
+        if found and after:
+            # A generic venue shortcut would lose dates and entry conditions.
+            details = re.sub(r"\b[בל]$", "", before) + " " + after
+            return secondary_discovery.subject_terms(subject, details)
         if re.search(r"\b(?:כמה עולה|תעריף|מחיר|דמי|עלות)\b", question):
             return subject + " מחיר כניסה " + ("למבוגר" if "למבוגר" in question else "כרטיסים")
         if re.search(r"\b(?:שעה|שעות|נפתח[א-ת]*|נסגר[א-ת]*|פתיחה|סגירה)\b", question):

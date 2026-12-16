@@ -9,10 +9,18 @@ from .sdk import IntegrationError
 
 
 MAX_LINKS = 32
+VOID_ELEMENTS = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+_HIDDEN_STYLE = re.compile(r"(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|content-visibility\s*:\s*hidden)\b", re.I)
 _LABEL_LIMIT = 200
 _GENERIC_WORDS = frozenset("""the a of to for next previous prev back up down home index read click here
     more view details page link go to continue main menu navigation table contents
     הבא הקודם הבאה הקודמת חזרה עוד קרא קראו כאן לחץ לחצו עמוד דף הבית תוכן עניינים""".split())
+
+
+def hidden_markup(attrs):
+    """Exclude explicit HTML and inline declarations without loading external CSS."""
+    return any(name == "hidden" or name == "aria-hidden" and (value or "").strip().casefold() == "true"
+               or name == "style" and _HIDDEN_STYLE.search(value or "") for name, value in attrs)
 
 
 def _label_score(title):
@@ -34,8 +42,7 @@ def linked_url(page_url, href, validate_url):
             url = quote(url, safe=":/%[]@!$&'()*+,;=-._~")
         if len(url) > 2048:
             return None
-        validate_url(url)
-        return url
+        return None if validate_url(url) is False else url
     except (IntegrationError, NetworkDenied, ValueError):
         return None
 
@@ -53,20 +60,28 @@ def publisher_url(value, validate_url, *, upgrade_http=False):
 
 
 class ResearchLinks:
-    def __init__(self, page_url, validate_url):
+    def __init__(self, page_url, validate_url, *, rank_link=None):
         self.page_url = page_url
         self.validate_url = validate_url
-        self.items = []
+        self.rank_link = rank_link
         self._by_url = {}
         self._url = None
         self._label = ""
+        self._navigation = False
 
-    def start(self, attrs):
+    @property
+    def items(self):
+        return [row for _, row in self._by_url.values()]
+
+    def start(self, attrs, *, navigation=False):
         self._url, self._label = None, ""
+        self._navigation = navigation
         hrefs = [value for key, value in attrs if key == "href"]
         if len(hrefs) == 1:
             url = linked_url(self.page_url, hrefs[0], self.validate_url)
-            if url != self.page_url and (url in self._by_url or len(self.items) < MAX_LINKS):
+            if navigation and (not url or urlsplit(url).hostname != urlsplit(self.page_url).hostname):
+                return
+            if url != self.page_url and (self.rank_link or url in self._by_url or len(self._by_url) < MAX_LINKS):
                 self._url = url
 
     def text(self, value):
@@ -77,11 +92,25 @@ class ResearchLinks:
         title = clean_text(" ".join(self._label.split()), _LABEL_LIMIT)
         title = title.encode("utf-8")[:_LABEL_LIMIT].decode("utf-8", errors="ignore").rstrip()
         if self._url and title:
-            existing = self._by_url.get(self._url)
-            if existing is None:
-                row = {"url": self._url, "title": title}
-                self.items.append(row)
-                self._by_url[self._url] = row
-            elif _label_score(title) > _label_score(existing["title"]):
-                existing["title"] = title
+            self._offer(self._url, title)
         self._url, self._label = None, ""
+
+    def _offer(self, url, title):
+        score = self.rank_link(self.page_url, url, title) if self.rank_link else 0
+        if self._navigation and not score:
+            return
+        existing = self._by_url.get(url)
+        if existing:
+            prior, row = existing
+            if score < prior or score == prior and _label_score(title) <= _label_score(row["title"]):
+                return
+        elif len(self._by_url) >= MAX_LINKS:
+            # Retain only the bounded set. Earlier links win ties, including
+            # when no question was supplied to rank this page.
+            if not score:
+                return
+            weakest = min(reversed(self._by_url), key=lambda key: self._by_url[key][0])
+            if score <= self._by_url[weakest][0]:
+                return
+            del self._by_url[weakest]
+        self._by_url[url] = (score, {"url": url, "title": title})

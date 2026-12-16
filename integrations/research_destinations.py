@@ -11,6 +11,8 @@ CITATION_READ_SCOPE = "Read further first-level publisher citations from the ret
 REDIRECT_SCOPE = "Read up to 512 KiB of publisher HTML and follow at most two credential-free HTTPS redirects on the same publisher host or its www alias per result, within the page budget"
 MAX_LINK_READS = 4
 MAX_LINK_DEPTH = 2
+LINKED_SITE_SCOPE = (f"GET up to {MAX_LINK_READS} relevant public HTTPS links from the supplied pages across "
+                     f"publishers, at most {MAX_LINK_DEPTH} levels within the page budget, without forwarding the question")
 LINKED_SOURCE_SCOPE = (f"GET up to {MAX_LINK_READS} additional public HTTPS reads in total for linked pages "
                        f"({MAX_LINK_DEPTH} link levels within the integration's source host policy) "
                        "and optionally a longer extract of one Wikipedia search result")

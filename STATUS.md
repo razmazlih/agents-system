@@ -1,5 +1,9 @@
 # Status
 
+## Adaptive conversation candidate · 2026-12-16
+
+The feature branch adds selective evidence review, rejection-aware streaming, speaker-aware context retrieval and stricter research evidence checks to the existing Auto path. [Validation record](docs/validation/adaptive-conversation-2026-12-16.md) distinguishes controlled failures, browser evidence and local inference. The running workbench is unchanged. Protected generalization, deployment and adoption of a learned policy remain open.
+
 ## Direct public search in Auto · 2026-12-16
 
 An operator can ask a short public question with the built-in [chat search](docs/INTEGRATIONS.md#web-and-cited-research) without creating an approval. A Hebrew weather probe used one local Gemma 3 4B planning call and retrieved a cited answer from Open-Meteo. The answer disclosed the missing second publisher. The same submission key returned the original run. Offline checks cover the no-location question, explicit opt-out, mixed messages, cancellation and recovery. Pasted links, configured providers and external writes retain separate controls.

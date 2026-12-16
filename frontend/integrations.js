@@ -335,9 +335,12 @@ export function integrationsPage(view, { project, session, openConversations }) 
     const adaptive = el("input", { type: "checkbox", checked: data.features.adaptive_research, disabled: !isAdmin });
     const secondary = el("input", { type: "checkbox", checked: data.features.secondary_search, disabled: !isAdmin });
     const publicIndex = el("input", { type: "checkbox", checked: data.features.public_index, disabled: !isAdmin });
-    const pasted = el("input", { type: "checkbox", checked: data.features.pasted_sources, disabled: !isAdmin });
+    const pasted = el("input", { type: "checkbox", checked: data.features.pasted_sources, disabled: !isAdmin,
+      "aria-describedby": "chat-link-read" });
+    const linkedSites = el("input", { type: "checkbox", checked: data.features.linked_sites, disabled: !isAdmin,
+      "aria-describedby": "chat-link-follow" });
     const controls = { follow_links: followLinks, adaptive_research: adaptive, secondary_search: secondary,
-      public_index: publicIndex, pasted_sources: pasted };
+      public_index: publicIndex, pasted_sources: pasted, linked_sites: linkedSites };
     const scope = {
       expanded_discovery: Boolean(data.features.expanded_discovery),
       ...Object.fromEntries(Object.keys(controls).map(key => [key, Boolean(data.features[key])])),
@@ -361,7 +364,11 @@ export function integrationsPage(view, { project, session, openConversations }) 
         adaptive_research: enabled, secondary_search: enabled, public_index: enabled, pasted_sources: false });
     });
     for (const [key, control] of Object.entries(controls)) {
-      control.onchange = safe(() => changePolicy(control, { enabled: true, ...scope, [key]: control.checked }));
+      control.onchange = safe(() => {
+        const next = { enabled: true, ...scope, [key]: control.checked };
+        if (!next.pasted_sources || !next.follow_links) next.linked_sites = false;
+        return changePolicy(control, next);
+      });
     }
     configuration.replaceChildren(
       field(t("Automatic public search in chat", "חיפוש ציבורי אוטומטי בצ׳אט"), search),
@@ -379,9 +386,18 @@ export function integrationsPage(view, { project, session, openConversations }) 
           "בחיפוש מורחב עם עומק מותאם, Relay יכול לשלוח מונחים ציבוריים ל־Bing ושמות אמנים למבלים, ל־Keepon ולוויקיפדיה, ובהמשך מזהים מספריים לוויקינתונים ול־Songkick."),
         field(t("Adaptive research depth", "עומק מחקר לפי השאלה"), adaptive),
         field(t("Follow links from search results", "מעקב אחרי קישורים מתוצאות החיפוש"), followLinks),
-        field(t("Open public links pasted in chat", "פתיחה אוטומטית של קישורים ציבוריים שהודבקו בצ׳אט"), pasted),
-        muted(`Opening up to ${researchPages} pasted public HTTPS links automatically is a separate setting.`,
-          `פתיחה אוטומטית של עד ${researchPages} קישורי HTTPS ציבוריים שהודבקו בשאלה מופעלת בנפרד.`),
+        el("fieldset", { class: "chat-link-policy" },
+          el("legend", {}, t("Links in chat", "קישורים בצ׳אט")),
+          field(t("Open public links pasted in chat", "פתיחה אוטומטית של קישורים ציבוריים שהודבקו בצ׳אט"), pasted),
+          el("p", { class: "muted", id: "chat-link-read" }, t(
+            `Up to ${researchPages} public HTTPS pages per question. Sites receive the URL. Keep personal details out of links.`,
+            `עד ${researchPages} דפי HTTPS ציבוריים לשאלה. האתר מקבל את הכתובת, לכן חשוב לוודא שאין בה פרטים אישיים.`)),
+          ...(scope.pasted_sources && scope.follow_links ? [
+            field(t("Follow links from pasted pages to other public sites", "מעבר מקישורים שהודבקו לאתרים ציבוריים נוספים"), linkedSites),
+            el("p", { class: "muted", id: "chat-link-follow" }, t(
+              "If information is missing, Relay can follow up to four public links across two levels. It leaves out your message, chat history, cookies and login details.",
+              "אם חסר מידע, Relay יכולה לעקוב אחרי עד ארבעה קישורים ציבוריים בשתי רמות. ההודעה, היסטוריית השיחה, העוגיות ופרטי הכניסה לא נשלחים לאתרים.")),
+          ] : [])),
       ] : []),
       muted(`With adaptive research, Relay can refine the public query and read up to ${researchPages} pages per question. It stops once it has enough evidence.`,
         `כשעומק המחקר מותאם לשאלה, Relay יכול לחדד את שאילתת החיפוש הציבורית ולקרוא עד ${researchPages} עמודים לשאלה. החיפוש נפסק כשיש מספיק ראיות.`),

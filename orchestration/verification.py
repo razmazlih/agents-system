@@ -17,7 +17,9 @@ _REFERENCE = re.compile(r"(?<![\w-])(?:https?://[^\s<>()]+|[A-Z][A-Z0-9]{0,15}[-
 _NUMBER = re.compile(
     r"(?<![\w.])([-−]?[0-9]+(?:\.[0-9]+)?)(\s*(?:%|percent|אחוז(?:ים)?))?(?!\w|\.\d)", re.I,
 )
-_ENUMERATOR = re.compile(r"^([ \t]*)(?:\d{1,3}[.)][ \t]+)", re.M)
+# Only line-initial list markers. Markdown headings and emphasis may wrap
+# the marker. A heading containing a quantity or decimal remains a claim.
+_ENUMERATOR = re.compile(r"^([ \t]*)(?:#{1,6}[ \t]+)?(?:\*\*|__)?\d{1,3}[.)](?:\*\*|__)?[ \t]+", re.M)
 
 
 def anchors(text: str) -> set[str]:
@@ -44,13 +46,21 @@ def evidence_differences(goal: str, context: list[dict], sources: list[dict], an
     if arithmetic is not None and has_result(answer, arithmetic, goal):
         support.update(anchors(str(arithmetic)))
     for item in (*context, *sources):
+        # Prior model text may be the object of discussion. It cannot by itself
+        # substantiate a number absent from the task and the current records.
+        if item.get("role") == "assistant" or item.get("trust") in {"model_assumption", "untrusted"}:
+            continue
         support.update(anchors(item.get("content", item.get("text", ""))))
     present = anchors(answer)
     return {"added": sorted(present - support)[:12], "omitted": sorted(shared - present)[:12]}
 
 
-def parse_assessment(raw: str, criterion_ids: list[str]) -> dict[str, str]:
-    data = read_object(raw, 2_000)
+def model_criterion(criterion) -> bool:
+    return criterion.id == "grounding" or criterion.id.startswith(("criterion-", "outcome-"))
+
+
+def parse_assessment(raw: str | dict, criterion_ids: list[str]) -> dict[str, str]:
+    data = raw if isinstance(raw, dict) else read_object(raw, 2_000)
     if set(data) != set(criterion_ids) or any(value not in ("pass", "fail", "unknown") for value in data.values()):
         raise InvalidReport("Invalid acceptance assessment")
     return data
@@ -74,11 +84,11 @@ def verification(goal: str, answer: str, criteria, assessment: dict, differences
                  simulated: bool, fallback: bool, *, math_request: MathRequest | None = None) -> dict:
     evaluations = []
     for criterion in criteria:
-        if not criterion.id.startswith("criterion-"):
+        if not model_criterion(criterion):
             continue
         verdict = assessment.get(criterion.id, "unknown")
-        detail = {"pass": "The model found evidence in the answer.",
-                  "fail": "The model found a missing requirement.",
+        detail = {"pass": "The model found no material issue in the supplied records.",
+                  "fail": "A model review rejected the draft.",
                   "unknown": "This criterion still needs review."}[verdict]
         evaluations.append({"id": criterion.id, "description": criterion.description,
                             "status": "unverified", "detail": detail, "method": "model", "model_verdict": verdict})

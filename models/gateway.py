@@ -12,7 +12,7 @@ from itertools import groupby
 
 from .budget import BudgetExceeded, ModelError, RunBudget, Usage
 from .hardware import Inventory, ModelDetails, OllamaInventory
-from .providers import ProviderIdentityError, ProviderUnavailable, chat_reply, mock_reply
+from .providers import STRUCTURED_TEMPERATURE, ProviderIdentityError, ProviderUnavailable, chat_reply, mock_reply
 from .resources import ResourceManager, ResourceUnavailable, inference_probe
 from .route_evidence import RouteEvidence
 from .routing import EFFORTS, MODEL_CATALOG_VERSION, LocalModelProfile, RouteRequest, load_builtin_profiles
@@ -57,6 +57,7 @@ class Generation:
     resident_before_dispatch: bool | None = None
     resource_wait_ms: int | None = None
     profile_evidence: str | None = None
+    temperature: float | None = None
 
 
 @dataclass(frozen=True)
@@ -613,18 +614,26 @@ class Gateway:
                 requirements.capability, requirements.language, requirements.complexity, requirements.strength,
                 applied, protocol, context or self._context_window(profile))
 
+    def _attributed_sample(self, generation: Generation) -> bool:
+        """Use only complete, attributed local calls made by the ordinary router."""
+        return bool(generation.evidence_key and generation.provider == "local"
+                    and not (self.uses_injected_transport or generation.simulated or generation.estimated
+                             or generation.truncated or generation.tool_call is not None)
+                    and generation.response_model == generation.model
+                    and generation.inventory_digest == generation.evidence_key[0])
+
     def record_verified_outcome(self, generation: Generation, *, passed: bool):
         """Only call for trusted deterministic checks, never for model judgments."""
         if type(passed) is not bool:
             raise ValueError("Verified outcome must be boolean")
-        self._evidence.verify(generation.evidence_key, passed)
+        if self._attributed_sample(generation):
+            self._evidence.verify(generation.evidence_key, passed)
 
     def record_proposal_validation(self, generation: Generation, *, accepted: bool):
-        """Called by the trusted proposal validator, separate from artifact verification."""
+        """Structural validation of a proposal or review, separate from task quality."""
         if type(accepted) is not bool:
             raise ValueError("Proposal validation outcome must be boolean")
-        if (generation.evidence_key and not generation.truncated and generation.tool_call is None
-                and generation.response_model == generation.model):
+        if self._attributed_sample(generation):
             self._evidence.proposal(generation.evidence_key, accepted)
 
     def _rank(self, eligible, preferred, prefer_quality, strengthen_after, requirements, tool_outputs, schema):
@@ -813,12 +822,21 @@ class Gateway:
                     admission["resident_before_dispatch"] = self.resources.loaded(route.model)
                 if profile.digest:
                     admission["inventory_digest"] = profile.digest
+                # Scoped to prose. Keep native tools, code and JSON on their own
+                # protocol settings, including when the first attempt falls back.
+                if not use_tools and json_object:
+                    admission["temperature"] = STRUCTURED_TEMPERATURE
+                elif (not use_tools and requirements and requirements.language == "he"
+                      and requirements.capability in {"conversation", "analysis"}
+                      and requirements.action in {"answer", "repair"} and not requirements.software_action):
+                    admission["temperature"] = 0.25
             attempt_trace = {"reasoning_applied": applied, "output_limit": allowance, **admission}
             if fallback_reason is not None:
                 attempt_trace["fallback_reason"] = fallback_reason
             result = await self._attempt(
                 route.provider, agent, system, prompt, call_bytes, allowance, budget, route.model,
                 reasons=reason_codes, tools=tools if use_tools else (), ollama_think=wire,
+                ollama_temperature=admission.get("temperature"),
                 reasoning_requested=requested, reasoning_applied=applied, require_tool_call=hard_tools,
                 on_dispatch=lambda: stage("dispatch", **attempt_trace),
                 on_failure=lambda **receipt: stage("failed", **attempt_trace, **receipt), **kwargs,
@@ -1068,7 +1086,7 @@ class Gateway:
                        *, json_object=False, on_delta=None, reasoning_effort=None, reasons=(),
                        ollama_context=None, ollama_keep_alive=None, on_status=None, tools=(), ollama_think=None,
                        reasoning_requested=None, reasoning_applied=None, require_tool_call=False,
-                       on_dispatch=None, on_failure=None, response_schema=None):
+                       on_dispatch=None, on_failure=None, response_schema=None, ollama_temperature=None):
         scoped = _runtime_pin.get()
         if scoped and scoped.gateway is self and scoped.before_dispatch is not None:
             # A queued lease or a fallback can outlive the operator's approval.
@@ -1111,7 +1129,7 @@ class Gateway:
                         require_response_model=cfg.require_local_response_model or self._pin() is not None,
                         reasoning_effort=reasoning_effort,
                         ollama_context=ollama_context, ollama_keep_alive=ollama_keep_alive, on_status=on_status,
-                        tools=tools, ollama_think=ollama_think,
+                        tools=tools, ollama_think=ollama_think, ollama_temperature=ollama_temperature,
                         **({"response_schema": response_schema} if response_schema is not None else {}),
                     )
             actual = Usage(reply.input_tokens, reply.output_tokens, Decimal(0))

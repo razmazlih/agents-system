@@ -47,10 +47,9 @@ _DEMO_REQUEST = re.compile(
     + _ENTRY, re.I,
 )
 
-_REPO = re.compile(
-    r"\b(?:(?:(?:in|inside) )?(?:this|the|my|our|a) (?:(?:multi-file|current|attached) )?(?:repository|repo|codebase)|"
-    r"ב(?:תוך )?(?:ה?מאגר(?: הקוד)?|ה?ריפו|ה?קוד)(?: (?:הזה|שלי|שלנו|הפרויקט))?)\b", re.I,
-)
+_REPO_EN = r"(?:this|the|my|our|a) (?:(?:multi-file|current|attached) )?(?:repository|repo|codebase)"
+_REPO_HE = r"ב(?:תוך )?(?:ה?מאגר(?: הקוד)?|ה?ריפו|ה?קוד)(?: (?:הזה|שלי|שלנו|הפרויקט))?"
+_REPO = re.compile(rf"\b(?:(?:(?:in|inside) )?{_REPO_EN}|{_REPO_HE})\b", re.I)
 _REPO_DECLARATION = re.compile(
     r"^(?:יש ב[^.!?\n:]{2,75} (?:באג|תקלה|כשל)|there is (?:a bug|a defect|a regression) in [^.!?\n:]{2,75})\.\s+",
     re.I,
@@ -136,7 +135,8 @@ _BASELINE = re.compile(
     rf"|\b(?:run|execute|הרץ|הריצי) (?:first|תחילה) {_TESTS}\b", re.I,
 )
 _CHECK_THEN_EDIT = re.compile(
-    rf"^{_RUN_TESTS}(?: first| תחילה)?(?:[.,;] +(?:then |and |ואז )?| (?:and |then |ו))", re.I,
+    rf"^{_RUN_TESTS}(?P<workspace> (?:(?:in|inside|on) (?!a ){_REPO_EN}|{_REPO_HE}))?"
+    r"(?: first| תחילה)?(?:[.,;] +(?:then |and |ואז )?| (?:and |then |ו))", re.I,
 )
 _NEGATIVE = (r"(?:(?:do not|don't|never) (?:modify|edit|change)|without (?:changing|editing|modifying)"
              r"|ו?אל (?:תשנה|תשני|תערוך|תערכי)|(?:בלי|ללא) (?:לשנות|לערוך))")
@@ -250,8 +250,8 @@ _DEFER_EDIT = re.compile(
     r"first (?:ask me|get (?:my )?(?:approval|permission|consent))|"
     r"(?:have not|haven't|hasn't|not yet) (?:been )?(?:approved|confirmed|authorized)|"
     r"ask (?:me )?(?:before|first|for (?:my )?(?:permission|approval))|"
-    r"(?:after|pending|requires?|until|only with|wait for|await) (?:my |your |explicit ){0,2}"
-    r"(?:permission|approval|confirmation|consent)|"
+    r"(?:after|pending|requires?|until|only with|wait for|await) (?:my |your |explicit |the ){0,2}"
+    r"(?:permission|approval|confirmation|consent|review)|"
     r"(?:once|when|if|after|until) (?:I (?:approve|confirm|agree|give (?:permission|the go[- ]ahead))|approved)|"
     r"I (?:want|need) to (?:approve|confirm|review)|"
     r"(?:show|explain|present|tell me|send me|outline)\b[^.!?;\n]{0,96}\bbefore "
@@ -357,11 +357,18 @@ def _leading_module(text):
     return match["path"]
 
 
+def _after_check(directive):
+    """Carry the workspace across a check only to a separate, direct edit instruction."""
+    if first := _CHECK_THEN_EDIT.match(directive):
+        following = _REQUEST.sub("", directive[first.end():])
+        if not first["workspace"] or _REPOSITORY_EDIT.match(following):
+            return following, first
+    return directive, None
+
+
 def _named_edit(text, *, explicit_limit):
     """Find one direct object of a leading edit, never a path from a restriction or example."""
-    directive = _REQUEST.sub("", text.strip())
-    if first := _CHECK_THEN_EDIT.match(directive):
-        directive = _REQUEST.sub("", directive[first.end():])
+    directive, _ = _after_check(_REQUEST.sub("", text.strip()))
     clause = re.split(r"\.(?=\s|$)|[;\n]", directive, maxsplit=1)[0]
     verb = _REPOSITORY_EDIT.match(clause)
     if not verb or re.match(_ONLY, clause, re.I) or "?" in text or _CONDITIONAL_EDIT.search(clause):
@@ -448,7 +455,11 @@ def repository_constraints(prompt):
     only = tuple(re.split(_FILE_JOIN, limits[0], flags=re.I)) if limits else ()
     if body:
         only = (body["file"],)
-    scoped = bool(only or references or protections or signatures)
+    _, check = _after_check(_REQUEST.sub("", text))
+    # A named file following the repository check must resolve to an
+    # enforceable target. Never fall back to the whole project on ambiguity.
+    checked_file = bool(check and check["workspace"] and re.search(_LITERAL_FILE, remaining, re.I))
+    scoped = bool(only or references or protections or signatures or checked_file)
     remaining = _FILE_LIMIT.sub(" ", remaining)
     # A preservation clause is a veto on its own object. A separate edit
     # can still have a concrete target. Intersect it with the broker's
@@ -476,7 +487,7 @@ def repository_constraints(prompt):
         prohibitions = _EMPTY_VALUE.sub(" ", remaining)
     folded = {path.casefold() for path in only}
     blocked = bool(_source_on_hold(text) or _HOLD_CLAUSE.search(text) or invalid_body or body and limits
-                   or len(limits) > 1 or len(folded) != len(only) or folded & preserve
+                   or len(limits) > 1 or len(folded) != len(only) or folded & preserve or checked_file and not only
                    or signatures and (len(only) != 1 or not only[0].endswith(".py"))
                    # A quoted identifier is deliberately opaque. Do not lose
                    # a narrower limit when a file or symbol was masked.
@@ -491,7 +502,8 @@ def repository_constraints(prompt):
             source_path(path)
     except ExecutionError:
         blocked = True
-    return RepositoryConstraints(only, frozenset(preserve), bool(_BASELINE.search(text) or _CHECK_THEN_EDIT.match(text)),
+    baseline = bool(_BASELINE.search(text) or check)
+    return RepositoryConstraints(only, frozenset(preserve), baseline,
                                  scoped, blocked, body["symbol"] if body else None, bool(signatures), bool(no_imports))
 
 
@@ -535,6 +547,10 @@ _CHECK_REQUEST = re.compile(
     r"(?:verify|test) (?:this|the|my|our) (?:app|website|repository|code|project)|"
     r"(?:הרץ|הריצי|תריץ|תריצי|ת?בדוק|בדקי)(?: שוב)?(?: את)? "
     r"(?:הבדיקות|היישום|האפליקציה|האתר|הקוד|הפרויקט))(?:\s|$|[.,!?])", re.I,
+)
+_CHECK_ONLY = re.compile(
+    rf"\b(?:(?:only|just|רק) (?:{_RUN_TESTS}|{_TESTS}|check|ת?בדוק|בדקי)|"
+    rf"(?:{_TESTS}|check) (?:only|בלבד)){_END}", re.I,
 )
 _NO_MUTATION = re.compile(
     r"\b(?:(?:don't|do not|never) (?:modify|edit|change|write|fix|repair|touch|alter)|"
@@ -588,7 +604,9 @@ _FACT_QUESTION = re.compile(
 )
 _FACT_REPLY = re.compile(
     r"(?:answer|reply)(?:\s+only)?(?:\s+in (?:one (?:word|sentence)|(?:hebrew|english))){1,2}"
-    r"|(?:ענה|עני|השב|השיבי)(?:\s+רק)?(?:\s+(?:במשפט אחד|במילה אחת|בעברית|באנגלית)){1,2}", re.I,
+    r"|(?:ענה|עני|השב|השיבי)(?:\s+רק)?(?:\s+(?:במשפט אחד|במילה אחת|בעברית|באנגלית)){1,2}"
+    r"|(?:in )?(?:one|a single|[1-9]) (?:short |simple |brief )?(?:words?|sentences?|lines?)"
+    r"|ב?(?:משפט אחד(?: קצר| פשוט)?|(?:מילה|שורה) אחת(?: קצרה| פשוטה)?|[2-9] (?:מילים|שורות|משפטים))", re.I,
 )
 _FACT_ACTION = re.compile(
     r"\b(?:can|could|would|should|need|want|build|create|deliver|change|fix|run|test|find|send|"
@@ -796,9 +814,16 @@ def delivery_intent(prompt, *, mode="auto", check_workspace=False):
     directive, repository = _directive(text)
     unquoted = _QUOTES.sub(lambda match: " " * len(match[0]), text)
     line = re.split(r"[.?!:;\n]", directive, maxsplit=1)[0]
-    instruction = _QUOTES.sub("…", directive)
-    if first := _CHECK_THEN_EDIT.match(instruction):
-        instruction = _REQUEST.sub("", instruction[first.end():])
+    if _CHECK_REQUEST.match(directive) and _CHECK_ONLY.search(unquoted):
+        return DeliveryIntent(discussion=True)
+    instruction, check = _after_check(_QUOTES.sub("…", directive))
+    if check and check["workspace"]:
+        if (directive != _REQUEST.sub("", text) or "?" in instruction or "…" in instruction
+                or _CONDITIONAL_EDIT.search(instruction) or _DEFER_SOURCE.search(instruction)
+                or _TESTS_RE.match(_REPOSITORY_EDIT.sub("", instruction))
+                or _UNRESOLVED_BODY.match(instruction) and not _BODY_OBJECT.match(instruction)):
+            return DeliveryIntent(discussion=True)
+        repository = True
     sentences = re.split(r"\.(?=\s|$)", instruction)
     edit_directive = _REPOSITORY_EDIT.match(sentences[0])
     repository_edit = edit_directive and (repository or _REPO.search(sentences[0]))
@@ -918,9 +943,15 @@ def capability_question(prompt: str) -> bool:
 
 def explicitly_read_only_check(prompt: str) -> bool:
     """An instruction to run an existing check with an explicit ban on changes."""
-    text = _QUOTES.sub("", prompt.lstrip().replace("’", "'"))
+    text = _QUOTES.sub("…", prompt.lstrip().replace("’", "'"))
     directive, _ = _directive(text)
-    return bool(_CHECK_REQUEST.match(directive) and _NO_MUTATION.search(text)
+    if not _CHECK_REQUEST.match(directive):
+        return False
+    # A ban on changing a specific object does not cancel a separate repair.
+    # Keep unrecognized and project-wide prohibitions in force.
+    _, check = _after_check(directive)
+    restrictions = _PRESERVE.sub(" ", text) if check and check["workspace"] else text
+    return bool((_NO_MUTATION.search(restrictions) or _CHECK_ONLY.search(text))
                 and not (_ACKNOWLEDGE_ONLY.search(text) or _ACKNOWLEDGE_FUTURE.search(text)
                          or _NO_RUN.search(text) or _OTHER_SCOPE.search(text) or _DEFER_EDIT.search(text)
                          or _ILLUSTRATION.match(_REQUEST.sub("", text))))
@@ -932,6 +963,26 @@ def short_factual_question(prompt: str) -> bool:
     return bool(marker and _FACT_QUESTION.fullmatch(question + marker)
                 and (not suffix.strip() or _FACT_REPLY.fullmatch(suffix.strip().removesuffix(".")))
                 and not (_SOFTWARE_SURFACE.search(question) or _FACT_ACTION.search(question)))
+
+
+def prose_intent(prompt: str) -> str | None:
+    """Return a prose request, an ambiguous noun compound, or no additional signal."""
+    text = _QUOTES.sub(" ", prompt)
+    if _SOFTWARE_SURFACE.search(text):
+        return None
+    last = re.split(r"[.!?]\s+|\n+", text.strip())[-1]
+    request = re.match(
+        r"^(?:(?:please|בבקשה)\s+)?(?:write|draft|rewrite|compose|ת?כת(?:וב|בי)|ת?נסח[וי]?|תן|תני)\s+"
+        r"(?:[\w'-]+\s+){0,5}(?:(?P<english>message|letter|note|email|reply|text)|הודעה|מכתב|נוסח|תגובה|ניסוח)\b",
+        last, re.I)
+    if not request:
+        return None
+    # An English noun may instead modify the thing to build. Let the intent
+    # classifier inspect the complete request before choosing a route.
+    if request["english"] and not re.match(
+            r"\s*(?:$|[.,:!?]|(?:to|for|from|with|of|in|about|that|asking|without)\b)", last[request.end():], re.I):
+        return "ambiguous"
+    return "prose"
 
 
 def project_recall_question(prompt: str) -> bool:

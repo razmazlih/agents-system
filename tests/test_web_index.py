@@ -80,6 +80,7 @@ class WebIndexTests(IsolatedAsyncioTestCase):
 
     async def test_empty_results_hidden_and_malformed_headings_are_not_used(self):
         for html in ["<main>No results</main>", '<div hidden>' + row(REPORT) + '</div>',
+                     '<div style="display:none">' + row(REPORT) + '</div>',
                      '<template></div>' + row(REPORT) + '</template>',
                      '<h2><li class="b_algo"><a href="' + REPORT + '">outside</a></li></h2>',
                      row(ARTICLE).replace("</a></h2>", "</h2></a>")]:

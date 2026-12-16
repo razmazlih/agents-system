@@ -26,7 +26,7 @@ from memory.store import packed
 from models import BudgetExceeded, ModelError, ProviderIdentityError, ProviderUnavailable, RunBudget
 from models.thermal_recovery import ThermalRecovery
 from orchestration.capacity import EngineUnavailable, JobCapacity
-from orchestration.adaptive import DYNAMIC_MODEL_CALLS, TruncatedAnswer, auto_graph_requested, history_scope
+from orchestration.adaptive import DYNAMIC_MODEL_CALLS, TruncatedAnswer, auto_graph_requested, history_scope, uses_prior_topic
 from orchestration.candidate_loop import CandidateRecoveryExhausted
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
 from orchestration.exact_checks import arithmetic_result
@@ -610,7 +610,13 @@ class ConversationRuns:
         correcting_answer = False
 
         def emit(kind, detail):
-            nonlocal correcting_answer
+            nonlocal correcting_answer, visible_partial
+            if kind == "answer.rejected" and visible_partial:
+                # Retract a known-invalid preview, even if repair fails or is
+                # cancelled. A length retry may keep its incomplete preview.
+                self.store.event(run_id, "answer_reset", {})
+                visible_partial = False
+                correcting_answer = True
             if kind == "node.retry" and visible_partial:
                 correcting_answer = True
             self.store.event(run_id, kind, detail)
@@ -637,7 +643,8 @@ class ConversationRuns:
         memory = None
         compaction = None
         if self.memory and exact is None and not read_only:
-            compaction = compact(self.database, conversation, run_id) if history_policy != "fresh" else None
+            if history_policy != "fresh":
+                compaction = compact(self.database, conversation, run_id, user_only=history_policy == "user")
             if compaction:
                 context.insert(0, {"role": "compacted", "content": packed(compaction, 8192)})
                 emit("context.compacted", {"before_message": compaction["before_message"],
@@ -647,11 +654,15 @@ class ConversationRuns:
             elif retrieve_memory:
                 previous = next((row["content"] for row in reversed(context) if row["role"] == "user"), "")
                 # Prior text is a search hint for a continuing thread only.
-                query = goal[:390] + (" " + previous[:100] if previous and history_policy == "thread" else "")
+                prior_hint = engineering or replies or uses_prior_topic(goal)
+                query = goal[:390] + (" " + previous[:100] if previous and prior_hint else "")
                 remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens
                 memory = await self.memory.evidence(
                     record["project"], query, (remaining - len(goal)) // 5, shared_query=goal[:390],
                 )
+                if history_policy in {"user", "fresh"}:
+                    memory = {**memory, "items": [item for item in memory["items"]
+                                                 if item.get("trust") != "model_assumption"]}
             if engineering and memory:
                 memory = engineering_memory(memory, lookup=lambda key: self.memory.knowledge.get(record["project"], key))
             if memory and memory["items"]:

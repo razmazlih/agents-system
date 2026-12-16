@@ -19,14 +19,13 @@ from .adapter_support import (
 from . import search_discovery, wiki_articles
 from .net import MAX_RESPONSE_BYTES, NetworkDenied, domain, host_of, public_resource_host
 from .research_cache import MAX_CACHE_AGE, origin_cache_seconds
-from .research_links import ResearchLinks
+from .research_links import ResearchLinks, VOID_ELEMENTS, hidden_markup
 from .sdk import Capability, IntegrationError, validate_value
 
 
 _SEARCH_ENDPOINTS = {"brave": "https://api.search.brave.com/res/v1/web/search",
                      "duckduckgo": search_discovery.SEARCH_ENDPOINT}
 _SKIP = {"script", "style", "template", "noscript", "svg", "iframe", "nav", "footer", "aside", "head"}
-_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 _BLOCK = {"address", "article", "blockquote", "br", "dd", "div", "dl", "dt", "h1", "h2", "h3", "h4", "h5", "h6",
           "header", "hr", "li", "main", "p", "pre", "section", "table", "tr"}
 _CHARSETS = {"utf-8": "utf-8-sig", "utf8": "utf-8-sig", "us-ascii": "ascii", "ascii": "ascii",
@@ -76,6 +75,7 @@ class _PageText(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.links = links
         self._excluded = []
+        self._navigation = 0
         self._title_depth = 0
         self.title = []
         self.body = []
@@ -158,16 +158,21 @@ class _PageText(HTMLParser):
             self.password_field = True
         if tag == "title":
             self._title_depth += 1
-        if tag in _VOID:
-            if tag in _BLOCK and not self._excluded:
+        if tag in VOID_ELEMENTS:
+            if tag in _BLOCK and not self._excluded and not self._navigation:
                 self.body.append("\n")
             return
-        if self._excluded or tag in _SKIP or any(
-            name == "hidden" or (name == "aria-hidden" and (value or "").lower() == "true") for name, value in attrs
-        ):
+        # A publisher menu can lead to an answer, but is never page evidence.
+        menu = tag == "nav" and self.links is not None and self.links.rank_link is not None
+        if self._excluded or (tag in _SKIP and not menu) or hidden_markup(attrs):
             if len(self._excluded) >= 128:
                 raise ValueError("Excessive hidden HTML nesting")
             self._excluded.append(tag)
+        elif menu:
+            self._navigation += 1
+        elif self._navigation:
+            if tag == "a":
+                self.links.start(attrs, navigation=True)
         elif tag == "table":
             self._table_depth += 1
             self._table_headers = ""
@@ -214,6 +219,11 @@ class _PageText(HTMLParser):
             return
         if tag == "a" and self.links is not None:
             self.links.end()
+        if self._navigation:
+            if tag == "nav":
+                self.links.end()
+                self._navigation -= 1
+            return
         if tag == "tr" and self._row_start is not None:
             if self._cell_types and all(cell == "th" for cell in self._cell_types):
                 header = " ".join("".join(self.body[self._row_start:]).split())
@@ -232,7 +242,10 @@ class _PageText(HTMLParser):
     def handle_data(self, text):
         if self._article_json:
             self._article_description(text)
-        if self._title_depth:
+        if self._navigation:
+            if not self._excluded:
+                self.links.text(text)
+        elif self._title_depth:
             self.title.append(text)
         elif not self._excluded:
             self.body.append(text)
@@ -445,9 +458,12 @@ class WebProvider:
             items.append({"url": result_url, "title": title, "snippet": snippet})
         return {"items": items}
 
-    async def read_research_source(self, url, *, transport=None, include_links=False, select_text=None, publisher_read=False):
+    async def read_research_source(self, url, *, transport=None, include_links=False, select_text=None,
+                                   publisher_read=False, rank_link=None):
         """Credential-free GET of one selected URL within an approved research run."""
-        links = ResearchLinks(url, lambda candidate: self._source_host(candidate, research=True)) if include_links else None
+        links = None
+        if include_links:
+            links = ResearchLinks(url, lambda candidate: self._source_host(candidate, research=True), rank_link=rank_link)
         source, _ = await self._read(url, transport, research=True, links=links, select_text=select_text, publisher_read=publisher_read)
         if links is not None:
             source["links"] = links.items

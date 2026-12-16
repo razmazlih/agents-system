@@ -934,6 +934,71 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertTrue(delivery_intent(prompt).discussion)
 
+    async def test_check_then_repair_keeps_repository_scope_and_global_vetoes(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import explicitly_read_only_check, repository_constraints
+
+        async def route(prompt, mode):
+            with patch("backend.strategy_routing._classify", return_value=(("repair", "repository"), None, None)):
+                return await select_strategy(ConversationMessage(prompt=prompt, mode=mode),
+                                             {"artifact": None, "recent": []},
+                                             gateway=None, capacity=None, limits=None)
+
+        for mode in ("auto", "repository"):
+            for prompt, paths in (
+                ("Please run tests on the current repo and fix any failures without modifying the tests. "
+                 "Show me a diff.", ()),
+                ("תריץ את הבדיקות בריפו ותתקן את מה שנכשל, בלי לשנות את הבדיקות. תראה לי את הדיף.", ()),
+                ("Run the original tests in this repository first, then repair lib/items.py. Never edit tests.",
+                 ("lib/items.py",)),
+                ("הרץ את הבדיקות במאגר הזה. תקן את החישוב בקובץ amounts.py. אל תשנה את הבדיקות.",
+                 ("amounts.py",)),
+            ):
+                with self.subTest(prompt=prompt, mode=mode):
+                    selected = await route(prompt, mode)
+                    self.assertFalse(explicitly_read_only_check(prompt))
+                    self.assertEqual((selected.mode, selected.intent, selected.blocker),
+                                     ("repository", "edit" if mode == "auto" else None,
+                                      "workspace_required" if mode == "auto" else None))
+                    scope = repository_constraints(prompt)
+                    self.assertTrue(scope.baseline)
+                    self.assertEqual(scope.only, paths)
+                    self.assertFalse(scope.blocked)
+
+            for prompt in (
+                "Run tests in this repo without modifying the tests.",
+                "Run tests on the current repo and fix any failures. Do not change anything.",
+                "Run tests in this repo and fix the issue. Tests only.",
+                "Run the tests in this repo and fix the bug. Only run tests. Do not modify tests.",
+                "Run the tests in this repo. Do not change tests or source files.",
+                "הרץ את הבדיקות במאגר הזה בלי לשנות שום דבר.",
+                "תריץ את הבדיקות בריפו ותתקן את התקלה. רק בדיקות.",
+                "תריץ את הבדיקות בריפו ותתקן את החישוב. בדיקות בלבד. אל תשנה את הבדיקות.",
+                "תריץ את הבדיקות בריפו ותתקן את מה שנכשל. אל תשנה את הקוד.",
+            ):
+                with self.subTest(prompt=prompt, mode=mode):
+                    self.assertTrue(explicitly_read_only_check(prompt))
+                    self.assertEqual((await route(prompt, mode)).intent, "test")
+
+            for prompt in (
+                "Run the tests in this repo and fix only the tests. Never edit tests.",
+                "Run tests in this repository. Fix the parser if I approve. Do not edit tests.",
+                "Run tests in this repository and fix the parser after the review. Do not edit tests.",
+                "Run tests in this repository and repair tests/test_data.py. Preserve tests.",
+                "Run tests in this repository and repair ../outside.py.",
+                "Run tests in this repository and repair a.py or b.py. Preserve tests.",
+                "Run tests in this repository and fix lib/items.py. Leave lib/items.py unchanged.",
+                "Run tests in this repo. Fix the counter? Without modifying tests.",
+                "Run tests on this repo. Fix the parser in another repository. Do not edit tests.",
+                'Run tests in this repo and explain "fix the parser". Do not edit tests.',
+                "הרץ את הבדיקות במאגר הזה ותקן את הקוד. המתן לאישור שלי. אל תשנה את הבדיקות.",
+            ):
+                with self.subTest(prompt=prompt, mode=mode):
+                    selected = await route(prompt, mode)
+                    self.assertTrue(selected.mode == "auto" or selected.intent == "test" or
+                                    selected.blocker == "discussion_requested", selected)
+
     async def test_repository_constraints_resolve_only_local_unambiguous_test_references(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy
@@ -1177,6 +1242,35 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     if answer in ("122", None):
                         self.assertEqual(sum(event["kind"] == "browser.observed" for event in events), 1)
                 self.assertEqual([call["expected"] for call in calls], [None, "123"])
+
+    async def test_standalone_answer_format_needs_no_software_classification(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+
+        async def strategy(prompt):
+            return await select_strategy(ConversationMessage(prompt=prompt),
+                                         {"artifact": None, "recent": []},
+                                         gateway=None, capacity=None, limits=None)
+
+        with patch("backend.strategy_routing._classify", return_value=(("other", "none"), None, None)) as classify:
+            for prompt in ("Which planet has the largest radius? One short sentence.",
+                           "מה מגדיר משולש? בשורה אחת.",
+                           "The team had a rough week. Write a warm message of at most 21 words.",
+                           "החבר שלי עובר דירה. נסח לו הודעה קצרה שתשמח אותו."):
+                with self.subTest(prompt=prompt):
+                    classify.reset_mock()
+                    self.assertEqual((await strategy(prompt)).mode, "auto")
+                    classify.assert_not_called()
+            # An answer-length request cannot suppress an actual work order.
+            for prompt in ("Which language is this? Build a web app and answer in one sentence.",
+                           "Write a text editor.",
+                           "I have no existing project. Write an email parser for our clients.",
+                           "Compose a message scheduler.",
+                           "תבנה לי אתר לסדנה. נסח לי תשובה קצרה."):
+                with self.subTest(prompt=prompt):
+                    classify.reset_mock()
+                    choice = await strategy(prompt)
+                    self.assertTrue(classify.called or choice.mode in {"application", "engineering", "repository"})
 
     async def test_invalid_intent_response_has_a_separate_inference_receipt(self):
         candidates = iter(["{}", "The fictional task stays in chat."])

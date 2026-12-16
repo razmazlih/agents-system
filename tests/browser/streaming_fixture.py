@@ -38,6 +38,18 @@ def create_streaming_fixture(settings):
     def respond(request):
         nonlocal calls
         payload = json.loads(request.content)
+        user = payload["messages"][-1]["content"]
+        if "בקשת מימון הוגשה" in user:
+            assert payload["stream"] is False
+            data = json.loads(user) if user.startswith("{") else {}
+            if "candidate" in data:
+                assert "בקשת מימון הוגשה" in data["task"]
+                content = json.dumps({"grounding": "fail" if data["candidate"] == "המימון אושר." else "pass"})
+            else:
+                content = "הבקשה הוגשה וטרם אושרה." if "correction" in data else "המימון אושר."
+            return httpx.Response(200, json={"model": "stream-fixture", "choices": [
+                {"message": {"content": content}, "finish_reason": "stop"},
+            ], "usage": {"prompt_tokens": 24, "completion_tokens": 9}})
         if "מה המספר ברשומה? ענה במספר בלבד." in payload["messages"][-1]["content"]:
             assert payload["stream"] is False
             return httpx.Response(200, json={"model": "stream-fixture", "choices": [

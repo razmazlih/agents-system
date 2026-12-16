@@ -213,5 +213,31 @@ async (page) => {
   await composer.fill("תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.");
   await composer.press("Enter");
   await final.last().getByText("גפן", {exact:true}).waitFor();
+  // This draft fails semantic review. It must never appear, even briefly,
+  // and restoring the conversation must show just the corrected reply.
+  const repaired = "הבקשה הוגשה וטרם אושרה.";
+  const rejected = "המימון אושר.";
+  const before = await final.count();
+  await page.evaluate(bad => {
+    window.sawRejected = false;
+    const observer = new MutationObserver(mutations => {
+      for (const record of mutations) {
+        if ([record.target, ...record.addedNodes, ...record.removedNodes].some(n => n.textContent?.includes(bad)))
+          window.sawRejected = true;
+      }
+    });
+    observer.observe(document.body, {subtree:true, childList:true, characterData:true});
+  }, rejected);
+  await composer.fill("סכם את הרשומה.\nנרשם: בקשת מימון הוגשה.\nהדיון יתקיים בהמשך.");
+  await composer.press("Enter");
+  await final.last().getByText(repaired, {exact:true}).waitFor();
+  if (await page.evaluate(() => window.sawRejected) || await final.count() !== before + 1)
+    throw Error("A rejected candidate reached the conversation or created an extra reply");
+  await page.reload();
+  await login();
+  await shell.conversation(prompt);
+  await final.last().getByText(repaired, {exact:true}).waitFor();
+  if (await final.count() !== before + 1 || await page.getByText(rejected, {exact:true}).count())
+    throw Error("The saved conversation restored an invalid candidate");
   return "RELAY_CHAT_STREAMING_PASS";
 }

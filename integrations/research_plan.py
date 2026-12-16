@@ -9,6 +9,7 @@ from memory.bilingual import translated_keywords
 from models import BudgetExceeded, RunBudget
 
 from .net import PublicHTTP
+from .research_evidence import matches_check
 from .research_traversal import terms
 from .sdk import IntegrationError
 
@@ -91,18 +92,28 @@ def refinement_scope(query):
     return f"Additional search query: {query}"
 
 
-def rank_results(items, question):
+def translated_terms(question):
+    """Local ranking hints from the fixed bilingual glossary. Never alter an outbound query."""
+    words = re.findall(r"[^\W_]+", question.casefold())
+    return set(translated_keywords(words, limit=12)) - set(words)
+
+
+def rank_results(items, question, *, unresolved=()):
     """Rank navigational leads; title and snippet do not become evidence."""
     sought = terms(question)
+    translations = translated_terms(question)
     ranked = []
     for item in items:
         parts = urlsplit(item["url"])
         host = parts.hostname or ""
         path = unquote(parts.path)
         location = host + path
-        overlap = len(sought & terms(item["title"] + " " + path + " " + item.get("snippet", "")))
+        label = item["title"] + " " + path + " " + item.get("snippet", "")
+        words = terms(label)
+        overlap = len(sought & words) + min(2, len(translations & words))
+        coverage = sum(matches_check(check, label) for check in unresolved)
         official_hint = bool(_AUTHORITY.search(location) or re.search(r"\.gov(?:\.[a-z]{2})?$", host))
-        score = min(overlap, 8) + 3 * official_hint - 4 * bool(_LOW_VALUE.search(location))
+        score = min(overlap, 8) + 3 * min(coverage, 2) + 3 * official_hint - 4 * bool(_LOW_VALUE.search(location))
         ranked.append((item["url"], host, score))
     # Prefer another publisher when equally pertinent hits repeat one host.
     result = []

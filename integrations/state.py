@@ -9,7 +9,7 @@ from memory.conversation_research import finish_search, review_changed
 from memory.store import decoded, now
 from security.integration_vault import redact, variants
 
-from .research_destinations import review_scope
+from .research_destinations import LINKED_SITE_SCOPE, review_scope
 from .sdk import IntegrationError, canonical, mutating_action
 
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,47}")
@@ -73,19 +73,22 @@ class IntegrationState:
             policy = self.db.execute("""SELECT expanded_discovery, follow_links, adaptive_research,
                 secondary_search, pasted_sources FROM chat_search_policy WHERE project=?""", (project,)).fetchone()
             # A saved policy predating the wider index never grants new destinations.
-            choice = self.db.execute("""SELECT json_extract(detail,'$.public_index') FROM audit
+            choice = self.db.execute("""SELECT json_extract(detail,'$.public_index'), json_extract(detail,'$.linked_sites')
+                FROM audit
                 WHERE action='integration.chat_search_policy' AND json_extract(detail,'$.project')=?
                 ORDER BY id DESC LIMIT 1""", (project,)).fetchone()
             if self.chat_web_available and policy is not None:
                 return {"automatic_chat_search": True, "public_index": bool(choice and choice[0] == 1),
+                        "linked_sites": bool(choice and choice[1] == 1 and policy["follow_links"] and policy["pasted_sources"]),
                         **{name: bool(policy[name]) for name in policy.keys()}}
             # Turning the setting off deletes the row. The project-scoped audit persists that decision.
             enabled = self.chat_web_available and choice is None
             return {"automatic_chat_search": enabled, "expanded_discovery": enabled, "follow_links": enabled,
-                    "adaptive_research": enabled, "secondary_search": enabled, "public_index": enabled, "pasted_sources": False}
+                    "adaptive_research": enabled, "secondary_search": enabled, "public_index": enabled,
+                    "pasted_sources": False, "linked_sites": False}
 
     def set_automatic_chat_search(self, project, enabled, actor, expanded=False, follow_links=False, adaptive=False,
-                                  secondary=False, pasted_sources=False, public_index=False):
+                                  secondary=False, pasted_sources=False, public_index=False, linked_sites=False):
         with self.store._write():
             self._project(project)
             if enabled and not self.chat_web_available:
@@ -102,7 +105,8 @@ class IntegrationState:
             self._audit(actor, "chat_search_policy", project, _CHAT_WEB, enabled=enabled,
                         expanded_discovery=bool(enabled and expanded), follow_links=bool(enabled and follow_links),
                         adaptive_research=bool(enabled and adaptive), secondary_search=bool(enabled and secondary),
-                        pasted_sources=bool(enabled and pasted_sources), public_index=bool(enabled and public_index))
+                        pasted_sources=bool(enabled and pasted_sources), public_index=bool(enabled and public_index),
+                        linked_sites=bool(enabled and pasted_sources and follow_links and linked_sites))
         return {"enabled": enabled}
 
     def chat_web_profiles(self, project):
@@ -423,6 +427,7 @@ class IntegrationState:
         with self.store._write():
             if (self._get(project, key) != profile or not policy["automatic_chat_search"]
                     or (arguments["sources"] and not policy["pasted_sources"])
+                    or (LINKED_SITE_SCOPE in targets and not (arguments["sources"] and policy["linked_sites"]))
                     or self.chat_search_policy(project) != policy):
                 raise IntegrationError("research_invalidated", "Project search settings changed during planning")
             bound = self.db.execute("""UPDATE conversation_runs

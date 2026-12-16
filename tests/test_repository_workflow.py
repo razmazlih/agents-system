@@ -189,6 +189,32 @@ class RepositoryWorkflowTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await snapshot(client), adopted)
             self.assertTrue(any(s == "review" for s, _, _ in self.model.seen))
 
+    async def test_auto_can_repair_after_failing_checks_while_protecting_the_tests(self):
+        async with self.app() as client:
+            chat = await seed(client)
+            original = await snapshot(client)
+
+            async def auto(prompt):
+                response = await client.post(chat + "/messages", json={"mode": "auto", "prompt": prompt})
+                run_id = response.raise_for_status().json()["id"]
+                return await wait_finished(client, f"{chat}/runs/{run_id}", timeout=10)
+
+            checked = await auto("Run tests in this repository without changing anything.")
+            self.assertEqual(checked["status"], "failed")
+            self.assertEqual(self.sandbox.failures, [2])
+            self.assertFalse(self.model.seen)
+
+            repaired = await auto("תריץ את הבדיקות בריפו ותתקן את חישוב החשבונית בלי לשנות את הבדיקות. "
+                                  "תראה לי מה השתנה.")
+            self.assertEqual(repaired["status"], "completed", repaired["error"])
+            self.assertEqual(self.sandbox.failures, [2, 2, 1, 0])
+            result = repaired["result"]
+            self.assertEqual(result["completion"]["status"], "review_required")
+            self.assertEqual(result["verification"]["status"], "passed")
+            self.assertEqual({change["path"] for change in result["repository"]["diff"]["changes"]},
+                             {"invoice.py", "pricing.py"})
+            self.assertEqual(await snapshot(client), original)
+
     async def test_malformed_action_is_repaired_in_chat_before_any_broker_effect(self):
         model = self.model
         prompts = []

@@ -13,6 +13,10 @@ _EXCERPT_BYTES = 280
 _EXACT = re.compile(r"\b(?:decid\w*|must|constraint\w*|requir\w*|correct(?:ion|ed)|instead|"
                     r"error|pending|blocked|resume)\b|החלט|דריש|צריך|חייב|מגבל|תקלה|נשאר|תיקון|במקום",
                     re.IGNORECASE)
+_HISTORY = """
+    FROM conversation_messages m JOIN conversation_runs r ON r.id=m.run_id
+    WHERE m.conversation=? AND r.status='completed' AND (?=0 OR m.role='user')
+"""
 
 
 def _extract(row, query):
@@ -45,27 +49,27 @@ def _extract(row, query):
             break
 
 
-def compact(store, conversation, run_id):
+def compact(store, conversation, run_id, *, user_only=False):
     """Compact only messages preceding the target turn, including on late resume."""
     with store._write():
         target = store._db.execute("""SELECT id,content FROM conversation_messages
                   WHERE conversation=? AND run_id=? AND role='user'""", (conversation, run_id)).fetchone()
         if target is None:
             return None
-        recent = store._db.execute("""
-            SELECT id FROM conversation_messages WHERE conversation=?
-              AND id<?
-            ORDER BY id DESC LIMIT ?
-        """, (conversation, target["id"], _RECENT)).fetchall()
+        # Use exactly the same recent window as ConversationStore.context.
+        scope = (conversation, int(user_only))
+        recent = store._db.execute(f"""
+            SELECT m.id {_HISTORY} AND m.id<? ORDER BY m.id DESC LIMIT ?
+        """, (*scope, target["id"], _RECENT)).fetchall()
         if len(recent) < _RECENT:
             return None
         cutoff = recent[-1]["id"]
         row = store._db.execute("SELECT cursor,excerpts FROM conversation_compactions WHERE conversation=?",
                                 (conversation,)).fetchone()
-        candidates = store._db.execute("""
-            SELECT id,role,content FROM conversation_messages WHERE conversation=? AND id<?
-             ORDER BY id DESC LIMIT ?
-        """, (conversation, cutoff, _MAX_SCAN)).fetchall()
+        select = f"SELECT m.id,m.role,m.content {_HISTORY}"
+        candidates = store._db.execute(f"""
+            {select} AND m.id<? ORDER BY m.id DESC LIMIT ?
+        """, (*scope, cutoff, _MAX_SCAN)).fetchall()
         if not candidates:
             return None
         if row and row["cursor"] <= cutoff:
@@ -75,17 +79,34 @@ def compact(store, conversation, run_id):
                      if item["message_id"] < candidates[-1]["id"]]
             if older:
                 placeholders = ",".join("?" for _ in older)
-                candidates.extend(store._db.execute(f"""
-                    SELECT id,role,content FROM conversation_messages WHERE conversation=? AND id IN ({placeholders})
-                """, (conversation, *older)))
+                candidates.extend(store._db.execute(f"{select} AND m.id IN ({placeholders})", (*scope, *older)))
         query = PassageQuery(target["content"])
+        first_id = None
+        if query.first:
+            # A direct first-turn reference can precede both the scan window and
+            # archived locators. Fetch that single authorized row by its order.
+            first = store._db.execute(f"""
+                {select} AND m.id<? AND m.role=? ORDER BY m.id LIMIT 1
+            """, (*scope, cutoff, query.role)).fetchone()
+            if first:
+                first_id = first["id"]
+                if not any(item["id"] == first_id for item in candidates):
+                    candidates.append(first)
+
         # Scan a bounded history for matching messages. Locate precise windows only in
         # the best candidates since window selection walks a long message several times.
-        shortlist = sorted(candidates, key=lambda row: (query.score(row["content"]), row["role"] == "user",
-                                                        bool(_EXACT.search(row["content"])), row["id"]), reverse=True)
+        candidates.sort(key=lambda row: row["id"])
+        scores = {row["id"]: score for row, score in zip(candidates, query.turn_scores(candidates))}
+
+        def rank(message_id, role, passage_score, explicit):
+            return (message_id == first_id, query.relevance(role, scores[message_id]),
+                    passage_score, explicit, message_id)
+
+        shortlist = sorted(candidates, key=lambda r: rank(r["id"], r["role"], 0, bool(_EXACT.search(r["content"]))),
+                           reverse=True)
         matches = (excerpt for row in shortlist[:2 * _MAX_EXCERPTS] for excerpt in _extract(row, query))
-        ranked = sorted(matches, key=lambda pair: (pair[1][0], pair[0]["role"] == "user", pair[1][1],
-                                                   pair[0]["message_id"]), reverse=True)
+        ranked = sorted(matches, key=lambda pair: rank(pair[0]["message_id"], pair[0]["role"], *pair[1]),
+                        reverse=True)
         chosen, seen = [], set()
         remaining = 8_000
         for item, _ in ranked:

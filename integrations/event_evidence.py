@@ -6,6 +6,7 @@ import re
 
 from .net import MAX_RESPONSE_BYTES
 from .public_sources import _PageText, _lines
+from .research_links import hidden_markup
 
 
 _ARTIST = r"[A-Za-zא-ת]+(?:['’׳־ -][A-Za-zא-ת]+){0,4}?"
@@ -86,8 +87,7 @@ class _Listing(_PageText):
                                len(props) == len(attrs) and (props.get("aria-hidden") or "").lower() != "true" and
                                (props.get("type") or "").strip().lower() == "application/ld+json")
         ignored = tag in {"title", "textarea", "s", "del", "pre", "code", "option", "blockquote"}
-        if ignored or "hidden" in props or re.search(
-                r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", props.get("style") or "", re.I):
+        if ignored or hidden_markup(attrs):
             attrs = [*attrs, ("hidden", "")]
             self.structured = False
         super().handle_starttag(tag, attrs)

@@ -259,6 +259,114 @@ class ChatResearchTests(unittest.TestCase):
             self.assertEqual(receipt["status"], "pending")
             self.assertEqual(reads, sources)
 
+    def test_explicit_navigation_limits_override_the_broadest_project_grant(self):
+        start, target = "https://archive.example/entry", "https://archive.example/visit"
+        self.call("POST", "/integrations/chat-search/policy", {
+            "enabled": True, "pasted_sources": True, "follow_links": True, "linked_sites": True}, role="ADMIN")
+        visited = []
+
+        async def read(method, url, **kwargs):
+            visited.append(url)
+            if url == start:
+                return HTTPResponse(302, {"location": "/visit"}, b"", url)
+            return HTTPResponse(200, {"content-type": "text/html"}, b"<p>Visiting hours are changing.</p>", url)
+
+        with patch.object(self.web, "request", read):
+            for question in ("Search online for updates from Elm Hall using only DuckDuckGo",
+                             "What are the current opening hours of Elm Hall without sharing this text with a search engine?",
+                             "חפש את שעות הפתיחה של מוזיאון העצים בלי לשלוח את השאלה למנוע חיפוש",
+                             "חפש מידע על הכנס רק דרך גוגל",
+                             f"What is the hostname in {start} ?", f"Does the URL {start} use HTTPS?",
+                             f"מה שם המתחם בכתובת {start} ?", f"מה הפרוטוקול של הקישור {start} ?"):
+                with self.subTest(question=question):
+                    visited.clear()
+                    self.finished(self.send(question))
+                    self.assertEqual(visited, [])
+            for question in (f"Read {start} and do not follow redirects.",
+                             f"קרא {start} בלי לעקוב אחרי הפניות."):
+                with self.subTest(question=question):
+                    visited.clear()
+                    self.finished(self.send(question))
+                    self.assertEqual(visited, [start])
+            visited.clear()
+            self.direct_search(self.finished(self.send("Read " + start)))
+            self.assertEqual(visited, [start, target])
+
+    def test_public_site_navigation_binds_the_project_grant_and_follows_evidence_without_sending_the_question(self):
+        start = "https://directory.example/harbor"
+        bulletin = "https://bulletin.example/harbor-services"
+        tariff = "https://port.example/harbor-fares"
+        pages = {
+            start: (f'<a href="{bulletin}">Harbor ferry fares</a> '
+                    '<a href="https://unrelated.example/event?ref=hint">Harbor ferry fares</a> '
+                    '<a href="https://127.0.0.1/ferry">Harbor ferry fares</a>'),
+            bulletin: f'For Harbor ferry fares see <a href="{tariff}">published Harbor ferry fares</a>.',
+            tariff: 'Harbor ferry fares cost USD 24. <a href="https://deep.example/ferry">More ferry fares</a>',
+        }
+        visited = []
+
+        async def read(method, url, *, headers, body, **kwargs):
+            self.assertEqual((method, set(headers), body), ("GET", {"Accept"}, None))
+            visited.append(url)
+            return HTTPResponse(200, {"content-type": "text/html"}, pages[url].encode(), url)
+
+        path = "/integrations/chat-search/policy"
+        grant = {"enabled": True, "pasted_sources": True, "follow_links": True}
+        browse = dict(grant, linked_sites=True)
+        query = "What are the Harbor ferry fares starting from " + start + " ?"
+        self.call("POST", path, grant, role="ADMIN")
+        with patch.object(self.web, "request", read):
+            self.direct_search(self.finished(self.send(query)))
+            self.assertEqual(visited, [start])
+            self.call("POST", path, browse, status=403)
+            self.call("POST", path, browse, role="ADMIN")
+            self.server.close()
+            self.start_server()
+            self.assertTrue(self.call("GET", "/integrations")["features"]["linked_sites"])
+            result = self.finished(self.send(query))
+            receipt = self.direct_search(result)
+            self.assertEqual(visited, [start, start, bulletin, tariff])
+            self.assertEqual(receipt["arguments"]["sources"], [start])
+            self.assertIn(tariff, [source["url"] for source in result["result"]["sources"]])
+            visited.clear()
+            self.direct_search(self.finished(self.send(query.removesuffix(" ?") + "?")))
+            self.assertEqual(visited, [start, bulletin, tariff])
+            for direct in ("Summarize " + start, "What are the Harbor ferry fares only on " + start + " ?",
+                           "According to " + start + ", what are the prices?",
+                           "לפי " + start + " מה מחיר הנסיעה?",
+                           "Based on " + start + " find the ferry fare",
+                           "על פי " + start + " מצא את המחיר",
+                           "What are the Harbor ferry fares starting from " + start + " and stay on this site?",
+                           "מה מחיר הנסיעה לפי המידע באתר " + start + " והישאר באותו אתר?",
+                           start + "?", "What is on this page " + start + "?",
+                           "What can be learned from " + start + " and nowhere else?",
+                           "מה כתוב בקישור " + start + " ?",
+                           "מה מופיע רק בדף " + start + " ?"):
+                visited.clear()
+                self.direct_search(self.finished(self.send(direct)))
+                self.assertEqual(visited, [start])
+            for restricted in (dict(browse, follow_links=False), grant):
+                visited.clear()
+                self.call("POST", path, restricted, role="ADMIN")
+                self.assertFalse(self.call("GET", "/integrations")["features"]["linked_sites"])
+                self.direct_search(self.finished(self.send(query)))
+                self.assertEqual(visited, [start])
+
+            # Revoke just the extra scope after planning. Even the initial GET
+            # must stop when the approved plan is no longer current.
+            self.call("POST", path, browse, role="ADMIN")
+            state = self.api.app.state.integrations.state
+            dispatch = state.start_chat_search
+
+            def revoke(profile, *args, **kwargs):
+                state.set_automatic_chat_search(profile["project"], True, "admin", follow_links=True, pasted_sources=True)
+                return dispatch(profile, *args, **kwargs)
+
+            visited.clear()
+            with patch.object(state, "start_chat_search", side_effect=revoke):
+                self.assertEqual(self.finished(self.send(query))["error"]["code"], "research_invalidated")
+            self.assertEqual(visited, [])
+
     def test_reprints_and_topical_mentions_require_another_read_before_price_is_corroborated(self):
         question = 'What is the price of "Lake-81" today?'
         urls = [f"https://publisher-{index}.example/lake" for index in range(5)]
@@ -1193,12 +1301,38 @@ class ChatResearchTests(unittest.TestCase):
         self.profile()
         for question in ("No network. Check https://en.wikipedia.org/wiki/Transit",
                          "Without using the network, what is the latest weather in Paris?",
+                         "What are the current opening hours at Cedar Hall without going online?",
+                         "מה שעות הפתיחה של מוזיאון הדקל בלי לצאת לרשת?",
                          "ללא גישה לרשת, מה מזג האוויר בלונדון היום?"):
             with self.subTest(question=question):
                 run = self.finished(self.send(question))
                 self.assertNotEqual(run.get("strategy"), "research")
         self.assertEqual(self.approvals(), [])
         self.assertEqual(self.web.calls, [])
+
+    def test_standing_opt_out_is_local_to_the_conversation(self):
+        self.call("POST", "/integrations/chat-search/policy", {"enabled": True}, role="ADMIN")
+        original = self.chat
+        for prompt in ("לא לחפש ברשת בשיחה הזאת", "בלי להשתמש ברשת בשיחה הזאת",
+                       "Never use the web", "Never go online"):
+            with self.subTest(prompt=prompt):
+                chat = self.call("POST", "/conversations", {"title": "Local only"}, status=201)
+                self.chat = "/conversations/" + chat["id"]
+                for question in (prompt, self.question):
+                    run = self.finished(self.send(question))
+                    self.assertEqual(run["status"], "completed")
+                    self.assertNotEqual(run.get("strategy"), "research")
+                self.assertEqual(self.web.calls, [])
+                self.assertEqual(self.approvals(), [])
+        self.chat = original
+
+        async def empty_index(method, url, **kwargs):
+            return HTTPResponse(200, {"content-type": "text/html"}, b"", url)
+
+        with patch.object(self.web, "request", side_effect=empty_index) as outbound:
+            control = self.finished(self.send(self.question))
+            self.assertEqual((control["status"], control["strategy"]), ("completed", "research"))
+            outbound.assert_awaited()
 
     def test_conversation_exclusion_blocks_implicit_research_past_the_context_window(self):
         self.profile()
@@ -1264,6 +1398,9 @@ class ChatResearchTests(unittest.TestCase):
             "Could you teach me about binary trees?", "Show me how binary search works",
             "תמציא לי סיפור על חדשות מהיום", "Write a poem about today's news",
             "מה חדש?", "Tell me more", "What should I learn today?", "What's the latest Python release? Don't browse.",
+            'הודעה ״נשארו 6 כרטיסים במלאי.״ מה נאמר?',
+            'The note says "Check online for the new bid." What did the sender request?',
+            'The brief reads “Read https://press.example/bulletin”',
         )
         with patch.object(gateway, "settings", Gateway.from_env({"MODEL_PROVIDER": "local"}).settings), patch.object(gateway, "generate", generate):
             for prompt in prompts:
@@ -1548,6 +1685,28 @@ class ChatResearchTests(unittest.TestCase):
 
 
 class ResearchSourceBudgetTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_planner_can_only_select_a_whole_public_name_already_in_the_question(self):
+        from integrations.secondary_discovery import bound_article, wiki_query_scope
+
+        gateway = SimpleNamespace(settings=SimpleNamespace(provider="local"), generate=AsyncMock())
+        capacity = JobCapacity(SimpleNamespace(max_active=1, max_queued=0))
+        goal = "What time does Silver Canyon close in June?"
+        for topic, accepted in (("Silver Canyon", True), ("Canyo", False), ("Invented", False),
+                                ("https://unknown.example/", False), (42, False), ("", False)):
+            with self.subTest(topic=topic):
+                selected = []
+                gateway.generate.return_value = SimpleNamespace(
+                    text=json.dumps({"sources": 3, "subject": topic}), simulated=False, truncated=False)
+                await research_source_limit(goal, gateway, capacity, ResearchLimits(), select_subject=selected.append)
+                self.assertEqual(selected, ["Silver Canyon"] if accepted else [])
+                self.assertFalse(gateway.generate.call_args.kwargs["allow_external"])
+                self.assertEqual(gateway.generate.call_args.kwargs["prompt"], goal)
+        valid = wiki_query_scope("Silver Canyon")
+        self.assertEqual(bound_article(goal, [valid], "legacy"), "Silver Canyon")
+        for other in ([], [valid + " extra"], [wiki_query_scope("Lake")], [valid, wiki_query_scope("June")]):
+            self.assertIsNone(bound_article(goal, other, "legacy"))
+        self.assertIsNone(bound_article("Where is my account Silver Canyon?", [valid], "legacy"))
+
     async def test_instant_and_weak_lookup_save_the_optional_source_planning_call(self):
         gateway = SimpleNamespace(settings=SimpleNamespace(provider="local"), generate=AsyncMock())
         capacity = JobCapacity(SimpleNamespace(max_active=1, max_queued=0))
@@ -1577,6 +1736,9 @@ class ResearchSourceBudgetTests(unittest.IsolatedAsyncioTestCase):
         limits = ResearchLimits(pages=1, model_calls=0)
         question = "Compare current ferry prices and departure times in Northport and Southport for this weekend."
         self.assertEqual(await research_source_limit(question, gateway, capacity, limits), 1)
+        for maximum in (1, 2):
+            fixed = ResearchLimits(pages=maximum)
+            self.assertEqual(await research_source_limit(question, gateway, capacity, fixed), maximum)
         gateway.generate.assert_not_awaited()
 
 

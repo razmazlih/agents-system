@@ -35,6 +35,7 @@ class SearchPolicy(State):
     secondary_search: StrictBool = False
     pasted_sources: StrictBool = False
     public_index: StrictBool = False
+    linked_sites: StrictBool = False
 
 
 class Credential(Input):
@@ -109,7 +110,7 @@ def install(request: Request, project: Project, value: Install, role: str = Depe
 def chat_search_policy(request: Request, project: Project, value: SearchPolicy, role: str = Depends(administrator)):
     return service(request).state.set_automatic_chat_search(project, value.enabled, role, value.expanded_discovery,
                                                            value.follow_links, value.adaptive_research, value.secondary_search,
-                                                           value.pasted_sources, value.public_index)
+                                                           value.pasted_sources, value.public_index, value.linked_sites)
 
 
 @router.put("/{key}")

@@ -1,5 +1,11 @@
 # Task ledger
 
+## Adaptive conversation intelligence
+
+- [x] Trace the evidence reaching the writer and reviewer. Exercise repair failure, invalidated streaming, restart, stale observations, source conflicts and context corrections. [Experiment record](docs/validation/adaptive-conversation-2026-12-16.md)
+- [ ] Establish generalization with a separate evaluator in control of the original ledger, unseen inputs and rubric. Retain all failed and interrupted outcomes.
+- [ ] Show transfer of a qualified learning candidate to ordinary Auto after scoped operator review. Keep model training, policy activation and deployment outside this experiment.
+
 - [x] Verify sequential instructions and short explanation requests, including replay of a local expression proposal.
 - [x] Check exact powers, operator grouping and follow-up explanations in Hebrew and English via Auto. [Evidence](docs/validation/relay-math.md)
 - [x] Exercise contextual calculations, cancellation during routing and research, late approvals, and mobile RTL review. [Local evidence](docs/validation/relay-intent-local.md)

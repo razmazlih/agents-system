@@ -11,9 +11,9 @@ from integrations.research_links import publisher_url
 from integrations.research_plan import ResearchLimits, ResearchTrace
 from integrations.public_sources import WebProvider
 from integrations.research_relevance import discovery_match, explanatory_excerpt
-from integrations.research_traversal import discovery_terms
+from integrations.research_traversal import LinkFrontier, discovery_terms
 from integrations.sdk import IntegrationError, validate_value
-from integrations import secondary_discovery, wiki_articles
+from integrations import public_discovery, secondary_discovery, wiki_articles
 from tests.test_integration_providers import _ProviderTransport
 
 
@@ -24,10 +24,10 @@ class ResearchLinkTests(unittest.IsolatedAsyncioTestCase):
         return WebProvider({"search_provider": "duckduckgo", "allowed_hosts": ["archive.example"],
                             "discover_sources": discover})
 
-    async def read(self, page, *, discover=False, media="text/html"):
+    async def read(self, page, *, discover=False, media="text/html", rank_link=None):
         transport = _ProviderTransport((200, media, page.encode()))
         result = await self.provider(discover=discover).read_research_source(
-            self.url, transport=transport, include_links=True,
+            self.url, transport=transport, include_links=True, rank_link=rank_link,
         )
         self.assertEqual([(call[0], call[1]) for call in transport.calls], [("GET", self.url)])
         return result["links"]
@@ -62,12 +62,35 @@ class ResearchLinkTests(unittest.IsolatedAsyncioTestCase):
         <nav><a href="/navigation">Navigation</a></nav>
         <footer><a href="/footer">Footer</a></footer>
         <div aria-hidden="true"><a href="/invisible">Invisible</a></div>
+        <div style="color:red; DISPLAY : none !important"><a href="/ghost">Ghost</a></div>
+        <a style="visibility: hidden" href="https://other.example/">Ghost</a>
         <a href="/image"><img src="/photo" alt="Image only"/></a>
         <a href="//journal.example/report">Journal report</a>"""
         expected = [{"url": "https://archive.example/papers/" + quote("מקור"), "title": "דוח שנתי"}]
         self.assertEqual(await self.read(page), expected)
         self.assertEqual(await self.read(page, discover=True),
                          expected + [{"url": "https://journal.example/report", "title": "Journal report"}])
+
+    async def test_ranked_navigation_can_suggest_a_public_sibling_without_adding_page_evidence(self):
+        page = """<nav>
+            <a style="display: block" href="/archive/volume"><span>Orchard census</span></a>
+            <a href="https://unknown.example/census">Orchard census</a>
+            <a href="/archive/volume?token=x">Orchard census</a>
+            <a hidden href="/hidden">Orchard census</a>
+            <div aria-hidden="true"><a href="/private">Orchard census</a></div>
+            <a href="/other">Contact</a>
+            <template><a href="/template">Orchard census</a></template>
+        </nav><nav hidden><a href="/inert">Orchard census</a></nav>
+        <nav style="display:none"><a href="/concealed">Orchard census</a></nav>
+        <div style="visibility:hidden">Orchard census counted 73 trees.</div>
+        <p>Browse the library.</p>"""
+        self.assertEqual(await self.read(page, discover=True), [])
+        transport = _ProviderTransport((200, "text/html", page.encode()))
+        result = await self.provider(discover=True).read_research_source(
+            self.url, transport=transport, include_links=True, rank_link=LinkFrontier("Orchard census").score)
+        self.assertEqual(result["text"], "Browse the library.")
+        self.assertEqual(result["links"], [{"url": "https://archive.example/archive/volume", "title": "Orchard census"}])
+        self.assertEqual(len(transport.calls), 1)
 
     async def test_untrusted_targets_excluded_even_with_open_discovery(self):
         page = "Public article " + "".join(f'<a href="{target}">bad</a>' for target in (
@@ -100,6 +123,44 @@ class ResearchLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(links[0], {"url": "https://archive.example/guide/general.html", "title": "General Python FAQ"})
         links = await self.read('<a href="large">' + "ש" * 200 + '</a>')
         self.assertEqual(len(links[0]["title"].encode()), 200)
+
+    async def test_query_ranking_preserves_scope_and_deduplicates_visible_labels_at_the_cap(self):
+        page = '<a href="/records">Welcome to the regional library archives</a>' + "".join(
+            f'<a href="/{n}">Section {n}</a>' for n in range(60)
+        ) + """<a href="/records#table">Orchard census</a>
+               <a href="https://atlas.example/facts">Orchard census publication</a>"""
+        score = LinkFrontier("Check online for the orchard census").score
+        restricted = await self.read(page, rank_link=score)
+        self.assertEqual(len(restricted), 32)
+        self.assertEqual(restricted[0], {"url": "https://archive.example/records", "title": "Orchard census"})
+        self.assertTrue(all(urlsplit(row["url"]).hostname == "archive.example" for row in restricted))
+        expanded = await self.read(page, rank_link=score, discover=True)
+        self.assertEqual(expanded[:-1], restricted[:-1])
+        self.assertEqual(expanded[-1]["url"], "https://atlas.example/facts")
+
+    async def test_international_publisher_paths_are_normalized_without_changing_host_scope(self):
+        first = "https://archive.example/" + quote("מדריך")
+        second = "https://museum.example/" + quote("展覧会")
+        wrapped = "/l/?uddg=" + quote("https://museum.example/展覧会", safe="")
+        bad = ["https://archive.example/עמוד?token=synthetic", "https://guest@museum.example/כתובת",
+               "https://archive.example/דואר/alice@example.com", "https://host.internal/פרטי",
+               "https://ארכיון.example/ספר", "https://archive.example/" + "א" * 400,
+               wrapped + "&amp;uddg=", "/l/?uddg=https%3A%2F%2Farchive.example%2F%FF"]
+        page = "".join(f'<a class="result__a" href="{url}">Rejected</a>' for url in bad)
+        page += """<div style="display:none"><a class="result__a" href="https://other.example/b">Hidden</a></div>
+                   <a class="result__a" hidden href="https://other.example/c">Hidden</a>"""
+        page += f"""<a class="result__a" href="/other" href="https://archive.example/מוסתר">Ambiguous</a>
+                    <a class="result__a" href="https://archive.example/מדריך#intro">Guide</a>
+                    <a class="result__a" href="{first}">Duplicate</a>
+                    <a class="result__a" href="{wrapped}">Exhibition</a>"""
+        for discover, expected in ((False, [first]), (True, [first, second])):
+            with self.subTest(discover=discover):
+                transport = _ProviderTransport((200, "text/html", page.encode()))
+                result = await self.provider(discover=discover).invoke(
+                    "search", {"query": "museum guide"}, transport=transport)
+                self.assertEqual([row["url"] for row in result["items"]], expected)
+                self.assertEqual([row["title"] for row in result["items"]], ["Guide", "Exhibition"][:len(expected)])
+                self.assertEqual(len(transport.calls), 1)
 
     async def test_long_page_selector_can_return_deep_literal_evidence_without_affecting_fetch(self):
         fact = "The observatory opens on June 14."
@@ -213,6 +274,7 @@ class ResearchLinkTests(unittest.IsolatedAsyncioTestCase):
         base = "http://journal.example/report"
         self.assertIsNone(publisher_url(base, public_resource_host))
         self.assertEqual(publisher_url(base, public_resource_host, upgrade_http=True), "https://journal.example/report")
+        self.assertIsNone(publisher_url(base, lambda _: False, upgrade_http=True))
         for url in (base + "?signed=x", "http://reader@journal.example/report", "http://journal.example:80/r",
                     "http://127.0.0.1/secret", "http://node.internal/x", "http://[", "ftp://journal.example/x"):
             self.assertIsNone(publisher_url(url, public_resource_host, upgrade_http=True))
@@ -232,11 +294,122 @@ The migration count was measured independently.<ref name="study"/>
         self.assertNotIn("rvprop", params)
         self.assertEqual(plain["links"], [])
 
+    async def test_website_hint_needs_the_matching_article_field_and_a_returned_public_link(self):
+        website = "https://institute.example/visits"
+        citation = "https://press.example/history"
+        question = "Where does Storks publish visitor information on its website?"
+        entries = [{"url": f"https://history.example/{n}"} for n in range(18)]
+        entries.append({"url": website})
+
+        async def read(marker, *, query=question, links=entries):
+            markup = f"{marker}\n{{{{cite web|title=Earlier history|url={citation}}}}}"
+            data = {"extlinks": links, "revisions": [{"slots": {"main": {"content": markup}}}]}
+            return await self.wiki_read(data, include_links=True, citation_question=query)
+
+        for label in ("| website = {{URL|" + website + "}}", "* [" + website + " האתר הרשמי]",
+                      "* {{Official website|url=" + website + "}}", "| אתר אינטרנט = " + website,
+                      "| website = [" + website + " Official website]"):
+            with self.subTest(label=label):
+                article, params = await read(label)
+                self.assertEqual(params["ellimit"], ["32"])
+                self.assertEqual([row["url"] for row in article["links"] if row.get("website_hint")], [website])
+                self.assertEqual([row["url"] for row in article["citation_links"]], [citation])
+                self.assertNotIn(website, article["text"])
+                self.assertEqual(len(article["links"]), 1 + 8)
+                self.assertNotIn(entries[7]["url"], [row["url"] for row in article["links"]])
+        marker = "| website = " + website
+        # The API can truncate the list before the infobox's own external link.
+        # Only an explicit public site AND corroborating host in the capped set
+        # permit navigation. It may never become a citation in its own right.
+        capped = [{"url": f"https://institute.example/archive/{n}"} for n in range(32)]
+        article, _ = await read(marker, links=capped)
+        self.assertEqual([row["url"] for row in article["links"] if row.get("website_hint")], [website])
+        self.assertNotIn(website, [row["url"] for row in article["citation_links"]])
+        for label, query, links in (
+            (marker, question, capped[:-1]),
+            (marker, question, [{"url": "https://institute.example.other.org/visits"}] * 32),
+            (marker, question, entries[:-1]), (marker, question, entries[:-1] * 2 + entries[-1:]),
+            (marker, "What does the Kites website say?", entries), (marker, None, entries),
+            (marker, "According to the North Storks Academy website, when do tours begin?", entries),
+            (marker, "Where do Storks migrate?", entries),
+            ("<!--\n" + marker + "\n-->", question, entries),
+            ("<ref>\n" + marker + "\n</ref>", question, entries),
+            ("{{cite news|title=Press report\n" + marker + "\n}}", question, entries),
+            (marker + " " + citation, question, entries),
+            ("| website = {{URL|" + website, question, entries),
+            (marker + "\n| website = " + citation, question, [*entries, {"url": citation}]),
+            ("| website = https://host.internal/facts", question, [{"url": "https://host.internal/facts"}]),
+            ("| website = " + website + "?token=s", question, [{"url": website + "?token=s"}]),
+        ):
+            with self.subTest(label=label, query=query, count=len(links)):
+                article, _ = await read(label, query=query, links=links)
+                self.assertFalse(any(row.get("website_hint") for row in article["links"]))
+        # A real citation and a site hint can refer to the same page.
+        article, _ = await read("| website = " + citation, links=[{"url": citation}])
+        self.assertEqual(article["links"], article["citation_links"])
+        self.assertEqual(len(article["links"]), 1)
+        self.assertEqual(article["links"][0]["title"], "Earlier history")
+        self.assertTrue(article["links"][0]["website_hint"])
+
+    def test_article_lookup_follows_the_named_publisher_instead_of_a_late_calendar_qualifier(self):
+        examples = (
+            ("According to the North Basin Observatory website, when are visits possible in March 2028?",
+             "North Basin Observatory", "March 2028"),
+            ("On the official website of Harbour Glass Academy, when does registration close for September 2029?",
+             "Harbour Glass Academy", "September 2029"),
+            ("לפי האתר הרשמי של מגדל עמק הירח, מה שעות הביקור ביום חמישי הקרוב?",
+             "מגדל עמק הירח", "יום חמישי"),
+            ("לפי העמוד של מרכז אמנות הגליל, מה המחיר של כרטיס רגיל בחודש פברואר?",
+             "מרכז אמנות הגליל", "פברואר"),
+            ("באתר של התזמורת האזורית של הכרמל מה מחיר ההרשמה לעונת 2028?",
+             "התזמורת האזורית של הכרמל", "2028"),
+            ("Where does the official website of Bright Vale Garden publish policies for July 2030?",
+             "Bright Vale Garden", "July 2030"),
+            ("באתר של שמורת מפלי הכסף ליד עמק ירח, מה שעות הפתיחה באפריל 2027 בתנאי גשם?",
+             "שמורת מפלי הכסף ליד עמק ירח", "באפריל 2027 בתנאי גשם"),
+            ("לפי האתר הרשמי של East Bay Observatory, מהם מועדי הביקור בספטמבר 2029?",
+             "East Bay Observatory", "בספטמבר 2029"),
+        )
+        for question, entity, date in examples:
+            with self.subTest(question=question):
+                self.assertEqual(public_discovery.article_terms(question, wider=True), entity)
+                index = secondary_discovery.search_query(question)
+                self.assertTrue(index.startswith(entity))
+                self.assertIn(date, index)
+                self.assertIn(entity, public_discovery.keywords(question))
+                self.assertIn(date, public_discovery.keywords(question))
+        for question in (
+            "Compare the official website of North Bay Academy with River Academy.",
+            "On the website of North Bay Academy and River Academy, when do courses start?",
+            "According to the North Bay Academy website, how do I recover my account?",
+            "לפי האתר של מרכז הטבע, מתי מאשרים את החשבון שלי?",
+            "According to the North Bay Academy website, is https://school.example public?",
+            "Using the North Bay Academy website, when is the deadline? Do not browse.",
+        ):
+            with self.subTest(question=question):
+                self.assertIsNone(secondary_discovery.publisher_query(question))
+
     def test_compact_queries_preserve_work_titles_events_and_multiple_locations(self):
         self.assertEqual(secondary_discovery.entity_query("Who wrote The River of Night?"), "The River of Night")
+        for question, entity, qualifier in (
+            ("Which requirements apply at the Coral Library for an adult on Tuesday?", "Coral Library", "Tuesday"),
+            ("Look up the current conditions for the West Canyon Gardens on Saturday and Sunday.",
+             "West Canyon Gardens", "Sunday"),
+            ("מהן שעות הפתיחה במרכז הגלישה של עמק הירדן ביום שישי למי שאין לו הזמנה מראש?",
+             "מרכז הגלישה של עמק הירדן", "ביום שישי למי שאין לו הזמנה מראש"),
+            ("מה מחיר כרטיס רגיל למוזיאון פרחי הבר בחודש מרץ 2027?", "מוזיאון פרחי הבר", "בחודש מרץ 2027"),
+        ):
+            with self.subTest(question=question):
+                self.assertEqual(public_discovery.article_terms(question, wider=True), entity)
+                for build in (secondary_discovery.search_query, public_discovery.keywords):
+                    self.assertIn(entity, build(question))
+                    self.assertIn(qualifier, build(question))
         for question, required in (
             ("In what year was the first harvest ceremony held in Meadow Point?", ("harvest", "ceremony", "Meadow Point")),
             ("Compare ferry times between Northport and Harbor Point.", ("ferry", "Northport", "Harbor Point")),
+            ("What is needed at the Tea Museum in North Hill on Sunday?", ("Tea Museum", "North Hill")),
+            ("Who won the Spring Cup in 2027?", ("Spring Cup", "2027")),
+            ("מהם תנאי הקבלה למסלולי אמנות בשנת 2027?", ("תנאי הקבלה", "2027")),
         ):
             for build in (secondary_discovery.search_query, secondary_discovery.entity_query):
                 result = build(question)

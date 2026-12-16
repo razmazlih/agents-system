@@ -1,16 +1,36 @@
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock
+from urllib.parse import quote, urlsplit
 
 from backend.chat_research import select_research_query
+from integrations.net import NetworkDenied, public_resource_host
 from orchestration.capacity import JobCapacity
 
 from orchestration.web_intent import (
-    followup_query, needs_topic_context, needs_web_research, public_search_text, public_source_urls,
+    answer_request, explicit_web_lookup, followup_query, individual_query_review, needs_topic_context, needs_web_research,
+    public_question_private, public_search_text, public_source_urls,
 )
 
 
 class ChatWebIntentTests(unittest.TestCase):
+    def test_time_words_in_supplied_givens_are_not_a_request_for_current_events(self):
+        for prompt in (
+            "Today a shuttle carried 18 people in the morning and 23 later. How many passengers altogether?",
+            "היום פועלים 3 תנורים. לכל תנור יש 2 מדפים. כמה מדפים אפשר למלא?",
+            "There are 7 items in stock, reserved in lots of 3. How many whole lots are available?",
+            "The note says 'We still intend to deliver in May.' What did the author commit to?",
+            "The record says 'It requires committee consent. The vote was postponed.' What is still undecided?",
+        ):
+            self.assertFalse(needs_web_research(prompt), prompt)
+        for prompt in (
+            "Are the 16 GB and 32 GB models still in stock?",
+            "A group has 5 adults and 3 children. What are the current ticket prices?",
+            "מחר יש שתי קבוצות של 20 ו-30 איש. מהן שעות הפתיחה של המוזיאון?",
+            "Check online for today's fare for 2 adults and 3 children.",
+        ):
+            self.assertTrue(needs_web_research(prompt), prompt)
+
     def test_declarative_correction_is_supplied_context_even_with_a_freshness_cue(self):
         for prompt in (
             "תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.",
@@ -72,6 +92,14 @@ class ChatWebIntentTests(unittest.TestCase):
             "Look up https://example.com/annual-count",
             "Could you look up the history of binary trees?", "Explain today's news",
             "Explain the current weather conditions in Paris",
+            "Search online for the biography of Ada Lovelace",
+            "חפש באינטרנט מידע על חיים נחמן ביאליק",
+            "מהן שעות הפתיחה של מוזיאון תל אביב לאמנות מחר?",
+            "Search online for the public cookie policy of Northport Bank",
+            "Check online for account fees for students in Canada",
+            "מהו התעריף העדכני של כרטיס כניסה לגן החיות בחיפה?",
+            "Search online for booking 2027 summer tickets",
+            "Search online for BR21 Arts Park Club",
         ):
             with self.subTest(question=question):
                 self.assertTrue(needs_web_research(question))
@@ -109,11 +137,44 @@ class ChatWebIntentTests(unittest.TestCase):
             (f"Compare {urls[0]} and ({urls[1]}).", urls),
             (f"Read {urls[0]} and {urls[0]}", [urls[0]]),
             ("Check https://example.org/results?page=2", ["https://example.org/results?page=2"]),
+            (f"Based on {urls[0]}, what is supported?", [urls[0]]),
+            (f"על פי  {urls[0]} מהן האפשרויות?", [urls[0]]),
             (" ".join(full_budget), full_budget),
         ):
             with self.subTest(question=question):
                 self.assertTrue(needs_web_research(question))
                 self.assertEqual(public_source_urls(question), expected)
+
+    def test_only_user_prose_can_request_a_lookup_or_widen_a_source_read(self):
+        from orchestration.web_intent import user_intent_text
+
+        url = "https://manual.example.org/check/find?lang=en"
+        for prompt, expected in (
+            (url, ""),
+            (f'Read "{url}"', "read"),
+            (f"Read {url} and explain ‘find more data’", "read and explain"),
+            (f"Read {url} and explain `find`", "read and explain"),
+            (f"קרא {url} והסבר ״חפש בעוד אתרים?״", "קרא והסבר"),
+            (f"קרא {url} והסבר במה מדובר ב״חפש בעוד אתרים?״", "קרא והסבר במה מדובר ב"),
+            (f"Read the documentation for curl at {url}", "read the documentation for curl at"),
+            (f"What changed starting from {url} — don’t follow links?", "what changed starting from — don't follow links?"),
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(user_intent_text(prompt), expected)
+                self.assertTrue(needs_web_research(prompt))
+                self.assertEqual(public_source_urls(prompt), [url])
+        self.assertFalse(needs_web_research("The address is " + url))
+        for prompt in (
+            f"According to {url} the rules have changed.",
+            f"Translate 'According to {url} what changed?'",
+            f"According to {url} 'what changed?'",
+            f"לפי {url} בלי גלישה, מה השתנה?",
+            f"Based on {url} `find the details`",
+        ):
+            self.assertFalse(needs_web_research(prompt), prompt)
+        self.assertFalse(explicit_web_lookup("The record says `check online`"))
+        for name in ("`Aster-M42`", "`numpy.sqrt()`", "`C++`"):
+            self.assertTrue(needs_web_research(f"Check online for updates to {name}"))
 
     def test_unsafe_links_never_fall_back_to_search(self):
         for url in (
@@ -129,6 +190,116 @@ class ChatWebIntentTests(unittest.TestCase):
                 self.assertEqual(public_source_urls(question), [])
         self.assertFalse(needs_web_research("Without browsing, explain https://docs.python.org/3/"))
 
+    def test_pasted_and_discovered_urls_apply_the_same_field_checks(self):
+        base = "https://unfamiliar.publisher.example/"
+        for target in (
+            "report?cookie=case-X9", "post?customerId=ab-654", "view?account_id=JH23",
+            "entry?firstName=Demo", "entry?last_name=Sample", "entry?patientName=Sample",
+            "entry?birthDate=2022-10-03", "entry?filter%5BgivenName%5D=Demo",
+            "records?bookingReference=QRXAHW", "account%253FreservationCode%253Dalpha",
+            "checkin?otp=123654", "login?passcode=sample", "visits/booking-reference/QRXAHW",
+            "reset-password/synthetic", "auth/magic-link/opaque", "login/otp/123456",
+            "api-key/synthetic", "private/records/Example", "users/Example/appointments",
+            "private%252Frecords%252FExample", "view/signed/" + "opaque_reference_" * 3,
+            "view?next=%2Fusers%2FExample%2Fappointments",
+            "report?filter=Cookie%253A%2520uid%253Dtest", "%2563ookie%253Dcase",
+            "accounts/user-34/paid", "report?contact=052-123-4567",
+            "report?patient_name=Cedarwell", "calendar?booking_reference=CD-302",
+            quote("שם המטופלת: תלתן"),
+            "card%2F4111%25201111%25201111%25201111", "session/ax43-ctd4/report",
+            quote(quote("מזהה חשבון 44682")), quote("פתק אישי: פגישה ברביעי"),
+            "view?description=personal+note%3A+appointment", "archive/%2FUsers%2FWriter%2Fnotes",
+            "view/%FF", "entry/%250Aexample", "share/" + "v4" * 25,
+            "session/fixtureSession", "?account+id=abc", "entry/%ZZ", "docs/%C2%A0",
+            "view%3Faccess_key%3Ddemo", "view%253Faccess_key%253Ddemo", "record;access_key=demo",
+            "archive/accessKey=demo/report", "download/signature=demo", "entry%3Fpassword%3Ddemo",
+            "page%3Flang%3Den%26sig%3Ddemo", "news/section;api-key%3Ddemo",
+            "view?filter=access_key%3Ddemo", "view?filter=archive%253FpasswOrd%253Ddemo",
+            "doc;refreshtoken=demo", "read%3FACCESSKEY%3Ddemo",
+        ):
+            url = base + target
+            with self.subTest(target=target):
+                with self.assertRaises(NetworkDenied):
+                    public_resource_host(url)
+                prompt = "Check online " + base + "public and " + url
+                self.assertEqual(public_source_urls(prompt), [])
+                self.assertFalse(needs_web_research(prompt))
+
+        for target in (
+            "articles/" + "spring-festival-lineup-" * 6, "2026/12/report?region=west&id=8342231",
+            "publications/books", "entry/member-discounts", "visit/ticket-prices", "staff/appointments",
+            "about/booking-reference", "guides/otp", "forms?field=firstName", "archive/signed-editions",
+            "artists/9876543/calendar", "account/settings", "cookie-policy", "patient/visiting-hours",
+            "docs/credentials", "news/key-plans", "docs/authentication/format=html",
+            "catalog/author=Orchid", "articles;edition=2026", "history%3Flang%3Dhe",
+            "docs?filter=style%3Dcompact",
+            quote("מוזיאון תל אביב"),
+        ):
+            url = base + target
+            self.assertEqual(public_resource_host(url), urlsplit(base).hostname)
+            self.assertEqual(public_source_urls("Read " + url), [url])
+            self.assertTrue(needs_web_research("Read " + url))
+        archive = "https://web.archive.org/web/20250626183845/https://example.com/news"
+        self.assertEqual(public_resource_host(archive), "web.archive.org")
+
+    def test_sensitive_fields_and_link_like_text_stay_out_of_followups(self):
+        for detail in (
+            "account ID AC-4291", "תעודת זהות 123-456-789", "מספר לקוח 12456",
+            "Authorization: Basic ZHVtbXk=", "Cookie: visitor=sample", "עוגייה: מזהה=דוגמה",
+            "personal address: 51 Paper Lane", "הערה אישית: תשלום למאיה",
+            "+44 7700 900123", "4111 1111 1111 1111", "IBAN IL62 0108 0000 0000 9999 888",
+            "kim%2540fixture.example", "https%3A%2F%2Fsite.example%2Fportal", "https:/site.example/portal",
+            "תאריך לידה 12.12.2001", "מזהה חשבון: קשת", "personal+note%3A+deposit",
+            "patient name: Cedarwell", "שם המטופל: תלתן", "booking reference CD-302",
+            "booking reference QRXAHW", "using a booking reference 7FGHT", "לפי קוד הזמנה QRXAHW",
+            "with reservation number ANONPR", "using flight record locator QRXAHW",
+            "card ending in 2345", "כרטיס המסתיים ב־2345", "payment.passcode=sample",
+            "patientName=Sample", "first_name: Sample", "dateOfBirth=2001-08-15",
+            "for patient Sample Example with reduced vision", "עבור המטופלת רונה פלונית אחרי טיפול",
+            "for a visitor called Sample Example", '"/Users/Example/Desktop/file.txt"', "(/home/user/program.py)",
+            "contact: Cedarwell", "אשת הקשר: תלתן",
+            "for a visitor named Cedarwell who needs assistance", "עבור אדם בשם תלתן עם מגבלה",
+        ):
+            with self.subTest(detail=detail):
+                self.assertTrue(public_question_private(detail))
+                self.assertFalse(needs_web_research("Check online for " + detail))
+                self.assertIsNone(followup_query("What are the current fares?", "What about " + detail + "?"))
+        self.assertIsNone(followup_query("What are the current fares?", "What about Sunday, school contact Cedarwell?"))
+
+    def test_search_terms_distinguish_secret_assignments_from_public_documentation(self):
+        for prompt in (
+            "Check online for access_key=synthetic",
+            "Check online for access_key%253Dsynthetic",
+            "Check online for access key: synthetic",
+            'Search online for {"access_key": "synthetic"}',
+            "בדוק ברשת את accessKey=synthetic",
+            "Search online for request.signature = synthetic",
+            "חפש באינטרנט signature=synthetic",
+            "Check online for REFRESH_TOKEN=synthetic",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(public_question_private(prompt))
+                self.assertFalse(needs_web_research(prompt))
+        for prompt in (
+            "Check online for access key rotation best practices",
+            "Search online for booking reference policies",
+            "Check online for public guidance about reservation numbers",
+            "Check online for firstName and lastName in form documentation",
+            "Search online for current patient visiting hours at Seaside Hospital",
+            "Search online for accessibility services for patients with low vision",
+            "Search online for a restaurant called North Garden",
+            "בדוק ברשת את שעות הביקור למטופלים בבית החולים כרמל",
+            "חפש ברשת הנחיות לקבלת קוד הזמנה לטיסה",
+            "Check online for documentation about signature verification",
+            "Search online for status=published in the API reference",
+            "Check online for the code example using format=json",
+            "Check online for the HTTP error code: 404",
+            "חפש באינטרנט מידע על אימות חתימות דיגיטליות",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(public_question_private(prompt))
+                self.assertTrue(needs_web_research(prompt))
+
     def test_relative_events_across_topics(self):
         for prompt in (
             "כמה גולים ברצלונה קיבלה במשחק האחרון?", "How many goals did Barcelona concede in their last match?",
@@ -141,6 +312,57 @@ class ChatWebIntentTests(unittest.TestCase):
 
 
 class LocalClassificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quoted_premises_never_become_standalone_search_terms(self):
+        from integrations.public_discovery import keywords
+
+        async def select(prompt):
+            return await select_research_query(None, None, None, "default", "chat", prompt)
+
+        for prompt in (
+            'The note says "Bids close on 2025-01-31 for Orchard only." What did the note require?',
+            "The sales note says ‘Auriga has 39 seats in stock today.’ Was anything sold?",
+            'The log says "Check online at https://dispatch.example/status." What did the writer ask?',
+            'נכתב ״סגור היום.״ מה כתוב?',
+            'במסר נכתב "מחר אין קבלת קהל". מה נאמר?',
+            'הפתק אומר ״אין מלאי היום״ מה ניתן להסיק?',
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(individual_query_review(prompt))
+                self.assertIsNone(keywords(prompt))
+                self.assertTrue(answer_request(prompt))
+                self.assertFalse(needs_web_research(prompt))
+                self.assertIsNone(await select(prompt))
+
+        for premise, question in (
+            ('The schedule says "The train will run every day in June."', "Is Northport Rail running today?"),
+            ("הודעה קצרה ״סגור היום.״", "האם מוזיאון האור פתוח מחר?"),
+            ('The memo says "Check the afternoon service."', "Check online for the latest Lake Shuttle timetable?"),
+        ):
+            prompt = premise + " " + question
+            with self.subTest(prompt=prompt):
+                self.assertTrue(individual_query_review(prompt))
+                self.assertIsNone(keywords(prompt))
+                self.assertFalse(answer_request(prompt))
+                self.assertTrue(needs_web_research(prompt))
+                self.assertEqual(await select(prompt), question)
+                self.assertFalse(individual_query_review(question))
+                self.assertEqual(await select(question), question)
+
+        for prompt in ('Is "Ridge Park" still open today?', 'מה המחיר העדכני של ״דגם כחול״?'):
+            self.assertFalse(individual_query_review(prompt))
+            self.assertEqual(await select(prompt), prompt)
+
+        for prompt in (
+            'המייל אומר ״בדוק ברשת את תיק ארגמן״',
+            'The note reads "Read https://dispatch.example/status"',
+            'The note says "Is the canopy in stock today?"',
+            'The note says "Check online for Indigo" Explain.',
+        ):
+            self.assertFalse(explicit_web_lookup(prompt))
+            self.assertIsNone(await select(prompt))
+        for prompt in ('Check "https://dispatch.example/status"', 'Search online for "Ridge Park" prices'):
+            self.assertEqual(await select(prompt), prompt)
+
     async def test_ordinary_chat_cannot_be_promoted_even_with_an_overeager_classifier_and_public_history(self):
         gateway = SimpleNamespace(settings=SimpleNamespace(routes={}, provider="local"), generate=AsyncMock())
         gateway.generate.return_value = SimpleNamespace(text='{"intent":"current"}', simulated=False)

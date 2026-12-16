@@ -11,6 +11,9 @@ from .budget import ModelError
 from .tool_calls import ToolCall, parse_call
 
 
+STRUCTURED_TEMPERATURE = 0.1
+
+
 class ProviderUnavailable(ModelError):
     """The local inference provider failed."""
 
@@ -104,7 +107,7 @@ def chat_payload(model, system, prompt, max_output, *, json_object=False, stream
     if stream:
         payload["stream_options"] = {"include_usage": True}
     if json_object:
-        payload.update(response_format={"type": "json_object"}, temperature=0.1)
+        payload.update(response_format={"type": "json_object"}, temperature=STRUCTURED_TEMPERATURE)
     return payload
 
 
@@ -274,7 +277,7 @@ async def _stream_reply(response, model, require_response_model, max_output, inp
 async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
                      timeout, transport, json_object=False, require_response_model=False, on_delta=None,
                      reasoning_effort=None, ollama_context=None, ollama_keep_alive=None,
-                     on_status=None, tools=(), ollama_think=None, response_schema=None):
+                     on_status=None, tools=(), ollama_think=None, response_schema=None, ollama_temperature=None):
     headers = {"Accept-Encoding": "identity"}
     target = url + "/chat/completions"
     if ollama_context is None:
@@ -293,7 +296,9 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
             payload["tools"] = tools
         elif json_object:
             payload["format"] = response_schema if response_schema is not None else "json"
-            payload["options"]["temperature"] = 0.1
+            payload["options"]["temperature"] = STRUCTURED_TEMPERATURE
+        elif ollama_temperature is not None:
+            payload["options"]["temperature"] = ollama_temperature
         if ollama_think is not None:
             payload["think"] = ollama_think
         if ollama_keep_alive is not None:
