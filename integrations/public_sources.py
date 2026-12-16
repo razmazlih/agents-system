@@ -527,6 +527,10 @@ class WebProvider:
                 else:
                     visible = _lines(text)
                     title = visible.split("\n", 1)[0]
+                    # Plain documents sometimes open with a standalone layout tag.
+                    # Keep the evidence verbatim and use the approved host on the card.
+                    if research and re.fullmatch(r"</?[A-Za-z][A-Za-z0-9:-]*(?:\s[^<>]*)?/?>", title):
+                        title = host
             except (ValueError, AssertionError, RecursionError):
                 raise IntegrationError("invalid_response", "The document could not be extracted safely") from None
         else:

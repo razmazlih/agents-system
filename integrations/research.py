@@ -416,7 +416,29 @@ def extract_excerpt(source, query, limit=900):
         return explanation, 1
     matches = deque()
     counts = Counter()
-    frequency = Counter(word for match in _WORD.finditer(text) if (word := match.group().casefold()) in words)
+    literal_counts = Counter()
+    # English questions often use a bare verb where the answer uses the
+    # third-person form. Group both forms for passage ranking only. Never
+    # manufacture identifiers, quote text or literal relevance this way.
+    variants = {word + "s": word for word in words if re.fullmatch("[a-z]{4,}", word)
+                and word != "http" and not word.endswith("s") and word + "s" not in words}
+
+    def remove_first():
+        _, removed, exact = matches.popleft()
+        counts[removed] -= 1
+        if not counts[removed]:
+            del counts[removed]
+        if exact:
+            literal_counts[removed] -= 1
+            if not literal_counts[removed]:
+                del literal_counts[removed]
+
+    frequency = Counter()
+    for match in _WORD.finditer(text):
+        literal = match.group().casefold()
+        term = variants.get(literal, literal)
+        if term in words:
+            frequency[term] += 1
     weights = {word: max(1, round(12 / math.sqrt(n))) * (3 if word.startswith("__") else 1)
                for word, n in frequency.items()}
     years = {word for word in words if _YEAR.fullmatch(word)}
@@ -427,26 +449,25 @@ def extract_excerpt(source, query, limit=900):
     # Move the window with the matching words so an arbitrary chunk boundary
     # cannot split a heading from a value that fits in the same excerpt.
     for match in _WORD.finditer(text):
-        term = match.group().casefold()
+        literal = match.group().casefold()
+        term = variants.get(literal, literal)
         if term not in words or match.end() - match.start() > limit:
             continue
-        matches.append((match.start(), term))
+        matches.append((match.start(), term, literal == term))
         counts[term] += 1
+        if literal == term:
+            literal_counts[term] += 1
         while match.end() - matches[0][0] > limit:
-            _, removed = matches.popleft()
-            counts[removed] -= 1
-            if not counts[removed]:
-                del counts[removed]
+            remove_first()
         while counts[matches[0][1]] > 1:
-            _, redundant = matches.popleft()
-            counts[redundant] -= 1
+            remove_first()
         first = matches[0][0]
         span = match.end() - first
         rank = (required_year in counts and len(counts) > 1,
                 sum(weights[word] for word in counts) / (1 + span / (2 * limit)), -span)
-        if rank > best:
+        if literal_counts and rank > best:
             best = rank
-            relevance = sum(3 if word.startswith("__") else 1 for word in counts)
+            relevance = sum(3 if word.startswith("__") else 1 for word in literal_counts)
             # Leave more space after matching terms for the explanation beneath a heading.
             margin = (limit - span) // 3
             start = max(0, min(first - margin, len(text) - limit))

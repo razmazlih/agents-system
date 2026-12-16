@@ -84,6 +84,29 @@ class ResearchEvidenceTests(unittest.TestCase):
         self.assertFalse(discovery_match(query, source(1, "Meet the prime minister of the United Kingdom.")))
         self.assertTrue(discovery_match(query, source(1, "The prime minister of New Zealand addresses parliament.")))
 
+    def test_excerpt_ranks_a_conjugated_predicate_in_context_but_quotes_the_original(self):
+        from integrations.research import extract_excerpt
+
+        query = "Does Juniper permit tarps? Does Pelican accept bicycles?"
+        statement = "Pelican accepts covered bicycles on both routes."
+        noise = " General information about the timetable. " * 35
+        body = "To accept the permit, return the slip. Pelican." + noise + statement + noise
+        passage, relevance = extract_excerpt({"text": body}, query, limit=145)
+        self.assertIn(statement, passage)
+        self.assertIn(passage, body)
+        self.assertEqual(2, relevance)  # only the two literal terms count
+
+    def test_excerpt_does_not_infer_relevance_from_a_suffix_or_expand_identifiers(self):
+        from integrations.research import extract_excerpt
+
+        for query, text in (("accept", "accepts"), ("__slots", "__slotss"), ("port500", "port500s"),
+                            ("was", "wass"), ("sundial", "sundials")):
+            with self.subTest(query=query):
+                body = "First paragraph. " * 30 + text
+                excerpt, relevance = extract_excerpt({"text": body}, query, limit=85)
+                self.assertEqual(0, relevance)
+                self.assertEqual(body[:85].strip(), excerpt)
+
     def test_event_date_excerpt_retains_action_and_day_beyond_matching_title(self):
         from integrations.research import extract_excerpt
 
