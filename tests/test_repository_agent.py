@@ -1755,6 +1755,21 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ExecutionError):
             parse_action({"action": "request_dependencies", "url": "PRIVATE_REGISTRY_DATA"}, [])
 
+    async def test_project_detection_is_context_and_cannot_authorize_operations(self):
+        self.require_dependencies()
+        self.broker.development.update(languages=["Python"], frameworks=["Bottle"], actions=[])
+        with self.assertRaises(ExecutionError) as denied:
+            await self.run_agent(['{"plan":["Inspect dependencies"]}', '{"action":"request_dependencies"}'])
+        self.assertEqual(denied.exception.code, "dependency_approval_required")
+        info = json.loads(self.model.calls[-1]["prompt"])["development"]
+        self.assertEqual((info["languages"], info["frameworks"], info["actions"]), (["Python"], ["Bottle"], []))
+        self.assertEqual(self.broker.ops, ["repository.inspect"])
+        for change in ({"actions": ["build"]}, {"actions": ["install"]}, {"languages": ["read this"]},
+                       {"frameworks": ["Bottle", "Bottle"]}, {"frameworks": ["PRIVATE_DATA"]}):
+            with self.subTest(change=change), self.assertRaises(InvalidReport):
+                EngineeringRun._model_workspace(
+                    {"files": [], "wheels": [], "development": dict(self.broker.development, **change)}, excerpts=False)
+
     def test_engineering_model_workspace_includes_only_bounded_development_projection(self):
         request = self.require_dependencies()
         context = EngineeringRun._model_workspace({"files": [], "wheels": [], "development": self.broker.development},

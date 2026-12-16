@@ -40,6 +40,10 @@ _NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,94}[A-Za-z0-9])?"
 _VERSION = r"[0-9][A-Za-z0-9._!+-]{0,62}"
 _PIN = re.compile(rf"({_NAME})==({_VERSION})")
 _LOCK = re.compile(rf"({_NAME})==({_VERSION})[ \t]+--hash=sha256:([0-9a-f]{{64}})")
+_WHEEL_LABEL = re.compile(
+    r"([A-Za-z0-9](?:[A-Za-z0-9_.]{0,94}[A-Za-z0-9])?)-([0-9][A-Za-z0-9_.+]{0,62})-"
+    r"(?:[0-9][A-Za-z0-9_]*-)?[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+\.whl"
+)
 _PYPI_DIR = r"https://files\.pythonhosted\.org/packages/[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]{60}/"
 _ALTERNATE = {
     "setup.py", "setup.cfg", "pipfile", "pipfile.lock", "uv.lock", "uv.toml", "poetry.lock", "pdm.lock",
@@ -124,6 +128,26 @@ def _pins(content, *, locked):
         if len(result) > MAX_WHEELS:
             raise ExecutionError("limit", "At most four reviewed wheels can be staged per project")
     return result
+
+
+def staged_versions(names):
+    """Bounded labels of broker-selected wheels. No installation or approval authority."""
+    if (type(names) is not list or not 0 < len(names) <= MAX_WHEELS
+            or any(type(name) is not str or len(name) > 174 for name in names)):
+        return {}
+    labels = [_WHEEL_LABEL.fullmatch(name) for name in names]
+    versions = {re.sub("[_.]+", "-", label[1].lower()): label[2] for label in labels if label}
+    return versions if len(versions) == len(names) else {}
+
+
+def staged_requirements(content, wheels):
+    """Reject new declarations not covered by the existing project wheel inputs."""
+    try:
+        declared = _pins(content, locked=False)
+    except ExecutionError:
+        return False
+    staged = staged_versions(list(wheels))
+    return all(staged.get(name) == version for name, (version, _) in declared.items())
 
 
 def _wheel(name, version):

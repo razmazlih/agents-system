@@ -10,7 +10,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
@@ -18,10 +18,11 @@ from agents import AgentRegistry
 from execution.broker import Broker
 from execution.engineering_checks import verification_digest
 from execution.protocol import ExecutionError, digest, fingerprint
+from execution.sandbox import SandboxResult
 from execution.source_index import source_excerpt
 from models import Gateway, RunBudget
 from orchestration.engineering import Design, EngineeringRun, EngineeringPlan
-from orchestration.engineering_actions import InspectedEdit, develop
+from orchestration.engineering_actions import InspectedEdit, develop, draft_environment
 from orchestration.model_requirements import engineering_memory
 from orchestration.reports import InvalidReport
 from scripts.accept_development import services
@@ -33,6 +34,51 @@ SCOPE = {"conversation": "f" * 32, "fresh": True}
 
 
 class WorkTests(unittest.IsolatedAsyncioTestCase):
+    def test_explicit_web_stack_is_compatible_even_when_resuming_a_draft(self):
+        from execution.web_builds import REACT
+        from orchestration.source_actions import check_web_stack, requested_web_stack
+
+        for goal in ('Build a website titled "A React app".', "Build a site. Do not use React.",
+                     "בנה אתר בלי React.", "Build a site without Vite."):
+            self.assertIsNone(requested_web_stack(goal))
+            check_web_stack(goal, None)
+        for goal in ("Use React or Vue components.", "Use Vue or React.", "Use React for a hands-free site.",
+                     "Build with React and Vite. No external services.", "Build with React and no third-party services.",
+                     "Use React 18 and TypeScript 5.", "Use Vite@6.4.6."):
+            self.assertEqual(requested_web_stack(goal), REACT.profile)
+            check_web_stack(goal, REACT.profile)
+        for goal in ("Do not use React.", "Framework-free.", "Use Vite without TypeScript."):
+            with self.assertRaisesRegex(ExecutionError, "toolchain"):
+                check_web_stack(goal, REACT.profile)
+        for goal in ("Use React 19 only.", "Use React@18.2.", "Use Vite v5.", "Use TypeScript 4.1.0."):
+            with self.assertRaisesRegex(ExecutionError, "approved lock"):
+                check_web_stack(goal, REACT.profile)
+        self.assertEqual(requested_web_stack("Build a site in TypeScript.", browser=True), REACT.profile)
+        self.assertIsNone(requested_web_stack("Create a CLI in TypeScript."))
+        self.assertIsNone(requested_web_stack("Make a page about TypeScript.", browser=True))
+
+    def test_draft_proposals_keep_read_fields_and_permissions_separate(self):
+        from orchestration.engineering_actions import _EDITS, _PROBES, edit_schema
+
+        def grammar(**options):
+            branches = edit_schema(**options)["anyOf"]
+            self.assertTrue(all(not row["additionalProperties"] for row in branches))
+            return {row["properties"]["action"]["enum"][0]: row for row in branches}
+
+        normal = grammar()
+        self.assertEqual(normal.keys(), {*_EDITS, *_PROBES, "submit"})
+        for name, fields in _EDITS.items():
+            self.assertEqual(normal[name]["properties"].keys(), {"action", *fields})
+            self.assertEqual(set(normal[name]["required"]), {"action", *fields})
+        self.assertEqual(normal["read"]["properties"].keys(), {"action", "path", "offset", "limit"})
+        repair = grammar(development={"actions": ["build", "invalid"]}, coordinated=True)
+        self.assertEqual(repair.keys() - {"read", "search", "inspect", "submit", "browser", "cli", *_EDITS},
+                         {"build"})
+        for name in _EDITS:
+            self.assertEqual(repair[name]["properties"]["continue"], {"type": "boolean"})
+            self.assertNotIn("continue", repair[name]["required"])
+        self.assertEqual(grammar(investigate=True).keys(), {"search", "inspect", "read", "write", "submit"})
+
     def test_window_edits_are_exact_and_do_not_span_an_omitted_middle(self):
         from orchestration.engineering_actions import (
             Correction, _checked, patch_excerpt, referenced_position, visible_patch,
@@ -316,6 +362,298 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(first.get("inspected_source"), {path: source} if direct or inspect_first else None)
                 if inspect_first:
                     self.assertNotIn("inspected_source", json.loads(runner._generate.await_args_list[1].args[2]))
+
+    async def test_draft_environment_reaches_each_decision_and_changes_with_the_source(self):
+        with TemporaryDirectory() as root:
+            broker = Broker(Path(root), SimpleNamespace(image="sha256:" + "7" * 64), None)
+            broker.dispatch("home", "files.import", {"files": {"util.py": "def count(): return 1"}})
+            workspace = broker.dispatch("home", "engineering.inspect", {})
+
+            async def call(project, operation, args):
+                return broker.dispatch(project, operation, args)
+
+            runner = EngineeringRun(SimpleNamespace(call=call), SimpleNamespace(), AgentRegistry.load())
+            runner._advice = AsyncMock(return_value=[])
+            runner._model = AsyncMock(return_value={"steps": []})
+            decisions = [{"action": "read", "path": "util.py"},
+                         {"action": "write", "path": "util.py", "content": "from flask import Flask"},
+                         {"action": "search", "query": "Flask"},
+                         {"action": "write", "path": "util.py", "content": "def count(): return 2"},
+                         {"action": "submit"}]
+            runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(a), model="fixture")
+                                                      for a in decisions])
+            await runner._work(EngineeringPlan().nodes[1], "Update the existing counter", workspace, {}, "home", "run",
+                               RunBudget(24000), lambda *_: None, context=[], replies=None,
+                               memory=None, state=None, persist=None)
+            prompts = [json.loads(row.args[2]) for row in runner._generate.await_args_list]
+            for i, data in enumerate(prompts):
+                info = data.get("development") or (data.get("observation") or {}).get("development", {})
+                self.assertEqual(info["languages"], ["Python"])
+                self.assertEqual(info["frameworks"], ["Flask"] if i in (2, 3) else [])
+                self.assertEqual(info["actions"], [] if i in (2, 3) else ["build", "lint"])
+                self.assertNotIn("lock_id", info)
+                self.assertNotIn("image_id", info)
+
+    async def test_operator_wheel_is_visible_for_python_probe_and_bound_to_verification(self):
+        bundle = {"time_shapes-1.3.5-py3-none-any.whl": b"synthetic fixture"}
+        job = Mock(return_value=SandboxResult(0, "sample", "", {}, 1))
+        sandbox = SimpleNamespace(image="sha256:" + "7" * 64, run=job)
+        with TemporaryDirectory() as root:
+            broker = Broker(Path(root), sandbox, None, dependencies=lambda _: SimpleNamespace(wheels=bundle.copy))
+            broker.dispatch("home", "files.import", {"files": {"summary.py": "print(0)"}})
+
+            async def call(project, operation, args):
+                return broker.dispatch(project, operation, args)
+
+            runner = EngineeringRun(SimpleNamespace(call=call), SimpleNamespace(), AgentRegistry.load())
+            proposals = [
+                {"action": "write", "path": "summary.py", "content": "import time_shapes\nprint(time_shapes.label())"},
+                {"action": "cli", "runtime": "python", "entry": "summary.py"}, {"action": "submit"},
+                {"design": "Check the sample label", "cli": {
+                    "runtime": "python", "entry": "summary.py", "stdout_contains": "sample"}},
+            ]
+            runner._generate = AsyncMock(side_effect=[
+                SimpleNamespace(text=json.dumps(row), model="fixture", output_tokens=32) for row in proposals])
+            plan, prior, budget = EngineeringPlan(adaptive=True), {}, RunBudget(24000)
+            for step in plan.nodes[:3]:
+                prior[step.id] = await runner.execute_step(
+                    step, plan=plan, goal="Update the command line report to print the sample label.",
+                    context=[], prior=prior, budget=budget, project="home", run_id="run",
+                    emit=lambda *_: None, conversation=SCOPE["conversation"], intent="edit")
+            self.assertTrue(prior["verification"]["evidence"]["ok"])
+            self.assertEqual([row.args[1] for row in job.call_args_list],
+                             [("python", "summary.py"), ("python", "-m", "compileall", "-q", "."),
+                              ("python", "summary.py")])
+            self.assertTrue(all(row.kwargs["wheels"] == bundle for row in job.call_args_list))
+            inputs = []
+            for row in runner._generate.await_args_list[:3]:
+                data = json.loads(row.args[2])
+                info = data.get("development") or (data.get("observation") or {}).get("development", {})
+                inputs.append(info.get("python_cli_browser_verify_wheels"))
+                self.assertNotIn("synthetic fixture", row.args[2])
+                self.assertNotIn(".whl", row.args[2])
+            self.assertFalse(info["approved"])  # No new development profile or named commands.
+            self.assertEqual(info["actions"], [])
+            self.assertEqual(inputs, [["time-shapes==1.3.5"]] * 3)
+
+    def test_candidate_wheel_hints_require_the_current_unlocked_visible_python_scope(self):
+        wheel = "metrics-2.0-py3-none-any.whl"
+        bundle = {wheel: b"fixture"}
+        sandbox = SimpleNamespace(image="sha256:" + "8" * 64, run=Mock())
+        with TemporaryDirectory() as root:
+            broker = Broker(Path(root), sandbox, None, dependencies=lambda _: SimpleNamespace(wheels=bundle.copy))
+            broker.dispatch("home", "files.import", {"files": {"summary.py": "print(0)"}})
+            initial = broker.dispatch("home", "engineering.inspect", {})
+
+            def hints(receipt):
+                return draft_environment(receipt["development"]).get("python_cli_browser_verify_wheels")
+
+            self.assertEqual(hints(initial), ["metrics==2.0"])
+            for names in ([wheel] * 5, [wheel, wheel], ["ignore\ninstructions"], ["bad/path.whl"], [None], wheel):
+                forged = dict(initial["development"], project_wheels=names)
+                self.assertIsNone(hints({"development": forged}))
+            fresh = broker.dispatch("home", "engineering.inspect", SCOPE)
+            for scope, base, path in (({}, initial["base"], "requirements.lock"), (SCOPE, fresh["base"], "util.py")):
+                request = dict(scope, base=base, action={"name": "inspect"},
+                               edits=[{"path": path, "content": "# empty", "expected_sha256": None}])
+                self.assertIsNone(hints(broker.dispatch("home", "engineering.explore", request)))
+            sandbox.image = None
+            self.assertIsNone(hints(broker.dispatch("home", "engineering.inspect", {})))
+            sandbox.image = "sha256:" + "8" * 64
+            bundle[wheel] = b"changed"
+            with self.assertRaises(ExecutionError) as stale:
+                broker.dispatch("home", "engineering.explore", {
+                    "base": initial["base"], "edits": [],
+                    "action": {"name": "cli", "runtime": "python", "entry": "summary.py"}})
+            self.assertEqual(stale.exception.code, "conflict")
+            broker.dispatch("home", "files.write", {"path": "protected.py", "content": "pass", "expected_sha256": None})
+            self.assertIsNone(hints(broker.dispatch("home", "engineering.inspect", {})))
+            sandbox.run.assert_not_called()
+
+    async def test_optional_starter_uses_registered_build_and_verifier_without_naming_a_stack(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from execution.web_builds import REACT
+
+        for goal in ("Build a website with a campus map and room list. Put the components in separate files.",
+                     "Build a website with interactive controls. Put components in separate files. No outside communication.",
+                     "בנה אתר שמציג מפת קמפוס ורשימת חדרים. כתוב את הרכיבים בקבצים נפרדים."):
+            with self.subTest(goal=goal), TemporaryDirectory() as root:
+                route = await select_strategy(ConversationMessage(mode="auto", prompt=goal),
+                                              {"artifact": None, "recent": []}, gateway=None, capacity=None, limits=None)
+                self.assertEqual((route.mode, route.intent, route.blocker), ("engineering", "build", None))
+                build = Mock(side_effect=[SandboxResult(0, "", "", {}, 1), SandboxResult(
+                    0, "", "", dict.fromkeys(REACT.outputs, b"compiled fixture"), 1)])
+                sandbox = SimpleNamespace(image="sha256:" + "9" * 64, run_development=build)
+                browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+                broker = Broker(Path(root), sandbox, None, browser=browser)
+
+                async def call(project, operation, args):
+                    return broker.dispatch(project, operation, args)
+
+                gateway = SimpleNamespace(supports_native_tools=True, uses_ollama=True)
+                runner = EngineeringRun(SimpleNamespace(call=call), gateway, AgentRegistry.load())
+                proposals = [
+                    {"action": "starter", "profile": REACT.profile},
+                    {"action": "write", "path": "src/App.tsx", "content": (
+                        'import Rooms from "./Rooms"; export default function App(){return '
+                        '<main><h1 id="site">Map</h1><Rooms/></main>}')},
+                    {"action": "write", "path": "src/Rooms.tsx", "content": (
+                        'export default function Rooms(){return <p id="room">A12</p>}')},
+                    {"action": "typecheck"}, {"action": "submit"},
+                    {"design": "Check both sections", "browser": {"actions": [
+                        ["expect_text_exact", "#site", "Map"], ["expect_text_exact", "#room", "A12"]]}},
+                ]
+                if "interactive" in goal:
+                    proposals[2]["content"] = (
+                        'import {useState} from "react"; export default function Rooms(){'
+                        'const [room, set] = useState("A12"); return <><p id="room">{room}</p>'
+                        '<button id="next" onClick={() => set("C13")}>Next</button></>}')
+                    proposals[-1]["browser"]["actions"].extend([
+                        ["click", "#next"], ["expect_text_exact", "#room", "C13"]])
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(row), model="fixture", output_tokens=32) for row in proposals])
+                prior, budget = {}, RunBudget(36000)
+                prepared = await runner.prepare(goal, [], "workflow", budget, lambda *_: None, intent=route.intent)
+                plan = runner.parse_plan(prepared.as_data())
+                for step in plan.nodes[:3]:
+                    prior[step.id] = await runner.execute_step(
+                        step, plan=plan, goal=goal, context=[], prior=prior, budget=budget, project="home", run_id="run",
+                        emit=lambda *_: None, conversation=SCOPE["conversation"], intent=route.intent)
+                    if step.id == "design":
+                        self.assertEqual(prior["design"]["workspace"].get("selected_web_build"), REACT.profile)
+                offer = json.loads(runner._generate.await_args_list[0].args[2])["web_starters"][REACT.profile]
+                self.assertEqual(offer["frameworks"], list(REACT.frameworks))
+                self.assertEqual(offer["packages"], json.loads(REACT.starter()["package.json"])["dependencies"])
+                self.assertNotIn("https:", json.dumps(offer))
+                self.assertTrue(prior["verification"]["evidence"]["ok"])
+                self.assertEqual([row.args[1] for row in build.call_args_list], [REACT.typecheck, REACT.build])
+                for path, content in REACT.starter().items():
+                    self.assertEqual(build.call_args.args[0][path], content)
+                self.assertEqual(set(browser.call_args.args[1]), set(REACT.outputs))
+
+    async def test_web_starter_choice_cannot_change_scope_or_supply_install_actions(self):
+        from execution.web_builds import REACT
+
+        goal = "Build a website with a timetable. Use separate files for components."
+        gateway = SimpleNamespace(supports_native_tools=True, uses_ollama=True)
+        plan = EngineeringPlan(adaptive=True)
+
+        async def inspect(instruction, advertised, *, intent="build", proposal=None, named_file=False, budget=None,
+                          preflight=1, unsupported=False):
+            workspace = {"base": BASE, "files": [], "wheels": [], "web_builds": advertised, "engineering_explore": 1,
+                         "web_build_preflight": preflight}
+            broker = SimpleNamespace(call=AsyncMock(return_value=workspace))
+            runner = EngineeringRun(broker, gateway, AgentRegistry.load())
+            runner._generate = AsyncMock(return_value=SimpleNamespace(
+                text=json.dumps(proposal), model="fixture", output_tokens=24))
+            try:
+                outcome = await runner.execute_step(
+                    plan.nodes[0], plan=plan, goal=instruction, context=[], prior={}, budget=budget or RunBudget(24000),
+                    project="home", run_id="run", emit=lambda *_: None, conversation=SCOPE["conversation"], intent=intent)
+                self.assertFalse(unsupported, "A conflicting environment was accepted")
+                self.assertNotIn("selected_web_build", outcome["workspace"])
+                if proposal is None:
+                    self.assertEqual(runner._generate.await_count, int(named_file), instruction)
+                    if named_file:
+                        self.assertNotIn("web_starters", json.loads(runner._generate.await_args.args[2]))
+            except ExecutionError as exc:
+                if not unsupported:
+                    raise
+                self.assertEqual(exc.code, "unsupported_environment")
+                runner._generate.assert_not_awaited()
+            finally:
+                broker.call.assert_awaited_once()
+                self.assertEqual(broker.call.await_args.args[1], "engineering.inspect")
+
+        profiles = [REACT.profile]
+        for extra in (" Do not use libraries.", " Use HTML and CSS.", " בלי ספריות.",
+                      " Use exactly two files.", " Add an API.", " No external packages.", " No frameworks.",
+                      " Framework-free.", " Use vanilla JS only.", " ללא תלות חיצונית.", " בלי שום ספרייה חיצונית."):
+            await inspect(goal + extra, profiles)
+        for extra in (" Use Vue.", " With Vue 3 only.", " Use React, no TypeScript.",
+                      " Use Vite. Do not use React.", " בנה באמצעות Svelte בלבד."):
+            await inspect(goal + extra, profiles, unsupported=True)
+        for legacy in (None, True, 2):
+            await inspect(goal, profiles, preflight=legacy)
+        small = RunBudget(24000)
+        small.limit_calls(4)
+        await inspect(goal, profiles, budget=small)
+        await inspect(goal, profiles, budget=RunBudget(8000))
+        await inspect(goal + " Include data.js.", profiles, named_file=True)
+        await inspect(goal, profiles, intent="edit")
+        await inspect(goal, ["unregistered"])
+        await inspect(goal, REACT.profile)
+        for fields in ({"profile": "unknown"}, {"profile": []}, {"profile": REACT.profile, "argv": ["install"]}):
+            with self.assertRaises(ExecutionError) as denied:
+                await inspect(goal, profiles, proposal={"action": "starter", **fields})
+            self.assertEqual(denied.exception.code, "unsupported_environment")
+
+    async def test_static_receipt_cannot_certify_new_unavailable_dependencies(self):
+        for name, source, repaired, error in (
+            ("package.json", '{"dependencies":{"chart_spans":"1.2.3"}}', '{"private":true}', "unsupported_npm_dependencies"),
+            ("requirements.txt", "chart_spans==1.2.3", "# standard library only", "unstaged_python_requirements"),
+        ):
+            with self.subTest(name=name), TemporaryDirectory() as root:
+                sandbox = SimpleNamespace(image="sha256:" + "4" * 64, run=Mock())
+                browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+                broker = Broker(Path(root), sandbox, None, browser=browser)
+                workspace = broker.dispatch("home", "engineering.inspect", SCOPE)
+                files = {"index.html": '<h1 id="heading">Cycles</h1>', name: source}
+                edits = [{"path": p, "content": body, "expected_sha256": None} for p, body in files.items()]
+                check = {"entry": ".", "server": "static", "actions": [
+                    {"type": "expect_text_exact", "selector": "#heading", "text": "Cycles"}]}
+                contract = {"browser": check, "build_outputs": [], "single_file": False}
+                prior = {"design": {"workspace": workspace, "design": {}, "adaptive": True},
+                         "implementation": {"edits": edits, "contract": contract}}
+                receipts = []
+
+                async def call(project, operation, args):
+                    result = broker.dispatch(project, operation, args)
+                    if operation == "engineering.verify":
+                        receipts.append(result)
+                    return result
+
+                runner = EngineeringRun(SimpleNamespace(call=call), SimpleNamespace(), AgentRegistry.load())
+                repair = {"action": "write", "path": name, "content": repaired}
+                runner._generate = AsyncMock(return_value=SimpleNamespace(text=json.dumps(repair), model="fixture"))
+                plan = EngineeringPlan(adaptive=True)
+                result = await runner.execute_step(
+                    plan.nodes[2], plan=plan, goal="Build a website titled Cycles.", context=[], prior=prior,
+                    budget=RunBudget(24000), project="home", run_id="run", emit=lambda *_: None,
+                    conversation=SCOPE["conversation"], intent="build")
+                self.assertEqual([row["ok"] for row in receipts], [False, True])
+                self.assertNotIn("ticket", receipts[0])
+                self.assertEqual(receipts[0]["error"], error)
+                self.assertIn(error, runner._generate.await_args.args[2])
+                self.assertEqual(result["contract"], contract)
+                self.assertEqual(browser.call_args.args[1][name], repaired.encode())
+                browser.assert_called_once()
+                sandbox.run.assert_not_called()
+
+    def test_changed_requirements_match_actual_project_wheels_before_any_job(self):
+        staged = {"units_core-1.6-py3-none-any.whl": b"fixture"}
+        job = Mock(return_value=SandboxResult(0, "sample", "", {}, 1))
+        with TemporaryDirectory() as root:
+            broker = Broker(Path(root), SimpleNamespace(image="sha256:" + "5" * 64, run=job), None,
+                            dependencies=lambda _: SimpleNamespace(wheels=staged.copy))
+            broker.dispatch("home", "files.import", {"files": {"example.py": 'print("sample")'}})
+            base = broker.dispatch("home", "engineering.inspect", {})["base"]
+
+            def verify(pin):
+                return broker.dispatch("home", "engineering.verify", {
+                    "base": base, "edits": [{"path": "requirements.txt", "content": pin, "expected_sha256": None}],
+                    "cli": {"entry": "example.py", "runtime": "python", "stdout_contains": "sample"}})
+
+            for pin in ("units_core==1.7", "other==1.6", "units_core==1.6\nextra==2", "units_core>=1.6"):
+                with self.subTest(pin=pin):
+                    receipt = verify(pin)
+                    self.assertFalse(receipt["ok"])
+                    self.assertNotIn("ticket", receipt)
+            job.assert_not_called()
+            self.assertTrue(verify("Units-Core==1.6\n")["ok"])
+            self.assertEqual(job.call_count, 2)
+            self.assertTrue(all(row.kwargs["wheels"] == staged for row in job.call_args_list))
 
     async def test_open_native_work_begins_after_inspection_without_a_team_or_plan_call(self):
         plan = EngineeringPlan(adaptive=True)

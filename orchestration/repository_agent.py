@@ -9,6 +9,7 @@ import json
 import re
 import time
 
+from execution.development_profiles import ADAPTERS, ENVIRONMENT_LABELS
 from execution.protocol import ExecutionError, source_path
 from execution.repository_edits import (
     AMBIGUOUS_EDIT, BUILTINS, SOURCE_PROFILE_DIAGNOSTICS, SOURCE_PROFILE_ERROR, is_public_test_path, node_test_path,
@@ -182,8 +183,21 @@ def development_summary(value):
                 or value["status"] != "supported" or not profile):
             raise InvalidReport("Invalid broker dependency review request")
         request = expected
+    labels = {}
+    for name, vocabulary in ENVIRONMENT_LABELS.items():
+        if name not in value:
+            continue
+        items = value[name]
+        if (type(items) is not list or len(items) > len(vocabulary)
+                or any(type(item) is not str or item not in vocabulary for item in items)
+                or len(set(items)) != len(items)):
+            raise InvalidReport("Invalid development environment labels")
+        labels[name] = items.copy()
+    if labels.get("actions") and (not approved or value["status"] != "supported"
+                                  or not any(a.profile == profile for a in ADAPTERS)):
+        raise InvalidReport("Development actions require an approved supported profile")
     return {"profile": profile, "status": value["status"], "diagnostics": codes.copy(), "approved": approved,
-            "packages": rows, **revisions, "authorization_request": request}
+            "packages": rows, **revisions, "authorization_request": request, **labels}
 
 
 def _source_rule(error):
@@ -810,7 +824,8 @@ class _Iteration:
         if s.get("checkout"):
             data["checkout"] = dict(s["checkout"], tools=["find_paths(query,cursor)", "read_pinned(path,offset,limit)"])
         if s.get("development"):
-            data["development"] = s["development"]
+            key_name = "base_development" if s["edits"] else "development"
+            data[key_name] = {k: v for k, v in s["development"].items() if k not in ENVIRONMENT_LABELS}
         if s.get("action_format"):
             data["action_format"] = s["action_format"]
         if s["stage"] == "review":
@@ -961,6 +976,13 @@ class _Iteration:
             data["untrusted_project_evidence"] = self.evidence
             if not fits():
                 data.pop("untrusted_project_evidence")
+        # Inspection describes the base, never an edited candidate. Keep correction evidence first.
+        if (s.get("development") and not s["edits"] and s["stage"] != "review"
+                and any(name in s["development"] for name in ENVIRONMENT_LABELS)):
+            original = data["development"]
+            data["development"] = s["development"]
+            if not fits():
+                data["development"] = original
         return data
 
     async def model(self, role, system, *, response_schema=None):

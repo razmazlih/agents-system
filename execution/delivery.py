@@ -97,30 +97,31 @@ def checked_document(files, index, path):
     return name
 
 
-def _asset_error(files, directory, document, kind, reference):
+def resolve_preview_asset(files, directory, document, kind, reference):
+    """Return the exact supported local source or its existing preview error."""
     # The browser sandbox serves /, but preview mounts beneath a per-publication capability.
     try:
         url = urlsplit(reference.strip())
         parts = [unquote(segment, errors="strict") for segment in url.path.split("/")]
     except (ValueError, UnicodeError):
-        return "Use a valid local file path."
+        return None, "Use a valid local file path."
     if url.scheme or url.netloc or url.path.startswith("/") or parts[-1] in {"", ".", ".."}:
-        return "Use a path relative to this HTML document inside the preview."
+        return None, "Use a path relative to this HTML document inside the preview."
     folder = list(PurePosixPath(document.removeprefix(directory)).parent.parts)
     for part in parts:
         if part == "..":
             if not folder:
-                return "Keep the relative path inside the preview directory."
+                return None, "Keep the relative path inside the preview directory."
             folder.pop()
         elif part != ".":
             folder.append(part)
     target = directory + "/".join(folder)
     if target not in files or not _safe_path(target) or any(p.startswith(".") for p in target.split("/")):
-        return "Include the missing file in the preview directory or fix the relative path."
+        return None, "Include the missing file in the preview directory or fix the relative path."
     required = "text/javascript" if kind == "script" else "text/css"
     if not _PREVIEW_TYPES.get(PurePosixPath(target).suffix.lower(), "").startswith(required):
-        return "Link a JavaScript file (.js or .mjs)." if kind == "script" else "Link a stylesheet (.css)."
-    return None
+        return None, "Link a JavaScript file (.js or .mjs)." if kind == "script" else "Link a stylesheet (.css)."
+    return target, None
 
 
 def preview_asset_error(files, directory, documents):
@@ -135,7 +136,8 @@ def preview_asset_error(files, directory, documents):
         except ExecutionError:
             return f"Static preview cannot read {document} as UTF-8 HTML."
         for line, kind, value in assets.references:
-            if error := _asset_error(files, directory, document, kind, value):
+            _, error = resolve_preview_asset(files, directory, document, kind, value)
+            if error:
                 return f"Static preview cannot load the {kind} in {document} at line {line}. {error}"
     return None
 

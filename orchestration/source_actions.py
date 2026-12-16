@@ -3,7 +3,9 @@
 import json
 import re
 
+from execution.development_profiles import CONFIG_SIGNALS, ENVIRONMENT_LABELS
 from execution.protocol import ExecutionError, digest, source_path
+from execution.web_builds import BUILDS, requested
 from orchestration.action_engine import run_actions
 from orchestration.reports import InvalidReport
 
@@ -50,12 +52,106 @@ _SEPARATE_FILES = re.compile(
 _SINGLE_OR_NEGATED = re.compile(
     r"\b(?:don't|do not|never|without|no|one file|single file|אל|בלי|ללא|לא|בקובץ אחד)\b", re.I,
 )
+_PACKAGES = re.compile(
+    r"\b(?:packag(?:es?|ing)|frameworks?|dependenc(?:y|ies)|librar(?:y|ies)|bundl(?:e|er|ing)s?|"
+    r"install\w*|toolchain|תלו(?:ת|יות)|חביל(?:ה|ות)|ספרי[יה]?(?:ה|ות)|"
+    r"פריימוורק(?:ים)?|התקנ[הת]|צד שלישי)\b", re.I,
+)
+_NO_BUILD = re.compile(
+    r"\b(?:(?:vanilla|plain) (?:js|javascript|html)|(?:js|javascript|html)[ -]only|"
+    r"native web components|(?:framework|dependency|library|package|bundler)[- ]free|ללא התקנה)\b", re.I,
+)
+_FRONTENDS = set(CONFIG_SIGNALS.values()) | {n for b in BUILDS.values() for n in b.frameworks}
+_COMPILED = {name for spec in BUILDS.values() for name in spec.languages} - {"HTML", "CSS", "JavaScript"}
+_WEB_LABELS = _FRONTENDS | _COMPILED
+_VERSION = re.compile(r"^(?:@|\s+(?:(?:version|גרסה)\s+)?)v?([0-9]+(?:\.[0-9]+){0,2})(?![\w-]|\.\d)", re.I)
+_TECH_USE = re.compile(
+    r"(?:\b(?:in|with|using|require[ds]?|use|via|based on|built on|must be|framework|stack|"
+    r"בעזרת|באמצעות|עם|בגרסת|ב)\s*[-־:]?\s*(?:the |a |an )?)$", re.I,
+)
+_TECH_BOUND = re.compile(
+    r"^\s*(?:\d+(?:\.\d+)*\s*)?(?:only|is required|components?|project|app|site|website|בלבד|חובה)\b", re.I,
+)
+_TECH_EXCLUDE = re.compile(
+    r"\b(?:do not|don't|never|avoid|without|no|not|excluding|instead of|אל|בלי|ללא|לא)\s+"
+    r"(?:(?:use|using|include|install|any|the|תשתמש|להשתמש|עם)\s+)*[ב]?[־-]?$", re.I,
+)
+
+
+def _exclude_packages(text):
+    return _NO_BUILD.search(text) or any(
+        _PACKAGES.search(part) and _SINGLE_OR_NEGATED.search(part)
+        for part in re.split(r"[!?;\n]|\.(?=\s|$)", text))
+
+
+def requested_web_stack(goal, *, browser=False):
+    """Do not turn quoted examples or explicit exclusions into a positive starter request."""
+    text = QUOTED_EXAMPLE.sub("…", goal).replace("’", "'")
+    for name in sorted(_WEB_LABELS, key=len, reverse=True):
+        text = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])",
+                      lambda m: "…" if _TECH_EXCLUDE.search(m.string[max(0, m.start() - 64):m.start()]) else m[0],
+                      text, flags=re.I)
+    profile = requested(text)
+    if profile or not browser:
+        return profile
+    # A specified source language may already have a compatible offline compiler.
+    needed = {name for name in _COMPILED for m in re.finditer(rf"\b{name}\b", text, re.I)
+              if _TECH_USE.search(text[max(0, m.start() - 64):m.start()]) or _TECH_BOUND.search(text[m.end():])}
+    compatible = [key for key, spec in BUILDS.items() if needed and needed.issubset(spec.languages)]
+    return compatible[0] if len(compatible) == 1 else None
+
+
+def check_web_stack(goal, profile):
+    """Check explicit front-end commitments against the selected, registered toolchain.
+
+    Enforce the same constraints on resume. A title, quoted example, or discussion
+    of a technology is not by itself a request to build with that technology.
+    """
+    text = QUOTED_EXAMPLE.sub("…", goal).replace("’", "'")
+    build = BUILDS.get(profile)
+    provided = set(build.frameworks + build.languages) if build else set()
+    if build and _exclude_packages(text):
+        raise ExecutionError("unsupported_environment", "The registered toolchain requires packages the request excludes")
+    for label in sorted(_WEB_LABELS):
+        for match in re.finditer(rf"(?<![A-Za-z0-9_]){re.escape(label)}(?![A-Za-z0-9_])", text, re.I):
+            before, after = text[max(0, match.start() - 64):match.start()], text[match.end():match.end() + 50]
+            if _TECH_EXCLUDE.search(before):
+                if label in provided:
+                    raise ExecutionError("unsupported_environment", f"The registered toolchain includes excluded {label}")
+            elif label in provided and (version := _VERSION.match(after)):
+                package = json.loads(build.starter()["package.json"])
+                installed = {**package.get("dependencies", {}), **package.get("devDependencies", {})}
+                parts = version[1].split(".")
+                if installed.get(label.lower(), "").split(".")[:len(parts)] != parts:
+                    raise ExecutionError("unsupported_environment", f"The approved lock does not supply {label} {version[1]}")
+            elif label not in provided and (_TECH_USE.search(before) or _TECH_BOUND.search(after)):
+                if any(re.search(rf"^\s+(?:or|או)\s+{re.escape(name)}\b", after, re.I)
+                       or re.search(rf"\b{re.escape(name)}\s+(?:or|או)\s+$", before, re.I) for name in provided):
+                    continue
+                raise ExecutionError("unsupported_environment", f"The selected environment cannot verify {label}")
 
 
 def separate_component_files(goal):
     """Recognize an explicit multi-file request, without assigning paths to the model."""
     return any(_COMPONENTS.search(part) and _SEPARATE_FILES.search(part) and not _SINGLE_OR_NEGATED.search(part)
                for part in re.split(r"[!?;\n]|\.(?=\s|$)", QUOTED_EXAMPLE.sub("…", goal)))
+
+
+def component_starters(goal, advertised):
+    """Offer only application-owned starters when the component layout is open."""
+    if (type(advertised) is not list or not separate_component_files(goal)
+            or _WEB_FILENAME.search(goal) or _MANIFEST_REQUEST.search(goal)
+            or _exclude_packages(QUOTED_EXAMPLE.sub("…", goal))
+            or any(_SINGLE_OR_NEGATED.search(part) and re.search(
+                r"\b(?:files?|components?|modules?|builds?|קבצים|[לב]?קובץ|רכיבים)\b", part, re.I)
+                   for part in re.split(r"[!?;\n]|\.(?=\s|$)", goal))):
+        return {}
+    technologies = ENVIRONMENT_LABELS["languages"] | ENVIRONMENT_LABELS["frameworks"]
+    if any(re.search(rf"(?<!\w){re.escape(name)}(?!\w)", goal, re.I) for name in technologies):
+        return {}
+    return {key: {"frameworks": spec.frameworks, "required": spec.required,
+                  "packages": json.loads(spec.starter().get("package.json", b"{}")).get("dependencies", {})}
+            for key, spec in BUILDS.items() if key in advertised}
 
 
 def standalone_manifest(goal):

@@ -7,7 +7,9 @@ from pathlib import Path
 import ssl
 import stat
 
-from .protocol import ENGINEERING_EXPLORE, Envelope, ExecutionError, FRAME_LIMIT, SCOPED_ENGINEERING, VERSION, encode
+from .protocol import (
+    ENGINEERING_EXPLORE, Envelope, ExecutionError, FRAME_LIMIT, SCOPED_ENGINEERING, VERSION, WEB_BUILD_PREFLIGHT, encode,
+)
 
 
 class BrokerClient:
@@ -84,14 +86,23 @@ class BrokerClient:
                 "broker_upgrade_required",
                 "Restart the local execution broker from the same Relay checkout as the backend.",
             )
+        return probe
 
     async def call(self, project, operation, arguments=None):
+        legacy_web = False
         if operation == "engineering.explore":
             await self.require_scoped_engineering(project, explore=True)
         elif operation == "engineering.inspect" and arguments and arguments.keys() & {
             "conversation", "revision", "fresh", "preflight",
         }:
-            await self.require_scoped_engineering(project)
+            features = await self.require_scoped_engineering(project)
+            if arguments.get("check_web_builds") is True and (
+                    type(features.get("web_build_preflight")) is not int
+                    or features["web_build_preflight"] != WEB_BUILD_PREFLIGHT):
+                # Strict older brokers reject unknown arguments. Preserve scope,
+                # but never trust their unverified list on this request.
+                arguments = {k: v for k, v in arguments.items() if k != "check_web_builds"}
+                legacy_web = True
         request = Envelope(version=VERSION, project=project, operation=operation, arguments=arguments or {})
         writer = None
         try:
@@ -118,6 +129,9 @@ class BrokerClient:
                                          category=category if isinstance(category, str) else None)
                 if type(reply.get("result")) is not dict:
                     raise ValueError("Missing broker result")
+                if legacy_web:
+                    reply["result"].pop("web_builds", None)
+                    reply["result"].pop("web_build_preflight", None)
                 return reply["result"]
         except (OSError, TimeoutError, ValueError, KeyError, TypeError, RecursionError) as error:
             raise ExecutionError("broker_unavailable", "The local execution broker is unavailable") from error

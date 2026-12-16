@@ -102,6 +102,61 @@ class SandboxPolicyTests(unittest.TestCase):
         phases = [call.args[1][0] for call in cli.call_args_list]
         self.assertEqual(phases, ["create", "container", "rm"])
 
+    def test_starter_lock_is_read_from_the_stopped_image_without_extracting_or_trusting_archive_members(self):
+        import io
+        import tarfile
+        from execution.development import available_web_builds
+        from execution.web_builds import REACT, ROOT
+
+        expected = (ROOT / REACT.lockfile).read_bytes()
+        def pack(data, *, name=REACT.lockfile, symbolic=False, members=1):
+            target = io.BytesIO()
+            with tarfile.open(mode="w", fileobj=target) as archive:
+                for _ in range(members):
+                    info = tarfile.TarInfo(name)
+                    if symbolic:
+                        info.type = tarfile.SYMTYPE
+                        info.linkname = REACT.lockfile
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+            return target.getvalue()
+
+        def offered(payload, status=0, **override):
+            inspected = json.dumps([{
+                "Image": self.sandbox.image, "State": {"Running": False}, "Config": {"Env": []}, "Mounts": [],
+                "HostConfig": {"Privileged": False, "NetworkMode": "none", "ReadonlyRootfs": True}, **override,
+            }]).encode()
+            with patch.object(self.sandbox, "_preflight", return_value=[]), patch.object(
+                self.sandbox, "_cli", side_effect=[(0, b"created", b""), (0, inspected, b""),
+                                                   payload if isinstance(payload, Exception) else (status, payload, b""),
+                                                   (0, b"removed", b"")]
+            ) as cli:
+                result = available_web_builds(self.sandbox, preflight=True)
+            phases = [call.args[1] for call in cli.call_args_list]
+            self.assertEqual([p[0] for p in phases], ["create", "container", "cp", "rm"])
+            self.assertEqual(phases[2], ("cp", phases[0][2] + ":" + REACT.image_lock, "-"))
+            self.assertEqual(cli.call_args_list[2].kwargs["limit"], 128 * 1024)
+            return result
+
+        with patch.object(self.sandbox, "_cli", side_effect=AssertionError):
+            self.assertFalse(self.sandbox.has_web_lock("unregistered"))
+        self.assertEqual(offered(b"", status=1), [])
+        for code in ("sandbox_timeout", "sandbox_output_limit"):
+            self.assertEqual(offered(SandboxError(code, code)), [])
+        with self.assertRaisesRegex(SandboxError, "cancelled"):
+            offered(SandboxError("cancelled", "cancelled"))
+        for override in ({"State": {"Running": True}}, {"State": {}}, {"Image": "sha256:" + "9" * 64}):
+            with self.subTest(override=override), self.assertRaisesRegex(SandboxError, "unsafe sandbox"):
+                offered(b"", **override)
+        for payload in (b"malformed", pack(expected[:-1] + b"x"), pack(expected, members=2),
+                        pack(expected, name="../" + REACT.lockfile), pack(b"", symbolic=True)):
+            self.assertEqual(offered(payload), [])
+        self.assertEqual(offered(pack(expected), Image=self.sandbox.image.removeprefix("sha256:")), [REACT.profile])
+        with patch.object(self.sandbox, "_cli", side_effect=AssertionError):
+            self.assertTrue(self.sandbox.has_web_lock(REACT.profile))
+        self.sandbox.image = "sha256:" + "b" * 64
+        self.assertEqual(offered(b"", status=1), [])
+
     def test_clean_environment_and_teardown_when_exec_hits_output_limit(self):
         ambient = "runtime-fixture-" + secrets.token_hex(10)
         inspected = json.dumps([{"Config": {"Env": []}, "Mounts": [], "HostConfig": {

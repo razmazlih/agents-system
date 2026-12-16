@@ -24,13 +24,15 @@ from .browser import observes_page_reload
 from .web_builds import BUILDS, claims_web_build
 from .dependencies import ApprovedDependencies
 from .development_cache import DevelopmentCache
+from .development_profiles import PYTHON_BUILD, changed_dependency_failure
 from .delivery import DeferredService, DeliveryCapacityError, PREVIEW_SECONDS, _zip, checked_document, preview_asset_error
 from .engineering_revisions import EngineeringRevision, EngineeringRevisions
 from .engineering_checks import CliCheck, verification_digest
-from .engineering_explore import ProbeAction, explore, require_visible, visible_sources
+from .engineering_explore import ProbeAction, engineering_environment, explore, require_visible, visible_sources
 from .source_index import dependencies as inspect_dependencies, search
 from .protocol import (
-    Candidate, ENGINEERING_EXPLORE, Envelope, ExecutionError, FRAME_LIMIT, MAX_PROJECT_BYTES, SCOPED_ENGINEERING, Strict, VERSION,
+    Candidate, ENGINEERING_EXPLORE, Envelope, ExecutionError, FRAME_LIMIT, MAX_PROJECT_BYTES, SCOPED_ENGINEERING, Strict,
+    VERSION, WEB_BUILD_PREFLIGHT,
     apply_edits, digest, encode, fingerprint, source_path, source_revision,
 )
 
@@ -59,6 +61,7 @@ class InspectEngineering(EngineeringScope):
     worktree: str | None = None
     preflight: bool = False
     fresh: bool = False
+    check_web_builds: bool = False
 
 
 class ReadEngineering(EngineeringScope):
@@ -181,7 +184,8 @@ class Broker:
             return {"version": VERSION, "profile": "managed_apps_only" if self.managed_apps_only else "full",
                     "strategies": ["application"] if self.managed_apps_only else ["engineering", "repository", "application"],
                     **({} if self.managed_apps_only else {"scoped_engineering": SCOPED_ENGINEERING,
-                                                         "engineering_explore": ENGINEERING_EXPLORE})}
+                                                         "engineering_explore": ENGINEERING_EXPLORE,
+                                                         "web_build_preflight": WEB_BUILD_PREFLIGHT})}
         if operation == "checkout.status":
             if args:
                 raise ExecutionError("invalid_arguments", "Checkout availability takes no arguments")
@@ -267,8 +271,10 @@ class Broker:
             plan = development.inspect(original, cache, self.sandbox)
             from .repository_checks import inspect as inspect_repository
             wheels = development.selected_wheels(original, cache, self.sandbox, deps, inspection=plan)
-            result = dict(inspect_repository(original, source_revision(original, wheels), args, framework=checkout.framework()),
-                          development=development.agent_summary(plan))
+            result = inspect_repository(original, source_revision(original, wheels), args, framework=checkout.framework())
+            visible = visible_sources({row["path"]: original[row["path"]] for row in result["files"]})
+            result["development"] = development.agent_summary(
+                plan, restricted_to=visible if len(visible) != len(original) else None)
             if pinned := checkout.context():
                 result["checkout"] = pinned
             return result
@@ -360,10 +366,19 @@ class Broker:
             files = {} if value.fresh else snapshot.sources if snapshot else workspace.snapshot(worktree=value.worktree)
             plan = development.inspect(files, cache, self.sandbox)
             wheels = {} if value.fresh else development.selected_wheels(files, cache, self.sandbox, deps, inspection=plan)
-            result = dict(self._inspect(files, wheels), development=development.agent_summary(plan))
+            visible = visible_sources(files)
+            result = self._inspect(files, wheels, visible)
+            result["development"] = engineering_environment(files, visible, plan, wheels, self.sandbox)
             if value.worktree is None:
                 result["engineering_explore"] = ENGINEERING_EXPLORE
-                result["web_builds"] = sorted(BUILDS)
+                needs_web = value.check_web_builds or bool(claims_web_build(files))
+                if value.preflight and not needs_web:
+                    result["web_builds"] = []
+                else:
+                    result["web_builds"] = development.available_web_builds(
+                        self.sandbox, preflight=value.preflight, cancel=cancel)
+                    if value.preflight:
+                        result["web_build_preflight"] = WEB_BUILD_PREFLIGHT
             if claims_web_build(files) and plan["status"] != "supported":
                 result["unsupported_web_build"] = True
             if snapshot:
@@ -400,6 +415,8 @@ class Broker:
                 raise ExecutionError("unchanged_source", "The proposed changes did not modify the source.")
             if "requirements.lock" in candidate:
                 wheels = development.selected_wheels(candidate, cache, self.sandbox, deps)
+            if issue := changed_dependency_failure(files, candidate, wheels):
+                return {"ok": False, "commands": [], "browser": None, "error": issue}
             browser, cli, build_outputs = value.browser, value.cli, value.build_outputs
             expected_delivery = None
             browser_replays = list(snapshot.checks.get("browser_replays", ())) if snapshot else []
@@ -467,9 +484,8 @@ class Broker:
             rows.append(row)
         return {"files": rows}
 
-    def _inspect(self, files, wheels):
+    def _inspect(self, files, wheels, visible):
         manifest = []
-        visible = visible_sources(files)
         remaining = 6000
         for name, data in sorted(visible.items()):
             row = {"path": name, "sha256": digest(data), "bytes": len(data)}
@@ -496,7 +512,7 @@ class Broker:
     def _source_commands(files, outputs, *, require_tests):
         commands, test_commands = [], []
         if any(path.endswith(".py") for path in files):
-            commands.append(("python", "-m", "compileall", "-q", "."))
+            commands.append(PYTHON_BUILD)
             python_tests = [path for path in files if Path(path).name.startswith("test") and path.endswith(".py")]
             if python_tests:
                 discover = ("python", "-m", "unittest", "discover")

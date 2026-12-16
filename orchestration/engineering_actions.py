@@ -6,9 +6,11 @@ from dataclasses import dataclass
 
 from pydantic import ValidationError
 
+from execution.development_lock import staged_versions
 from execution.protocol import Candidate, ExecutionError, SourceEdit, digest, source_path
 from orchestration.action_engine import action_key, run_actions
 from orchestration.reports import InvalidReport
+from orchestration.repository_agent import development_summary
 
 # This is the entire model-facing vocabulary. Binding fields are supplied separately.
 _PROBES = {
@@ -217,15 +219,32 @@ def visible_patch(raw, windows):
     return any(raw["old"] in part for part in (visible if isinstance(visible, list) else [visible]))
 
 
-def _edit_schema(inspected, paths):
-    """A first file may require a companion. Separate edit, search and read arguments."""
+def edit_schema(inspected=None, paths=None, *, development=None, coordinated=False, investigate=False):
+    """Keep each proposal's fields separate. All authority remains in _checked and the broker."""
     string = {"type": "string"}
 
-    def action(name, **fields):
+    def action(name, optional=None, **fields):
         return {"type": "object", "properties": {
-            "action": {"type": "string", "enum": [name]}, **fields},
+            "action": {"type": "string", "enum": [name]}, **fields, **(optional or {})},
             "required": ["action", *fields], "additionalProperties": False}
 
+    if paths is None:
+        optional = {"continue": {"type": "boolean"}} if coordinated else None
+        actions = [
+            action("write", path=string, content=string, optional=optional),
+            action("read", path=string, optional={"offset": {"type": "integer"}, "limit": {"type": "integer"}}),
+            action("search", query=string), action("inspect"), action("submit"),
+        ]
+        if not investigate:
+            available = (development or {}).get("actions")
+            actions.extend([
+                action("patch", path=string, old=string, new=string, optional=optional),
+                *(action(name) for name, (required, _) in _PROBES.items()
+                  if not required and name != "inspect" and (available is None or name in available)),
+                action("browser", check={"type": "object"}, optional={"selector": string}),
+                action("cli", runtime=string, entry=string),
+            ])
+        return {"type": "object", "anyOf": actions}
     return {"type": "object", "anyOf": [
         action("patch", path={"type": "string", "enum": list(inspected)}, old=string, new=string),
         action("read", path={"type": "string", "enum": list(paths)}),
@@ -260,7 +279,7 @@ def inspected_patch_plan(current, inputs, sizes, *, fits, typed):
         "offset": {"type": "integer"}, "query": {"type": "string"}},
         "required": ["action"], "additionalProperties": False} if typed else None
     if typed and len(material) == 1 and unread:
-        schema = _edit_schema(material, sizes)
+        schema = edit_schema(material, sizes)
     paths = sorted(material, key=lambda p: (p in current["files"], p != last.get("written"), len(material[p])))
     changes = current.get("changes", {})
     if len(changes) > 1 and material.keys() == changes.keys():
@@ -329,6 +348,20 @@ def reconsider_probe(data, current, starter, web, *, gaps, incomplete, fits):
     visible = authored if starter else {**current["read"], **authored}
     preferred = set(gaps) | {observation.get("path")}
     return fit_work_sources(trial, visible, preferred=preferred, fits=fits)
+
+
+def draft_environment(value):
+    """Keep diagnostics for the current decision, never owner requests or long broker pins."""
+    if not isinstance(value, dict) or "status" not in value:
+        return {}
+    info = development_summary(value)
+    # Display only distribution labels. A filename establishes neither a
+    # successful installation nor a Python import name.
+    if not info["packages"] and "Python" in info.get("languages", ()):
+        if versions := staged_versions(value.get("project_wheels")):
+            info["python_cli_browser_verify_wheels"] = [f"{k}=={v}" for k, v in versions.items()]
+    return {k: v for k, v in info.items() if k not in {"authorization_request", "lock_id", "revision"}
+            and (k not in {"diagnostics", "packages"} or v)}
 
 
 def confirmed_draft(state, observation):
@@ -546,9 +579,21 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
                 end = result["offset"] + len(content)
                 result = dict(result, content=content, end_offset=end, next_offset=end)
             _record_read(current, result, existing)
-        observation = {key: value for key, value in result.items() if key not in {"base", "candidate_revision"}}
-        if name == "write":
-            observation = {"written": action["path"], "development": result.get("development", {})}
+        pins = {"base", "candidate_revision", "development", "revision", "lock_id", "image_id"}
+        observation = {key: value for key, value in result.items() if key not in pins}
+        if probe["name"] == "inspect":
+            # Each write inspects its entire new draft. Never inherit the previous report.
+            info = draft_environment(result.get("development")) if result["ok"] else {}
+            if investigation_only:
+                info.pop("actions", None)
+            current["development"] = info
+            current["development_revision"] = result.get("candidate_revision")
+            if name == "write":
+                observation = {"written": action["path"], "development": info}
+            elif info:
+                observation["development"] = info
+        elif result.get("candidate_revision") != current.get("development_revision", base):
+            current["development"] = {}
         if len(json.dumps(observation, ensure_ascii=False).encode()) > 24000:
             observation = {"action": name, "ok": result["ok"], "truncated": True,
                            "excerpt": json.dumps(observation, ensure_ascii=False)[:3000]}

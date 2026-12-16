@@ -15,6 +15,7 @@ from .protocol import (ExecutionError, Strict, digest, fingerprint, MAX_FILE_BYT
                        MAX_PROJECT_BYTES, validate_tree_paths)
 from .web_builds import BUILDS
 from .repository_checks import _COUNTS, _SUMMARY
+from .sandbox import ContainerSandbox
 
 
 POLICY_VERSION = "development-v1"
@@ -40,8 +41,21 @@ def _image(sandbox):
     return image if isinstance(image, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", image) else None
 
 
+def command_policy(sandbox):
+    return sandbox.allows_development if isinstance(sandbox, ContainerSandbox) else None
+
+
+def available_web_builds(sandbox, *, preflight=False, cancel=None):
+    if not _image(sandbox):
+        return []
+    allow = command_policy(sandbox)
+    return sorted(key for key, web in BUILDS.items()
+                  if allow is None or allow(web.build) and profiles.allows_browser(allow, ("static", web.entry))
+                  and (not preflight or sandbox.has_web_lock(key, cancel)))
+
+
 def inspect(files, cache, sandbox):
-    plan = profiles.detect(files)
+    plan = profiles.detect(files, allow=command_policy(sandbox))
     packages = []
     approved = False
     diagnostics = list(plan["diagnostics"])
@@ -75,10 +89,17 @@ def inspect(files, cache, sandbox):
             "authorization_request": request}
 
 
-def agent_summary(plan):
+def agent_summary(plan, *, restricted_to=None):
+    """Only infer technology from visible files. A partial view cannot advertise runnable checks."""
     keys = ("profile", "status", "diagnostics", "approved", "lock_id", "revision", "authorization_request")
-    return {**{k: plan[k] for k in keys}, "packages": [{k: row[k] for k in ("name", "version")}
-                                                       for row in plan["packages"]]}
+    summary = {k: plan[k] for k in keys}
+    summary["packages"] = [{k: row[k] for k in ("name", "version")} for row in plan["packages"]]
+    visible = plan if restricted_to is None else profiles.detect(restricted_to)
+    if visible["languages"] or visible["frameworks"]:
+        runnable = restricted_to is None and plan["status"] == "supported" and plan["approved"] and plan["image_id"]
+        summary.update(languages=visible["languages"], frameworks=visible["frameworks"],
+                       actions=plan["actions"] if runnable else [])
+    return summary
 
 
 def selected_wheels(files, cache, sandbox, legacy, *, inspection=None):

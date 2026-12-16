@@ -51,6 +51,14 @@ def _active_clauses(goal):
             yield clause
 
 
+def interface_ids(goal):
+    """Keep user-named DOM locators distinct from IDs proposed by the implementation."""
+    return list(dict.fromkeys(
+        token[0] for clause in _active_clauses(goal) for token in _HASH_ID.finditer(clause)
+        if not (_PAINT.search(clause) and _HEX_COLOR.fullmatch(token[0]))
+    ))[:20]
+
+
 def submission_targets(goal):
     """Pairs explicitly connected by a submit instruction in the same clause."""
     return {(match["id"], _HASH_ID.search(match["button"])[0])

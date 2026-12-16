@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, ValidationError, field_validator
 
 from . import development
+from .development_profiles import PYTHON_BUILD
 from .web_builds import BUILDS, claims_web_build
 from .browser import BrowserCheck, _Report, _Viewport, _valid_selector
 from .protocol import ExecutionError, MAX_FILE_BYTES, Strict, apply_edits, digest, source_path, source_revision
@@ -60,6 +61,20 @@ _SENSITIVE = re.compile(
 def visible_sources(files):
     return {path: data for path, data in files.items()
             if not _PRIVATE_NAME.search(path) and not _SENSITIVE.search(data.decode("utf-8"))}
+
+
+def engineering_environment(files, visible, plan, wheels, sandbox):
+    """Describe the same staged inputs used by the Python probes and final verifier."""
+    restricted = len(visible) != len(files)
+    summary = development.agent_summary(plan, restricted_to=visible if restricted else None)
+    # Named development actions use only the manifest lock. Legacy project
+    # wheels are independent inputs, never approval for those actions.
+    allow = development.command_policy(sandbox)
+    if (wheels and not restricted and plan["image_id"] and "Python" in plan["languages"]
+            and "requirements.lock" not in files and not claims_web_build(files)
+            and (allow is None or allow(PYTHON_BUILD))):
+        summary["project_wheels"] = list(wheels)
+    return summary
 
 
 def require_visible(files):
@@ -153,9 +168,9 @@ def _command(broker, files, action, wheels, cancel):
 def _observe(broker, files, plan, cache, wheels, action, cancel):
     visible = visible_sources(files)
     if action.name == "inspect":
-        summary = development.agent_summary(plan)
+        summary = engineering_environment(files, visible, plan, wheels, broker.sandbox)
         summary.pop("authorization_request", None)
-        summary["actions"] = plan["actions"] if plan["approved"] and len(visible) == len(files) else []
+        summary.setdefault("actions", [])
         return {"files": [{"path": path, "sha256": digest(data), "bytes": len(data)}
                           for path, data in sorted(visible.items())], "development": summary}
     if action.name == "read":
