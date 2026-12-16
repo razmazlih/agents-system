@@ -86,7 +86,8 @@ from execution import web_builds
 from orchestration.engineering_actions import (
     MAX_READ_CHARS, Correction, InspectedEdit, confirmed_draft, develop, fit_work_sources, inspected_sources,
     draft_environment, edit_schema, input_repair_plan, state_edit_schema,
-    inspected_patch_plan, inspection_followup, next_read_page, patch_excerpt, reconsider_probe, visible_patch,
+    inspected_patch_plan, inspection_followup, next_read_page, patch_excerpt, reconsider_probe, rollback_patch_plan,
+    visible_patch,
 )
 from orchestration.action_engine import action_key
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS
@@ -4992,7 +4993,9 @@ class EngineeringRun:
             first_input_failure = (failure and not recovery and journal["decisions"] == 1
                                    and contract and (contract.get("browser") or {}).get("server") == "static"
                                    and _failed_only_browser_text(failure) and "rolled_back" not in diagnostics)
-            if (not state_plan and (first_input_failure or not failure and not contract)
+            restored = (recovery and recovery["strategy"] == "inspect_and_repair" and journal["decisions"] == 2
+                        and not changed and contract and contract.get("browser") and _failed_only_browser_text(failure))
+            if (not state_plan and (restored or first_input_failure or not failure and not contract)
                     and not web and not focused_source and not missing and not need_component
                     and not current.get("failed_patch")):
                 def fits_patch(prompt, trial, schema):
@@ -5001,7 +5004,9 @@ class EngineeringRun:
                     return self._fits(step, prompt, trial, 3600, minimum, budget, **options)
 
                 typed = isinstance(self.gateway, Gateway) and self.gateway.uses_ollama
-                if first_input_failure:
+                if restored:
+                    plan = rollback_patch_plan(current, inputs, diagnostics, sizes, fits=fits_patch, typed=typed)
+                elif first_input_failure:
                     plan = input_repair_plan(current["files"], inputs, diagnostics, sizes,
                                              fits=fits_patch, typed=typed)
                 else:

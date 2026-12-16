@@ -178,6 +178,41 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         failure["failed_actions"][1]["verified_input"]["selector"] = "#different"
         self.assertIsNone(plan(files))
 
+    def test_restored_edit_is_only_a_locator_for_the_current_draft(self):
+        from orchestration.engineering_actions import rollback_patch_plan, visible_patch
+
+        line = "if (visible) showBadge();"
+        prefix = "/* טקסט */\n" * 412
+        script = prefix + line + "\n" + "// preserve\n" * 200
+        rejected = {"path": "views.js", "offset": len(prefix), "rejected_excerpt": "showBadge(true);"}
+        current = {"files": {"views.js": script, "index.html": "unrelated"},
+                   "observation": {"action": "inspect", "ok": True}}
+        inputs = {"requirements": "Hide the badge", "earlier_user_turns": ["Keep keyboard navigation."]}
+
+        def plan(changes, room=2000):
+            return rollback_patch_plan(current, inputs, {"rolled_back": {"changes": changes}}, {},
+                                       fits=lambda _, d, __: len(d["source_windows"]["views.js"]) < room, typed=True)
+
+        _, data, schema = plan([rejected])
+        self.assertEqual(data["earlier_user_turns"], inputs["earlier_user_turns"])
+        windows = data["source_windows"]
+        self.assertEqual(list(windows), ["views.js"])
+        window = windows["views.js"]
+        self.assertTrue(script.startswith(window, data["read_offset"]))
+        self.assertIn(line, window)
+        self.assertLess(len(window), 2000)
+        self.assertIn("index.html", str(schema))
+        patch = {"action": "patch", "path": "views.js", "old": line, "new": "hideBadge();"}
+        self.assertTrue(visible_patch(patch, windows))
+        self.assertFalse(visible_patch(dict(patch, old=rejected["rejected_excerpt"]), windows))
+        self.assertFalse(visible_patch(dict(patch, action="write"), windows))
+        self.assertIsNone(plan([rejected], room=400))
+        for changes in ([], [rejected, rejected], [dict(rejected, path="index.html")],
+                        [dict(rejected, offset=-1)], [dict(rejected, offset=len(script) + 1)]):
+            self.assertIsNone(plan(changes))
+        current["observation"] = {"action": "read", "ok": True}
+        self.assertIsNone(plan([rejected]))
+
     def test_large_first_read_can_be_followed_by_a_different_file_without_mixing_actions(self):
         from orchestration.engineering_actions import inspected_patch_plan
         script = "x" * 6300
@@ -1127,6 +1162,34 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(correction.count(original), 1)
         self.assertNotIn(other, correction)
         self.assertEqual([call["action"]["name"] for call in self.calls], ["inspect"])
+
+    async def test_inspection_after_rollback_can_patch_from_the_restored_window(self):
+        before, edit = "// notes\n" * 460, "row.hidden = hasItems;"
+        source = before + edit + "\n" + "// footer\n" * 150
+        previous = [{"path": "display.js", "content": source, "expected_sha256": None},
+                    {"path": "index.html", "content": '<script src="display.js"></script>', "expected_sha256": None}]
+        diagnosis = {"rolled_back": {"changes": [{"path": "display.js", "offset": len(before),
+                                                   "rejected_excerpt": "row.hidden = true;"}]},
+                     "candidate_recovery": {"strategy": "inspect_and_repair", "reason": "repeated_failure"},
+                     "browser": {"error": "browser_assertion_failed"},
+                     "failed_actions": [{"action": {"type": "expect_text", "selector": "#list", "text": "New"}}]}
+        contract = {"browser": {"server": "static", "entry": ".", "actions": []},
+                    "source_files": ["display.js"]}
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        runner._fits = lambda *args, **kwargs: True
+        change = {"action": "patch", "path": "display.js", "old": edit, "new": "row.hidden = !hasItems;"}
+        runner._generate = AsyncMock(return_value=SimpleNamespace(text=json.dumps(change), model="fixture"))
+        result = await runner._work(EngineeringPlan().nodes[2], "Display the list", {"base": BASE, "files": []},
+                                    SCOPE, "home", "run", RunBudget(24000), lambda *args: None, context=[],
+                                    replies=None, memory=None, state=None, persist=None, contract=contract,
+                                    previous=previous, failure=json.dumps(diagnosis), initial={"action": "inspect"})
+        runner._generate.assert_awaited_once()
+        data = json.loads(runner._generate.await_args.args[2])
+        self.assertIn(edit, data["source_windows"]["display.js"])
+        self.assertEqual(data["failure_evidence"], diagnosis)
+        self.assertEqual(result["edits"][0]["content"], source.replace(edit, change["new"]))
+        self.assertEqual(result["edits"][1], previous[1])
+        self.assertEqual([row["action"]["name"] for row in self.calls], ["inspect", "inspect"])
 
     async def test_constrained_repair_keeps_user_requirements_and_one_complete_relevant_file(self):
         target = "def display(x):\n    return str(x)\n" + "# notes\n" * 310
