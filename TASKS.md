@@ -2,6 +2,9 @@
 
 ## Workspace continuity
 
+- [x] Preserve the first draft through a pre-admission cancellation, separate deliberate retries from accidental duplicates and reject stale shared previews.
+- [ ] Test revocation during a real multi-chat build in the independent evaluation environment.
+
 - [x] Give the development and verification steps the same bounded project evidence. Reject a stale decision on resume or promotion.
 - [ ] Qualify new multi-state interactions across unrelated applications, ambiguous decision text and larger repositories.
 
@@ -14,7 +17,16 @@
 
 - [x] Bind automatic search to the originating turn. Replay nested records, follow-ups, user exclusions, redirects and public controls through a synthetic transport.
 - [x] Return uncovered research details to the approved search loop and failed development probes to the current draft.
-- [ ] Complete the frozen 48-task comparison, the Relay side of the software trials and the controlled learning study. Recheck false positives and independent privacy cases before broader live research.
+- [x] Score the 48-task internal conversation comparison, run the software comparisons with the restricted SDK and record the controlled learning rejection. [Stabilization evidence](docs/validation/relay-stabilization-2026-12-16.md)
+- [ ] Separate repository test preservation from evidence for a new requirement. Block any claim of new coverage when the same checks also pass on counterexamples.
+- [ ] Compare alternate passages from the same approved page when the first excerpt names the subject but lacks the relevant outcome.
+- [ ] Reproduce the failed SQLite implementation and the two-turn expenses case with bounded action diagnostics before attributing the failures to a model.
+- [ ] Distinguish state conflicts in browser plans by the affected step. Check legitimate no-ops and reverse transitions together on fresh projects, with a negative control that cannot change state.
+- [ ] Disable stale managed-application controls while adoption is pending and test rejection recovery with a delayed response.
+- [ ] Qualify outbound data minimization and public reachability independently. Four public comparison tasks lacked supporting sources.
+- [ ] Distinguish a user constraint on product behavior from a prohibition on changing code. Keep ambiguous writes blocked and offer a scoped clarification.
+- [ ] Derive the generated title from the accepted first message after a cancelled send. Preserve user-specified titles and creation receipt replay.
+- [ ] Measure pre-dispatch resource recovery with conflicting resident windows under cancellation, workload changes and project revocation.
 
 - [x] Trace the evidence reaching the writer and reviewer. Exercise repair failure, invalidated streaming, restart, stale observations, source conflicts and context corrections. [Experiment record](docs/validation/adaptive-conversation-2026-12-16.md)
 - [ ] Establish generalization with a separate evaluator in control of the original ledger, unseen inputs and rubric. Retain all failed and interrupted outcomes.

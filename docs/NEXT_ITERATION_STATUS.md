@@ -1,5 +1,9 @@
 # Engineering checkpoint
 
+## Stabilization candidate · 2026-12-16
+
+The [internal report](validation/relay-stabilization-2026-12-16.md) identifies the comparison revision, subsequent retry fix, tested code `6b1df214047efd839a1eb262c5930635912d171a` and open gates. Reproduce a failure against its recorded revision. Keep the internal trials separate from the independent ledger. Use disposable state and the [private evaluation protocol](CODEX_COMPARISON.md) for qualification. No runtime policy was promoted.
+
 ## Quick Start and retained source · 2026-12-16
 
 See the [two-chat exercise and recovery limits](validation/project-continuity-2026-12-16.md). Workbench schema v19 adds the project revision index. Restart testing uses disposable, matching workbench and broker generations. Keep old-format backups for rollback. Recheck new builds, project-level decisions, stale drafts and broker restoration on the frozen revision. The private acceptance ledger remains outside this checkout.

@@ -1,5 +1,17 @@
 # Status
 
+## Stabilization candidate · 2026-12-16
+
+The [Hebrew report](docs/validation/relay-stabilization-2026-12-16.md) and [engineering notes](docs/validation/relay-engineering-evidence-2026-12-16.md) separate the comparison snapshots from tested runtime `6b1df214047efd839a1eb262c5930635912d171a`. The new admission check sizes native Ollama requests with the actual context window. It retains the ordinary rejection path when an existing runner has a different window and the machine lacks headroom. A bounded file list can narrow an explicit repair. Denials and conflicting paths remain enforced before planning.
+
+For the internal 48-task comparison the direct model completed 13 tasks fully, main completed 11 and the conversation snapshot completed 24. That snapshot had four material inventions. The four public research tasks lacked supporting citations. In the paired eight-project transfer set, Relay completed two and the restricted OpenHands SDK completed three. The earlier six-case measurement lost Relay telemetry at the client. A separate development check also found zero repairs there. The learning experiment rejected a regression.
+
+The public regression verified 19 of 20 development cases. One continuation completed without a verified edit. The separate four-lane model gate failed on expenses. The invoice repair passed external checks, but the discount follow-up failed the independent calculation after both original tests passed. A static npm build passed on the downloaded bytes. The SQLite exercise and the public research gate requiring supported model citations failed. The protected acceptance score is unknown.
+
+Chrome with local Auto verified a two-chat Quick Start update after restart. External checks on the downloaded versions passed 18/18 and 38/38 across two widths. A new Hebrew weaving tool passed 28 initial checks, but its undo update failed twice during test planning. A separate three-turn chat recalled the revised workshop count after reconnection and retained Hebrew wording errors.
+
+Internal use should remain supervised. The report lists the public regression, browser and local model runs by revision. The protected evaluation, independent reviews, real-world qualification and learned-policy transfer are open. There was no deployment, installation or policy promotion.
+
 ## Evidence across project chats · 2026-12-16
 
 A real browser run caught a false delivery when a check designer guessed the value of a saved project decision. The editor and designer now receive the same bounded evidence. A corrected decision was retrieved after restart in a second project, and the downloaded revision passed 38 external browser assertions. In a controlled repair replay Relay preserved a useful change when the model tried to restore the exact failed files. [Development results, counterexamples and limits](docs/validation/project-evidence-2026-12-16.md)

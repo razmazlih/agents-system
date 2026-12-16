@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Use the [stabilization evidence](docs/validation/relay-stabilization-2026-12-16.md) to prioritize false deliveries, repeatable recovery and supported project types. Measure the cost of verification on ordinary conversation separately from multi-file work. Require a new independent privacy assessment before expanding automatic outbound search. Keep dependency selection limited to reviewed environments until a package resolver, isolated cache, explicit grant and rollback have been qualified together.
+
 Measure how often both the developer and verifier preserve a relevant, revised decision in a new chat. Track incorrect verified claims separately from blocked drafts.
 
 Keep the project as the unit of version ownership. Test multi-chat edits with concurrent writers, recovery from old backups, renewed ZIPs and explicit user decisions. Before supporting [linked host folders](docs/ENGINEERING.md#project-continuity), qualify directory grants, revocation, import checks and safe publication on each supported host.
