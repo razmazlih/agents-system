@@ -51,6 +51,22 @@ def _symbols(path, text):
             yield number, match[1], True
 
 
+def symbol_offsets(path, text):
+    """Offer bounded character positions for a current draft, preferring outer declarations."""
+    lines = text.splitlines(keepends=True)
+    offsets = []
+    start = 0
+    for line in lines:
+        offsets.append(start)
+        start += len(line)
+    candidates = []
+    for number, name, _ in _symbols(path, text):
+        if 0 < number <= len(lines) and len(name) <= 48:
+            line = lines[number - 1]
+            candidates.append((len(line) - len(line.lstrip()), offsets[number - 1], name))
+    return [[name, offset] for _, offset, name in sorted(candidates)[:_MAX_HITS]]
+
+
 def search(files, query, kind):
     if (not isinstance(query, str) or not query.strip() or len(query) > 160 or "\x00" in query
             or kind not in ("symbol", "text")):

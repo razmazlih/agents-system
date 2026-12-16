@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from execution.development_lock import staged_versions
 from execution.protocol import Candidate, ExecutionError, SourceEdit, digest, source_path
+from execution.source_index import symbol_offsets
 from orchestration.action_engine import action_key, run_actions
 from orchestration.reports import InvalidReport
 from orchestration.repository_agent import development_summary
@@ -274,7 +275,13 @@ def inspected_patch_plan(current, inputs, sizes, *, fits, typed):
             or feedback and feedback not in ("repeated_action", "output_truncated_use_shorter_edit",
                                                "patch_visible_source_only")):
         return None
-    if last.get("written") not in current["files"] and not (
+    changes = current.get("changes", {})
+    revisiting = len(changes) > 1 and material.keys() == changes.keys()
+    selected = last.get("path")
+    focus_read = (revisiting and last.get("action") == "read" and last.get("ok") and selected in current["files"]
+                  and last.get("content") and type(last.get("offset")) is int and last["offset"] >= 0
+                  and material[selected].startswith(last["content"], last["offset"]))
+    if not focus_read and last.get("written") not in current["files"] and not (
             last.get("action") == "read" and last.get("ok") and last.get("path") in current["read"]
             and last.get("next_offset") is None and last.get("content")
             and last.get("content") == material[last["path"]][last["offset"]:]):
@@ -283,20 +290,29 @@ def inspected_patch_plan(current, inputs, sizes, *, fits, typed):
     trial = dict(inputs, changed_files=current.get("changes", {}), source_windows=windows, feedback=feedback)
     if unread := [p for p in sizes if p not in material]:
         trial["unread"] = unread
-    schema = {"type": "object", "properties": {
-        "action": {"type": "string", "enum": ["patch", "read", "submit", "search", "inspect"]},
-        "path": {"type": "string", "enum": list(sizes)},
-        "old": {"type": "string"}, "new": {"type": "string"},
-        "offset": {"type": "integer"}, "query": {"type": "string"}},
-        "required": ["action"], "additionalProperties": False} if typed else None
-    if typed and len(material) == 1 and unread:
-        schema = edit_schema(material, sizes)
+    # Keep the same disjoint actions when the writer moves to a second file.
+    # A query belongs to search and a patch can address only inspected source.
+    schema = edit_schema(material, sizes) if typed else None
     paths = sorted(material, key=lambda p: (p in current["files"], p != last.get("written"), len(material[p])))
-    changes = current.get("changes", {})
-    if len(changes) > 1 and material.keys() == changes.keys():
+    if revisiting:
         # Budget across edits before spending the context on a single file.
         # The ledger is clipped mid-token and must not masquerade as patchable source.
+        if focus_read:
+            windows[selected] = last["content"]
+            trial["read_offset"] = last["offset"]
+            if last.get("next_offset") is not None:
+                trial["next_offset"] = last["next_offset"]
+            prompt = (_PATCH_WINDOW + " This is the exact range you requested in the current draft. "
+                      "Implement the missing part here with a small patch if visible. Only source_windows is editable.")
+            return (prompt, trial, schema) if fits(prompt, trial, schema) else None
         trial["changed_files"] = list(changes)
+        path = last.get("written")
+        prompt = _PATCH_WINDOW
+        if path in changes and len(material[path]) > MAX_READ_CHARS:
+            if locations := symbol_offsets(path, material[path]):
+                trial["symbol_offsets"] = {path: locations}
+                prompt += (" Use read with path and a character offset from symbol_offsets "
+                           "to inspect the missing behavior directly. Patch it once visible.")
         for count in (1800, 1200, 900, 640):
             windows.clear()
             for path in paths[:4]:
@@ -307,8 +323,10 @@ def inspected_patch_plan(current, inputs, sizes, *, fits, typed):
                 pos = body.index(snippet)
                 start = min(max(0, pos - count // 6), max(0, len(body) - count))
                 windows[path] = body[start:start + count]
-            if fits(_PATCH_WINDOW, trial, schema):
-                return _PATCH_WINDOW, trial, schema
+            if fits(prompt, trial, schema):
+                return prompt, trial, schema
+        if trial.pop("symbol_offsets", None) and fits(_PATCH_WINDOW, trial, schema):
+            return _PATCH_WINDOW, trial, schema
         return None
     for path in paths[:4]:
         body = material[path]

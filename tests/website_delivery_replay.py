@@ -32,7 +32,7 @@ from tests.test_hardware_resources import mac
 from scripts.accept_development import services
 from scripts.accept_website import fetch_delivery, need
 from scripts.check_application_preview import chromium_check
-from scripts.static_preview import fetch_static_preview
+from scripts.static_preview import fetch_static_preview, project_preview_scope
 from scripts.validation_evidence import revision, write_receipt
 from tests.website_delivery_cases import CASES, SHIFT_BROKEN, independent_actions, plan
 
@@ -303,7 +303,9 @@ async def submit_case(relay, delivery, output, case, cli, chromium, receipt, *, 
         receipt["chat_delivery_links"] = True
         receipt["chat_retained_workspace"] = True
     observed = delivery.last_preview
-    exported, policies = await fetch_static_preview(artifact, observed, project, conversation["id"])
+    builds = (await relay.get(f"/api/projects/{project}/engineering/builds")).raise_for_status().json()
+    scope = project_preview_scope(project, conversation["id"], start["id"], run, events, builds["builds"])
+    exported, policies = await fetch_static_preview(artifact, observed, project, scope)
     need((policies is not None) == (case == "shifts"), "unexpected_static_storage_policy")
     need(exported.keys() == expected.keys()
          and all(value.strip() == expected[name].strip().encode() for name, value in exported.items()),

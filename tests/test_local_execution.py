@@ -14,7 +14,7 @@ from execution.protocol import fingerprint
 from models import Gateway
 from scripts import accept_expenses, accept_website
 from scripts.accept_development import ObservedDelivery
-from scripts.static_preview import fetch_static_preview
+from scripts.static_preview import fetch_static_preview, project_preview_scope
 from scripts import accept_local_execution as gate
 from scripts.acceptance_profile import AcceptanceProfile
 
@@ -140,6 +140,32 @@ class ExpensePreviewTests(unittest.IsolatedAsyncioTestCase):
         delivery = self.service.publish("one", self.files, isolated_storage=storage, storage_scope=scope)
         delivery.update(revision=revision, source_sha256=fingerprint(self.files))
         return delivery, self.service.last_preview
+
+    def test_preview_scope_comes_from_the_admitted_run_and_matching_project_head(self):
+        chat, scope, revision, parent = (digit * 32 for digit in "1234")
+        head = {"revision": revision, "parent_revision": parent, "source_sha256": "a" * 64, "sha256": "b" * 64}
+        route = {"mode": "engineering", "project_scope": scope, "base": {"revision": parent}}
+        evidence = {"revision": revision, "source_sha256": head["source_sha256"], "archive_sha256": head["sha256"]}
+        result = {"verification": {"status": "passed"}, "simulated": False, "delivery": head, "engineering": evidence}
+        run = {"id": "run", "strategy": "engineering", "project": "one", "status": "completed",
+               "conversation": chat, "result": result, "delivery_route": route}
+
+        def checked(*, prior=None, pinned=route, copies=1, current=head, **changes):
+            events = [{"kind": "delivery.route", "detail": pinned}] * copies
+            return project_preview_scope("one", chat, "run", {**run, "delivery_route": pinned, **changes},
+                                         events, [current], prior=prior)
+
+        self.assertEqual(checked(prior=scope), scope)
+        for change in (dict(project="two"), dict(id="other"), dict(conversation="other"),
+                       dict(copies=0), dict(copies=2), dict(prior="5" * 32), dict(pinned=dict(route, base=None)),
+                       dict(pinned=dict(route, project_scope=chat)), dict(pinned=dict(route, project_scope=None)),
+                       dict(delivery_route=dict(route, project_scope="5" * 32)),
+                       dict(current=dict(head, revision=parent)), dict(current=dict(head, parent_revision=None)),
+                       dict(current=dict(head, sha256="c" * 64)), dict(current=dict(head, source_sha256="c" * 64)),
+                       dict(result=dict(result, simulated=True)),
+                       dict(result=dict(result, engineering=dict(evidence, revision=parent)))):
+            with self.subTest(keys=list(change)), self.assertRaises(accept_website.Failed):
+                checked(**change)
 
     async def test_bound_storage_and_opaque_policies_cannot_substitute_for_each_other(self):
         delivery, observed = self.issue(True)

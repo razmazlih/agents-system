@@ -47,6 +47,41 @@ class ReverseChecks(unittest.TestCase):
                           {"#shelf": "#shelf > li:first-child"}})
         self.assertEqual(form_locators("Keep #shelf unchanged.", setup), {"prior_form": setup})
 
+    def test_prior_submit_comparisons_disclose_only_stable_ids_and_preserve_match_kind(self):
+        from orchestration.browser_state_checks import form_locators, repeated_form
+
+        def saved(text):
+            return [{"type": "fill", "selector": "#location", "text": text},
+                    {"type": "click", "selector": "#add"},
+                    {"type": "expect_text", "selector": "#rows", "text": text}]
+        actions = [*saved("private input"),
+                   {"type": "expect_text_exact", "selector": "#size", "text": "previous value"},
+                   *saved("another private value"),
+                   {"type": "expect_text_exact", "selector": "#size", "text": "private count"},
+                   {"type": "expect_text", "selector": "div.user-info", "text": "private"},
+                   {"type": "navigate", "path": "/"},
+                   {"type": "expect_text_exact", "selector": "#name", "text": "secret"}]
+        setup = repeated_form(actions)
+        self.assertEqual(form_locators("Add ordering", setup, actions), {
+            "prior_form": {"fields": ["#location"], "submit": "#add", "result": "#size"},
+            "prior_submit_observations": {"expect_text": ["#rows"], "expect_text_exact": ["#size"]},
+        })
+        self.assertNotIn("prior_submit_observations", form_locators("Reorder", dict(setup, result="#size"), actions))
+        self.assertEqual(form_locators("Check #rows > .row", setup, actions)["record_label_checks"],
+                         [{"under_requested_condition": ["expect_text", "#rows > .row", "matching label"],
+                           "whole_collection": ["expect_text", "#rows", "each visible label"]}])
+        unchanged = [dict(a, text="same heading") if a.get("selector") == "#size" else a for a in actions]
+        self.assertNotIn("result", form_locators("Reorder", setup, unchanged)["prior_form"])
+        self.assertNotIn("result", form_locators("Reorder", setup, actions[:4])["prior_form"])
+        changed = {"type": "click_expect_change", "selector": "#add", "result_selector": "#size", "text": "another"}
+        for step in (dict(changed, selector="#clear"), dict(changed, text_parts=["x", "y"]), changed):
+            evidence = form_locators("Reorder", setup, actions[:4] + [step])
+            self.assertEqual("result" in evidence["prior_form"], step == changed)
+        for kind, target in (("expect_text_exact", "#other"), ("expect_text", "#size")):
+            extra = {"type": kind, "selector": target, "text": "private"}
+            ambiguous = form_locators("Reorder", setup, actions[:-2] + [extra, dict(extra, text="changed")])
+            self.assertNotIn("result", ambiguous["prior_form"])
+
     def test_unambiguous_one_named_checkbox(self):
         field = {"id": "local", "tag": "input", "type": "checkbox"}
         self.assertEqual(requested_checkbox({"a": [field]}, {"#local"}), "#local")

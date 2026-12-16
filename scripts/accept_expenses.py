@@ -9,7 +9,7 @@ from execution.browser import BrowserCheck, check_browser
 from scripts import accept_website as website
 from scripts.accept_development import services
 from scripts.accept_repository_model import observe_run
-from scripts.static_preview import fetch_static_preview
+from scripts.static_preview import fetch_static_preview, project_preview_scope
 
 
 BUILD = """אני רוצה שתיצור לי מערכת לניהול הוצאות.
@@ -130,6 +130,7 @@ async def attempt(root, sandbox, model_settings, model, observation, *, provenan
         chat = f"{base}/{created['id']}"
         previous = None
         previous_publication = None
+        project_scope = None
         for name, goal in (("build", BUILD), ("search", FOLLOW_UP)):
             started = monotonic()
             turn = {"turn": name, "submitted": False}
@@ -153,13 +154,16 @@ async def attempt(root, sandbox, model_settings, model, observation, *, provenan
                 website.need(result["verification"]["status"] == "passed", "expense_completion_gate_not_passed")
                 artifact = result["delivery"]
                 publication = delivery.last_preview
-                files, policies = await fetch_static_preview(artifact, publication, project, created["id"])
+                builds = (await api.get(f"/api/projects/{project}/engineering/builds")).raise_for_status().json()
+                project_scope = project_preview_scope(project, created["id"], body["id"], run, events,
+                                                      builds["builds"], prior=project_scope)
+                files, policies = await fetch_static_preview(artifact, publication, project, project_scope)
                 turn["preview_policy"] = "isolated_storage" if policies is not None else "opaque"
                 website.need(artifact["parent_revision"] == (previous["revision"] if previous else None),
                              "expense_revision_parent_mismatch")
                 if previous:
                     website.need(artifact["source_sha256"] != previous["source_sha256"], "expense_revision_did_not_change")
-                    await fetch_static_preview(previous, previous_publication, project, created["id"])
+                    await fetch_static_preview(previous, previous_publication, project, project_scope)
                     turn["previous_download_preserved"] = True
                 turn["artifact"] = {key: artifact[key] for key in
                                     ("revision", "parent_revision", "source_sha256", "sha256", "bytes")}

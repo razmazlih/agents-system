@@ -5081,6 +5081,48 @@ function render() { output.textContent = price.value * quantity.value; }
         )
         self.assertEqual(edits, [markup, dict(script, content=fixed + "\n")])
 
+    async def test_denied_storage_keeps_large_script_in_scope_without_authorizing_unseen_edits(self):
+        from orchestration.engineering import _apply_replacements
+
+        access = "const store = window.localStorage;"
+        fixed = "let store; try { store = window.localStorage; } catch {}"
+        source = ("// unrelated\n" * 380 + access + "\n" + "// preserved\n" * 410
+                  + "showCount();\n" + "// tail\n" * 300)
+        script = {"path": "view.js", "content": source, "expected_sha256": None}
+        markup = dict(HTML, content='<output id="count"></output><script src="view.js"></script>')
+        actions = [
+            {"type": "click_expect_change", "selector": "#next", "result_selector": "#count", "text": "1"},
+            {"type": "navigate", "path": "/"},
+            {"type": "expect_text_exact", "selector": "#count", "text": "1"},
+        ]
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertEqual(data["target_file"], "view.js")
+            self.assertEqual(data["storage_fallback"]["without_storage"], "failed")
+            self.assertNotIn("current_source", data)
+            visible = data["source_excerpts"]
+            self.assertTrue(any(access in part for part in visible))
+            with self.assertRaisesRegex(InvalidReport, "provided source"):
+                _apply_replacements(source, [{"old": "showCount();", "new": "reset();"}], visible=visible)
+            return SimpleNamespace(
+                text=json.dumps({"replacements": [{"old": access, "new": fixed}]}),
+                provider="local", model="fixture", simulated=False,
+                input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1,
+            )
+
+        design = {"browser": dict(BROWSER, actions=actions, require_storage_fallback=True),
+                  "single_file": False, "source_files": ["view.js", "index.html"], "build_outputs": []}
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(max_tokens=6400), lambda *_: None
+        goal = "Keep the counter after reload and working when storage is blocked."
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        edits = await adapter._implementation(
+            plan.nodes[2], goal, design, {"files": [], "wheels": []}, budget, emit,
+            previous=[markup, script], failure=json.dumps({"browser": {"error": "storage_fallback_failed"}}),
+        )
+        self.assertEqual(edits, [markup, dict(script, content=source.replace(access, fixed))])
+
     async def test_missing_dynamic_output_after_a_verified_click_routes_to_its_script(self):
         script = {"path": "app.js", "content": "const add = document.getElementById('add');"}
         markup = {"path": "index.html", "content": (

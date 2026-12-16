@@ -10,6 +10,30 @@ import httpx
 from scripts import accept_website as website
 
 
+def project_preview_scope(project, conversation, run_id, run, events, builds, *, prior=None):
+    """Pin the origin to the admitted writer and committed version, independently of the publisher."""
+    need = website.need
+    routes = [event["detail"] for event in events if event["kind"] == "delivery.route"]
+    need(project != "default" and run.get("project") == project and run.get("conversation") == conversation
+         and run.get("id") == run_id and run.get("status") == "completed" and run.get("strategy") == "engineering"
+         and len(routes) == 1 and routes[0] == run.get("delivery_route")
+         and routes[0].get("mode") == "engineering", "preview_run_identity")
+    route = routes[0]
+    scope = route.get("project_scope")
+    need(isinstance(scope, str) and re.fullmatch("[a-f0-9]{32}", scope) and scope != conversation
+         and (prior is None or scope == prior), "preview_project_scope")
+    result = run["result"]
+    artifact, evidence = result["delivery"], result["engineering"]
+    need(builds and result.get("simulated") is False and (result.get("verification") or {}).get("status") == "passed"
+         and artifact["parent_revision"] == (route.get("base") or {}).get("revision")
+         and artifact["revision"] == evidence["revision"]
+         and artifact["source_sha256"] == evidence["source_sha256"]
+         and artifact["sha256"] == evidence["archive_sha256"]
+         and all(builds[0][key] == artifact[key] for key in
+                 ("revision", "parent_revision", "source_sha256", "sha256")), "preview_project_revision")
+    return scope
+
+
 async def fetch_static_preview(delivery, observed, project, conversation):
     """Choose policy from the disposable publisher's receipt, never from the untrusted frame."""
     need = website.need

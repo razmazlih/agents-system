@@ -133,7 +133,13 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         _, data, schema = choose(read)
         self.assertEqual(data["source_windows"], {"index.html": "form", "view.js": source[-1800:]})
         self.assertEqual(data["replies"], inputs["replies"])
-        self.assertNotIn("write", schema["properties"]["action"]["enum"])
+        self.assertEqual({v["properties"]["action"]["enum"][0] for v in schema["anyOf"]},
+                         {"patch", "read", "submit", "search", "inspect"})
+        for action in schema["anyOf"]:
+            fields = action["properties"]
+            self.assertFalse(action["additionalProperties"])
+            self.assertEqual(set(fields), set(action["required"]))
+            self.assertEqual("query" in fields, fields["action"]["enum"] == ["search"])
         self.assertIsNone(choose(read, limit=5))
         self.assertIsNone(choose(dict(read, content="a mismatched tail")))
         self.assertIsNone(choose({"action": "search", "ok": True, "matches": []}))
@@ -161,6 +167,40 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(fields["path"]["enum"], ["core.ts"])
         self.assertTrue(any(v["properties"].get("path", {}).get("enum") == ["core.ts", "page.htm"]
                             and v["properties"]["action"]["enum"] == ["read"] for v in schema["anyOf"]))
+
+    def test_revisit_large_draft_keeps_current_symbols_and_the_requested_range(self):
+        from orchestration.engineering_actions import inspected_patch_plan, visible_patch
+
+        recent = "const format = value => String(value);"
+        locals_ = "".join(f"    const item{n} = {n};\n" for n in range(50))
+        prefix = "// נתון\n" + recent + "\n" + locals_ + "/* omitted */\n" * 360
+        body = prefix + "function headline() { return 'draft' }\n" + "// footnote\n" * 300
+        files = {"summary.js": body, "notes.txt": "current notes"}
+        state = {"files": files, "read": {"summary.js": "older"}, "action_engine": {"feedback": None},
+                 "observation": {"written": "summary.js"}, "changes": {"summary.js": recent, "notes.txt": "notes"}}
+        def plan():
+            return inspected_patch_plan(state, {"requirements": "Format the headline"},
+                                        {p: len(s) for p, s in files.items()}, typed=True, fits=lambda *args: True)
+
+        _, data, schema = plan()
+        self.assertIn(["headline", len(prefix)], data["symbol_offsets"]["summary.js"])
+        self.assertEqual(len(data["symbol_offsets"]["summary.js"]), 40)
+        for variant in schema["anyOf"]:
+            if variant["properties"]["action"]["enum"] == ["read"]:
+                self.assertNotIn("query", variant["properties"])
+        state["observation"] = read = {"action": "read", "path": "summary.js", "ok": True, "offset": len(prefix),
+                                       "content": body[len(prefix):len(prefix) + 500], "next_offset": len(prefix) + 500}
+        _, data, _ = plan()
+        self.assertEqual(data["next_offset"], read["next_offset"])
+        self.assertNotIn("symbol_offsets", data)
+        def can_patch(anchor):
+            return visible_patch({"action": "patch", "path": "summary.js", "old": anchor}, data["source_windows"])
+        self.assertEqual(data["changed_files"]["summary.js"], recent)
+        self.assertFalse(can_patch(recent))
+        self.assertTrue(can_patch("return 'draft'"))
+        self.assertFalse(can_patch("/* omitted */\n" * 25))
+        state["observation"] = dict(read, content="obsolete")
+        self.assertIsNone(plan())
 
     def test_revisiting_edits_shares_the_window_and_does_not_offer_clipped_change_logs_as_source(self):
         from orchestration.engineering_actions import inspected_patch_plan, visible_patch

@@ -33,13 +33,46 @@ def repeated_form(actions):
     return None
 
 
-def form_locators(goal, setup):
-    """Pair a requested qualified descendant with its collection, without values."""
+def form_locators(goal, setup, actions=()):
+    """Keep the comparison semantics of verified form outputs without their values."""
     pairs = {}
     for parent, sub in re.findall(r"(#[A-Za-z][\w-]{0,63})((?:[ \t]*>[ \t]*[A-Za-z.:#][\w.:#-]{0,63}){1,3})", goal):
         if len(parent + sub) <= 160 and len(pairs) < 4:
             pairs[parent] = parent + sub
-    return {"prior_form": setup, **({"container_to_restricted_selector": pairs} if pairs else {})}
+    result = {"prior_form": setup, **({"container_to_restricted_selector": pairs} if pairs else {})}
+    if "result" not in setup:
+        # A plain click has no exact result locator. Do not imply that an
+        # assertion about part of a record was an exact match for its owner.
+        submitted = False
+        exact_samples = {}
+        for action in actions:
+            kind, target = action.get("type"), action.get("selector")
+            if kind in ("expect_text", "expect_text_exact"):
+                if submitted and _ID.fullmatch(target or "") and target not in setup["fields"]:
+                    outputs = result.setdefault("prior_submit_observations", {})
+                    selectors = outputs.setdefault(kind, [])
+                    if target not in selectors:
+                        selectors.append(target)
+                    if kind == "expect_text_exact" and isinstance(action.get("text"), str):
+                        exact_samples.setdefault(target, set()).add(action["text"])
+            else:
+                submitted = target == setup["submit"] and kind in ("click", "click_expect_change")
+                if submitted and kind == "click_expect_change" and not action.get("text_parts"):
+                    locator = action.get("result_selector")
+                    if (_ID.fullmatch(locator or "") and locator not in setup["fields"]
+                            and isinstance(action.get("text"), str)):
+                        exact_samples.setdefault(locator, set()).add(action["text"])
+        observations = result.get("prior_submit_observations", {})
+        partial = observations.get("expect_text", ())
+        exact = [selector for selector, samples in exact_samples.items()
+                 if len(samples) > 1 and selector != setup["submit"] and selector not in partial]
+        if len(exact) == 1:
+            result["prior_form"] = dict(setup, result=exact[0])
+        if rows := [s for s in partial if s in pairs]:
+            result["record_label_checks"] = [
+                {"under_requested_condition": ["expect_text", pairs[s], "matching label"],
+                 "whole_collection": ["expect_text", s, "each visible label"]} for s in rows]
+    return result
 
 
 def bind_input_transitions(actions):
