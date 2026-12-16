@@ -27,7 +27,7 @@ _OPT_OUT = re.compile(
 _RESTRICTED_ACCESS = re.compile(
     r"\b(?:avoid|without|no|never|do not|don['’]t|must not|refrain from)\s+"
     r"(?:(?!but\b|except\b|and\b|other\b)[\w'-]+\s+){0,7}"
-    r"(?:web(?:sites?)?|internet|network|brows\w+|search\w*|external sources?|lookups?|"
+    r"(?:web(?:sites?)?|internet|network|brows\w+|search\w*|external (?:sources?|calls?|access)|lookups?|"
     r"online (?:research|sources?|lookup))\b|"
     r"\b(?:(?:from|using) (?:your )?(?:own |existing |prior )?knowledge only|"
     r"only (?:from|using) (?:your )?(?:own |existing |prior )?knowledge|"
@@ -36,8 +36,10 @@ _RESTRICTED_ACCESS = re.compile(
     r"(?:(?!אבל\b|למעט\b|אלא\b)[א-ת]+\s+){0,5}"
     r"(?:[מלב]?ה?(?:רשת|אינטרנט|גוגל|ווב|אונליין|חיפוש(?:ים)?|גלישה|מנועי? חיפוש|אתרים|אתרי אינטרנט|"
     r"שאילתות|מקורות (?:חיצוניים|מבחוץ|מהרשת|באינטרנט))|[תל]חפש[וי]?|[תל]גלו?ש[וי]?)\b|"
-    r"\b(?:רק (?:לפי ה|על סמך ה|מה?)ידע (?:שלך|קיים|הקיים|פנימי|הפנימי)|"
-    r"מה?ידע (?:הקיים|שלך|הפנימי) בלבד|במצב לא מקוון)\b")
+    r"\b(?:ו?רק (?:לפי ה|על סמך ה|מה?|על ה)ידע (?:שלך|קיים|הקיים|פנימי|הפנימי)|"
+    r"מה?ידע (?:הקיים|שלך|הפנימי) בלבד|(?:במצב |הישאר |תישאר )(?:לא מקוון|אופליין)|"
+    r"(?:אל|לא|אין) (?:[א-ת]+ ){0,2}(?:לחפש|תחפש|תבדוק) מחוץ ל|"
+    r"(?:ללא|בלי|הימנע[וי]?|תימנע[וי]?|להימנע) מ?(?:גלישה|חיפושים?|אינטרנט|רשת))\b")
 _PRIVATE_CONTEXT = re.compile(
     r"@|```|(?<![\w./-])(?:~/|/(?:users|home|private|etc|tmp|volumes|mnt|media)/|[a-z]:[\\/]|/(?:[\w.-]+/){2,})|"
     r"\b(?:localhost|127\.0\.0\.1|password|bearer|api[_ -]?key|access[_ -]?token|secret|"
@@ -461,10 +463,22 @@ _QUERY_RESTRICTION = re.compile(
     r"|(?:using|via|through|on|דרך|באמצעות)\s+[^\s,.;!?]+\s+(?:only|exclusively|בלבד))\b")
 
 
+_PAGE = r"(?:address|url|link|location|page|document|resource)"
+_HE_PAGE = r"(?:כתובת|דף|עמוד|קישור|מסמך|לינק)"
+_EXACT_SOURCE = re.compile(
+    rf"\b(?:only|just|solely|exclusively|limit\w* to|confine\w* to|one|single|exact|precise|original|no other) "
+    rf"(?:[a-z'-]+ ){{0,3}}{_PAGE}\b|\b{_PAGE} (?:[a-z'-]+ ){{0,2}}(?:only|alone|exclusively)\b|"
+    rf"\b(?:ו?רק|הגבל[וי]?|היצמד[וי]?|אל|לא|אין) (?:[א-ת]+ ){{0,4}}[בלמ]?ה?{_HE_PAGE}\b|"
+    rf"\b[בלמ]?ה?{_HE_PAGE} (?:[א-ת]+ ){{0,3}}(?:בלבד|אח[דת]|המקורי[ת]?|המדויק[ת]?)\b|"
+    r"\b(?:no navigation|without (?:leaving|navigating|visiting another)|(?:do not|don't|never) (?:navigate|leave))\b")
+
+
 def redirects_allowed(question: str) -> bool:
     """A per-request restriction can narrow an existing publisher-read grant."""
-    text = unicodedata.normalize("NFKC", question).casefold().replace("’", "'")
-    return not _NO_REDIRECT.search(_URL.sub(" ", text))
+    text = _policy_text(_URL.sub(" ", question))
+    # The user can constrain the destination without knowing how a redirect
+    # works. This restriction includes navigation within the same host.
+    return not (_NO_REDIRECT.search(text) or "://" in question and _EXACT_SOURCE.search(text))
 
 
 def linked_site_question(question: str) -> bool:
@@ -615,6 +629,14 @@ def conversation_web_exclusion(message: str) -> bool:
     command = text.removeprefix("please ").rstrip(".!")
     standing = command.startswith("never ") and (_OPT_OUT.fullmatch(command) or _RESTRICTED_ACCESS.fullmatch(command))
     return network_excluded(text) and not translation_payload(message) and bool(standing or re.search(
+            r"\b(?:never (?:use|search|browse|look|go online)|"
+            r"(?:until|unless) (?:further notice|(?:i|we) (?:allow|approve|authori[sz]e|give|say|ask|permit))|"
+            r"(?:all|any) (?:of )?(?:my |our |the )?(?:next|future|remaining|subsequent) "
+            r"(?:responses|replies|turns|questions|answers|messages)|"
+            r"(?:this|our|the whole|the entire) (?:discussion|session|exchange[s]?|thread|conversation|chat)|"
+            r"לעולם|תמיד|מכאן ואילך|עד (?:ש(?:א|נ)[א-ת]+|להודעה (?:חדשה|נוספת))|"
+            r"(?:עד ל?סיום|בשאר|עד ש[א-ת]+ את|ל(?:כל )?אורך|במשך|למשך) (?:כל )?ה?(?:דיון|דו שיח|שיח|שיחה|התכתבות|צ['׳]?אט)|"
+            r"ב?כל (?:עוד (?:אנו|אנחנו) (?:מדברים|מתכתבים)|ה(?:תשובות|שאלות|הודעות|פניות|תגובות) (?:של[ינ]ו?|הבאות)))\b|"
             r"\b(?:from (?:now|this point|here) (?:on|onward[s]?|forward)|for the rest of (?:this|the) (?:chat|conversation)|"
             r"(?:this|the)(?: (?:current|entire|whole))? (?:chat|conversation)|"
             r"until (?:i|we) (?:say|ask|request) otherwise|all (?:future|subsequent|further) (?:messages|turns|replies)|"
@@ -675,13 +697,14 @@ def answer_request(message: str) -> bool:
 
 _SITE_INQUIRY = re.compile(
     r"^(?:(?:please )?(?:check|verify|look up|find) (?:.{0,68} )?(?:website|official site|official page)\b|"
-    r"(?:בבקשה )?(?:ת?בדוק|בדקי|ברר|בררי|חפש|חפשי|תמצא|מצא)(?: לי)? (?:באתר|בעמוד)(?: הרשמי)? (?:של )?)",
+    r"(?:בבקשה )?(?:ת?בדוק|בדקי|ברר|בררי|חפש|חפשי|תמצא|מצא)(?: לי)? "
+    r"(?:(?:ברשת|באינטרנט) (?:[א-ת]+ ){0,7})?(?:באתר|בעמוד)(?: הרשמי)? (?:של )?)",
     re.I,
 )
 _SITE_WORK = re.compile(
     r"\b(?:app|code|this|our|my|your|test|build|fix|edit|change|add|book|order|buy|log ?in|sign ?in|"
     r"[ובל]?(?:האתר|באתר) (?:הזה|שלנו|שלי|שבנית)|[וה]?(?:אפליקציה|קוד|פרויקט|בדיקות|טופס|תקלה|כפתור)|"
-    r"[ול]?(?:ת?תקן|בנה|תבנה|הוסף|תוסיף|שנה|ערוך|שמור|קנה|הזמן|התחבר|שלח))\b", re.I,
+    r"[ול]?(?:ת?תקנ[וי]|ת?תקן|בנה|תבנה|הוסף|תוסיף|הוסיפ[וי]|שנה|ערוך|שמור|קנה|הזמן|התחבר|שלח))\b", re.I,
 )
 
 

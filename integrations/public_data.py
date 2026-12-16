@@ -73,6 +73,7 @@ THIRD_PARTY = re.compile(
     r"\bש[א-ת]{2,}[הו] (?:לו|לה|להם|להן)\b|"
     r"\b[לבה]?[א-ת]{2,}\s+בשם\s+[א-ת׳'-]+\s+[א-ת׳'-]+\b")
 _RECIPIENT_ROLE = r"(?:patient|visitor|child|student|pupil|guest|customer|client|passenger|travell?er|applicant)"
+_PARTY = rf"(?:{_RECIPIENT_ROLE}|participant|attendee|beneficiary|rider|tenant|minor|resident|member|worker|employee)"
 # A request for a service with a separate beneficiary can name either a
 # public entity or a person. The original turn and decoded URL values must
 # agree about whether an unattended lookup is safe.
@@ -84,7 +85,7 @@ _UNQUALIFIED_PARTY = re.compile(
     r"(?=\s+(?:אחרי|לאחר|לפני|עם|בעת|כאשר)\s+|\s*[?!.]?$)", re.I)
 GROUP_DETAIL = re.compile(r"עם [א-ת]+(?:ים|ות) ל[א-ת]+(?:ים|ות)[.?!]?$")
 _NAMED_RECIPIENT = re.compile(
-    rf"\b{_RECIPIENT_ROLE}\s+(?:named|called)\s+[\w'-]+|"
+    rf"\b{_PARTY}\s+(?:named|called)\s+[\w'-]+|"
     r"\b(?:patient|[לבה]?ה?מטופל(?:ת)?)\s+(?:[\w׳'-]+\s+){1,2}(?:with|who|whose|after|before|עם|אחרי|לאחר|לפני)\b|"
     r"\b(?:(?:עבור|למען|של) ה?מטופל(?:ת)?|למטופל(?:ת)?)\s+(?!(?:עם|בלי|ללא)\b)[א-ת׳'-]+\s+[א-ת׳'-]+\b|"
     r"\b(?:named|called)\s+[\w'-]+(?:\s+[\w'-]+){0,3}\s+(?:who|whose|with)\b|"
@@ -108,8 +109,9 @@ _PERSONAL_RELATION = re.compile(
     rf"\b(?:for|with|about|to|of|if|when|while|given|because)\s+"
     rf"(?!(?:a|an|the|any|all|each|some|people|whoever|someone)\b){_PAIR}\s+"
     r"(?:who|has|had|was|needs?|aged?|under age|born|lives?|moved|suffers?|recently)\b|"
-    r"\b(?:ש?שמו|ש?שמה|על שמ[וה] של|על שמם של|על שמן של|בידי|ע[״\"]י)\s+\w+|"
-    r"\b[ולבשמ]{0,2}(?:אח(?:ות)?|אב|אמ|אימ|חבר|זוג|אשת)(?:י|יו|יה|תו|תה|נו|כם|כן|ה)\b|"
+    r"\b(?:(?<!על )ש?שמ[וה]|בידי|ע[״\"]י)\s+\w+|"
+    r"\b(?<!קרוי )(?<!קרויה )(?<!נקרא )(?<!נקראת )על שמ(?:ו|ה|ם|ן) של\s+\w+|"
+    r"\b[ולבשמ]{0,2}(?:אח(?:ות)?|אב|אמ|אימ|חבר|זוג|אשת)(?:י|יו|יה|תו|תה|נו|כם|כן|ה)\b(?! (?:מועדון|קבוצה)\b)|"
     rf"\b[לו]ב(?:נ|ת)[וה]\s+{_PAIR}|"
     r"\b[הש]?(?:גר|גרה|מתגורר[ת]?|שוהה|נמצא[ת]?) עם\s+\w+|"
     r"\b[ולבמ]?(?:הוא|היא|שלו|שלה|שלכם|שלכן|שלהם|שלהן|בשבילו|בשבילה)\s+\w+",
@@ -121,7 +123,8 @@ _SUPPORTING_RECORD = re.compile(
     rf"\b[בלמהו]?(?:ה)?(?:מכתב|אבחון|טופס|תעודת [א-ת]+|חשבון|תיק|פנייה|פניה|בקשה|אישור)\s+"
     rf"(?:של|ש[א-ת]{{3,}}|מאת)\s+{_PAIR}",
 )
-_HE_ACTOR = rf"(?!(?:ה|מי\b)|[א-ת]+(?:ים|ות)\b){_WORD}\s+(?!(?:עם|או|את|ללא|של|בלי|לפי|על)\b){_WORD}\b"
+_HE_ACTOR = (rf"(?!(?:ה|[א-ת]+(?:ים|ות)\b|(?:עם|או|מי|פי|של|ללא|בלי|לפי|על)\b)){_WORD}\s+"
+             rf"(?!(?:עם|או|את|ללא|של|בלי|לפי|על|בשנת)\b){_WORD}\b(?![״\"])")
 _CONDITION = re.compile(
     rf"\b(?i:if|when|while|given|because|in case|assuming|as)\s+{_NAME_PAIR}\s+{_WORD}|"
     rf"\b(?i:for|with|about|regarding|concerning|alongside|after|before)\s+{_NAME_PAIR}"
@@ -131,7 +134,7 @@ _CONDITION = re.compile(
     r"(?:ש[א-ת]{2,}|אשר|[למ]?(?:בן|בת|בגיל|בגילאי)|לפני|לאחר|אחרי|ה[א-ת]{3,} עם|\()\b"
 )
 _ROLE_NAME = re.compile(
-    rf"\b(?:(?i:patient)|{_RECIPIENT_ROLE})\s+(?:(?:[\w'-]+\s+){{0,5}}(?:with|of|by|for|to)\s+)?{_NAME_PAIR}")
+    rf"\b(?:(?i:patient)|{_PARTY})\s+(?:(?:[\w'-]+\s+){{0,5}}(?:with|of|by|for|to)\s+)?{_NAME_PAIR}")
 # The personal association matters even when the document has no labelled
 # field and the rest of the question only asks for public information.
 _PERSONAL_ITEM = r"(?:documents?|tickets?|vouchers?|records?|referrals?|appointments?|permits?|certificates?|receipts?|bookings?|reports?)"
@@ -148,10 +151,36 @@ _PARTICIPANT = r"(?:מטופל|נוסע|תלמיד|לקוח|אורח|מועמד|
 _RECIPIENT_WORD = (r"(?!(?:with|without|at|on|in|for|to|of|by|from|and|or|under|over|the|a|an|"
                    r"עם|ללא|בלי|או|אחרי|לפני|על|של|ליד)\b)[^\W\d_][\w׳'’-]*")
 _BENEFICIARY = re.compile(
-    rf"\b(?:(?:for|of|to|about)\s+(?:(?:the\s+)?patient|(?:an?\s+)?{_RECIPIENT_ROLE})"
+    rf"\b(?:(?:for|of|to|about)\s+(?:(?:the\s+)?patient|(?:an?\s+)?{_PARTY})"
     rf"(?P<association>\s+(?:[\w'’-]+\s+){{1,4}}(?:with|by))?|"
     rf"(?:(?:עבור|לטובת|למען|של|על|לגבי)\s+ה?|ל){_PARTICIPANT})"
     rf"\s+{_RECIPIENT_WORD}\s+{_RECIPIENT_WORD}\b", re.I)
+# An extra participant can be the object of a relationship, not necessarily
+# a labelled field. Keep the relation and its arguments together when
+# inspecting a question or a decoded URL. A quoted record is still private.
+_REPRESENTATION = re.compile(
+    rf"\b(?:representing|acting (?:as|for)|in (?:the )?(?:place|care|custody) of|instead of|"
+    rf"(?:benefit|care|guardian|proxy|representative|delegate|escort|guarantor|associate|family|agent|"
+    rf"supervision|intermediary) (?:for|of|to|by))\s+{_PAIR}|"
+    rf"\b(?:[והלבכמ]?(?:נציג[תה]?|שליח[הת]?|אפוטרופוס|אחראי[ת]?|מיופ[הת] כוח|משפחה) (?:של|על)|"
+    rf"[כלב]קרוב[הת]? של|"
+    rf"בליווי|ביחד עם|בנוכחות|מטעם|בשם|במקום|בשביל|בהשגחת|בייצוג|בתיווך של|"
+    rf"ב[ןת] הזוג של|[של]?מי שמכונה|identified as)\s+{_PAIR}\b", re.I)
+_DESCRIPTOR = (r"(?!(?:at|in|on|by|of|and|near|from|for|a|an|the|latest|current|next|newest|most|named|called)\b)"
+               r"[a-z-]+ ")
+_AFFILIATION = re.compile(
+    rf"\b(?:for|with|to|including|if|where|while|under|as) (?:an? |the )?"
+    rf"(?:{_DESCRIPTOR}){{1,2}}{_NAME_PAIR}|"
+    rf"\b(?:with|via|using|under|per|for|based on|according to) {_NAME_PAIR}['’]s [a-z]+|"
+    rf"\b{_NAME_PAIR} (?:as|who|listed|acts?|with a|after the)\b|"
+    rf"\b(?:with|from|per|on|based on|using|via|under|according to|following) (?:[a-z'-]+ ){{1,5}}"
+    rf"(?:by|from|under|for|of|to) {_NAME_PAIR}|"
+    rf"\b(?:עבור|לטובת|למען|בשביל|בנוגע ל|כאשר|כש|במידה ש)\s*"
+    rf"ה(?![א-ת]+(?:ים|ות)\b)[א-ת]{{2,}} {_HE_ACTOR}|"
+    rf"\b(?:ל|ה|עבור ה?)(?:{_PARTICIPANT}|משתתף|משתתפת|אדם|אישה|קטין|נער|חניך|חניכה|תושב|"
+    rf"מנוי|מקבל[ת]? השירות|חבר מועדון|בעל ה[א-ת]+)[הת]? {_HE_ACTOR}|"
+    rf"\b(?:לפי|על פי|על סמך|בצירוף|בכפוף|באמצעות|עם) (?!ה?(?:אתר|עמוד|דף)\b)(?:[א-ת'-]+ ){{1,4}}"
+    rf"(?:של |מאת |עבור |מטעם |על שם |על ידי |ש[א-ת]{{3,}} ל){_HE_ACTOR}")
 _PERSONAL_DETAIL = re.compile(
     r"\b(?:for|about|with|of)\s+(?:(?:a|the)\s+)?(?:[\w'-]+\s+){1,2}"
     r"[A-Z][a-z'’-]+\s+[A-Z][a-z'’-]+\s+(?:with|who|whose|after|before)\b|"
@@ -219,6 +248,7 @@ def carries_private_data(value: str) -> bool:
                 or "@" in value and _EMAIL_ADDRESS.search(value)
                 or _KEY_VALUE.search(value) or _CONTACT_OR_PAYMENT.search(value)
                 or _PERSONAL_RELATION.search(fields) or _CONDITION.search(fields)
+                or _REPRESENTATION.search(fields) or _AFFILIATION.search(fields)
                 or _SUPPORTING_RECORD.search(fields)
                 or _PERSONAL_DETAIL.search(fields) or _ATTACHED_VALUE.search(fields) or _ATTRIBUTED_ITEM.search(fields)
                 or THIRD_PARTY.search(folded) or _NAMED_RECIPIENT.search(folded) or _ROLE_NAME.search(fields)

@@ -158,11 +158,19 @@ class ChatResearchPrivacyTests(TestCase):
         with patch.object(store, "delivery_context", side_effect=lambda *a: dict(context(*a), exclude_chat_web=False)):
             denied = self.call("GET", self.send(prompt))
         self.assertEqual((denied["error"]["code"], self.reads), ("research_public_question_required", []))
+        self.fresh_run("אסור לגלוש באינטרנט עד שאאשר")
+        self.call("GET", self.send("Explain what a palindrome is."))
+        self.call("GET", self.send(prompt))
+        self.assertEqual(self.reads, [])
         self.fresh_run(prompt)
         self.assertTrue(self.reads)
 
     def test_private_unresolved_opted_out_and_secret_prompts_never_enter_research(self):
         for text in (
+            "Find current fares for a minor called Rowan Sample",
+            "Search for a fee under the care of riley example",
+            "בדוק ברשת את מחיר הכניסה עבור הנרשמת נירה דמיונית",
+            "חפש שעות הגעה לפי תעודה שהונפקה עבור עומר דוגמה",
             "Check online for the rates under the sponsorship of Mira Example",
             "Search online for the entry price for student Sam Example",
             "Search online for rates for a visitor travelling with alba example at the weekend",
@@ -267,6 +275,9 @@ class ChatResearchPrivacyTests(TestCase):
             "Search online for a walking tour with a refundable booking in Glasgow",
             "Search online for ticket prices for Cape Town ferries",
             "Check online for visitor information at North Bay",
+            "Look up the opening hours of the museum named after Florence Nightingale",
+            "בדוק ברשת שעות ביקור באתר הקרוי על שמו של חיים ויצמן",
+            "בדוק באינטרנט את מחיר הכניסה לחברי מועדון קבועים",
             "Search online for admission for a guest with two children",
             "חפש ברשת את שעות הביקור עבור מטופלים עם ילדים",
             "חפש ברשת הנחות לרכישת כרטיסים לילדים בחופשה",
@@ -372,6 +383,8 @@ class ChatResearchPrivacyTests(TestCase):
 
         self.transport.request = redirect
         for prompt in (f"Read {self.source} and stay on this page.",
+                       f"Read the exact URL only {self.source}",
+                       f"קרא את העמוד המצורף בלבד {self.source}",
                        f"קרא {self.source} בלי לעבור לכתובת אחרת."):
             self.reads.clear()
             self.direct(prompt)
