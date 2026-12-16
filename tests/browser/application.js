@@ -77,7 +77,15 @@ async page => {
   }
   await page.locator("section.note").filter({has:text(revision)}).getByRole("button",{name:"Review application candidate"}).click();
   await page.getByRole("heading",{name:"Verification receipt",exact:true}).waitFor();
+  // During an upgrade the stopped parent still has a Start button while adoption is pending.
+  const adoption = page.waitForResponse(r => r.url().endsWith("/engineering/actions") &&
+    r.request().method() === "POST" && r.request().postDataJSON()?.operation === "application.adopt");
   await confirm("Adopt candidate");
+  const adopted = await adoption;
+  ensure(adopted.ok() && (await adopted.json()).revision === revision, "Adoption differs from the reviewed revision");
+  const panel = page.locator("summary").filter({hasText:/^Managed application$/}).locator("..");
+  await panel.locator("dl.facts").filter({has:text("Service")}).filter({has:text("Stopped")})
+    .getByText(revision,{exact:true}).waitFor();
   await confirm("Start application");
   await page.getByRole("link",{name:"Open private application"}).waitFor();
   await confirm("Show application access");
