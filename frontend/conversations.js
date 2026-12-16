@@ -908,9 +908,14 @@ export function conversationsPage(
     }
 
     let submittedRun;
-    async function refreshConversation(signal = request.signal, origin) {
+    async function refreshConversation(signal = request.signal, origin, watchedRunId) {
       const ticket = ++conversationRequest;
       const updated = await read(url, signal, origin);
+      const latest = updated.runs.at(-1);
+      // A previous run's final read can see the next answer before its POST receipt.
+      // Let that submission finish before displaying a different run, then recheck freshness.
+      if (watchedRunId && latest?.id !== watchedRunId && sending.has(id))
+        await sending.get(id).catch(() => {});
       if (!visible() || signal.aborted || ticket !== conversationRequest)
         return;
       const firstMessage = updated.messages[0]?.id;
@@ -928,7 +933,6 @@ export function conversationsPage(
       }
       // A completed turn and a new submission can refresh the same conversation.
       // The refresh that first renders the new run also subscribes to its updates.
-      const latest = updated.runs.at(-1);
       const newPanel = latest && !runPanels.has(latest.id);
       if (latest && latest.id !== conversation.runs.at(-1)?.id) {
         const retained = new Set(updated.runs.map(run => run.id));
@@ -1118,12 +1122,12 @@ export function conversationsPage(
         }
         return result;
       }
-      const submission = submit();
+      const submission = submit().then(result => {
+        if (visible() && result) return refreshConversation(request.signal, receipt.diagnostic);
+      });
       sending.set(originalId, submission);
       try {
-        const result = await submission;
-        if (!visible() || !result) return;
-        await refreshConversation(request.signal, receipt.diagnostic);
+        await submission;
       } catch (error) {
         if (error.code === "submission_cancelled") {
           if (draftState.receipt === receipt) delete draftState.receipt;
@@ -1595,7 +1599,7 @@ export function conversationsPage(
                 if (latest()) {
                   diagnostic = {...requestContext(url, "GET", null, origin),
                     requestId:null, outcome:"Refreshing the transcript after the run ended"};
-                  await refreshConversation(signal, origin);
+                  await refreshConversation(signal, origin, runId);
                 }
                 return;
               }

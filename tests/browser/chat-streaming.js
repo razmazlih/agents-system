@@ -210,8 +210,43 @@ async (page) => {
   await final.last().getByText("42", {exact:true}).waitFor();
   if (await page.getByText("התשובה היא 42.", {exact:true}).count())
     throw Error("The unchecked draft was rendered instead of the verified response format");
+  // Reopen a completed run and pause its watcher. Then let its final read observe
+  // the next turn while that submission's own transcript response is still in flight.
+  const priorId = await page.locator(".chat-run").last().getAttribute("data-run-id");
+  const priorEvents = conversationUrl + "/runs/" + priorId + "/stream?*";
+  let resumePrior, releaseOwnRead;
+  const priorHeld = new Promise(resolve => { resumePrior = resolve; });
+  const ownReadHeld = new Promise(resolve => { releaseOwnRead = resolve; });
+  await page.route(priorEvents, async route => {
+    await priorHeld;
+    await route.continue();
+  });
+  const priorStarted = page.waitForRequest(priorEvents);
+  await shell.conversation(prompt);
+  await priorStarted;
+  await page.route(conversationUrl, async route => {
+    const response = await route.fetch();
+    resumePrior();
+    await ownReadHeld;
+    await route.fulfill({response});
+  }, {times:1});
+  const earlyTranscript = page.waitForResponse(conversationUrl);
   await composer.fill("תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.");
   await composer.press("Enter");
+  try {
+    const snapshot = await (await earlyTranscript).json();
+    const nextId = snapshot.runs.at(-1)?.id;
+    if (!nextId || nextId === priorId) throw Error("The prior watcher did not see the new turn");
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    if (await page.locator(".chat-run").last().getAttribute("data-run-id") !== priorId)
+      throw Error("A prior watcher displayed a later turn while the composer was still submitting");
+  } finally {
+    resumePrior();
+    const resumed = page.waitForResponse(conversationUrl);
+    releaseOwnRead();
+    await (await resumed).finished();
+    await page.unroute(priorEvents);
+  }
   await final.last().getByText("גפן", {exact:true}).waitFor();
   // This draft fails semantic review. It must never appear, even briefly,
   // and restoring the conversation must show just the corrected reply.
