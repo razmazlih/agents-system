@@ -142,6 +142,29 @@ def fit_work_sources(data, sources, *, preferred, fits):
     return data
 
 
+def reconsider_starter(data, current, starter, web, *, gaps, incomplete, fits):
+    """Offer new evidence after a duplicate without dispatching it or advancing coverage."""
+    authored = {p: text for p, text in current["files"].items() if starter.get(p) != text and web.editable(p)}
+    if not authored:
+        return data
+    hint = ("That duplicate was not dispatched. Use the draft and last observation. "
+            "Choose a different action. For a partial read continue at next_offset. ")
+    trial = dict(data)
+    if incomplete:
+        hint += "Finish missing files and separate components first."
+    elif gaps:
+        trial["unresolved_local_imports"] = gaps
+        hint += "Check the unresolved imports and complete the missing work."
+    elif current.get("continue_editing"):
+        hint += "Continue your unfinished edits."
+    else:
+        hint += 'If complete, return {"action":"submit"} to run checks. Otherwise edit or try a new probe.'
+    trial["next"] = hint
+    if not fits(trial):
+        return data
+    return fit_work_sources(trial, authored, preferred=set(gaps), fits=fits)
+
+
 def confirmed_draft(state, observation):
     """Only a confirmed write or a complete reread can trigger early verification."""
     last = observation or {}

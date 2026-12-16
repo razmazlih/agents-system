@@ -75,7 +75,7 @@ from orchestration.source_actions import construct_source, separate_component_fi
 from execution import web_builds
 from orchestration.engineering_actions import (
     MAX_READ_CHARS, Correction, InspectedEdit, confirmed_draft, develop, fit_work_sources, inspected_sources,
-    inspection_followup,
+    inspection_followup, reconsider_starter,
 )
 from orchestration.action_engine import action_key
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS
@@ -4547,6 +4547,16 @@ class EngineeringRun:
                 data["next"] = ('The last proposal changed no bytes. Check the requirements against the draft. '
                                 'If complete return {"action":"submit"} now. Otherwise choose a new probe or '
                                 'read the missing source before editing. Do not repeat the same patch.')
+            elif starter and journal["feedback"] == "repeated_action" and not failure and not contract:
+                # A repeat may involve a locked file or a partial read. It is
+                # never by itself evidence that the draft is ready to submit.
+                def within_reserve(trial):
+                    prompt = json.dumps(trial, ensure_ascii=False, separators=(",", ":"))
+                    return fits(trial) and Gateway.local_request_fits(
+                        budget, instructions, prompt, _VERIFICATION_RESERVE + 256)
+
+                data = reconsider_starter(data, current, starter, web, gaps=unresolved_imports(current["files"], web),
+                                          incomplete=missing or need_component, fits=within_reserve)
             # A failed patch may already have selected a single exact source
             # and a matching schema. Never attach competing bodies to it.
             elif not focused_source:

@@ -695,6 +695,70 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                                  sources)
                 runner._model.assert_awaited_once()
 
+    async def test_repeated_starter_probe_exposes_only_authored_source_within_reserve(self):
+        from execution.web_builds import REACT
+
+        for scenario in ("complete", "partial", "continue", "missing", "low", "stalled"):
+            with self.subTest(scenario=scenario):
+                self.calls.clear()
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                main, bootstrap = "src/App.tsx", "src/main.tsx"
+                code = 'export default function Pane(){return <h2>Day</h2>}'
+                if scenario == "missing":
+                    code = 'import Pane from "./Pane"; export default Pane'
+                immutable = REACT.starter()[bootstrap].decode()
+                put = {"action": "write", "path": main, "content": code, "continue": scenario == "continue"}
+                read = {"action": "read", "path": bootstrap}
+                actions = [put, read, read, read if scenario == "stalled" else {"action": "submit"}]
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(action), model="fixture") for action in actions])
+
+                async def observe(project, op, args):
+                    row = await self.probe(project, op, args)
+                    if row["action"] == "read":
+                        end = 24 if scenario == "partial" else None
+                        row.update(path=bootstrap, content=immutable[:end], offset=0, next_offset=end)
+                    return row
+
+                self.broker.call.side_effect = observe
+                events = []
+                result = runner._work(
+                    EngineeringPlan().nodes[1], "Build a React app.",
+                    {"base": BASE, "files": [], "selected_web_build": REACT.profile}, SCOPE, "home", "run",
+                    RunBudget(5000 if scenario == "low" else 24000), lambda _, detail: events.append(detail),
+                    context=[], replies=None, memory=None, state=None, persist=None)
+                if scenario == "stalled":
+                    with self.assertRaises(ExecutionError) as stalled:
+                        await result
+                    self.assertEqual(stalled.exception.code, "stalled")
+                else:
+                    self.assertEqual(next(e["content"] for e in (await result)["edits"] if e["path"] == main), code)
+                self.assertEqual([r["action"]["name"] for r in self.calls], ["inspect", "read"])
+                self.assertEqual(runner._generate.await_count, 4)
+                first, retry = [json.loads(c.args[2]) for c in runner._generate.await_args_list[-2:]]
+                # An unresolved import already supplies its own targeted evidence before a stall.
+                if scenario == "missing":
+                    self.assertEqual(first["current_source"], {main: code})
+                else:
+                    self.assertNotIn("current_source", first)
+                self.assertEqual(retry["feedback"], "repeated_action")
+                self.assertEqual(retry["observation"], first["observation"])
+                self.assertNotIn("verified", retry)
+                if scenario == "low":
+                    self.assertNotIn("current_source", retry)
+                else:
+                    self.assertEqual(retry["current_source"], {main: code})
+                    self.assertIn("not dispatched", retry["next"])
+                    self.assertEqual("submit" in retry["next"], scenario not in ("continue", "missing"))
+                    if scenario == "missing":
+                        self.assertEqual(retry["unresolved_local_imports"], {main: ["./Pane"]})
+                    if scenario == "partial":
+                        self.assertIn("next_offset", retry["next"])
+                self.assertFalse(any(x.get("reason") == "verify_inspected_draft" for x in events))
+
     async def test_duplicate_framework_read_can_inspect_another_authored_file_before_design(self):
         from execution.web_builds import REACT
         for scenario in ("complete", "unresolved", "continue", "partial", "changed", "different", "low"):
