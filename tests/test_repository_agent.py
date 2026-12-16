@@ -147,6 +147,26 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(model.calls[0]["prompt"])["editable_paths"], ["a.py"])
         self.assertEqual(set(self.broker.ops), {"repository.inspect"})
 
+    async def test_file_boundaries_apply_before_planning_and_cannot_be_relaxed_by_an_action(self):
+        original = self.broker.call
+        self.broker.paths = ["a.py", "b.py"]
+
+        async def inspect(project, op, args):
+            self.assertEqual(op, "repository.inspect")
+            receipt = await original(project, op, args)
+            return dict(receipt, files=[{"path": path} for path in self.broker.paths])
+
+        with patch.object(self.broker, "call", inspect):
+            for restriction in ("Limit edits to a.py.", "Changes must be restricted to a.py.",
+                                "Leave b.py alone.", "Keep b.py as is.", "Only change a.py."):
+                model = Decisions(['{"plan":["Fix the importer"]}', '{"action":"patch","edits":['
+                                   '{"path":"b.py","search":"old","replacement":"new"}]}'])
+                runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+                with self.subTest(restriction=restriction), self.assertRaisesRegex(ExecutionError, "outside the operator"):
+                    await runner.run(project="p", goal="Repair this repository. " + restriction, scope={},
+                                     budget=RunBudget(), emit=lambda *_: None, persist=self.copies.append)
+                self.assertEqual(json.loads(model.calls[0]["prompt"])["editable_paths"], ["a.py"])
+
     async def test_deferred_file_reference_cannot_expand_to_both_editable_sources(self):
         original = self.broker.call
         self.broker.paths = ["a.py", "b.py"]
@@ -190,6 +210,9 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.broker.paths = ["a.py"]
         for goal in (
             "Fix the return in a.py. Change just the function value. Keep tests unchanged.",
+            "Modify a.py but only in its public methods.",
+            "Fix a.py. Limit changes to the first class.",
+            "Fix this repository. Restrict changes to a.py except the imports.",
             "Fix the return in a.py. Only touch the body of value. Keep tests unchanged.",
             "Fix the return in a.py. Leave the function definitions unchanged. Preserve tests.",
             "Fix the return in a.py. Preserve the public interface. Keep tests unchanged.",

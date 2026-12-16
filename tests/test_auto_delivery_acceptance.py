@@ -537,6 +537,10 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         for name in ("defer", "delay", "skip", "pause"):
             prompt = f"Build a website. Clicking #{name} changes the status to Waiting."
             self.assertEqual(delivery_intent(prompt, check_workspace=True).mode, "engineering")
+        for requirement in ("Only update the counter after a click.", "Limit edits to signed-in users."):
+            self.assertEqual(delivery_intent("Build a website. " + requirement).mode, "engineering")
+        request = "Fix the repository. Edit only acl.py. A guest should see Forbidden."
+        self.assertEqual(delivery_intent(request, check_workspace=True).mode, "repository")
         prompt = "Fix the calendar in report.py. Stop when the date is later than today. Preserve the signature."
         self.assertEqual(delivery_intent(prompt, check_workspace=True).mode, "repository")
 
@@ -762,6 +766,15 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
         for prompt, paths in (
             ("Reruns duplicate records. Fix the importer. Modify only lib/load.py.", ("lib/load.py",)),
+            ("Fix the importer in this repository. Only modify src/read.py and src/write.py.",
+             ("src/read.py", "src/write.py")),
+            ("Repair this repo. Restrict your changes to lib/units.py.", ("lib/units.py",)),
+            ("Use Python to fix sorting. Keep keys.py as is and apply changes in src/sort.py only.",
+             ("src/sort.py",)),
+            ("במצב מקומי עדכן את הסינון. מותר לשנות רק את view.py.", ("view.py",)),
+            ("Fix this repository. Limit edits to: src/export.py. Return only the first line.", ("src/export.py",)),
+            ("תקן את העיגול במאגר. הגבל את השינויים לקובץ price.py.", ("price.py",)),
+            ("תקן במאגר את המיון. הגבל את השינויים ל־sort.py.", ("sort.py",)),
             ("Implement validation in this repository. Edit only a.py and b.py and run existing tests.",
              ("a.py", "b.py")),
             ("הסדר שגוי. תקן את המיון. שנה רק את sort.py והרץ את הבדיקות.", ("sort.py",)),
@@ -776,6 +789,29 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             "Do we need a fix? Change the importer. Modify only lib/load.py.",
             "Update the importer? Modify only lib/load.py.",
             "Edit only lib/load.py. Preserve tests.",
+            "Only modify lib/load.py.",
+            "Limit edits to lib/load.py.",
+            "Fix this repository. Changes are limited to a.py or b.py.",
+            "Fix this repository. Only edit a.py. Keep a.py as-is.",
+            "Use Python to fix sorting. Keep keys.py as is and apply changes in keys.py only.",
+            "Use Python to edit only view.py.",
+            "If approved, make all edits in helpers.py only.",
+            "Repair this repository. Make edits in helpers.py only after approval.",
+            "במצב מקומי עדכן את הסינון. מותר לערוך רק את view.py או ui.py.",
+            "תקן במאגר. מותר לשנות רק את view.py. אין לשנות את view.py.",
+            "Repair this repo. Limit edits to a.py. Wait for my approval.",
+            "Fix this repository. Only update a.py when I ask.",
+            "Fix this repository. Only edit a.py. Restrict changes to b.py.",
+            "Fix this repository. If the owner agrees, only modify a.py.",
+            "Fix this repository. Should I only modify a.py?",
+            "Fix this repository. Only edit a.py and b.py. Leave b.py untouched.",
+            "Fix this repository. Only edit a.py and b.py. b.py must remain unchanged.",
+            "Implement the change in this repository. Changes to lib/list.js are prohibited.",
+            "Update the importer in this repo. src/data.py is off-limits.",
+            "Repair this repo. Leave all files as they are, including load.py.",
+            "תקן במאגר את המיון. אין לערוך את sort.py או data.py.",
+            "תקן במאגר. תקן רק את a.py ואת b.py. השאר את b.py כמו שהוא.",
+            "תקן במאגר. הגבל את השינויים לקובץ a.py. אל תשנה את a.py.",
             "Fix the importer. Edit only lib/load.py and run tests or other.py.",
             "Fix the importer. Edit only lib/load.py and run tests. No code changes.",
             "Fix the importer. Edit only lib/load.py and run tests. Leave lib/load.py unchanged.",
@@ -877,6 +913,8 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         for request in (
             "Refactor the parser in this repository without changing the original tests.",
             "Update the importer in this repository without modifying tests.",
+            "Fix the parser in this repository. Don't touch the tests.",
+            "Update the importer in this repo. Do not alter any tests.",
             "In this codebase, update the importer. Do not edit any tests.",
             "שנה במאגר את מיון התוצאות. השאר את הבדיקות הקיימות ללא שינוי.",
             "עדכן במאגר את התצוגה. השאר את מצב הלילה כברירת מחדל ואת הבדיקות ללא שינוי.",
@@ -888,6 +926,8 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         for request in (
             "Update the parser in this repo without editing any files.",
             "Update the parser in this repo. Do not edit test.py or any other files.",
+            "Fix the parser in this repository. Don't touch the tests or source code.",
+            "Fix the parser in this repository. Don't touch any files.",
             "Update the parser in this repo. Do not edit tests.py or any other files.",
             "Update the parser in this repo. Do not edit tests. Do not change any files.",
             "Update the parser in this repo. Never write anything. Do not edit tests.",

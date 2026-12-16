@@ -59,6 +59,10 @@ _REPOSITORY_EDIT = re.compile(
     r"^(?:(?:find and |מצא ו)?(?:fix|repair|תקן|תקני|תתקן|תתקני)|refactor|update|implement|modify|edit|change|extend|עדכן|שנה|ערוך|ממש)\s+",
     re.I,
 )
+# A short tool or mode qualifier can precede an imperative. It never
+# authorizes execution. Only consider it under a separate file limit,
+# with a verified workspace and a semantic decision on the whole request.
+_TOOL_PREFIX = re.compile(r"^(?:use [\w+-]{1,32} to |using [\w+-]{1,32},? |במצב [\w+-]{1,32},? )", re.I)
 _EDIT = re.compile(r"^(?:add|remove|rename|change|update|replace|fix|extend|"
                    r"הוסף|הוסיפי|תוסיף|תוסיפי|שנה|שני|תשנה|הסר|עדכן|תקן|החלף)\s+", re.I)
 _PROJECT_TARGET = re.compile(
@@ -142,6 +146,7 @@ _NEGATIVE = (r"(?:(?:do not|don't|never) (?:modify|edit|change)|without (?:chang
              r"|ו?אל (?:תשנה|תשני|תערוך|תערכי)|(?:בלי|ללא) (?:לשנות|לערוך))")
 _KEEP = r"(?:keep|leave|ו?(?:השאר|השאירי|הותר))"
 _UNCHANGED = r"(?:unchanged|intact|(?:בלי|ללא) שינוי(?:ים)?)"
+_FILE_UNCHANGED = rf"(?:{_UNCHANGED}|as[ -]is|alone|untouched)"
 _END = r"(?=[ \t]*(?:$|\n|[.!?;](?:\s|$)))"
 # A single grammatical subject in the immediately preceding clause can
 # supply a referent. Lists, quoted text and intervening directives cannot.
@@ -157,10 +162,29 @@ _FILE_JOIN = r"(?:, (?:and )?| and | ואת )"
 _FILE_LIST = rf"{_LITERAL_FILE}(?:{_FILE_JOIN}{_LITERAL_FILE}){{0,23}}"
 _OBJECT = rf"(?:{_TESTS}|(?:את )?{_FILE_LIST})"
 _PRESERVE = re.compile(
-    rf"(?:,? and )?\b(?:(?:{_NEGATIVE}|preserve|ו?שמור על) (?P<negative>{_OBJECT})|{_KEEP} "
-    rf"(?:(?P<default>את [\w -]{{1,80}} כברירת מחדל) ו)?(?P<keep>{_OBJECT}) {_UNCHANGED}){_END}", re.I,
+    rf"(?:,? and )?\b(?:(?:{_NEGATIVE}|(?:do not|don't|never) (?:touch|alter)|preserve|ו?שמור על) "
+    rf"(?P<negative>{_OBJECT})|{_KEEP} "
+    rf"(?:(?P<default>את [\w -]{{1,80}} כברירת מחדל) ו)?(?P<keep>{_OBJECT}) "
+    rf"{_FILE_UNCHANGED}){_END}", re.I,
 )
 _ONLY = r"(?:(?:edit|change|modify|update) only |(?:שנה|עדכן|ערוך) רק (?:את )?)"
+# A complete restriction can narrow a separate edit instruction. It cannot
+# establish an edit by itself. Keep partial and qualified objects unresolved.
+_EDIT_LIMIT = r"(?:edits?|changes?|modifications?|editing|writes?)"
+_BOUND = (rf"(?:(?:limit|restrict|confine) (?:(?:all|the|your) )?{_EDIT_LIMIT} to|"
+          rf"{_EDIT_LIMIT} (?:must be|are|is) (?:limited|restricted|confined) to|"
+          r"(?:הגבל|הגבילי|צמצם) (?:את )?ה?(?:עריכות|שינויים|תיקונים) ל)")
+_PERMITTED = r"(?:מותר|ניתן) ל(?:ערוך|שנות|עדכן|תקן) רק "
+_LOCATION = rf"(?:(?:make|apply) )?(?:all )?{_EDIT_LIMIT} (?:in|within|to) "
+_LOCATION_LIMIT = re.compile(
+    rf"(?:(?<=[.!;])\s+|\n[ \t]*|,? and ){_LOCATION}(?P<paths>{_FILE_LIST}) only{_END}", re.I,
+)
+_LIMIT_CLAUSE = re.compile(
+    rf"(?:(?<=[.!;])\s+|\n[ \t]*)(?:(?:please|you may) )?"
+    rf"(?:only (?:edit|change|modify|update|fix|repair|touch) |(?:fix|repair|touch) only |"
+    rf"{_BOUND}(?:[־-]|:? +(?:the file )?|קובץ )|ת?תקן רק (?:את |בקובץ )?|{_PERMITTED}(?:את )?)"
+    rf"(?P<paths>{_FILE_LIST})(?=[ \t]*(?:$|\n|[.!;](?:\s|$)))", re.I,
+)
 # A second, complete check instruction can terminate the list. An arbitrary
 # conjunction might name another file, so keep it unresolved.
 _FILE_LIMIT = re.compile(rf"\b{_ONLY}(?P<paths>{_FILE_LIST})(?:{_END}|(?=,? (?:and )?{_RUN_TESTS}{_END}))", re.I)
@@ -311,8 +335,36 @@ _EXCLUSIVE_SOURCE = re.compile(
     rf"(?:ערוך|שנה|עדכן|תקן) (?:את )?(?:{_LITERAL_FILE}|ה?(?:קבצים|קובץ|בדיקות|בדיקה|קוד)) בלבד)\b",
     re.I,
 )
+# A path inside a narrower instruction (for example a class or method
+# boundary) must never be reinterpreted as permission for a whole file.
+_UNRESOLVED_PATH = re.compile(
+    rf"\b(?:{_PERMITTED}|{_LOCATION}[^\n!?;]{{1,180}}?\bonly\b)|"
+    rf"\b(?:{_BOUND}|{_KEEP} (?:(?:the|all|other|any) ){{0,3}}(?:files?\b|(?:את )?{_LITERAL_FILE})|"
+    rf"{_LITERAL_FILE} (?:must |should )?(?:remain|stay|be kept) |"
+    rf"(?:only|just) (?:{_BODY_EN}|touch) {_LITERAL_FILE}|"
+    rf"(?:{_BODY_EN}|{_BODY_HE}) (?:(?![.!;](?:\s|$))[^\n]){{0,150}}(?:"
+    r"(?:only|just|solely|exclusively) (?:in|within|inside|to) (?:[\w-]{1,32} ){0,3}"
+    r"(?:methods?|class(?:es)?|functions?|bodies|body|lines?|blocks?)|"
+    r"רק ב?ה?(?:גוף|פונקצי(?:ה|ות)|מחלק(?:ה|ות)|שור(?:ה|ות)))\b)", re.I,
+)
+# A prohibition can precede or follow its object. Keep unparsed denials
+# local to the source clause so restrictions on the app's users do not
+# control what the operator may edit.
+_PROHIBITION = re.compile(
+    r"\b(?:off[ -]limits|out of (?:bounds|scope)|forbidden|prohibited|not permitted|"
+    r"(?:אסור|אין|לא ניתן) ל(?:שנות|ערוך|גע|תקן|עדכן|החליף|מחוק)|מחוץ לתחום)\b", re.I,
+)
+
+
+def _denied_source(text):
+    return bool(_PROHIBITION.search(text) and any(
+        _PROHIBITION.search(clause) and re.search(_LITERAL_FILE, clause, re.I)
+        for clause in re.split(r"[.;!?](?=\s|$)|\n", text)
+    ))
+
+
 _UNRESOLVED = re.compile(
-    rf"\b{_ONLY}|\b{_KEEP} (?=[^!?;\n]{{1,200}} {_UNCHANGED}\b)"
+    rf"\b{_ONLY}|\b{_KEEP} (?=[^!?;\n]{{1,200}} {_FILE_UNCHANGED}\b)"
     rf"(?:…|{_LITERAL_FILE}|(?:the |all |any |other ){{0,3}}(?:them|it|אותן|אותם|files?|code|project|repo(?:sitory)?|tests?|everything(?! else))\b)"
     r"|\b(?:read[- ]only|discussion only|(?:preserve|keep|leave) (?:just|only)|"
     r"no (?:writing|creating|adding|touching|modifying|editing|changing)(?: (?:any|the|new|existing)){0,2}"
@@ -446,12 +498,22 @@ def repository_constraints(prompt):
                         or _CONDITIONAL_EDIT.search(clause) or _CONDITIONAL_EDIT.search(remaining[:body.start()])
                         or not eligible_source_path(body["file"]))
         remaining = _BODY_PRESERVE.sub(" ", _BODY_OBJECT.sub(" ", remaining, count=1))
+    # Remove only a complete terminal restriction first. This leaves the
+    # punctuation terminating any preceding protection in a joined clause.
+    locations = _LOCATION_LIMIT.findall(remaining)
+    if locations:
+        remaining = _LOCATION_LIMIT.sub(" ", remaining)
     remaining, protections = _PRESERVE.subn(keep, remaining)
     remaining, signatures = _FIXED_SIGNATURE.subn(" ", remaining)
     if re.search(r"\.py\b", remaining, re.I):
         remaining, apis = _PYTHON_API.subn(" ", remaining)
         signatures += apis
-    limits = _FILE_LIMIT.findall(remaining)
+    # Keep the imperative and independently parsed constraints separate.
+    # A conditional prefix or a question must not become a positive grant.
+    separate = locations + _LIMIT_CLAUSE.findall(remaining)
+    if separate:
+        remaining = _LIMIT_CLAUSE.sub(" ", remaining)
+    limits = separate + _FILE_LIMIT.findall(remaining)
     only = tuple(re.split(_FILE_JOIN, limits[0], flags=re.I)) if limits else ()
     if body:
         only = (body["file"],)
@@ -492,6 +554,10 @@ def repository_constraints(prompt):
                    # A quoted identifier is deliberately opaque. Do not lose
                    # a narrower limit when a file or symbol was masked.
                    or _UNRESOLVED_BODY.search(remaining) and re.search(r"\.py\b", prompt, re.I)
+                   or (separate or protections) and "?" in text
+                   or separate and _CONDITIONAL_EDIT.search(remaining)
+                   or _UNRESOLVED_PATH.search(remaining) and re.search(_LITERAL_FILE, text, re.I)
+                   or _denied_source(remaining)
                    or named and (named not in only or not eligible_source_path(named))
                    or _ADVICE.search(remaining) or _NO_MUTATION.search(remaining) or _DEFER_EDIT.search(remaining)
                    or _NO_RUN.search(remaining) or _OTHER_SCOPE.search(remaining) or _illustrative(_REQUEST.sub("", text))
@@ -896,6 +962,12 @@ def delivery_intent(prompt, *, mode="auto", check_workspace=False):
             if ":" in clause:
                 break
     if constraints.scoped:
+        if (mode == "auto" and check_workspace and constraints.only and not constraints.blocked
+                and not prefaced and "?" not in text and not _CONDITIONAL_EDIT.search(text)
+                and not _DEFER_SOURCE.search(text) and (prefix := _TOOL_PREFIX.match(instruction))
+                and _REPOSITORY_EDIT.match(instruction[prefix.end():])
+                and not re.match(_ONLY, instruction[prefix.end():], re.I)):
+            return DeliveryIntent(confirm_scoped_edit=True)
         if (check_workspace and mode == "auto" and not constraints.blocked and constraints.fixed_signature
                 and _leading_module(unquoted) == constraints.only[0]):
             return DeliveryIntent(confirm_scoped_edit=True)
