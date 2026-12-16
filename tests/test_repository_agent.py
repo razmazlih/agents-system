@@ -231,6 +231,29 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
                                      emit=lambda *_: None, persist=self.copies.append)
                 self.assertEqual(len(model.calls), int(allowed))
 
+    async def test_call_boundary_protections_reach_the_broker_before_any_edit(self):
+        original = self.broker.call
+        self.broker.paths = ["a.py", "b.py"]
+
+        async def guarded(project, op, args):
+            if op == "repository.inspect":
+                rows = [{"path": path, "symbol": "value", "approximate": False} for path in self.broker.paths]
+                return dict(await original(project, op, args), symbols=rows)
+            self.assertEqual((op, args.get("body_only"), args["editable_paths"]),
+                             ("repository.explore", "value", ["a.py"]))
+            raise asyncio.CancelledError()
+
+        goals = ("תקן את הפעולה בקובץ a.py. אין לשנות את החתימה או את הבדיקות.",
+                 "Our function is broken. Repair the calculation in a.py. Preserve the input, the API and tests.")
+        for goal in goals:
+            with self.subTest(goal=goal), patch.object(self.broker, "call", guarded):
+                model = Decisions(['{"action":"read","path":"a.py"}'])
+                runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+                with self.assertRaises(asyncio.CancelledError):
+                    await runner.run(project="p", goal=goal, scope={}, budget=RunBudget(16000),
+                                     emit=lambda *_: None, persist=self.copies.append)
+                self.assertIn("function body of value", model.calls[-1]["system"])
+
     async def test_function_body_scope_is_derived_from_the_goal_and_rechecked_on_resume(self):
         model = Decisions(['{"action":"read","path":"a.py"}', asyncio.CancelledError()])
         self.broker.paths = ["a.py", "other.py"]

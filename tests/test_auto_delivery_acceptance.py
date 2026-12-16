@@ -319,6 +319,108 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(decision.confirm_scoped_edit)
                 self.assertTrue(delivery_intent(text, mode="repository").discussion)
 
+    async def test_interface_limits_preserve_only_one_python_body_through_auto(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for prompt, confirm in (
+            ("תקן את ההמרה בקובץ units.py. אין לשנות את החתימה ואת הבדיקות.", False),
+            ("תקן את ההמרה בקובץ units.py. לקריאה בלי ערכים התוצאה ריקה. "
+             "אין לערוך את החתימה או את הבדיקות.", False),
+            ("Fix the conversion in units.py. Do not change the signature or tests.", False),
+            ("This conversion fails for fractions. Please repair scale in units.py. "
+             "Preserve the input, the API and tests.", True),
+            ("The rounding is wrong. Update the conversion in units.py. Keep the signature unchanged.", True),
+        ):
+            with self.subTest(prompt=prompt):
+                constraints = repository_constraints(prompt)
+                self.assertTrue(constraints.fixed_signature)
+                self.assertFalse(constraints.blocked)
+                self.assertEqual(constraints.only, ("units.py",))
+                with patch("backend.strategy_routing._classify",
+                           return_value=(("repair", "repository"), None, None)) as classify:
+                    choice = await select_strategy(ConversationMessage(prompt=prompt), {"artifact": None, "recent": []},
+                                                   gateway=None, capacity=None, limits=None)
+                self.assertEqual(classify.called, confirm)
+                self.assertEqual((choice.mode, choice.blocker), ("repository", "workspace_required"))
+                for veto in (" Wait for my consent.", " Do not edit.", " רק הסבר.", " אין לשנות קבצים.",
+                             " Keep units.py intact.", " אל תריץ בדיקות.", " אל תערוך את הקוד.",
+                             " Wait.", " Wait until I sign off.", " Wait for my sign-off.", " Only suggest a patch.",
+                             " אין אישור לערוך.", " המתן.", " רק תציע תיקון."):
+                    self.assertTrue(delivery_intent(prompt + veto, check_workspace=True).discussion, veto)
+
+        for prompt in (
+            "Explain how to fix units.py. Preserve the API.",
+            "This is an example. Update scale in units.py. Preserve the API.",
+            "Critique this wording for the repository. Fix the rounding in units.py. Keep the signature unchanged.",
+            "This repo is frozen until next week. Fix scale in units.py. Preserve the API.",
+            "Our repo was frozen yesterday. Fix the conversion in units.py. Preserve the API.",
+            "Review the failing test. Fix the conversion in units.py. Preserve the API.",
+            "The customer asked: Fix units.py. Keep the signature unchanged.",
+            "Should we edit it? Repair units.py. Preserve the API.",
+            "Edit units.py and rates.py. Preserve the signature.",
+            "Fix scale in units.py. Preserve the inputs and the whole module.",
+            "Repair the scale in units.py. Preserve the public interface.",
+            "Repair the conversion in units.py. Preserve the API or all source code.",
+            "Update the conversion in units.ts. Preserve the signature.",
+            "Repair code. Change scale in units.py. Keep the signature unchanged.",
+            "תקן את השגיאה בקובץ units.py. אין לערוך את החתימה או את הקוד.",
+            "תקן את השגיאה בקובץ units.py. אין לשנות את החתימה בלי אישור.",
+            "תקן את השגיאה בקובץ units.py. בלי אישור התוצאה ריקה. אין לשנות את החתימה.",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(delivery_intent(prompt, check_workspace=True).discussion)
+
+    def test_later_hold_vetoes_a_scoped_edit_in_both_modes(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for prefix, limit, pauses in (
+            ("Fix conversion in heat.py.", "Preserve the signature.",
+             ("Wait until I send the data.", "Wait for my notes.", "Only once I authorize it.",
+              "Not yet.", "Hold on.", "Do it later.", "Do this tomorrow.", "Wait until we agree.",
+              "Only after you get my approval.", "Only after I approve the patch.")),
+            ("תקן את הסכום בקובץ heat.py.", "אין לשנות את החתימה.",
+             ("רק אחרי קבלת אישור.", "רק לאחר קבלת ההרשאה.", "עדיין לא.", "לא עכשיו.",
+              "אחרי שאתן רשות.", "חכה עד שאשלח נתונים.", "המתן להודעה ממני.")),
+        ):
+            for pause in pauses:
+                prompt = f"{prefix} {pause} {limit}"
+                with self.subTest(prompt=prompt):
+                    self.assertTrue(repository_constraints(prompt).blocked)
+                    for mode in ("auto", "repository"):
+                        self.assertTrue(delivery_intent(prompt, mode=mode, check_workspace=True).discussion)
+
+    def test_api_references_outside_python_keep_the_original_route(self):
+        from orchestration.delivery_intent import delivery_intent
+
+        for prompt, mode in (("Build a React event dashboard.", "engineering"),
+                             ("Fix billing.js in my repo.", "repository")):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(delivery_intent(prompt + " Preserve the API.", check_workspace=True).mode, mode)
+
+    def test_optional_input_default_is_separate_from_mutation_permission(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        request = "עדכן את הפונקציה בקובץ date.py. הוסף פרמטר אופציונלי. "
+        protect = " השאר את הבדיקות ללא שינוי."
+        for value in ("כשערך לא נמסר שמור על ההתנהגות הקיימת.",
+                      "אם הערך לא סופק שמור על ברירת המחדל."):
+            prompt = request + value + protect
+            with self.subTest(prompt=prompt):
+                constraints = repository_constraints(prompt)
+                self.assertEqual(constraints.only, ("date.py",))
+                self.assertFalse(constraints.blocked or constraints.fixed_signature)
+                self.assertEqual(delivery_intent(prompt, check_workspace=True).mode, "repository")
+        for veto in ("אם לא נמסר אישור שמור על ההתנהגות הקיימת.",
+                     "כשערך לא נמסר אל תשנה את הקוד.", "שמור על כל הקבצים.",
+                     "לבינתיים בלי עריכות, החזר הצעה.", "לבינתיים בלי תיקונים, החזר הצעה.",
+                     "לבינתיים בלי נגיעות התוצאה צריכה להיות הסבר.",
+                     "שמור על ההתנהגות הקיימת ושמור על הממשק.",
+                     "לא נמסר אישור. שמור על ההתנהגות הקיימת."):
+            with self.subTest(veto=veto):
+                self.assertTrue(delivery_intent(request + veto + protect, check_workspace=True).discussion)
+
     async def test_preserving_tests_with_an_explicit_edit_object_narrows_the_workspace(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy

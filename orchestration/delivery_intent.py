@@ -99,7 +99,8 @@ _STABLE_VALUE = re.compile(
 _WEB_PRODUCT = re.compile(
     _BUILD + _ARTICLE + _WEB_MODIFIERS +
     r"(?:(?:react(?:\.js)?|vite|typescript|tsx?|js)(?:\s*[/+]\s*|\s+)){0,5}"
-    r"(?:(?!(?:a|an|the|of|for|about|with|using)\b)[a-z-]{2,32} )?"
+    r"(?:(?!(?:a|an|the|of|for|about|with|using|without|not|no|instead|but|except|and|or|to|on|in|"
+    r"as|from|than|if|later|only|before|after|versus|vs)\b)[a-z-]{2,32} ){0,3}"
     r"(?:app(?:lication)?|web ?(?:site|page)|site|dashboard|אתר|אפליקציה|יישום)"
     r"(?=$|[,.?!;:\n]| (?:for|with|in|that|using|to|on)\b| [בלעם])", re.I,
 )
@@ -184,8 +185,32 @@ _BODY_PRESERVE = re.compile(
     rf"(?:(?:the )?(?:public )?(?:api|signature|interface)|(?:את )?ה?(?:ממשק|חתימה))"
     rf"(?: (?:or |and |או |ו){_TESTS})?{_END}", re.I,
 )
+# A fixed Python call boundary can be enforced by the broker's single-body
+# check. A broader module or public-interface constraint remains unresolved.
+_SIGNATURE = r"(?:(?:the )?(?:function )?signature|(?:את )?ה?חתימה)"
+_GUARD_INTERFACE = rf"(?:{_NEGATIVE}|ו?אין (?:לשנות|לערוך)|preserve|ו?שמור על)"
+_WITH_TESTS = rf"(?: (?:or |and |או |ו){_TESTS})?"
 _FIXED_SIGNATURE = re.compile(
-    rf"\b{_KEEP} (?:(?:the )?(?:function )?signature|(?:את )?ה?חתימה) {_UNCHANGED}{_END}", re.I,
+    rf"\b(?:{_KEEP} {_SIGNATURE} {_UNCHANGED}|{_GUARD_INTERFACE} {_SIGNATURE}{_WITH_TESTS}){_END}", re.I,
+)
+_PYTHON_API = re.compile(
+    rf"\b{_GUARD_INTERFACE} (?:(?:the )?inputs?(?:,| and) )?(?:the )?api{_WITH_TESTS}{_END}", re.I,
+)
+_FAILURE_PREFIX = re.compile(
+    r"(?:the|my|our|this|an?) [\w -]{1,72} (?:fails?|failed|(?:is|are) (?:failing|broken|wrong|incorrect))"
+    r"(?: [\w -]{1,50})?|[\w -]{1,72} (?:נכשלת?|שגוי(?:ה|ים|ות)?|מחזיר[ה]? שגיאה)", re.I,
+)
+# Optional values and empty collections describe the requested return value.
+# Only consume a complete default-behavior object or a bounded condition
+# immediately followed by a result. Never consume another instruction.
+_DEFAULT_BEHAVIOR = re.compile(
+    rf"\b(?:(?:או|(?:אם |כש)ה?(?:ערך|פרמטר|קלט|ארגומנט)) לא (?:נמסר|סופק|הוגדר),? )?"
+    rf"שמור על (?:ההתנהגות (?:הקיימת|המקורית)|ברירת המחדל){_END}",
+)
+_EMPTY_VALUE = re.compile(
+    r"\bל(?!(?:בינתיים|עתיד|תכנון|פני|עכשיו)\b)[א-ת]{2,20} (?:בלי|ללא) "
+    r"(?!(?:קבצים|אישורים|שינויים|בדיקות|עריכות|הרצות|נגיעות|תיקונים|הרשאות)\b)[א-ת]{1,18}(?:ים|ות),? "
+    rf"(?:ה?תוצאה|ה?פלט) (?:(?:היא|הוא) )?(?:אפס|ריק[ה]?|[0-9]+|True|False|None){_END}",
 )
 _EDIT_OBJECT = re.compile(
     rf"(?:^(?:(?:the )?file |(?:את )?(?:הקובץ )?)|\b(?:in(?:side)? (?:the )?(?:file )?|בקובץ |במודול ))"
@@ -199,7 +224,16 @@ _CONDITIONAL_EDIT = re.compile(
 # Check the unquoted request before using an inferred or explicit edit limit.
 # Waiting for an application event such as a click is a product requirement.
 _DEFER_EDIT = re.compile(
-    r"\b(?:(?:wait for|await) (?:me|my (?:decision|review|response|answer|reply|go[- ]ahead|ok(?:ay)?))|hold off|"
+    r"\b(?:(?:wait (?:for|until|till)|await|hold (?:for|until)) (?:me|my|our|us|I|we)|hold (?:on|off)|"
+    r"(?:only )?(?:once|after|when|if|until|upon) (?:(?:I|we) (?:authori[sz]e|approve|agree|confirm|permit|consent)|"
+    r"(?:you (?:get|have|receive)|receiving|getting) (?:my |our )?(?:approval|permission|consent|confirmation))|"
+    r"(?:do|apply|make|start) (?:it|this|that|the (?:edit|change|patch|work)) (?:later|tomorrow|next week)|"
+    r"(?:not (?:yet|now)|עדיין לא|לא עכשיו)(?=\s*(?:[.!?;]|$))|"
+    r"(?:אחרי|לאחר|עד|עם|לפני) (?:קבלת ה?(?:הרשאה|רשות|אישור)|ש?אתן (?:רשות|הרשאה|אישור))|"
+    r"(?:המתן|המתיני|ת?חכה|ת?חכי) (?:עד ש?א\w+|(?:ל|לפי )ה?(?:הודעה|הנחיות|תשובה) ממני)|"
+    r"(?:wait|hold|המתן|המתיני|ת?חכה|ת?חכי)(?=\s*(?:[.!?;]|$))|(?:until|after|when|if) I sign off|"
+    r"(?:just|only) (?:discuss|suggest|propose|advise|review)|(?:discussion|suggestions?|proposal) only|"
+    r"אין (?:לי |לך )?(?:אישור|רשות|הרשאה)|רק (?:הצע|תציע|תציעי|הצעי|הצעה)|"
     r"(?:wait (?:until|till)|only (?:if|when|after)) I (?:reply|respond|answer|review|say (?:yes|ok(?:ay)?))|"
     r"first,? (?:show|present|explain|outline|send) (?:me )?(?:(?:the|a|your) )?(?:plan|proposal|patch|diff)|"
     r"first (?:ask me|get (?:my )?(?:approval|permission|consent))|"
@@ -345,6 +379,9 @@ def repository_constraints(prompt):
         remaining = _BODY_PRESERVE.sub(" ", _BODY_OBJECT.sub(" ", remaining, count=1))
     remaining, protections = _PRESERVE.subn(keep, remaining)
     remaining, signatures = _FIXED_SIGNATURE.subn(" ", remaining)
+    if re.search(r"\.py\b", remaining, re.I):
+        remaining, apis = _PYTHON_API.subn(" ", remaining)
+        signatures += apis
     limits = _FILE_LIMIT.findall(remaining)
     only = tuple(re.split(_FILE_JOIN, limits[0], flags=re.I)) if limits else ()
     if body:
@@ -355,8 +392,19 @@ def repository_constraints(prompt):
     # can still have a concrete target. Intersect it with the broker's
     # existing inventory at inspection, just like an explicit file limit.
     named = _named_edit(remaining, explicit_limit=bool(only)) if scoped else None
+    if signatures and not (only or named):
+        # A symptom may precede the actual edit instruction. The Auto
+        # strategy must still confirm the later directive in context.
+        first, *rest = re.split(r"\.(?=\s|$)", remaining.strip(), maxsplit=1)
+        if (rest and _FAILURE_PREFIX.fullmatch(first) and not _CONDITIONAL_EDIT.search(first)
+                and not _REPO.search(first)):
+            named = _named_edit(rest[0], explicit_limit=False)
     if named and not only:
         only = (named,)
+    prohibitions = remaining
+    if len(only) == 1 and only[0].endswith(".py"):
+        remaining = _DEFAULT_BEHAVIOR.sub(" ", remaining)
+        prohibitions = _EMPTY_VALUE.sub(" ", remaining)
     folded = {path.casefold() for path in only}
     blocked = bool(_source_on_hold(text) or invalid_body or body and limits or len(limits) > 1 or len(folded) != len(only) or folded & preserve
                    or signatures and (len(only) != 1 or not only[0].endswith(".py"))
@@ -366,7 +414,7 @@ def repository_constraints(prompt):
                    or named and (named not in only or not eligible_source_path(named))
                    or _ADVICE.search(remaining) or _NO_MUTATION.search(remaining) or _DEFER_EDIT.search(remaining)
                    or _NO_RUN.search(remaining) or _OTHER_SCOPE.search(remaining) or _illustrative(_REQUEST.sub("", text))
-                   or _UNRESOLVED.search(remaining) or scoped and _OTHER_BAN.search(remaining))
+                   or _UNRESOLVED.search(remaining) or scoped and _OTHER_BAN.search(prohibitions))
     try:
         for path in (*only, *preserve):
             source_path(path)

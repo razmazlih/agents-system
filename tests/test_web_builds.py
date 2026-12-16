@@ -60,13 +60,17 @@ class WebPolicyTests(unittest.TestCase):
 
         for instruction in (
             "Build a React site. Leave tsconfig.json intact.",
+            "Build a React bus timetable app. Preserve package-lock.json and index.html.",
+            "Create a React tutorial site. Preserve package.json.",
+            "Build a small Vite TypeScript city bike rental dashboard. Leave package.json intact.",
             "Create a Vite dashboard. Preserve package-lock.json and index.html.",
             "בנה אתר ב־React. אל תשנה את package.json.",
         ):
             with self.subTest(instruction=instruction):
                 self.assertEqual(delivery_intent(instruction, check_workspace=True).mode, "engineering")
                 for veto in (" Wait for my confirmation.", " Keep the original tests unchanged.",
-                             " Do not edit src/main.tsx.", " Read-only.", " Keep app.py intact."):
+                             " Do not edit src/main.tsx.", " Read-only.", " Keep app.py intact.",
+                             " Wait until I sign off.", " For now please only discuss the design."):
                     self.assertTrue(delivery_intent(instruction + veto, check_workspace=True).discussion, veto)
         for instruction in (
             "Build a React page. Keep src/main.tsx unchanged.",
@@ -77,6 +81,11 @@ class WebPolicyTests(unittest.TestCase):
             "Build a React app. Keep package.json and src/helpers.ts unchanged.",
             "Create a React app. Keep test files unchanged.",
             "Build a tutorial about React. Keep package.json unchanged.",
+            "Build a React tutorial on web apps. Preserve package.json.",
+            "Build a React guide to deployment app. Preserve package.json.",
+            "Build an offline React project in another app. Preserve package.json.",
+            "Build a React proposal only app. Preserve package.json.",
+            "Build a React guide about the dashboard. Preserve package.json.",
             "Explain how to build a React app. Keep package.json unchanged.",
         ):
             with self.subTest(instruction=instruction):
