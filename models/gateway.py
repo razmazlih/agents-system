@@ -427,7 +427,10 @@ class Gateway:
 
     def _admission(self, profile):
         options = {"execution": profile.execution}
-        if self.settings.inference_scope == "desktop_host":
+        # Native Ollama also sends num_ctx. A profile or a caller can
+        # narrow the policy window. Only the actual request window can
+        # qualify for full credit from an already resident MLX runner.
+        if self.uses_ollama or self.settings.inference_scope == "desktop_host":
             options["context_limit"] = self._context_window(profile)
         return options
 

@@ -717,6 +717,36 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         return await gateway.generate(agent="manager", system="Synthetic.", prompt="Fixture.",
                                       budget=RunBudget(), **kwargs)
 
+    async def test_native_residency_credit_requires_the_window_sent_to_ollama(self):
+        sent = []
+
+        def handler(payload):
+            sent.append(payload["options"]["num_ctx"])
+            return httpx.Response(200, json=native(STRONG))
+
+        # At 21,000 MiB free there is room for a fresh workspace, but
+        # not for a different context with only disk-weight credit.
+        for window, free, expected in ((4096, 21000, []), (8192, 21000, [8192]), (4096, 35000, [4096])):
+            with self.subTest(window=window, available=free):
+                sent.clear()
+                tag = dict(name=STRONG, size=17000 << 20, capabilities=["completion"],
+                           details={"context_length": window})
+                loaded = dict(tag, size=31000 << 20, size_vram=31000 << 20, context_length=8192, runner="mlx")
+                gateway = make_gateway(handler, available=free, pinned_model=STRONG, installed=[tag],
+                                       loaded=[loaded], env={"MODEL_CONTEXT_TOKENS": "8192"})
+                gateway.resources.context_limit = 8192
+                budget = RunBudget()
+                request = dict(agent="manager", prompt="Fixture.", system="Synthetic.", budget=budget,
+                               max_output_tokens=64, requirements=RouteRequest("conversation"))
+                if expected:
+                    await gateway.generate(**request)
+                else:
+                    with self.assertRaises(ProviderUnavailable) as error:
+                        await gateway.generate(**request)
+                    self.assertEqual(error.exception.reason, "local_resources")
+                self.assertEqual(sent, expected)
+                self.assertEqual((budget.calls, budget.reserved_tokens), (len(expected), 0))
+
     async def test_no_route_reports_the_preflight_rejection_without_dispatch(self):
         catalog = json.dumps([dict(name=LIGHT, capabilities=["conversation"], quality=100, latency_ms=60_000,
                                    memory_mib=4_000, context_tokens=4096, available=True)])
