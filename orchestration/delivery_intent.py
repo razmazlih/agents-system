@@ -301,7 +301,13 @@ def _illustrative(text):
                 and (_REPOSITORY_EDIT.match(action) or _BUILD_DIRECTIVE.match(action)))
 
 
-_DEFER_SOURCE = re.compile(r"\b(?:later|tomorrow|in the future|מחר|אחר כך|בעתיד)\b", re.I)
+_DEFER_SOURCE = re.compile(r"\b(?:later|tomorrow|in the future|ל?מחר|ל?אחר כך|בעתיד)\b", re.I)
+_DEFER_REFERENCE = re.compile(
+    rf"(?:^|[.,;:!?\n]\s*|\b(?:{_BODY_EN}|leave|save|do|handle|{_BODY_HE}|השאר|תשאיר) )"
+    r"(?:the (?:first|second|other|last|latter)(?: file| one)? (?:(?:for|until|only|can wait until) )?|"
+    rf"(?:את )?(?:הקובץ )?ה(?:ראשון|שני|אחרון|אחר) (?:(?:השאר|תשאיר|{_BODY_HE}) )?(?:רק )?)"
+    + _DEFER_SOURCE.pattern, re.I,
+)
 
 
 def _source_on_hold(text):
@@ -312,7 +318,9 @@ def _source_on_hold(text):
     for clause in re.split(r"\.(?=\s|$)|[;!?\n]", text):
         if _DEFER_SOURCE.search(clause) and re.search(_LITERAL_FILE, clause, re.I):
             return True
-    return False
+    # A subsequent sentence may refer back to one of several files.
+    # Do not infer a path by ordinal or treat a value comparison as a hold.
+    return bool(_DEFER_REFERENCE.search(text) and len(re.findall(_LITERAL_FILE, text, re.I)) > 1)
 
 
 def repository_constraints(prompt):

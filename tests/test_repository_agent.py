@@ -147,6 +147,43 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(model.calls[0]["prompt"])["editable_paths"], ["a.py"])
         self.assertEqual(set(self.broker.ops), {"repository.inspect"})
 
+    async def test_deferred_file_reference_cannot_expand_to_both_editable_sources(self):
+        original = self.broker.call
+        self.broker.paths = ["a.py", "b.py"]
+
+        async def inspect(project, op, args):
+            self.assertEqual(op, "repository.inspect")
+            receipt = await original(project, op, args)
+            return dict(receipt, files=[{"path": path} for path in self.broker.paths])
+
+        for goal in (
+            "Fix a.py and b.py in this repository. Leave the second for later.",
+            "Fix a.py and b.py in this repository. Update the second file tomorrow.",
+            "תקן את a.py ואת b.py במאגר. את השני תשאיר לאחר כך.",
+            "תקן את a.py ואת b.py במאגר. תקן את הקובץ השני רק מחר.",
+        ):
+            with self.subTest(goal=goal), patch.object(self.broker, "call", inspect):
+                model = Decisions(['{"plan":["Read both files"]}', '{"action":"stop"}'])
+                runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+                with self.assertRaises(ExecutionError) as error:
+                    await runner.run(project="p", goal=goal, scope={}, budget=RunBudget(),
+                                     emit=lambda *_: None, persist=self.copies.append)
+                self.assertEqual(error.exception.code, "scope_denied")
+                self.assertEqual(model.calls, [])
+
+    def test_ordered_values_are_not_deferred_edits(self):
+        from orchestration.delivery_intent import repository_constraints
+
+        for goal in (
+            "Fix a.py and b.py now. If the second timestamp is later, return it.",
+            "Fix a.py and b.py now. Return the second value one second later.",
+            "Fix a.py and b.py now. Return the second later date.",
+            "Fix a.py and b.py now. If two jobs arrive, schedule the second one later.",
+            "תקן את a.py ואת b.py עכשיו. אם הערך השני מגיע אחר כך, החזר אותו.",
+        ):
+            with self.subTest(goal=goal):
+                self.assertFalse(repository_constraints(goal).blocked)
+
     async def test_an_unresolved_inner_limit_never_expands_to_the_whole_file(self):
         model = Decisions([])
         runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
