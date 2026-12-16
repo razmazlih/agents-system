@@ -10,6 +10,8 @@ Workbench SQLite v18 adds tables for learning settings, registered experiments a
 
 The built-in profile now searches short public questions directly without an approval row. No schema change is needed. Projects without a saved setting or recorded opt-out use the public search defaults. Previously restricted or disabled projects retain their settings. To keep public text searches off, disable **Integrations → Automatic public search in chat**. Pasted-link access remains a separate choice. Old pending actions are invalidated at restart and never replayed.
 
+A project with a saved pre-upgrade search policy keeps the wider index off. The setting appears under **Integrations → Use Bing and public event calendars for wider searches**. The policy API treats an omitted `public_index` as false. Clients replacing a policy should preserve the intended value alongside `expanded_discovery` and `adaptive_research`. Turning automatic search back on in the UI restores the public defaults, including the wider index.
+
 ## Earlier schema history
 
 Schema 15 adds the secondary publisher search permission. Existing projects keep their earlier grants. Administrators can enable the additional provider under Integrations.

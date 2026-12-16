@@ -629,6 +629,123 @@ class ChatResearchTests(unittest.TestCase):
         self.call("POST", policy, {"enabled": True, "expanded_discovery": True}, role="ADMIN")
         self.assertTrue(self.call("GET", "/integrations")["features"]["expanded_discovery"])
 
+    def test_public_index_recovers_from_primary_outage_using_only_fetched_publisher_evidence(self):
+        question = "מהן שעות הפתיחה במוזיאון ארגמן?"
+        keywords = "מוזיאון ארגמן שעות פתיחה"
+        publisher = "https://museum.example/visiting"
+        self.call("POST", "/integrations/chat-search/policy",
+                  {"enabled": True, "expanded_discovery": True, "adaptive_research": True,
+                   "public_index": True}, role="ADMIN")
+        calls = []
+
+        async def read(method, url, *, allowed_hosts, headers, body, **options):
+            parts = urlsplit(url)
+            calls.append(parts.hostname)
+            self.assertEqual((method, tuple(allowed_hosts), set(headers), body), ("GET", (parts.hostname,), {"Accept"}, None))
+            if parts.hostname == "html.duckduckgo.com":
+                return HTTPResponse(202, {"content-type": "text/html"}, b"", url)
+            if parts.hostname == "www.bing.com":
+                self.assertEqual(parts.path, "/search")
+                self.assertEqual(parse_qs(parts.query), {"q": [keywords], "setlang": ["he"], "cc": ["il"]})
+                page = ('<li class="b_algo"><h2><a href="https://other.example/waves">Ocean tides</a></h2></li>'
+                        f'<li class="b_algo"><h2><a href="{publisher}">{keywords}</a></h2>'
+                        '<p>שעת הפתיחה היא 06:03</p></li>')
+            else:
+                self.assertEqual(url, publisher)
+                page = "<title>מוזיאון ארגמן</title><p>שעות הפתיחה של מוזיאון ארגמן הן 09:30 עד 16:30.</p>"
+            return HTTPResponse(200, {"content-type": "text/html; charset=utf-8"}, page.encode(), url)
+
+        with patch.object(self.web, "request", read):
+            record = self.finished(self.send(question))
+        search = self.direct_search(record)
+        self.assertEqual(calls, ["html.duckduckgo.com", "www.bing.com", "museum.example"])
+        self.assertIn("GET https://www.bing.com/search", search["destinations"])
+        self.assertIn("Bing search query: " + keywords, search["destinations"])
+        sources = record["result"]["sources"]
+        self.assertEqual([row["url"] for row in sources], [publisher])
+        self.assertIn("09:30", sources[0]["excerpt"])
+        self.assertNotIn("06:03", str(record["result"]))
+
+    def test_translated_performer_only_cites_the_calendar_after_exact_directory_match(self):
+        calls = []
+        person, alias = "גאות סגולה", "Violet Tide"
+        year = datetime.now(timezone.utc).year
+        calendar = "https://www.songkick.com/artists/1435-violet-tide/calendar"
+
+        async def read(method, url, *, allowed_hosts, headers, body, **options):
+            parts = urlsplit(url)
+            calls.append(parts.hostname)
+            self.assertEqual((method, tuple(allowed_hosts), body), ("GET", (parts.hostname,), None))
+            self.assertFalse(set(headers) - {"Accept", "User-Agent"})
+            if parts.hostname in ("www.mevalim.co.il", "keeponapp.com"):
+                return HTTPResponse(404, {"content-type": "text/html"}, b"", url)
+            if parts.hostname == "he.wikipedia.org":
+                self.assertEqual(parse_qs(parts.query)["titles"], [person])
+                doc = {"query": {"pages": [{"title": person, "ns": 0, "pageprops": {"wikibase_item": "Q987"},
+                                            "langlinks": [{"lang": "en", "title": alias}]}]}}
+            elif parts.hostname == "www.wikidata.org":
+                self.assertEqual(parse_qs(parts.query)["entity"], ["Q987"])
+                snak = {"property": "P3478", "snaktype": "value", "datatype": "external-id",
+                        "datavalue": {"type": "string", "value": "1435"}}
+                doc = {"claims": {"P3478": [{"id": "Q987$fixture", "type": "statement", "rank": "normal",
+                                             "mainsnak": snak}]}}
+            elif url == "https://www.songkick.com/artists/1435/calendar":
+                return HTTPResponse(301, {"location": calendar}, b"", url)
+            else:
+                self.assertEqual(url, calendar)
+                body = f"<p>Unfortunately there are no concert dates for {alias} scheduled in {year}.</p>"
+                return HTTPResponse(200, {"content-type": "text/html"}, body.encode(), url)
+            return HTTPResponse(200, {"content-type": "application/json"}, json.dumps(doc).encode(), url)
+
+        with patch.object(self.web, "request", read):
+            record = self.finished(self.send(f"מתי ההופעה הבאה של {person}?", mode="auto"))
+        self.direct_search(record)
+        self.assertEqual(calls, ["www.mevalim.co.il", "keeponapp.com", "he.wikipedia.org",
+                                 "www.wikidata.org", "www.songkick.com", "www.songkick.com"])
+        reply = record["result"]
+        self.assertEqual(reply["research"]["trace"]["page_reads"], len(calls))
+        self.assertEqual([row["url"] for row in reply["sources"]], [calendar])
+        self.assertEqual(reply["research"]["assessment"]["status"], "partial")
+        for term in (str(year), person, "Songkick", "[S1]"):
+            self.assertIn(term, reply["answer"])
+
+    def test_saved_search_policy_does_not_acquire_an_unrequested_public_index(self):
+        policy = "/integrations/chat-search/policy"
+        grant = {"enabled": True, "expanded_discovery": True, "adaptive_research": True}
+        self.call("POST", policy, {**grant, "public_index": True}, role="ADMIN")
+        for setting in ({"public_index": False}, {}):
+            with self.subTest(setting=setting):
+                self.call("POST", policy, {**grant, **setting}, role="ADMIN")
+                self.server.close()
+                self.start_server()
+                self.assertFalse(self.call("GET", "/integrations")["features"]["public_index"])
+                calls = []
+
+                async def read(method, url, **options):
+                    host = urlsplit(url).hostname
+                    calls.append(host)
+                    if host == "html.duckduckgo.com":
+                        return HTTPResponse(202, {"content-type": "text/html"}, b"", url)
+                    self.assertEqual(host, "en.wikipedia.org")
+                    return HTTPResponse(200, {"content-type": "application/json"}, b'{"query":{"search":[]}}', url)
+
+                with patch.object(self.web, "request", read):
+                    search = self.direct_search(self.finished(self.send("What are the opening hours of Alder Museum?")))
+                self.assertEqual(calls, ["html.duckduckgo.com", "en.wikipedia.org"])
+                self.assertNotIn("bing.com", str(search["destinations"]))
+                self.assertNotIn("Bing search query:", str(search["destinations"]))
+
+    def test_private_or_local_appearance_questions_never_reach_a_public_index(self):
+        self.assertTrue(self.call("GET", "/integrations")["features"]["public_index"])
+        with patch.object(self.web, "request", new_callable=AsyncMock) as outbound:
+            for question in ("מתי דנה לוי מופיעה ביומן מחלקת שכר?", "מתי מופיע חיוב בכרטיס של יוסי לוי?",
+                             "מתי מופיעה ההודעה בקובץ payroll.py?", "מתי ההודעה מופיעה?"):
+                with self.subTest(question=question):
+                    result = self.finished(self.send(question))
+                    self.assertNotEqual((result.get("plan") or {}).get("strategy"), "research")
+                    outbound.assert_not_awaited()
+        self.assertEqual(self.approvals(), [])
+
     def test_missing_web_transport_blocks_default_and_saved_search_without_fallback(self):
         policy = "/integrations/chat-search/policy"
         available = self.web

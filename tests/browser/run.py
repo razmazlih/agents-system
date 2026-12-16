@@ -592,7 +592,8 @@ def run_flow(args, browser, cli_path, completed):
             following = ["html.duckduckgo.com", "/html/", {"q": ["Search the web for stork migration"]}]
             secondary_news = ["mwmbl.org", "/api/v1/search/", {"s": ["תספר לי חדשות מהיום"]}]
             news_calls = requests[requests.index(news):requests.index(following)]
-            if news_calls not in ([news], [news, secondary_news]):
+            wider = ["www.bing.com", "/search", {"q": ["תספר לי חדשות מהיום"], "cc": ["il"], "setlang": ["he"]}]
+            if news_calls != [news, wider, secondary_news]:
                 raise RuntimeError("Challenged current news reached an unexpected fallback destination")
             if requests[requests.index(following):] != [following, following]:
                 raise RuntimeError("Repeated lookups escaped scope, or declined or disabled research sent a request")

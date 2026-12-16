@@ -378,3 +378,9 @@ If a supervised task exits before it can record a terminal state, readiness and 
 ## Dynamic Evaluation
 
 The private Laboratory runs seeded cohorts through the existing model gateway or an explicitly selected OCI runtime. Its read-only projection feeds the administrator dashboard. [Execution and data flow](docs/DYNAMIC_EVALUATION.md)
+
+## Adaptive memory and context selection
+
+Ordinary chat uses the current turn to select history before planning and answering. A declared independent topic can start without prior turns. On an explicit correction with enough detail, user inputs remain available while prior assistant conclusions, including compacted excerpts, can be omitted. Normal follow-ups retain the last exchange and topical passages. Explicit references to an earlier response retain the source. Older unrelated assistant output can be omitted even when space remains. The selector adds no model call and does not change stored history.
+
+The project lookup uses the current question alone for a new topic or reassessment. Existing trust, revision, conflict, permission and category checks still apply. A preference or learned strategy is scoped evidence. A past answer does not establish a fact or authorize an action. The selection is heuristic and does not resolve arbitrary contradictions. Normal project delivery and explicit reply bindings use their own authorized context.

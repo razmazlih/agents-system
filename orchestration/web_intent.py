@@ -23,11 +23,13 @@ _PRIVATE_CONTEXT = re.compile(
 )
 _PERSONAL_CONTEXT = re.compile(
     r"\b(?:my|our|i (?:am|live|work)|i'm|call me)\b|\b(?:שלי|שלנו|שמי|קוראים לי|אני גר(?:ה)?)\b|"
+    r"\b(?:payroll|bank statement|[הב]?(?:יומן|תלוש|חיוב בכרטיס|מחלקת שכר|חשבון בנק))\b|"
     r"\b\d{7,}\b|\b0(?:5\d|[23489])[- ]?\d{7}\b|"
     r"\b(?:\+?1[- .]?)?\(?\d{3}\)?[- .]\d{3}[- .]\d{4}\b"
 )
 _EXPLICIT = re.compile(
     r"^(?:(?:can|could|would) you )?(?:please )?(?:look up|search for|research (?:whether|why|how|the)|find sources (?:on|for|about))\b|"
+    r"^(?:according to|based on|using|consult|check) (?:the )?[^?!;]{2,65}?\b(?:website|official site|official page|official report)\b|"
     r"^(?:בבקשה )?(?:חקור|חקרי|תחקור|תחקרי|(?:מצא|מצאי|תמצא|תמצאי|ת?חפש(?:י)?) (?:לי )?(?:מקורות|מידע על))\s+|"
     r"^(?:בבקשה )?ת?חפש(?:י)? (?:לי )?על\s+|"
     r"\b(?:search|check|verify|look up|find) (?:.{0,64}? )?(?:online|on (?:the )?(?:web|internet)|"
@@ -125,7 +127,9 @@ MAX_CHAT_SOURCE_URLS = 16
 SEARCH_QUERY_LIMIT = 360
 _OPAQUE = re.compile(r"\S{65,}|\b(?:eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|[A-Fa-f0-9]{32,})\b")
 _SENTENCES = re.compile(r"(?<=[.!?])\s+")
-_CORRECTION = re.compile(r"^(?:correction|תיקון)\s*[:：!.,–—-]\s*", re.I)
+_CORRECTION = re.compile(
+    r"^(?:correction(?: to (?:the |my )?(?:previous|earlier|last) [a-z-]{2,32})?|"
+    r"תיקון(?: ל[א-ת]{2,20} (?:הקודמ(?:ת|ים|ות)?|האחרו(?:ן|נה|נים|נות)))?)\s*[:：!.,–—-]\s*", re.I)
 # Delimit only complete clauses. A comma often joins the conditions of a single question.
 _BACKGROUND_BOUNDARY = re.compile(r"(?<=[.!?:;])\s+|\s+[—–]\s+")
 _BACKGROUND_CONSTRAINT = re.compile(
@@ -149,7 +153,11 @@ _DATED = re.compile(r"\bas (?:of|at)\s+(?:\d|[a-z]+\s+\d)|נכון ל(?:מועד
                     r"(?<!\w)\d{4}-\d{2}-\d{2}(?!\d)")
 _PUBLIC_TERMS = re.compile(
     r"\b(?:eligibility (?:rules|criteria)|registration deadline|refund policy|stable release|affected versions|"
-    r"supported versions|opening hours|billing minimum|closing date|release notes|entry into force|"
+    r"supported versions|opening hours|hours of operation|admission (?:fee|price|cost)|ticket prices?|"
+    r"billing minimum|closing date|release notes|entry into force|"
+    r"(?:next|upcoming) (?:concert|gig|performance|show)s?|(?:perform|play) next|"
+    r"(?:ה)?(?:הופעות קרובות|לוח הופעות|שעות ביקור|מחיר כניסה|דמי כניסה|מחיר כרטיס)|"
+    r"מתי (?:יש |תתקיים |מתקיימת |תהיה )?(?:ה?הופעה|ה?מופע|הופעות) של|"
     r"תנאי (?:ה)?(?:זכאות|הרשמה|ביטול)|שעות (?:ה)?פתיחה|תאריך (?:ה)?תחולה|מועד (?:ה)?הגשה|"
     r"גרסה יציבה|גרסאות (?:מושפעות|נתמכות))\b"
 )
@@ -328,6 +336,39 @@ def answer_request(message: str) -> bool:
                 or _LOCAL_TASK.search(text) and not _PUBLISHED_RATE.search(text))
 
 
+_SITE_INQUIRY = re.compile(
+    r"^(?:(?:please )?(?:check|verify|look up|find) (?:.{0,68} )?(?:website|official site|official page)\b|"
+    r"(?:בבקשה )?(?:ת?בדוק|בדקי|ברר|בררי|חפש|חפשי|תמצא|מצא)(?: לי)? (?:באתר|בעמוד)(?: הרשמי)? (?:של )?)",
+    re.I,
+)
+_VISITOR_INFO = re.compile(
+    r"\b(?:opens?|closes?|hours|times?|schedule|admission|prices?|costs?|tickets?|fee|availability|"
+    r"ימים|בימי|שעות|שעה|שעת|תאריך|כרטיסים|לוח|זמני|[הבמ]?(?:כניסה|פתיחה|סגירה|מחיר|קבלה)|"
+    r"נפתח(?:ת|ים|ות)?|נסגר(?:ת|ים|ות)?|פתוח(?:ה|ים|ות)?|סגור(?:ה|ים|ות)?)\b", re.I,
+)
+_SITE_WORK = re.compile(
+    r"\b(?:app|code|this|our|my|your|test|build|fix|edit|change|add|book|order|buy|log ?in|sign ?in|"
+    r"[ובל]?(?:האתר|באתר) (?:הזה|שלנו|שלי|שבנית)|[וה]?(?:אפליקציה|קוד|פרויקט|בדיקות|טופס|תקלה|כפתור)|"
+    r"[ול]?(?:ת?תקן|בנה|תבנה|הוסף|תוסיף|שנה|ערוך|שמור|קנה|הזמן|התחבר|שלח))\b", re.I,
+)
+
+
+def public_site_inquiry(message: str) -> bool:
+    """A factual visitor inquiry about a public site is separate from testing an app."""
+    text = message.strip()
+    return bool(_SITE_INQUIRY.search(text) and _VISITOR_INFO.search(text) and not _SITE_WORK.search(text)
+                and not public_question_private(text) and not individual_query_review(text)
+                and "://" not in text and ";" not in text)
+
+
+def prefers_publisher(question: str) -> bool:
+    """Treat mutable facts and requests naming a publisher as poor encyclopedia targets."""
+    text = question.casefold()
+    return bool(_TIMELY.search(text) or _PUBLIC_TERMS.search(text) or _VISITOR_INFO.search(text)
+                or _LIVE_TOPIC.search(text) or _DOCUMENT_REQUEST.search(text) or _PUBLISHED_RATE.search(text)
+                or re.search(r"\b(?:cite|official|website|publication|published|רשמי|האתר|האתרים|באתר|מקורות|תיעוד)\b", text))
+
+
 def web_intent(message: str) -> Literal["local", "current", "followup", "ambiguous"]:
     """Select a public question for the project’s chat research policy."""
     query = message.strip()
@@ -355,7 +396,7 @@ def web_intent(message: str) -> Literal["local", "current", "followup", "ambiguo
         return "local"
     if _CREATIVE_OR_EDUCATIONAL.search(remainder):
         return "local"
-    if (cost_lookup or _EXPLICIT.search(text) or _DOCUMENT_REQUEST.search(text)
+    if (cost_lookup or public_site_inquiry(query) or _EXPLICIT.search(text) or _DOCUMENT_REQUEST.search(text)
             or _NEWS_REQUEST.search(text) or _TOPIC_QUERY.search(text) or _PRODUCT_DISCOVERY.search(text)
             or (re.match(r"(?:please )?explain\b|(?:בבקשה )?ת?סביר(?:י)?\b", text) and _LIVE_TOPIC.search(text))):
         return "current"

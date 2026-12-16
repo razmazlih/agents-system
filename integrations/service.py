@@ -6,7 +6,7 @@ from dataclasses import replace
 from execution.protocol import ExecutionError
 from security.integration_vault import redact, variants
 
-from . import browsing, github_delivery, research, secondary_discovery, sports, weather
+from . import browsing, github_delivery, public_discovery, research, secondary_discovery, sports, weather
 from .research_destinations import DEDICATED_FIRST, CITATION_READ_SCOPE, LINKED_SOURCE_SCOPE, REDIRECT_SCOPE, adaptive_scope, recovery_scope, fallback_routes, wiki_endpoint
 from .net import NetworkDenied, host_of, public_resource_host
 from .providers import ProviderRegistry
@@ -93,7 +93,7 @@ class IntegrationService:
         return self.describe(self.state.rotate(project, key, secret, actor))
 
     def _scope_action(self, provider, capability, arguments, *, builtin=False, expanded=True,
-                      follow_links=True, one_use=True, adaptive_grant=False, secondary_grant=False):
+                      follow_links=True, one_use=True, adaptive_grant=False, secondary_grant=False, public_index=False):
         if capability.name == "research.run" and arguments.get("sources"):
             urls = arguments["sources"]
         elif capability.name == "research.run":
@@ -122,6 +122,9 @@ class IntegrationService:
                     description = "Check the club’s public ESPN schedule first. If unavailable, search the listed providers."
                 if builtin and expanded:
                     official, language = fallback_routes(provider, arguments["query"])
+                    if (public_index and extended and not one_use and not official and not place
+                            and not sports.selection(question)):
+                        destinations += public_discovery.scope(question)
                     if official:
                         destinations += tuple(f"GET {url}" for url in official[:limit])
                         condition = "their evidence is insufficient" if extended else "they are unavailable"
@@ -138,7 +141,8 @@ class IntegrationService:
                 query_text = secondary_discovery.search_query(primary)
                 destinations += (f"GET {secondary_discovery.SEARCH_ENDPOINT}", secondary_discovery.query_scope(query_text), REDIRECT_SCOPE)
                 if any(d.startswith("GET https://") and d.endswith(".wikipedia.org/w/api.php") for d in destinations):
-                    destinations += (secondary_discovery.wiki_query_scope(secondary_discovery.entity_query(primary)),)
+                    subject = public_discovery.article_terms(primary, wider=public_index and extended and not one_use)
+                    destinations += (secondary_discovery.wiki_query_scope(subject),)
                     if follow_links:
                         destinations += (CITATION_READ_SCOPE,)
                         if self.research_limits.recovery_reads:
@@ -201,6 +205,7 @@ class IntegrationService:
                 provider, base, arguments, builtin=True, one_use=False,
                 expanded=policy["expanded_discovery"], follow_links=policy["follow_links"],
                 adaptive_grant=policy["adaptive_research"], secondary_grant=policy["secondary_search"],
+                public_index=policy["public_index"],
             )
 
         if self.slots.locked():

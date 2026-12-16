@@ -72,16 +72,20 @@ class IntegrationState:
         with self.store._lock:
             policy = self.db.execute("""SELECT expanded_discovery, follow_links, adaptive_research,
                 secondary_search, pasted_sources FROM chat_search_policy WHERE project=?""", (project,)).fetchone()
+            # A saved policy predating the wider index never grants new destinations.
+            choice = self.db.execute("""SELECT json_extract(detail,'$.public_index') FROM audit
+                WHERE action='integration.chat_search_policy' AND json_extract(detail,'$.project')=?
+                ORDER BY id DESC LIMIT 1""", (project,)).fetchone()
             if self.chat_web_available and policy is not None:
-                return {"automatic_chat_search": True, **{name: bool(policy[name]) for name in policy.keys()}}
+                return {"automatic_chat_search": True, "public_index": bool(choice and choice[0] == 1),
+                        **{name: bool(policy[name]) for name in policy.keys()}}
             # Turning the setting off deletes the row. The project-scoped audit persists that decision.
-            enabled = self.chat_web_available and self.db.execute("""SELECT 1 FROM audit WHERE action='integration.chat_search_policy'
-                AND json_extract(detail,'$.project')=? LIMIT 1""", (project,)).fetchone() is None
+            enabled = self.chat_web_available and choice is None
             return {"automatic_chat_search": enabled, "expanded_discovery": enabled, "follow_links": enabled,
-                    "adaptive_research": enabled, "secondary_search": enabled, "pasted_sources": False}
+                    "adaptive_research": enabled, "secondary_search": enabled, "public_index": enabled, "pasted_sources": False}
 
     def set_automatic_chat_search(self, project, enabled, actor, expanded=False, follow_links=False, adaptive=False,
-                                  secondary=False, pasted_sources=False):
+                                  secondary=False, pasted_sources=False, public_index=False):
         with self.store._write():
             self._project(project)
             if enabled and not self.chat_web_available:
@@ -98,7 +102,7 @@ class IntegrationState:
             self._audit(actor, "chat_search_policy", project, _CHAT_WEB, enabled=enabled,
                         expanded_discovery=bool(enabled and expanded), follow_links=bool(enabled and follow_links),
                         adaptive_research=bool(enabled and adaptive), secondary_search=bool(enabled and secondary),
-                        pasted_sources=bool(enabled and pasted_sources))
+                        pasted_sources=bool(enabled and pasted_sources), public_index=bool(enabled and public_index))
         return {"enabled": enabled}
 
     def chat_web_profiles(self, project):

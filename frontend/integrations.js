@@ -334,8 +334,10 @@ export function integrationsPage(view, { project, session, openConversations }) 
     const followLinks = el("input", { type: "checkbox", checked: data.features.follow_links, disabled: !isAdmin });
     const adaptive = el("input", { type: "checkbox", checked: data.features.adaptive_research, disabled: !isAdmin });
     const secondary = el("input", { type: "checkbox", checked: data.features.secondary_search, disabled: !isAdmin });
+    const publicIndex = el("input", { type: "checkbox", checked: data.features.public_index, disabled: !isAdmin });
     const pasted = el("input", { type: "checkbox", checked: data.features.pasted_sources, disabled: !isAdmin });
-    const controls = { follow_links: followLinks, adaptive_research: adaptive, secondary_search: secondary, pasted_sources: pasted };
+    const controls = { follow_links: followLinks, adaptive_research: adaptive, secondary_search: secondary,
+      public_index: publicIndex, pasted_sources: pasted };
     const scope = {
       expanded_discovery: Boolean(data.features.expanded_discovery),
       ...Object.fromEntries(Object.keys(controls).map(key => [key, Boolean(data.features[key])])),
@@ -356,7 +358,7 @@ export function integrationsPage(view, { project, session, openConversations }) 
     search.onchange = safe(() => {
       const enabled = search.checked;
       return changePolicy(search, { enabled, expanded_discovery: enabled, follow_links: enabled,
-        adaptive_research: enabled, secondary_search: enabled, pasted_sources: false });
+        adaptive_research: enabled, secondary_search: enabled, public_index: enabled, pasted_sources: false });
     });
     for (const [key, control] of Object.entries(controls)) {
       control.onchange = safe(() => changePolicy(control, { enabled: true, ...scope, [key]: control.checked }));
@@ -372,6 +374,9 @@ export function integrationsPage(view, { project, session, openConversations }) 
         "Relay יכול לשלוח מונחי חיפוש ציבוריים ל־DuckDuckGo ול־Mwmbl, לקרוא דפים רשמיים וויקיפדיה ולבדוק מזג אוויר ותוצאות משחקים ב־Open-Meteo וב־ESPN."),
       ...(data.features.automatic_chat_search ? [
         field(t("Search Mwmbl for independent publishers", "חיפוש מקורות עצמאיים ב־Mwmbl"), secondary),
+        field(t("Use Bing and public event calendars for wider searches", "חיפוש מורחב ב־Bing ובלוחות הופעות ציבוריים"), publicIndex),
+        muted("With expanded, adaptive search, Relay can send public keywords to Bing and artist names to Mevalim, Keepon and Wikipedia, then numeric IDs to Wikidata and Songkick.",
+          "בחיפוש מורחב עם עומק מותאם, Relay יכול לשלוח מונחים ציבוריים ל־Bing ושמות אמנים למבלים, ל־Keepon ולוויקיפדיה, ובהמשך מזהים מספריים לוויקינתונים ול־Songkick."),
         field(t("Adaptive research depth", "עומק מחקר לפי השאלה"), adaptive),
         field(t("Follow links from search results", "מעקב אחרי קישורים מתוצאות החיפוש"), followLinks),
         field(t("Open public links pasted in chat", "פתיחה אוטומטית של קישורים ציבוריים שהודבקו בצ׳אט"), pasted),

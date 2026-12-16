@@ -17,10 +17,10 @@ from orchestration.goals import read_object
 from orchestration.model_requirements import action_route, emit_model_call, route_event
 from orchestration.reports import InvalidReport
 from orchestration.strength import DEPTH_GUIDANCE
-from orchestration.web_intent import MAX_CHAT_SOURCE_URLS, public_search_text
+from orchestration.web_intent import MAX_CHAT_SOURCE_URLS, prefers_publisher, public_search_text
 from security.integration_vault import redact
 
-from . import secondary_discovery, sports, weather, wiki_articles
+from . import artist_directory, event_evidence, public_discovery, secondary_discovery, sports, weather, web_index, wiki_articles
 from .public_sources import WebProvider, excerpt_location
 from .research_destinations import DEDICATED_FIRST, CITATION_READ_SCOPE, LINKED_SOURCE_SCOPE, REDIRECT_SCOPE, MAX_LINK_DEPTH, MAX_LINK_READS, adaptive_scope, recovery_scope, fallback_routes, wiki_endpoint
 from .research_traversal import LinkFrontier, terms
@@ -732,6 +732,12 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
     today = datetime.now(timezone.utc).date()
     dedicated = None
     tried_dedicated = False
+    terms_for_index = public_discovery.keywords(query) if extended and provider.discover_sources else None
+    index_allowed = (terms_for_index and provider.search_provider == "duckduckgo"
+                     and f"GET {web_index.SEARCH_ENDPOINT}" in approved_destinations
+                     and web_index.query_scope(terms_for_index) in approved_destinations)
+    performer = event_evidence.artist(query) if index_allowed else None
+    listings = []
 
     follow = LINKED_SOURCE_SCOPE in approved_destinations and not arguments.get("sources")
     frontier = LinkFrontier(query)
@@ -748,7 +754,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
 
     publisher_read = REDIRECT_SCOPE in approved_destinations
 
-    async def read_page(url, *, product_docs=False, search_result=False, candidate=None):
+    async def read_page(url, *, product_docs=False, search_result=False, candidate=None, alias=None):
         nonlocal unavailable
         if url in attempted:
             return
@@ -757,6 +763,15 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
         depth = candidate.depth if candidate else 0
         include_links = follow and (search_result or candidate is not None) and depth < MAX_LINK_DEPTH
         try:
+            if performer:
+                # A search result or headline is never evidence of a future performance.
+                provider._source_host(url, research=True)
+                reader = _ObservedRead(transport, provider.capabilities["fetch"], activity, publisher_read)
+                source = await public_discovery.listing(
+                    url, performer, provider.capabilities["fetch"], reader, hebrew=bool(re.search("[א-ת]", query)), alias=alias)
+                if source and redact(source, private) == source:
+                    listings.append(source)
+                return
             selector = None if product_docs else passage
             cache_key = (cache_scope, url, query, include_links, bool(selector), publisher_read)
             source = source_cache.get(cache_key, max_age) if max_age else None
@@ -926,6 +941,8 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
             return order
 
     def sufficient():
+        if performer:
+            return any(item["schedule"]["status"] == "scheduled" for item in listings)
         if len(evidence) < 2:
             return False
         rows = shortlist()
@@ -1037,7 +1054,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
             club = None
         official, wiki_language = fallback_routes(provider, query)
         await read_pages((url for url in official if f"GET {url}" in approved_destinations), product_docs=True)
-        wiki_allowed = wiki_language and f"GET {wiki_endpoint(wiki_language)}" in approved_destinations
+        wiki_allowed = not performer and wiki_language and f"GET {wiki_endpoint(wiki_language)}" in approved_destinations
         primary = public_search_text(query)
         secondary_query = secondary_discovery.search_query(primary)
         secondary_allowed = (provider.discover_sources and provider.search_provider == "duckduckgo"
@@ -1056,6 +1073,25 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
                     raise
                 trace.failed(error)
                 unavailable += 1
+        if performer:
+            for url in public_discovery.calendar_urls(performer):
+                if trace.page_reads >= limit or sufficient():
+                    break
+                if f"GET {url}" in approved_destinations:
+                    await read_page(url)
+            if not sufficient() and publisher_read and trace.page_reads + 4 <= limit:
+                capability = provider.capabilities["fetch"]
+                try:
+                    match = await artist_directory.resolve(
+                        performer, approved_destinations, capability, _ObservedRead(transport, capability, activity))
+                    if match:
+                        await read_page(match[0], alias=match[1])
+                except IntegrationError as error:
+                    if error.code == "destination_denied":
+                        raise
+                    trace.failed(error)
+            if listings:
+                dedicated = listings[-1]
         # An encyclopedia search cannot establish current weather or a news report.
         primary_appropriate = not (topic or requested_club) or provider.search_provider != "wikimedia"
         if primary_appropriate and not dedicated and (not evidence or extended and not sufficient()):
@@ -1063,10 +1099,31 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
                 await search_pages()
             except IntegrationError as error:
                 trace.failed(error)
-                if error.code not in recoverable or not (place or club or secondary_allowed or wiki_allowed or attempted):
+                if error.code not in recoverable or not (place or club or secondary_allowed or wiki_allowed or index_allowed or attempted):
+                    raise
+        # Keep the secondary-index/encyclopedia pair for well identified, stable subjects.
+        # Once the primary has already refined, leave the final search for the existing fallback.
+        prefer_index = (performer or prefers_publisher(query) or not (secondary_allowed and wiki_allowed)
+                        or secondary_discovery.entity_query(primary) == fallback_query(primary))
+        used_index = (index_allowed and prefer_index and not dedicated and not evidence and not sufficient()
+                      and trace.searches < limits.searches and trace.page_reads < limit and not trace.refinements)
+        if used_index:
+            # The primary may be unavailable or have returned only unrelated pages.
+            # Use a distinct index with pre-bound public terms. Its entries are leads only.
+            try:
+                activity("search", web_index.SEARCH_HOST)
+                hits = await web_index.search(transport, provider.capabilities["search"], terms_for_index,
+                                              min(16, 3 * limit), lambda url: provider._source_host(url, research=True))
+                leads = public_discovery.topical_leads(terms_for_index, hits["items"], private)
+                await read_candidates(rank_results(list(leads), query), limit - trace.page_reads)
+            except IntegrationError as error:
+                trace.failed(error)
+                if error.code not in recoverable | {"invalid_response", "redirect_denied"}:
                     raise
         fallback_needed = (not evidence or (extended or not frontier.pending and not official) and not sufficient())
-        if (not dedicated and secondary_allowed and fallback_needed and trace.searches < limits.searches
+        if (not dedicated and secondary_allowed and fallback_needed and not (performer and sufficient())
+                and trace.searches < limits.searches
+                and not (used_index and wiki_allowed and trace.searches + 1 == limits.searches and not evidence)
                 and trace.page_reads < limit):
             try:
                 activity("search", secondary_discovery.SEARCH_HOST)
@@ -1102,7 +1159,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
               and (not evidence or secondary_allowed and fallback_needed and not sufficient())):
             wiki = WebProvider({"search_provider": "wikimedia", "allowed_hosts": [f"{wiki_language}.wikipedia.org"],
                                 "language": wiki_language})
-            subject = secondary_discovery.entity_query(primary)
+            subject = public_discovery.article_terms(primary, wider=bool(index_allowed))
             reviewed_subject = secondary_discovery.wiki_query_scope(subject) in approved_destinations
             wiki_query = subject if reviewed_subject else fallback_query(primary)
             try:
@@ -1160,6 +1217,10 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
     if indexed_publishers and not wiki_results:
         await read_candidates(indexed_publishers, limit - trace.page_reads)
 
+    if performer and listings:
+        dedicated = next((row for row in listings if row["schedule"]["status"] == "scheduled"), listings[0])
+        chosen = [dedicated] if dedicated["schedule"]["status"] == "scheduled" else listings
+        evidence = [_source_evidence(source, query) for source in chosen[:limit]]
     selected = shortlist()
     # When titled references are waiting, retain model calls for checking actual
     # publisher text. The index alone cannot corroborate the encyclopedic account.
@@ -1231,7 +1292,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
             selected = shortlist()
             if defer_synthesis:
                 claims = await interpret(selected)
-    if remaining_primary and not answered() and trace.page_reads < limit:
+    if remaining_primary and not performer and not answered() and trace.page_reads < limit:
         before = len(evidence)
         await read_candidates(remaining_primary, limit - trace.page_reads)
         if len(evidence) > before:
@@ -1272,7 +1333,9 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
         if "destination_denied" in trace.failures:
             raise IntegrationError("destination_denied", "A requested source was outside the approved policy")
         raise IntegrationError("no_sources", "No usable source passed the research policy")
-    if dedicated and len(evidence) == 1 and evidence[0]["url"] == dedicated["url"]:
+    if performer and dedicated:
+        assessment = public_discovery.calendar_assessment(evidence, chosen, today)
+    elif dedicated and len(evidence) == 1 and evidence[0]["url"] == dedicated["url"]:
         # This summary was constructed by the typed provider after validating the
         # exact entity, observation date and units. It needs no model paraphrase.
         source = evidence[0]

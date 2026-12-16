@@ -67,6 +67,41 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(payloads)
         self.assertTrue(all(payload["stream"] is False for payload in payloads))
 
+    async def test_reassessment_keeps_constraints_without_replaying_old_conclusions(self):
+        from orchestration.adaptive import _context
+
+        archive = {"excerpts": [{"role": "assistant", "text": "Archive recommendation: red"},
+                                {"role": "user", "text": "Keep a matte finish."}]}
+        rows = [{"role": "compacted", "content": json.dumps(archive)},
+                {"role": "user", "content": "The design is for a night display."},
+                {"role": "assistant", "content": "Use a glossy red coating."}]
+        goal = "Correction: avoid glare and select a suitable finish."
+
+        def handler(request):
+            payload = json.loads(request.content)["messages"]
+            turns = json.loads(payload[-1]["content"])["conversation"]
+            self.assertEqual([turn["content"] for turn in turns], ["Keep a matte finish.", rows[1]["content"]])
+            return response("Use a matte finish.")
+
+        await self.run_plan(self.runtime(handler), goal, "direct", rows)
+        self.assertEqual(_context(rows, "New independent task: describe a lunar eclipse."), [])
+        self.assertEqual(_context(rows, "נושא חדש: הסבר איך נוצר ברק"), [])
+        self.assertEqual(_context(rows, "The conclusion was wrong. Use the corrected facts and recompute."),
+                         [{"role": "user", "content": "Keep a matte finish."}, rows[1]])
+        for query in ("Translate your previous answer.", "המשך לפי מה שכתבת",
+                      "Reconsider your previous answer and explain the error."):
+            self.assertIn(rows[-1], _context(rows, query))
+
+    def test_older_assistant_turns_need_relevance_even_with_spare_context(self):
+        from orchestration.adaptive import _context
+
+        rows = [{"role": "assistant", "content": "Earlier compass setting was north."},
+                {"role": "assistant", "content": "Bake cookies for ten minutes."},
+                {"role": "user", "content": "Retain metric units."},
+                {"role": "assistant", "content": "Understood."}]
+        self.assertEqual(_context(rows, "Where did the compass point?"), [rows[0], *rows[2:]])
+        self.assertEqual(_context(rows, "תיקון: המדידה החדשה היא חמש מטר. מה המרחק?"), [rows[2]])
+
     async def test_english_turn_after_hebrew_keeps_context_and_states_the_current_language(self):
         history = [{"role": "user", "content": "שם ההר בסיפור הוא סלע הלילה."}]
 

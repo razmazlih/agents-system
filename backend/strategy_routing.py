@@ -13,8 +13,10 @@ from orchestration.delivery_intent import (
     likely_delivery_request, project_recall_question, requested_source_inventory, short_factual_question, work_directive,
 )
 from orchestration.conversation_math import explanation_source, math_request, quantity_question
-from orchestration.web_intent import answer_request, translation_payload, web_intent
+from orchestration.web_intent import answer_request, public_site_inquiry, translation_payload, web_intent
 from orchestration.finite_selection import selection_problem
+from orchestration.adaptive import history_scope
+from orchestration.exact_checks import asks_for_single_value
 from orchestration.goals import read_object
 from orchestration.reports import InvalidReport
 
@@ -213,8 +215,11 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
     # Keep delivery and public lookup candidates separate. A question about supplied
     # quantities is not authority to build, even when the software model would say so.
     if (fast.mode == "auto" and not fast.confirm_scoped_edit and not message.editable_paths
-            and not work_directive(message.prompt, current_artifact=previous is not None)):
-        if answer_request(message.prompt):
+            and (previous is None and public_site_inquiry(message.prompt)
+                 or not work_directive(message.prompt, current_artifact=previous is not None))):
+        if (answer_request(message.prompt) or
+                previous is None and history_scope(message.prompt) == "user"
+                and asks_for_single_value(message.prompt) and web_intent(message.prompt) == "local"):
             return Strategy("auto", "answer", local_answer=True)
         web = web_intent(message.prompt)
         if web != "local":
@@ -246,6 +251,12 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
     # A short-circuit above must be supported by a known intent. Every remaining local
     # Auto request can be classified, including work with no recognized software words.
     likely_work = fast.confirm_scoped_edit or likely_delivery_request(message.prompt, current_artifact=previous is not None)
+    if previous is None and not likely_work:
+        policy = history_scope(message.prompt)
+        if policy == "fresh":
+            context = {**context, "recent": [], "turns": []}
+        elif policy == "user":
+            context = {**context, "turns": [row for row in context.get("turns", ()) if row["role"] == "user"]}
     decision, usage, detail = await _classify(gateway, capacity, limits, model_call_limit, message.prompt, context,
                                               strength=getattr(message, "strength", None), scoped=fast.confirm_scoped_edit)
     if decision is None:

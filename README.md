@@ -55,6 +55,8 @@ cd agents-system
 
 **חיפוש ציבורי פועל אוטומטית בצ׳אט.** למשל, שאלו ב־Auto ״מה מזג האוויר היום בברלין?״. החיפוש המובנה מתחיל מיד, בלי מנהל ובלי בקשת אישור. אפשר לראות מאיזה אתר Relay קוראת, לעצור את החיפוש ולפתוח את [המקורות בתשובה](docs/screenshots/chat-sources-mobile-he.png). אי אפשר לבטל פניות שכבר נשלחו.
 
+בחיפוש מורחב Relay יכולה להשתמש במילות מפתח ציבוריות ב־Bing ולבדוק את דפי המפרסמים. בשאלה על ההופעה הבאה של אמן ששמו נכתב בעברית, היא יכולה לבדוק גם את הלוחות של מבלים ו־Keepon. כשאין תאריך מתאים, זיהוי מדויק בוויקיפדיה ובוויקינתונים יכול להוביל ללוח האמן ב־Songkick גם אם השם נכתב בשפה אחרת. תשובה עם תאריך מציינת את המועד העתידי המוקדם ביותר שנמצא בלוח המצוטט. אם הלוח מציין במפורש שאין בו תאריכים קרובים, התשובה מוגבלת לאותו לוח. [הגדרות החיפוש והמידע שנשלח](docs/INTEGRATIONS.md#web-and-cited-research)
+
 כדי להימנע מחיפוש, כתבו ״בלי אינטרנט״. ״מעכשיו אל תחפש ברשת״ חל גם על הודעות המשך. הגדרה מפורשת שכיבתה את החיפוש בפרויקט נשמרת. אם השאלה כוללת רקע אישי או כמה משפטים, שלחו את השאלה הציבורית בנפרד במשפט אחד של עד 360 תווים. לפתיחת קישור שהודבק יש הגדרה נפרדת. [דוגמה לקישור](docs/screenshots/relay-approval-he.png) · [דוגמה לספק מותאם](docs/screenshots/relay-approval-mobile-he.png) · [בדיקת Auto במק](docs/validation/relay-intent-local.md)
 
 במשימת תיקון אפשר לציין אילו קבצים מותר לערוך, אילו קבצים יש לשמר ומתי להריץ את הבדיקות. לדוגמה, ״תקן במאגר את חישוב המחיר. שנה רק את pricing.py. הרץ את הבדיקות לפני התיקון ואחריו והשאר אותן ללא שינוי.״ ההרשאות הקיימות של הפרויקט קובעות אילו קבצים זמינים. תיקון מאומת שמחייב סקירה עדיין ממתין לאישור לפני החלה.
@@ -119,6 +121,7 @@ cd agents-system
 | תחום | איפה להתחיל |
 | --- | --- |
 | הפעלה ותצורה | [הפעלה ב־macOS](scripts/start) · [מחזור חיי השרת](scripts/local_runtime.py) · [Compose על המק](scripts/compose_setup.py) |
+| בחירת הקשר | [סינון שיחות לפני תכנון ותשובה](orchestration/adaptive.py) · [קטעים רלוונטיים](memory/passages.py) · [זיכרון פרויקט והרשאות](memory/service.py) |
 | ממשק, שיחה ומקורות | [ממשק השיחה](frontend/conversations.js) · [תצוגת המקורות](frontend/chat-sources.js) · [API לשיחות](backend/conversations.py) · [אחסון שיחות](memory/conversations.py) |
 | סביבת פיתוח ותוצרים | [ניווט וכלי הפרויקט](docs/UNIFIED_FRONTEND.md) · [פעולות בסביבת הפיתוח](frontend/development.js) · [פרופיל React/Vite](execution/web_builds.py) · [כפתורים ובדיקות דפדפן](orchestration/browser_control_binding.py) · [מצב אימות](frontend/delivery-state.js) · [תצוגה והורדה](frontend/engineering.js) |
 | בחירת מסלול, מודלים ואימות | [ניתוב תוכנה](backend/strategy_routing.py) · [תכנון אדפטיבי](orchestration/adaptive.py) · [שער המודלים](models/gateway.py) |
@@ -128,6 +131,7 @@ cd agents-system
 | ביצוע תוכנה ומסירה | [מתזמן השיחות](backend/conversation_runs.py) · [מנוע הפעולות](orchestration/action_engine.py) · [פעולות בניית מקור](orchestration/source_actions.py) · [גרסאות מאומתות](execution/engineering_revisions.py) |
 | חקירה ותיקון של טיוטה | [בחירת פעולה ושמירת התקדמות](orchestration/engineering_actions.py) · [תצפיות בסביבה מבודדת](execution/engineering_explore.py) · [אימות חוזר](orchestration/candidate_loop.py) |
 | כלים, מחקר ופיתוח | [רישום כלים](tools/registry.py) · [ניתוב חיפוש בצ׳אט](backend/chat_research.py) · [בדיקת היקף החיפוש](integrations/service.py) · [שמירת תוצאה בשיחה](memory/conversation_research.py) · [איסוף וייחוס מקורות](integrations/research.py) · [סביבת ביצוע](execution/) |
+| חיפוש ציבורי מורחב | [בחירת מילות חיפוש ולוחות](integrations/public_discovery.py) · [סינון קישורים מ־Bing](integrations/web_index.py) · [אימות מועדי הופעות](integrations/event_evidence.py) · [זיהוי אמן](integrations/artist_directory.py) |
 | תורים, למידה ומשאבים | [קיבולת תורים](orchestration/capacity.py) · [בקרת משאבי מודלים](models/resources.py) · [מעבדה](lab/) · [אישור מדיניות](docs/RUNTIME_POLICY.md) |
 | בדיקות וראיות | [הרצה מלאה ובדיקת הכיסוי](docs/validation/full-validation.md) · [למידה אוטומטית מזמני CI](docs/validation/full-validation.md#continuous-timing-updates) · [בחירה לפי השינוי](scripts/regression/planner.py) · [הרצה והרחבה](scripts/regression/engine.py) · [חבילות הבדיקה](tests/) · [מסלולי CI](.github/workflows/checks.yml) · [דוחות אימות](docs/validation/) |
 | השוואת ביצוע ב־Auto | [משימות פיתוח](scripts/fixtures/execution_pilot.py) · [מדידת פעולות](scripts/execution_observations.py) · [הרצה](scripts/execution_pilot.py) · [בדיקות המשך](scripts/fixtures/execution_reliability.py) · [תוצאות ומגבלות](docs/validation/execution-qualification-2026-12-13.md) |

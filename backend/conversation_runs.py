@@ -26,7 +26,7 @@ from memory.store import packed
 from models import BudgetExceeded, ModelError, ProviderIdentityError, ProviderUnavailable, RunBudget
 from models.thermal_recovery import ThermalRecovery
 from orchestration.capacity import EngineUnavailable, JobCapacity
-from orchestration.adaptive import DYNAMIC_MODEL_CALLS, TruncatedAnswer, auto_graph_requested
+from orchestration.adaptive import DYNAMIC_MODEL_CALLS, TruncatedAnswer, auto_graph_requested, history_scope
 from orchestration.candidate_loop import CandidateRecoveryExhausted
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
 from orchestration.exact_checks import arithmetic_result
@@ -592,7 +592,10 @@ class ConversationRuns:
                     return {"answer": exact.message(), "sources": [], "simulated": False,
                             "verification": {"status": "needs_review", "criteria": [], "fallback": False}}
                 goal = exact.expression
-        context = self.store.context(conversation, run_id) if exact is None and not read_only else []
+        history_policy = "thread" if engineering or replies else history_scope(goal)
+        context = []
+        if exact is None and not read_only and history_policy != "fresh":
+            context = self.store.context(conversation, run_id, user_only=history_policy == "user")
         runner = self.engineering if engineering else self.orchestrator
         if runner is None:
             raise ExecutionError("broker_unavailable", "Software engineering requires the local execution broker")
@@ -634,7 +637,7 @@ class ConversationRuns:
         memory = None
         compaction = None
         if self.memory and exact is None and not read_only:
-            compaction = compact(self.database, conversation, run_id)
+            compaction = compact(self.database, conversation, run_id) if history_policy != "fresh" else None
             if compaction:
                 context.insert(0, {"role": "compacted", "content": packed(compaction, 8192)})
                 emit("context.compacted", {"before_message": compaction["before_message"],
@@ -643,7 +646,8 @@ class ConversationRuns:
                 memory = checkpoints["design"].get("consulted_memory")
             elif retrieve_memory:
                 previous = next((row["content"] for row in reversed(context) if row["role"] == "user"), "")
-                query = goal[:390] + (" " + previous[:100] if previous else "")
+                # Prior text is a search hint for a continuing thread only.
+                query = goal[:390] + (" " + previous[:100] if previous and history_policy == "thread" else "")
                 remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens
                 memory = await self.memory.evidence(
                     record["project"], query, (remaining - len(goal)) // 5, shared_query=goal[:390],
