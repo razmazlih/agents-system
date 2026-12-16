@@ -15,6 +15,7 @@ from typing import Annotated
 from pydantic import Field, TypeAdapter, ValidationError
 
 from execution.browser import Action, BrowserCheck, MAX_BROWSER_ACTIONS
+from execution.delivery import preview_asset_error
 from execution.engineering_checks import CliCheck, verification_digest
 from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, WEB_BUILD_PREFLIGHT, digest, source_path
 from models.budget import BudgetExceeded
@@ -35,7 +36,7 @@ from orchestration.browser_state_checks import (
     requested_checkbox, weak_reverse_check, with_checkbox_reads, with_control_read,
 )
 from orchestration.browser_control_binding import (
-    interface_ids,
+    has_observed_button_caption, interface_ids,
     input_targets, named_button_selector, normalize_generated_button_ids, offer_control_ids, retained_button_ids,
     submission_targets,
 )
@@ -84,7 +85,7 @@ from orchestration.source_actions import (
 from execution import web_builds
 from orchestration.engineering_actions import (
     MAX_READ_CHARS, Correction, InspectedEdit, confirmed_draft, develop, fit_work_sources, inspected_sources,
-    draft_environment, edit_schema, state_edit_schema,
+    draft_environment, edit_schema, input_repair_plan, state_edit_schema,
     inspected_patch_plan, inspection_followup, next_read_page, patch_excerpt, reconsider_probe, visible_patch,
 )
 from orchestration.action_engine import action_key
@@ -2260,6 +2261,12 @@ def _repair_evidence(result, actions):
                 if row.get("failure_reason") in {"selector_missing", "text_mismatch"}:
                     if replay := lost_state_after_reload(actions, viewport["checks"], number):
                         row["verified_before_reload"] = replay
+                    if (number > 1 and row["action"]["type"] in {"expect_text", "expect_text_exact"}
+                            and actions[number - 2]["type"] == "fill"
+                            and viewport["checks"][number - 1]["type"] == "fill"
+                            and viewport["checks"][number - 1].get("passed")
+                            and not viewport["checks"][number - 1].get("skipped")):
+                        row["verified_input"] = actions[number - 2]
                 if (number > 1 and row.get("failure_reason") == "selector_missing"
                         and row["action"]["type"] == "expect_text_exact"
                         and actions[number - 2]["type"] == "click_expect_change"
@@ -2449,6 +2456,39 @@ def _unchanged_controls(workspace, state, edited):
             if not remaining:
                 return controls
     return controls
+
+
+def _static_page_owns_failure(path, candidate, browser, failure):
+    """Prefer a confirmed markup fault over a path mentioned by a passing command."""
+    try:
+        evidence = json.loads(failure or "{}")
+    except json.JSONDecodeError:
+        return False
+    if any(command["exit_code"] for command in evidence.get("commands", ())):
+        return False
+    if error := evidence.get("error"):
+        if evidence.get("browser"):
+            return False
+        files = {name: content.encode() for name, content in candidate.items()}
+        return preview_asset_error(files, path.removesuffix("index.html"), [path]) == error
+    if not _failed_only_browser_text(failure) or any(
+            view.get("script_error") for view in evidence["browser"].get("viewports", ())):
+        return False
+    rows = evidence["failed_actions"]
+    number = rows[0].get("action_number", 0)
+    actions = browser["actions"]
+    if type(number) is not int or not 1 <= number < len(actions) or any(
+            action["type"] in {"click", "click_expect_change", "set_checked"} for action in actions[:number - 1]):
+        return False
+    caption, click = actions[number - 1:number + 1]
+    observed = rows[0].get("observed_text")
+    return (caption["type"] == "expect_text_exact" and click["type"] in {"click", "click_expect_change"}
+            and click["selector"] == caption["selector"] and bool(caption["text"])
+            and isinstance(observed, str) and caption["text"] != observed and caption["text"] in observed
+            and all(row.get("action_number") == number and row["action"] == caption
+                    and row.get("failure_reason") == "text_mismatch" and row.get("observed_text") == observed
+                    for row in rows)
+            and has_observed_button_caption(candidate[path], caption["selector"], observed))
 
 
 def _failed_click_page(path, previous, browser, failure):
@@ -3169,7 +3209,7 @@ class EngineeringRun:
                 browser = BrowserCheck.model_validate(grounded_browser)
             if not operator_actions and browser.server == "static":
                 actions = [action.model_dump() for action in browser.actions]
-                bound = bind_input_transitions(actions)
+                bound = bind_input_transitions(actions, goal=goal)
                 if actions != bound:
                     if len(bound) > MAX_BROWSER_ACTIONS:
                         raise _BrowserBehavior("Leave room for a separate click and exact input transition check.",
@@ -3773,8 +3813,21 @@ class EngineeringRun:
                                                  validate=validate, single_path=target)
                 click_page = _failed_click_page(static_path, previous, browser, failure)
                 offset = 0 if markup_target or failed_counter_formats else repair_round % len(candidates)
+                ordered = candidates[offset:] + candidates[:offset]
+                if (focused_fallback and not existing and static_path in candidate and not markup_target
+                        and browser and browser.get("server") == "static"
+                        and not form_value_mismatch and not failed_counter_formats
+                        and _static_page_owns_failure(static_path, candidate, browser, failure)):
+                    # A new fault can appear several repairs in. Keep rotation among
+                    # alternatives and defer the file from a rolled-back attempt.
+                    setback = json.loads(failure).get("rolled_back", {})
+                    tried = {row["path"] for row in setback.get("changes", ())}
+                    if static_path in tried:
+                        ordered.sort(key=lambda row: row["path"] == static_path)
+                    else:
+                        ordered.sort(key=lambda row: row["path"] != static_path)
                 rejected = None
-                for candidate in candidates[offset:] + candidates[:offset]:
+                for candidate in ordered:
                     target = candidate["path"]
                     focused = {"requirements": goal, "target_file": target, "candidate_files": [candidate],
                                "design": {"browser": browser} if browser else {"cli": cli}, "failure_evidence": failure,
@@ -4936,15 +4989,23 @@ class EngineeringRun:
                     response_schema = schema
                     instructions = hint
                     state_plan = True
-            if (not state_plan and not failure and not contract and not web and not focused_source and not missing
-                    and not need_component and not current.get("failed_patch")):
+            first_input_failure = (failure and not recovery and journal["decisions"] == 1
+                                   and contract and (contract.get("browser") or {}).get("server") == "static"
+                                   and _failed_only_browser_text(failure) and "rolled_back" not in diagnostics)
+            if (not state_plan and (first_input_failure or not failure and not contract)
+                    and not web and not focused_source and not missing and not need_component
+                    and not current.get("failed_patch")):
                 def fits_patch(prompt, trial, schema):
                     minimum = 1536 if trial.get("feedback") == "output_truncated_use_shorter_edit" else 1024
                     options = {"response_schema": schema} if schema else {}
                     return self._fits(step, prompt, trial, 3600, minimum, budget, **options)
 
-                plan = inspected_patch_plan(current, inputs, sizes, fits=fits_patch,
-                                            typed=isinstance(self.gateway, Gateway) and self.gateway.uses_ollama)
+                typed = isinstance(self.gateway, Gateway) and self.gateway.uses_ollama
+                if first_input_failure:
+                    plan = input_repair_plan(current["files"], inputs, diagnostics, sizes,
+                                             fits=fits_patch, typed=typed)
+                else:
+                    plan = inspected_patch_plan(current, inputs, sizes, fits=fits_patch, typed=typed)
                 if plan:
                     instructions, data, response_schema = plan
                     windows = data["source_windows"]

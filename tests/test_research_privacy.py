@@ -69,6 +69,9 @@ class ChatResearchPrivacyTests(TestCase):
                 self.assertEqual(run["error"]["code"], "research_public_question_required")
                 self.assertNotIn("web_search", run["plan"])
         for ambiguous in ("Check admission for Rowan Example on Saturday", "בדוק שעות ביקור עם תום דוגמה",
+                          "Check online for ticket prices for Emery Specimen and a guardian",
+                          "Read https://museum.example.org/?q=admission+with+Elliot+Practice",
+                          "בדוק ברשת את מחיר הכניסה לְנִיב הַמְצָאָה מחר",
                           "Read https://museum.example.org/?q=admission+for+rowan+example+on+saturday"):
             self.reads.clear()
             self.call("GET", self.send(ambiguous))
@@ -180,6 +183,12 @@ class ChatResearchPrivacyTests(TestCase):
             "מה שעות הפתיחה היום באישורו של ניב סינתטי?",
             "Look up ticket prices attendeeName=sample",
             "בדוק ברשת את המחיר עם שם הפונה=דוגמה",
+            "Look up bus fares for the household of maren sample",
+            "Search online for the current price using a reopened file LT-24601 from last week",
+            "חפשי ברשת את מחיר הכניסה לפי הזכאות של אלמוג סינתטי",
+            "When is Elio Specimen's next appointment?",
+            "When is Elio Specimen's child appearing at the school's concert?",
+            "בדוק ברשת את לוח ההופעות של להקת דוגמה עם כרטיס על שם ליאור מדומה",
         ):
             with self.subTest(prompt=prompt):
                 self.reads.clear()
@@ -307,6 +316,9 @@ class ChatResearchPrivacyTests(TestCase):
     def test_public_qualifiers_and_constraints_stay_in_the_original_search(self):
         for prompt in (
             "Search online for prices for people with hearing aids",
+            "Check online for entry prices for city residents",
+            "Search online for the opening hours of Torch Gallery",
+            "בדוק ברשת את שעות הביקור של מוזיאון האור",
             "Search online for admission prices for guests accompanied by an adult",
             "Search online for visitor names in public census documentation",
             "Search online for current entry prices for a family with a caregiver",

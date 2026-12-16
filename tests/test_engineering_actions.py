@@ -147,6 +147,37 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         state["action_engine"]["feedback"] = "use_unique_existing_anchor"
         self.assertIsNone(choose(read))
 
+    def test_input_repair_can_trace_a_large_script_without_granting_whole_file_replacement(self):
+        from orchestration.engineering_actions import input_repair_plan, visible_patch
+
+        control = "const scale = document.getElementById('scale');"
+        handler = "scale.oninput = refresh;"
+        script = control + "\n" + "/* unrelated */\n" * 400 + handler
+        observed = {"verified_input": {"type": "fill", "selector": "#scale", "text": "7"},
+                    "action": {"type": "expect_text_exact", "selector": "#result", "text": "14"}}
+        failure = {"failed_actions": [observed, deepcopy(observed)]}
+        inputs = {"requirements": "Update the output on input", "earlier_user_turns": ["Keep undo."]}
+
+        def plan(files, fits=True):
+            return input_repair_plan(files, inputs, failure, {p: len(s) for p, s in files.items()},
+                                     fits=lambda *_: fits, typed=True)
+
+        files = {"events.js": script}
+        _, trial, _ = plan(files)
+        self.assertEqual(trial["earlier_user_turns"], inputs["earlier_user_turns"])
+        self.assertEqual(trial["failure_evidence"], failure)
+        windows = trial["source_windows"]
+        patch = {"action": "patch", "path": "events.js", "old": handler, "new": "scale.oninput = recalc;"}
+        self.assertTrue(visible_patch(patch, windows))
+        self.assertTrue(visible_patch(dict(patch, old=control), windows))
+        self.assertFalse(visible_patch(dict(patch, old=script), windows))
+        self.assertFalse(visible_patch(dict(patch, action="write"), windows))
+        self.assertIsNone(plan(files, False))
+        self.assertIsNone(plan({**files, "other.js": control}))
+        self.assertIsNone(plan({"events.js": control + handler}))
+        failure["failed_actions"][1]["verified_input"]["selector"] = "#different"
+        self.assertIsNone(plan(files))
+
     def test_large_first_read_can_be_followed_by_a_different_file_without_mixing_actions(self):
         from orchestration.engineering_actions import inspected_patch_plan
         script = "x" * 6300

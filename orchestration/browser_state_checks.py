@@ -75,11 +75,49 @@ def form_locators(goal, setup, actions=()):
     return result
 
 
-def bind_input_transitions(actions):
+def _requested_sample(goal, bound, step):
+    """Resolve a swapped sample only from an explicit input, label and locator in the request."""
+    if not goal or step["type"] != "expect_text" or not bound or bound[-1]["type"] != "fill":
+        return step
+    field, value = bound[-1]["selector"], bound[-1]["text"]
+    target = step["selector"]
+    if (not value.strip() or not _ID.fullmatch(field) or not re.search(re.escape(field) + r"(?![\w-])", goal)
+            or goal.count(target) != 1 or ">" not in target):
+        return step
+    # Consider only labels already asserted in this collection on this page.
+    root = target.partition(">")[0].strip()
+    labels = set()
+    for row in reversed(bound[:-1]):
+        if row["type"] != "expect_text" or row["selector"] != root:
+            break
+        labels.add(row["text"])
+    if not _ID.fullmatch(root) or step["text"] not in labels or len(labels) < 2:
+        return step
+    matches = [label for label in labels if value.casefold() in label.casefold()]
+    if len(matches) != 1 or matches[0] == step["text"]:
+        return step
+    # Do not infer the intended behavior from a textual match alone. Require
+    # a positive, uninterrupted assertion, including the literal selector.
+    assertion = (
+        rf"(?:^|[.!?]\s+)[ \t]*(?i:(?:after |when )?(?:enter(?:ing)?|fill(?:ing)?|type|typing)"
+        rf"|(?:אחרי |לאחר )?(?:מילוי|הקלדת|הזנת)) ['\"״]?{re.escape(value)}['\"״]?"
+        rf"[ \t]*[,،]?[ \t]+(?i:verify|expect|check|assert|ensure|ודא[וי]?|בדוק|בדק[וי]) "
+        rf"(?:(?i:that) |ש[־-]?)?['\"״]?{re.escape(matches[0])}['\"״]? "
+        rf"(?i:(?:appears? |is visible )?(?:in|under|inside|at)|(?:מופיע[הת]? |מוצג[ת]? )?ב(?:בורר)?[־-]?) ?"
+        rf"{re.escape(target)}(?=$|[.,;!?](?:\s|$)|\s+(?!\s|[>+~.#:\[]))"
+    )
+    if match := re.search(assertion, goal, re.MULTILINE):
+        rest = re.split(r"[.!?\n]", goal[match.end():], maxsplit=1)[0]
+        if not any(label in rest for label in labels - set(matches)):
+            return dict(step, text=matches[0])
+    return step
+
+
+def bind_input_transitions(actions, *, goal=""):
     """Preserve a proposed change when restoring a submitted value into its own field.
 
-    The result of a submission still needs separate visible evidence. Never
-    reinterpret tabular text, infer a new value, or edit an operator sequence.
+    Submission still needs separate visible evidence. Bind generated plans
+    to explicit requested labels before execution, never to a page's output.
     """
     entered, submitted, bound = {}, set(), []
     for step in actions:
@@ -98,7 +136,7 @@ def bind_input_transitions(actions):
                         "text": step["text"], "require_change": True}
             submitted.update(entered.items())
             entered.clear()
-        bound.append(step)
+        bound.append(_requested_sample(goal, bound, step))
     return bound
 
 

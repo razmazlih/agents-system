@@ -267,6 +267,82 @@ def _private_assignment(text: str) -> bool:
 
 _DISPLAY_MARKS = re.compile(r"""(?<!\w)['"‘’“”«»]|['"‘’“”«»](?!\w)|[()\[\]]""")
 
+# A qualifier may connect a record or participant to its owner several
+# words away. Inspect both sides of each binding, including *inside* a
+# longer question. A service name, capital letter or preposition alone
+# does not identify a private party.
+_REFERENCE_CONTEXT = re.compile(
+    rf"\b(?:{_PERSON_KEY}|{_PERSONAL_ITEM}|{_TRANSACTION}|{_REFERENCE_FIELD}|"
+    rf"reference|number|file|case|claim|application|code|form|card|"
+    rf"[לבהמ]?(?:{_HE_KEY}|תיק|אישור|קוד|אסמכת[אה]|פניי?ה|טופס|מספר|בקשה|כרטיס))\b", re.I)
+_MIXED_REFERENCE = re.compile(
+    r"(?<!\w)(?=[a-z\d_-]{4,64}\b)(?=[a-z_-]{0,63}\d)(?=[\d_-]{0,63}[a-z])[a-z\d_-]{4,64}\b", re.I)
+_ATTRIBUTION = re.compile(
+    rf"\b(?=(?P<relation>(?i:by|with|for|under|to|of|from|named|called|alongside|accompanying|including)) "
+    rf"(?P<subject>(?i:{_INDIVIDUAL} {_INDIVIDUAL})\b)|"
+    rf"(?P<binding>של|מאת|לצד|ברשות|לגבי|עבור|לטובת|עם|אל) (?P<owner>{_HE_ACTOR}))")
+_ROLE_CONTEXT = re.compile(
+    rf"\b(?:{_PERSON_KEY}|someone|individual|family|household|volunteer|"
+    rf"[בכלמה]?(?:{_HE_KEY}|אדם|מי|משפחה|זכא[ית]|ילדים|הורים|משתת[ףפ]ת?))\b", re.I)
+_QUALIFIER = re.compile(
+    r"\b(?:with|using|under|via|per|without|if|when|whose|including|alongside|"
+    r"עבור|אם|כאשר|עם|בשביל|באמצעות|בצירוף|בזכות|ביחס|בהתאם|בקשר)\b", re.I)
+_POSSESSOR = re.compile(rf"\b{_NAME_PAIR}['’]s (?P<item>[a-z]+)\b")
+# A question about an author's published work can start with an
+# interrogative "when". It is not an extra condition on a recipient.
+_PUBLIC_WORK = re.compile(
+    r"(?:(?:next|upcoming|latest|new|first|last) )?"
+    r"(?:concert|show|gig|performance|exhibition|book|album|film|play)\s*[.?!]?$", re.I)
+_BOUND_PERSON = re.compile(
+    rf"(?i:{_ROLE_CONTEXT.pattern}) (?i:[a-z-]+ )?(?i:named|called|identified as) {_WORD}\b|"
+    rf"(?i:{_ROLE_CONTEXT.pattern} {_INDIVIDUAL} {_INDIVIDUAL} (?:named|listed|recorded|registered)\b)|"
+    rf"\bל(?:{_HE_KEY}|משתת[ףפ]ת?) ה[א-ת]{{2,}} {_HE_ACTOR}|"
+    rf"\b(?i:an? [a-z-]+ [a-z-]+ (?:named|called|identified as)) {_NAME_PAIR}|"
+    rf"\b(?i:provided|assuming|given) that {_NAME_PAIR} {_WORD}\b|"
+    rf"\b(?:למי ש[א-ת]{{2,}}|[א-ת]+ ש[א-ת]{{2,}}) ל(?=[א-ת]{{2,}}\b){_HE_ACTOR}\b")
+
+
+def _attributed_party(text, service):
+    # Keep the window small around each candidate. An identifier may
+    # precede its explanation, or follow a role with an intervening noun.
+    for ref in _MIXED_REFERENCE.finditer(text):
+        if _REFERENCE_CONTEXT.search(text[max(0, ref.start() - 48):ref.end() + 32]):
+            return True
+    for match in _ATTRIBUTION.finditer(text):
+        secondary = service and service.end() < match.start()
+        start = service.end() if secondary else 0
+        lead = text[max(start, match.start() - 88):match.start()].strip()
+        context = " ".join(lead.split()[-7:])
+        role = _ROLE_CONTEXT.search(context)
+        if match["owner"]:
+            if (role or _QUALIFIER.search(context)) and match["binding"] in {"של", "מאת", "אל", "עם"}:
+                return True
+            if match["binding"] in {"לצד", "ברשות"}:
+                return True
+            if (secondary and match["binding"] == "של" and context
+                    and not VISITOR_INFO.search(context.split()[-1])
+                    and re.search(r"\b(?:של|[בכ]ש?[א-ת]{2,}$|ל[א-ת]{2,}(?:ות|ים|ום))\b", context)):
+                return True
+            continue
+        relation = match["relation"].lower()
+        if role and relation in {"by", "of", "to", "named", "called", "under", "for"}:
+            return True
+        if re.fullmatch(_NAME_PAIR, match["subject"]):
+            if relation == "of" and re.search(r"\b(?:in|on|under) the [a-z-]+$", context):
+                return True
+            if role or _QUALIFIER.search(context) or relation in {"with", "alongside", "accompanying"}:
+                return True
+            if relation in {"by", "to", "for"} and re.search(r"\b[a-z]+ed$", lead):
+                return True
+    for match in _POSSESSOR.finditer(text):
+        prefix = text[:match.start()].strip()
+        if (re.fullmatch(r"when (?:is|was|will)", prefix, re.I)
+                and _PUBLIC_WORK.fullmatch(text, match.start("item"))):
+            continue
+        if _QUALIFIER.search(prefix) or service and service.end() < match.start():
+            return True
+    return False
+
 
 def _associated_person(fields):
     folded = fields.casefold().replace("’", "'")
@@ -279,14 +355,19 @@ def _associated_person(fields):
                 or _SUPPORTING_RECORD.search(fields)
                 or _PERSONAL_DETAIL.search(fields) or _ATTACHED_VALUE.search(fields) or _ATTRIBUTED_ITEM.search(fields)
                 or THIRD_PARTY.search(folded) or _NAMED_RECIPIENT.search(folded) or _ROLE_NAME.search(fields)
-                or recipient or service and _BENEFICIARY.search(fields, service.end()))
+                or recipient or service and _BENEFICIARY.search(fields, service.end())
+                or " " in fields and (_BOUND_PERSON.search(fields) or _attributed_party(fields, service)))
+
+
+def _normalized_fields(value):
+    fields = unicodedata.normalize("NFKC", value).replace("+", " ")
+    fields = re.sub("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]", "", fields)
+    return " ".join(fields.split())
 
 
 def carries_private_data(value: str) -> bool:
     """Check decoded public data without returning the matching values to callers."""
-    fields = unicodedata.normalize("NFKC", value).replace("+", " ")
-    fields = re.sub("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]", "", fields)
-    fields = " ".join(fields.split())
+    fields = _normalized_fields(value)
     # A quotation around a name changes its presentation, not its privacy.
     # Keep punctuation inside a name and always inspect the original too.
     words = " ".join(_DISPLAY_MARKS.sub(" ", fields).split())
@@ -302,6 +383,25 @@ def carries_private_data(value: str) -> bool:
                 or "/" in fields and _PRIVATE_PATH.search(fields))
 
 
+# After a service, distinguish a public subject or audience from a second
+# possible beneficiary. When ambiguous, ask for a standalone question.
+_SERVICE_PARTY = re.compile(
+    rf"\b(?:for|with) (?P<person>{_INDIVIDUAL} {_INDIVIDUAL})\b"
+    rf"(?= [a-z]+ (?:a|an|the) | (?:and|from|who|this|next|last)\b|\s*[?!.]?$)|"
+    rf"\b(?:לגבי |עבור |לטובת |עם |של |ל)(?P<he>{_HE_ACTOR})"
+    rf"(?= (?:ו[א-ת]+|ב[א-ת]+|ש[א-ת]+|היום|מחר)\b|\s*[?!.]?$)", re.I)
+_PUBLIC_SUBJECT = re.compile(
+    r"\b(?:(?-i:[a-z]+(?:s|ing|tion))|[א-ת]+(?:ים|ות)|service|cent(?:er|re)|museum|hall|library|"
+    r"park|gardens?|gallery|station|bridge|harbo[u]?r|school|hospital|university|"
+    r"מוזיאון|ספריי?[הת]|אוניברסיטת|עיריית|תחנת|רכבת|נמל|משרד|מרכז|בית|גיל|כרטיס|כניסה)\b", re.I)
+_PUBLIC_CREDIT = re.compile(
+    r"\b[לבה]?(?:(?:יציר(?:ה|ות)|תערוכ(?:[הת]|ות)|מופע(?:ים)?|קונצרט(?:ים)?|הצג(?:ה|ות)|הופע(?:ה|ות))"
+    r"(?: ה?(?:בא|קרוב|חדש)(?:ה|ים|ות)?)?|(?:מרכז|אתר|בית) ה[א-ת]+)$")
+_AUDIENCE = re.compile(
+    rf"(?:{_PARTICIPANT}|הור|עובד|חבר|בעל|בנ|תושב|זכא|מדריכ|צעיר)י [א-ת]+$|"
+    r"(?:משפחה|קבוצה) ש[א-ת]+$")
+
+
 def _service_recipient(text):
     service = VISITOR_INFO.search(text)
     # A bare two-word subject can be a public place. A separate unnamed
@@ -309,12 +409,19 @@ def _service_recipient(text):
     if service and (party := re.search(rf"\bfor\s+{_NAME_PAIR}\s*[?!.]?$", text)):
         if re.search(rf"\b(?:of|at|in|for|to)\s+{_NAME_PAIR}", text[:party.start()]):
             return True
+    if service:
+        for item in _SERVICE_PARTY.finditer(text, service.end()):
+            words = item["person"] or item["he"]
+            if item["he"] and item[0].startswith("של ") and _PUBLIC_CREDIT.search(text[:item.start()].rstrip()):
+                continue
+            if not (VISITOR_INFO.search(words) or _PUBLIC_SUBJECT.search(words) or _AUDIENCE.fullmatch(words)):
+                return True
     return bool(service and any(not (VISITOR_INFO.search(party[0]) or GROUP_DETAIL.fullmatch(party[0]))
                                 for party in _UNQUALIFIED_PARTY.finditer(text, service.end())))
 
 
 def ambiguous_recipient(value: str) -> bool:
-    text = value.replace("+", " ")
+    text = _normalized_fields(value)
     words = " ".join(_DISPLAY_MARKS.sub(" ", text).split())
     return _service_recipient(text) or words != text and _service_recipient(words)
 

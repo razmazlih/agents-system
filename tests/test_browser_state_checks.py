@@ -24,6 +24,43 @@ STRONG = [*START, DISABLE, observe("Third")]
 
 
 class ReverseChecks(unittest.TestCase):
+    def test_generated_collection_sample_must_follow_an_unambiguous_user_assertion(self):
+        from orchestration.browser_state_checks import bind_input_transitions
+
+        def samples(field, letters, first, second, root, child):
+            return _design_actions([["expect_text", root, first], ["expect_text", root, second],
+                                    ["fill", field, letters], ["expect_text", root + " > " + child, first]])
+
+        goal = 'Add #needle. After entering "ice", verify "Spiced tea" appears in #results > li:first-child.'
+        actions = samples("#needle", "ice", "Mint", "Spiced tea", "#results", "li:first-child")
+        self.assertEqual(bind_input_transitions(actions, goal=goal),
+                         [*actions[:-1], dict(actions[-1], text="Spiced tea")])
+        self.assertEqual(actions[-1]["text"], "Mint")
+        he = samples("#part", "אב", "עץ", "אבן", "#grid", ".cell")
+        self.assertEqual(bind_input_transitions(he, goal="הוסף #part. לאחר הקלדת אב בדוק שאבן מופיעה ב־#grid > .cell"),
+                         [*he[:-1], dict(he[-1], text="אבן")])
+        for spec in ("", goal.replace("After entering", "Do not enter"), goal.replace("appears", "is hidden"),
+                     goal.replace("verify", "do not verify"), goal.replace("#needle", "#needles"),
+                     goal.replace("#results", "#other"), goal.replace("ice\"", "ICE\""),
+                     goal.replace("first-child.", "first-child > a."), goal.replace("first-child.", "first-child and Mint too.")):
+            with self.subTest(spec=spec):
+                self.assertEqual(bind_input_transitions(actions, goal=spec), actions)
+        for plan in (actions[1:], [*actions[:-1], dict(actions[-1], type="expect_text_exact")],
+                     [dict(actions[0], text="Ice cream"), *actions], [*actions[:-1], {"type": "navigate"}, actions[-1]]):
+            self.assertEqual(bind_input_transitions(plan, goal=goal), plan)
+
+    def test_operator_flow_is_never_rebound_to_a_generated_sample(self):
+        from orchestration.engineering import Design
+        explicit = 'Fill #who with "ed", click #go, and expect "Cedar" in #list.'
+        goal = explicit + ' After typing ed, verify Cedar appears in #list > span.'
+        plan = Design.model_validate({"design": "Show labels", "browser": {"actions": [
+            ["expect_text", "#list", "Cedar"], ["expect_text", "#list", "Oak"],
+            ["fill", "#who", "ed"], ["expect_text", "#list > span", "Oak"],
+            ["click", "#go"], ["expect_text", "#list", "Cedar"],
+        ]}}).model_dump()
+        actions = EngineeringRun._check_design(plan, goal)["browser"]["actions"]
+        self.assertEqual(actions, _design_actions(plan["browser"]["actions"]))
+
     def test_repeated_form_reuses_only_stable_control_ids_from_the_same_page(self):
         from orchestration.browser_state_checks import form_locators, repeated_form
 

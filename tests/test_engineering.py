@@ -3954,6 +3954,73 @@ function render() { output.textContent = price.value * quantity.value; }
         with self.assertRaisesRegex(InvalidReport, "Assert a different exact result"):
             EngineeringRun._check_design(raw, "Clicking #apply updates #result.")
 
+    async def _assert_focused_page_target(self, content, actions, failure, target, *, repair_round=0):
+        previous = [dict(HTML, content=content),
+                    {"path": "widget.js", "content": "const active = false;", "expected_sha256": None}]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False,
+                  "source_files": [row["path"] for row in previous]}
+        frozen = json.dumps(design)
+        adapter = EngineeringRun(None, SimpleNamespace(), AgentRegistry.load())
+        adapter._fits = lambda _step, _system, data, *_args, **_kwargs: "target_file" in data
+        adapter._model = AsyncMock(return_value=previous)
+        budget, emit = RunBudget(), lambda *_: None
+        goal = "Repair the dashboard widget"
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        await adapter._implementation(plan.nodes[2], goal, design, {"files": [], "wheels": []}, budget, emit,
+                                      previous=previous, failure=failure, repair_round=repair_round)
+        adapter._model.assert_awaited_once()
+        prompt = adapter._model.await_args.args[2]
+        self.assertEqual(prompt["target_file"], target)
+        self.assertEqual(prompt["failure_evidence"], failure)
+        self.assertEqual(prompt["design"]["browser"], json.loads(frozen)["browser"])
+        self.assertEqual(json.dumps(design), frozen)
+
+    async def test_focused_preview_failure_outranks_successful_script_check_and_rotates_on_stall(self):
+        from execution.delivery import preview_asset_error
+
+        commands = [{"argv": ["node", "--check", "widget.js"], "exit_code": 0}]
+        actions = BROWSER["actions"]
+        valid = '<h1>Verified</h1><script src="widget.js"></script>'
+        for broken in ('<link rel="stylesheet" href="/colors.css">' + valid,
+                       valid.replace('src="widget.js"', 'src="/widget.js"')):
+            with self.subTest(broken=broken):
+                error = preview_asset_error({"index.html": broken.encode(), "widget.js": b""}, "", ["index.html"])
+                self.assertTrue(error)
+                failure = _repair_evidence({"commands": commands, "error": error}, actions)
+                await self._assert_focused_page_target(broken, actions, failure, "index.html")
+                await self._assert_focused_page_target(valid, actions, failure, "widget.js")
+                setback = dict(json.loads(failure), rolled_back={"changes": [{"path": "index.html"}]})
+                await self._assert_focused_page_target(broken, actions, json.dumps(setback), "widget.js", repair_round=1)
+
+    async def test_focused_caption_failure_requires_observed_markup_and_frozen_click(self):
+        markup = ('<input id="name"><button id="apply"><span>Apply</span>\n  <span>+</span></button>'
+                  '<output id="result"></output><script src="widget.js"></script>')
+        actions = [{"type": "fill", "selector": "#name", "text": "Green"},
+                   {"type": "expect_text_exact", "selector": "#apply", "text": "Apply"},
+                   {"type": "click_expect_change", "selector": "#apply", "result_selector": "#result", "text": "Green"}]
+        result = {"commands": [{"argv": ["node", "--check", "widget.js"], "exit_code": 0}],
+                  "browser": {"error": "browser_assertion_failed", "viewports": [
+                      {"width": width, "document_width": width, "status": 200, "checks": [
+                          {"type": "http_status", "passed": True}, {"type": "fill", "passed": True},
+                          {"type": "expect_text_exact", "passed": False, "observed_text": "Apply\n  +",
+                           "failure_reason": "text_mismatch"},
+                          {"type": "click_expect_change", "passed": False, "skipped": True},
+                      ]} for width in (390, 1280)]}}
+        failure = _repair_evidence(result, actions)
+        await self._assert_focused_page_target(markup, actions, failure, "index.html", repair_round=2)
+        await self._assert_focused_page_target(markup.replace("<span>+</span>", ""), actions, failure, "widget.js")
+        await self._assert_focused_page_target(markup + '<i id="apply"></i>', actions, failure, "widget.js")
+        other_click = actions[:2] + [dict(actions[2], selector="#another")]
+        await self._assert_focused_page_target(markup, other_click, failure, "widget.js")
+        stale = _repair_evidence(result, [actions[0], dict(actions[1], text="App"), actions[2]])
+        await self._assert_focused_page_target(markup, actions, stale, "widget.js")
+        fault = {"path": "unresolved.js", "kind": "TypeError", "line": 3}
+        conflict = json.loads(failure)
+        conflict["browser"]["viewports"][0]["script_error"] = fault
+        await self._assert_focused_page_target(markup, actions, json.dumps(conflict), "widget.js")
+        result["browser"]["viewports"][1]["checks"][2]["observed_text"] = "Something else"
+        await self._assert_focused_page_target(markup, actions, _repair_evidence(result, actions), "widget.js")
+
     async def test_observed_static_text_failure_starts_with_a_bounded_repair(self):
         previous = [
             HTML,
@@ -5468,6 +5535,22 @@ class EngineeringApiTests(unittest.IsolatedAsyncioTestCase):
                          [{"selector": "#item", "text": "Brush handles"}])
         self.assertEqual(evidence["failed_actions"][0]["action"], actions[4])
         self.assertEqual(len(evidence["failed_actions"]), 1)
+
+    def test_failed_result_retains_only_an_immediate_successful_input(self):
+        fill = {"type": "fill", "selector": "#measure", "text": "28"}
+        check = {"type": "expect_text", "selector": "#reading > :only-child", "text": "warm"}
+
+        def evidence(action, passed=True):
+            checks = [{"type": "http_status", "passed": True},
+                      {"type": action["type"], "passed": passed},
+                      {"type": check["type"], "passed": False, "failure_reason": "selector_missing"}]
+            result = {"browser": {"error": "browser_assertion_failed", "viewports": [
+                {"width": 390, "status": 200, "document_width": 390, "checks": checks}]}}
+            return json.loads(_repair_evidence(result, [action, check]))["failed_actions"][0]
+
+        self.assertEqual(evidence(fill)["verified_input"], fill)
+        self.assertNotIn("verified_input", evidence(fill, False))
+        self.assertNotIn("verified_input", evidence({"type": "navigate", "path": "/"}))
 
     def test_browser_failure_reports_latest_verified_checkbox_in_current_page(self):
         actions = [
