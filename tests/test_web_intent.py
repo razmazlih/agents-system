@@ -17,8 +17,12 @@ class ChatWebIntentTests(unittest.TestCase):
             "תיקון! הנסיעה האחרונה נמשכה 17 דקות. מה הסכום החדש?",
             "Correction — the previous total is now 18. What is the current total?",
             "Correction: The locker is Alder. Which locker is currently assigned?",
+            "Correction to the previous estimate, capacity is 41. Which figure is current?",
+            "תיקון למדידה הקודמת, הגובה כעת שלושה מטרים. מה הגובה העדכני?",
         ):
             self.assertFalse(needs_web_research(prompt), prompt)
+        self.assertFalse(needs_web_research("Correction to my last question: What is the latest Python version?"))
+        self.assertTrue(needs_web_research("Correction to the last question: What is the latest Python version?"))
         self.assertTrue(needs_web_research("Correction: What's the latest Python release?"))
         self.assertTrue(needs_web_research("תיקון: מה הגרסה האחרונה של פייתון?"))
 

@@ -30,7 +30,7 @@ Each transition on a policy ID takes `{"review_digest":"<64 lowercase hex charac
 
 | Staging field | Required value |
 | --- | --- |
-| `scope` | `path="conversation"`, reasoning `family` 1–10, `language` (`he` or `en`), `context_tokens`, `max_tokens`, `timeout_seconds`, and `hardware`. |
+| `scope` | `path="conversation"` for Dynamic/Medium or `path="auto_deep_graph"` for an Auto/Deep workflow graph. Include reasoning `family` 1–10, `language` (`he` or `en`), `context_tokens`, `max_tokens`, `timeout_seconds`, and `hardware`. |
 | `scope.hardware` | Exact `os`, `arch`, `cpu_cores`, `ram_mib`, `vram_mib` and `device_digest`. The digest identifies the observed hardware class, including CPU, thread and core counts, installed memory, unified memory and GPU inventory. It excludes available memory and device serial numbers. |
 | `evidence` | `source="protected_real_tasks"`, five distinct SHA-256 commitments (`dataset_digest`, `evaluator_digest`, `preregistration_digest`, `baseline_digest`, `candidate_digest`), `binding_digest`, and integer counts `comparisons`, `pairs`, `gains`, `regressions`, `security_losses`, `unanswered`. |
 
@@ -38,8 +38,22 @@ For `binding_digest`, hash the UTF-8 representation of canonical JSON with sorte
 
 ## Run and inspect
 
-In the conversation composer, choose Dynamic and Medium depth with no quoted replies. If the project has an active route, the approved-strategy selector offers its family and language. The server checks the full runtime scope when the new turn executes.
+In the conversation composer, open Chat options. Choose Dynamic with Medium depth or Auto with Deep depth, without quoted replies. The selector below the depth slider offers active families and languages for that path. It starts on default planning. Changing path or adding a quote clears the choice. Sending an Auto request clears its tag for the next task. The server checks the full scope again at execution. The selector uses the read-only projection at `GET /api/projects/{project}/learning/strategies` with optional `?path=auto_deep_graph`.
 
 Alternatively, submit a message through the ordinary conversation API for the matching project with `mode="dynamic"`, `strength="medium"`, `runtime_family` and `runtime_language`. Relay matches the model, hardware, checkout, context and per-task resource bounds. Inspect the run's saved policy decision and plan. An untagged request uses the configured strategy. On a marked workbench restore, previously active policies are held for administrator review. After rollback repeat the same request and inspect the selected predecessor or default. The API requires independent evidence and separate administrator approval before adopting a candidate.
 
-A fixture run can establish that selection reaches execution and rollback takes effect. Measuring whether the strategy benefits ordinary tasks requires representative independent evaluation. [Verification](../TESTING.md) · [Study controls](CONTINUOUS_LEARNING.md)
+[Mobile view of the Auto selector](screenshots/auto-strategy-mobile-en.png) · [Hebrew learning settings](screenshots/local-learning-mobile-he.png). The browser test supplies a synthetic family list to exercise the selector. This screenshot carries no approval.
+
+### Auto workflow graphs
+
+The ordinary message API also accepts explicit `runtime_family` and `runtime_language` with `mode="auto"`, `strength="deep"` and no quoted replies. The operator supplies both labels. Relay never infers them from the prompt, history, memory or a model.
+
+An Auto proposal requires its own protected comparison on `auto_deep_graph` and administrator review. Run the complete Auto path under identical conditions in both arms, keeping its normal planner and comparing the incumbent graph settings with the proposed settings. Include routing failures and graph fallbacks in the preregistered sample. The local Dynamic study remains a prerequisite. Its scores alone cannot qualify Auto. The path enters the evidence binding, predecessor lookup and review digest. An existing Dynamic approval cannot activate an Auto route.
+
+Auto must already request a workflow graph. The verified model must match an existing pin or be the sole confirmed installed chat model. Otherwise normal routing continues. Exact calculations, direct answers and special execution paths receive no graph policy.
+
+The `runtime.policy` event identifies the selection and scope. Its `applied` flag records whether the plan uses the settings. A fixed Dynamic fallback keeps the approved worker cap. A fixed Auto fallback releases the policy pin, uses the configured cap and reports `applied=false`. It can resume under the default after withdrawal. A saved plan that used the settings must still match its active assignment at resume. Before any plan is saved, cancellation retains the explicit labels and the cumulative deadline. No strategy can reset elapsed time.
+
+Relay rechecks the approval, clean revision, hardware scope and model digest before saving a governed plan, each node attempt, each successful checkpoint, replanning and final publication. The gateway rechecks approval after waiting for resources and before charging each new dispatch. Native dispatch also checks the pinned manifest. Withdrawal stops a pending dispatch even during a retry. It does not interrupt a model call already in flight. A governed answer appears in the final transcript after validation. Ordinary ungoverned replies continue to stream. Work that needs the withdrawn strategy cannot resume with a different assignment.
+
+[Scripted conversation tests](../tests/test_runtime_policy.py) exercise selection, worker limits, fallback, cancellation and rollback. Measuring whether the strategy benefits ordinary tasks requires representative independent evaluation. [Verification](../TESTING.md) · [Study controls](CONTINUOUS_LEARNING.md)

@@ -22,7 +22,7 @@ from backend.chat_research import research_source_limit
 from integrations import research, sports
 from integrations.net import HTTPResponse, NetworkDenied
 from integrations.research import _model_claims, _supports_answer
-from integrations.research_destinations import LINKED_SOURCE_SCOPE
+from integrations.research_destinations import LINKED_SOURCE_SCOPE, review_scope
 from integrations.research_plan import ResearchLimits
 from orchestration.capacity import JobCapacity
 from tests.test_integrations import Fixture, WEB
@@ -77,6 +77,18 @@ class ChatResearchTests(unittest.TestCase):
     def approvals(self):
         return self.call("GET", "/integrations")["approvals"]
 
+    def direct_search(self, record):
+        self.assertEqual(record["status"], "completed", record.get("error"))
+        self.assertNotIn("approval", record["plan"])
+        search = record["plan"]["web_search"]
+        self.assertEqual((search["integration"], search["revision"], search["status"]), ("chat-web", 1, "completed"))
+        research_result = record["result"]["research"]
+        self.assertEqual(research_result["mode"], "direct")
+        self.assertNotIn("approval", research_result)
+        self.assertTrue(research_result["note_id"])
+        self.assertEqual(self.approvals(), [])
+        return search
+
     def pending(self):
         approvals = self.wait_for(self.approvals, bool)
         self.assertEqual(len(approvals), 1)
@@ -91,7 +103,7 @@ class ChatResearchTests(unittest.TestCase):
         return [event["detail"] for event in self.call("GET", run + "/events")
                 if event["kind"] == "research.activity"]
 
-    def test_long_public_question_requires_fresh_review_and_keeps_late_conditions(self):
+    def test_long_question_stays_local_and_custom_review_keeps_late_conditions(self):
         from orchestration.web_intent import public_search_text
         self.call("POST", "/integrations/chat-search/policy", {"enabled": True}, role="ADMIN")
         question = ("Which public libraries offer Sunday access in Northport as of 2033-09-18? "
@@ -100,6 +112,13 @@ class ChatResearchTests(unittest.TestCase):
                     "can request a book on site. Give the dates of the schedule and of the latest "
                     "service notice. Check whether entry requires a prior reservation for Room 19B.")
         self.assertGreater(len(question), 360)
+        blocked = self.finished(self.send(question))
+        self.assertEqual(blocked["error"]["code"], "research_public_question_required")
+        self.assertNotIn("approval", blocked["plan"])
+        self.assertEqual(self.approvals(), [])
+        self.assertEqual(self.web.calls, [])
+        # An explicitly installed profile retains individual review of the exact shortened scope.
+        self.profile(config={"search_provider": "duckduckgo", "allowed_hosts": [], "discover_sources": True})
         path = self.send(question)
         review = self.call("GET", path)["plan"]["approval"]
         self.assertEqual(review["status"], "pending")
@@ -109,7 +128,7 @@ class ChatResearchTests(unittest.TestCase):
         self.assertIn("19B", public_search_text(question))
         self.assertEqual(review["review_scope"]["queries"][0], public_search_text(question))
 
-    def test_complex_question_can_read_more_than_three_result_pages_after_review(self):
+    def test_complex_question_can_read_more_than_three_result_pages_directly(self):
         question = ("Check online for current Cedar ferry prices, travel times and accessibility "
                     "for visitors traveling between Northport and Harbor Point.")
         urls = [f"https://publisher-{index}.example/ferries" for index in range(8)]
@@ -128,22 +147,16 @@ class ChatResearchTests(unittest.TestCase):
                 body = "<p>An unrelated archive of pottery exhibitions.</p>"
             return HTTPResponse(200, {"content-type": "text/html"}, body.encode(), url)
 
-        path = self.send(question)
-        review = self.call("GET", path)["plan"]["approval"]
-        limit = review["arguments"]["limit"]
-        self.assertGreater(limit, 3)
-        self.assertEqual(review["status"], "pending")
-        self.assertEqual(self.web.calls, [])
-        self.assertIn("GET up to 16 public HTTPS URLs from search results", review["destinations"])
-        scope = review["review_scope"]
+        with patch.object(self.web, "request", read):
+            result = self.finished(self.send(question))
+        search = self.direct_search(result)
+        self.assertGreater(search["arguments"]["limit"], 3)
+        self.assertIn("GET up to 16 public HTTPS URLs from search results", search["destinations"])
+        self.assertIn(LINKED_SOURCE_SCOPE, search["destinations"])
+        scope = review_scope(search["arguments"], search["destinations"])
         self.assertEqual(scope["pages"], 16)
         self.assertIn("html.duckduckgo.com", scope["hosts"])
         self.assertEqual(scope["other"], [])
-        with patch.object(self.web, "request", read):
-            self.call("POST", "/integrations/approvals/" + review["id"] + "/decision",
-                      {"approve": True}, role="ADMIN")
-            result = self.finished(path)
-        self.assertEqual(result["status"], "completed", result.get("error"))
         self.assertGreater(len(set(fetched)), 3)
         transcript = self.call("GET", self.chat)
         saved = next(run for run in transcript["runs"] if run["id"] == result["id"])
@@ -182,9 +195,12 @@ class ChatResearchTests(unittest.TestCase):
             self.assertEqual(result["result"]["research"]["trace"]["stop_reason"], "page_budget")
             count = len(fetched)
             self.call("POST", policy, {"enabled": True, "adaptive_research": False}, role="ADMIN")
-            review = self.call("GET", self.send(question))["plan"]["approval"]
-            self.assertEqual(review["status"], "pending")
-            self.assertEqual(len(fetched), count)
+            limited = self.finished(self.send(question))
+            search = self.direct_search(limited)
+            self.assertEqual(search["arguments"]["limit"], 3)
+            self.assertLessEqual(limited["result"]["research"]["trace"]["page_reads"], 3)
+            self.assertLessEqual(len(fetched) - count, 3)
+            self.assertEqual(secondary_searches_at, [12])
 
     def test_standing_grant_continues_to_an_independent_publisher_after_ten_reads(self):
         urls = [f"https://publisher-{index}.example/lake" for index in range(16)]
@@ -209,7 +225,7 @@ class ChatResearchTests(unittest.TestCase):
         self.assertEqual(fetched, urls[:12])
         ledger = result["result"]["research"]["assessment"]
         self.assertEqual(ledger["status"], "supported", ledger)
-        self.assertEqual(self.approvals()[0]["status"], "completed")
+        self.direct_search(result)
         self.assertEqual(self.call("GET", self.send(self.named_source))["plan"]["approval"]["status"], "pending")
 
     def test_pasted_source_grant_reads_all_literal_public_urls_without_a_search(self):
@@ -232,7 +248,7 @@ class ChatResearchTests(unittest.TestCase):
         with patch.object(self.web, "request", read):
             result = self.finished(self.send("Summarize " + " ".join(sources)))
             self.assertEqual(reads, sources)
-            self.assertEqual(result["plan"]["approval"]["status"], "completed")
+            self.assertEqual(self.direct_search(result)["arguments"]["sources"], sources)
             self.assertEqual([item["id"] for item in result["result"]["sources"]][-1], "S16")
             for url in ("https://localhost/atlas", "https://publisher-0.example/atlas?token=synthetic"):
                 blocked = self.finished(self.send("Summarize " + url))
@@ -263,13 +279,10 @@ class ChatResearchTests(unittest.TestCase):
                     body = f"Ticket office records show Lake-81 costs USD 26 as of {day}."
             return HTTPResponse(200, {"content-type": "text/html"}, body.encode(), url)
 
-        with patch("backend.chat_research.research_source_limit", AsyncMock(return_value=5)):
-            path = self.send(question)
-        review = self.call("GET", path)["plan"]["approval"]
-        with patch.object(self.web, "request", read):
-            self.call("POST", "/integrations/approvals/" + review["id"] + "/decision",
-                      {"approve": True}, role="ADMIN")
-            result = self.finished(path)
+        with patch("backend.chat_research.research_source_limit", AsyncMock(return_value=5)), \
+                patch.object(self.web, "request", read):
+            result = self.finished(self.send(question))
+        self.direct_search(result)
         self.assertEqual(fetched, urls[:4])
         ledger = result["result"]["research"]["assessment"]
         self.assertEqual(ledger["status"], "supported", ledger)
@@ -358,9 +371,68 @@ class ChatResearchTests(unittest.TestCase):
         chat = self.call("GET", self.chat)
         self.assertIn("West", chat["messages"][-1]["content"])
         for target in private:
-            self.assertNotIn(target, repr(self.approvals()) + repr(chat))
+            self.assertNotIn(target, repr(result) + repr(self.approvals()) + repr(chat))
 
-    def test_new_project_discovers_dated_weather_when_dedicated_provider_fails(self):
+    def test_operator_weather_search_never_requests_approval_or_redispatches_a_retry(self):
+        question = "מה מזג האוויר היום?"
+        request_id = secrets.token_hex(16)
+        state = self.api.app.state.integrations.state
+        calls = []
+
+        async def unavailable(method, url, *, allowed_hosts, headers, body, **options):
+            host = urlsplit(url).hostname
+            calls.append(host)
+            self.assertEqual((method, tuple(allowed_hosts), set(headers), body), ("GET", (host,), {"Accept"}, None))
+            if host == "html.duckduckgo.com":
+                return HTTPResponse(202, {"content-type": "text/html"}, b"", url)
+            self.assertEqual(host, "mwmbl.org")
+            return HTTPResponse(200, {"content-type": "application/json"}, b"[]", url)
+
+        with patch.object(state, "request", wraps=state.request) as request, \
+                patch.object(state, "claim", wraps=state.claim) as claim, \
+                patch.object(self.web, "request", unavailable):
+            run = self.send(question, request_id=request_id)
+            request.assert_not_called()
+            claim.assert_not_called()
+            result = self.finished(run)
+            search = self.direct_search(result)
+            self.assertEqual(search["arguments"]["query"], question)
+            self.assertIn("לא הצלחתי לאמת", result["result"]["answer"])
+            self.assertEqual(result["result"]["sources"], [])
+            self.assertEqual((calls[0], calls[-1]), ("html.duckduckgo.com", "mwmbl.org"))
+            events = self.call("GET", run + "/events")
+            self.assertNotIn("research.review", {event["kind"] for event in events})
+            self.assertIn("research.activity", {event["kind"] for event in events})
+            self.server.close()
+            self.start_server()
+            count = len(calls)
+            self.assertEqual(self.send(question, request_id=request_id), run)
+            self.assertEqual(self.finished(run)["result"], result["result"])
+            self.call("POST", "/integrations/approvals/" + result["id"] + "/decision",
+                      {"approve": True}, role="ADMIN", status=404)
+            self.assertEqual(len(calls), count)
+            self.assertEqual(self.approvals(), [])
+
+    def test_interrupted_direct_search_does_not_redispatch_or_offer_a_decision_on_restart(self):
+        # Simulate losing the worker after its network call and before its terminal transaction.
+        state = self.api.app.state.integrations.state
+        submission = secrets.token_hex(16)
+        with patch.object(state, "finish_chat_search") as lost, \
+                patch.object(self.web, "request", side_effect=NetworkDenied("blocked")) as transport:
+            route = self.send(self.question, request_id=submission)
+            self.wait_for(lambda: lost.call_count, bool)
+            self.assertEqual(self.call("GET", route)["plan"]["web_search"]["status"], "executing")
+            self.server.close()
+            self.start_server()
+            self.assertEqual(self.send(self.question, request_id=submission), route)
+            after = self.call("GET", route)
+            self.assertEqual((after["status"], after["plan"]["web_search"]["status"]), ("interrupted", "interrupted"))
+            self.assertFalse(after["resumable"])
+            self.assertEqual(transport.await_count, 1)
+            self.assertEqual(self.approvals(), [])
+            self.assertEqual([m["role"] for m in self.call("GET", self.chat)["messages"]], ["user"])
+
+    def test_limited_search_discovers_dated_weather_when_dedicated_provider_fails(self):
         self.call("POST", "/integrations/chat-search/policy", {"enabled": True}, role="ADMIN")
         question = "מה המזג אוויר באשדוד היום?"
         url = "https://forecast.example.com/ashdod"
@@ -387,13 +459,9 @@ class ChatResearchTests(unittest.TestCase):
             run = self.send(question)
             result = self.finished(run)
         self.assertEqual(result["status"], "completed", result)
-        receipt = self.approvals()[0]
+        receipt = self.direct_search(result)
         self.assertEqual(receipt["arguments"], {"query": question, "sources": [], "limit": 3, "adaptive": True})
-        self.assertEqual(receipt["integration"], "chat-web")
-        self.assertEqual(receipt["status"], "completed")
         self.assertIn("GET up to 3 public HTTPS URLs from search results", receipt["destinations"])
-        self.call("POST", "/integrations/approvals/" + receipt["id"] + "/decision",
-                  {"approve": True}, role="ADMIN", status=409)
         self.assertEqual(len(calls), 3)
         self.assertIn("20 מעלות", result["result"]["answer"])
         self.assertEqual(self.activity(run), [
@@ -402,16 +470,10 @@ class ChatResearchTests(unittest.TestCase):
             {"stage": "fetch", "host": "forecast.example.com"}, {"stage": "synthesize"},
         ])
 
-    def test_codex_competitors_read_official_pages_after_approval(self):
+    def test_codex_competitors_read_official_pages_directly(self):
         question = "תמצא מתחרים לאפליקציה קודקס"
-        run = self.send(question)
-        receipt = self.call("GET", run)["plan"]["approval"]
-        self.assertEqual(receipt["status"], "pending")
-        self.assertEqual(self.web.calls, [])
         urls = [f"https://raw.githubusercontent.com/{repo}/main/README.md" for repo in
                 ("anthropics/claude-code", "github/copilot-cli", "google-gemini/gemini-cli")]
-        for url in urls:
-            self.assertIn("GET " + url, receipt["destinations"])
         calls = []
 
         searches = []
@@ -434,9 +496,10 @@ class ChatResearchTests(unittest.TestCase):
             return HTTPResponse(status, {"content-type": "text/plain"}, b"A coding assistant for the terminal.", target)
 
         with patch.object(self.web, "request", read):
-            self.call("POST", "/integrations/approvals/" + receipt["id"] + "/decision", {"approve": True}, role="ADMIN")
-            result = self.finished(run)
-        self.assertEqual(result["status"], "completed", result)
+            result = self.finished(self.send(question))
+        search = self.direct_search(result)
+        for url in urls:
+            self.assertIn("GET " + url, search["destinations"])
         self.assertEqual(calls, urls)
         self.assertIn(question, searches)
         self.assertEqual({s["url"] for s in result["result"]["sources"]}, set(urls[1:]))
@@ -528,7 +591,8 @@ class ChatResearchTests(unittest.TestCase):
         with patch.object(self.web, "request", side_effect=NetworkDenied("policy rejected request")) as read:
             result = self.finished(self.send("Search for stork migration"))
         self.assertEqual(result["status"], "failed")
-        self.assertEqual(self.approvals()[0]["error"]["code"], "destination_denied")
+        self.assertEqual(result["plan"]["web_search"]["error"]["code"], "destination_denied")
+        self.assertEqual(self.approvals(), [])
         self.assertEqual(read.await_count, 1)
         self.assertEqual(urlsplit(read.await_args.args[1]).hostname, "html.duckduckgo.com")
 
@@ -541,7 +605,7 @@ class ChatResearchTests(unittest.TestCase):
         self.assertEqual(self.call("GET", run)["plan"]["approval"]["status"], "pending")
         self.assertEqual(self.web.calls, [])
 
-    def test_existing_consent_keeps_generic_search_scoped_and_reviews_official_sources(self):
+    def test_limited_search_cannot_expand_to_other_routes_on_retry_or_official_topics(self):
         policy = "/integrations/chat-search/policy"
         self.call("POST", policy, {"enabled": True}, role="ADMIN")
         async def challenged(method, url, **options):
@@ -555,58 +619,203 @@ class ChatResearchTests(unittest.TestCase):
         self.assertEqual(len(self.web.calls), 1)
         self.assertEqual(record["result"]["sources"], [])
         self.assertIn("search_unavailable", record["result"]["research"]["trace"]["errors"])
-        retry = self.send(self.question)
-        review = self.call("GET", retry)["plan"]["approval"]
-        self.assertEqual(review["status"], "pending")
-        self.assertIn("GET https://en.wikipedia.org/w/api.php", review["destinations"])
-        self.assertEqual(len(self.web.calls), 1)
-        self.call("POST", "/integrations/approvals/" + review["id"] + "/decision", {"approve": False}, role="ADMIN")
-        self.assertEqual(self.finished(retry)["error"]["code"], "research_denied")
-        run = self.send("תמצא מתחרים לאפליקציה קודקס")
-        review = self.call("GET", run)["plan"]["approval"]
-        self.assertEqual(review["status"], "pending")
-        self.assertTrue(any("raw.githubusercontent.com/" in url for url in review["destinations"]))
-        self.assertEqual(len(self.web.calls), 1)
-        self.call("POST", "/integrations/approvals/" + review["id"] + "/decision", {"approve": False}, role="ADMIN")
-        self.assertEqual(self.finished(run)["error"]["code"], "research_denied")
-        self.assertEqual(len(self.web.calls), 1)
+        with patch.object(self.web, "request", challenged):
+            for question in (self.question, "תמצא מתחרים לאפליקציה קודקס"):
+                search = self.direct_search(self.finished(self.send(question)))
+                self.assertEqual(search["arguments"]["query"], question)
+                for excluded in ("wikipedia.org", "raw.githubusercontent.com", "mwmbl.org"):
+                    self.assertNotIn(excluded, str(search["destinations"]))
+        self.assertEqual(len(self.web.calls), 3)
         self.call("POST", policy, {"enabled": True, "expanded_discovery": True}, role="ADMIN")
         self.assertTrue(self.call("GET", "/integrations")["features"]["expanded_discovery"])
 
-    def test_public_search_requires_project_consent_and_can_be_revoked(self):
+    def test_public_index_recovers_from_primary_outage_using_only_fetched_publisher_evidence(self):
+        question = "מהן שעות הפתיחה במוזיאון ארגמן?"
+        keywords = "מוזיאון ארגמן שעות פתיחה"
+        publisher = "https://museum.example/visiting"
+        self.call("POST", "/integrations/chat-search/policy",
+                  {"enabled": True, "expanded_discovery": True, "adaptive_research": True,
+                   "public_index": True}, role="ADMIN")
+        calls = []
+
+        async def read(method, url, *, allowed_hosts, headers, body, **options):
+            parts = urlsplit(url)
+            calls.append(parts.hostname)
+            self.assertEqual((method, tuple(allowed_hosts), set(headers), body), ("GET", (parts.hostname,), {"Accept"}, None))
+            if parts.hostname == "html.duckduckgo.com":
+                return HTTPResponse(202, {"content-type": "text/html"}, b"", url)
+            if parts.hostname == "www.bing.com":
+                self.assertEqual(parts.path, "/search")
+                self.assertEqual(parse_qs(parts.query), {"q": [keywords], "setlang": ["he"], "cc": ["il"]})
+                page = ('<li class="b_algo"><h2><a href="https://other.example/waves">Ocean tides</a></h2></li>'
+                        f'<li class="b_algo"><h2><a href="{publisher}">{keywords}</a></h2>'
+                        '<p>שעת הפתיחה היא 06:03</p></li>')
+            else:
+                self.assertEqual(url, publisher)
+                page = "<title>מוזיאון ארגמן</title><p>שעות הפתיחה של מוזיאון ארגמן הן 09:30 עד 16:30.</p>"
+            return HTTPResponse(200, {"content-type": "text/html; charset=utf-8"}, page.encode(), url)
+
+        with patch.object(self.web, "request", read):
+            record = self.finished(self.send(question))
+        search = self.direct_search(record)
+        self.assertEqual(calls, ["html.duckduckgo.com", "www.bing.com", "museum.example"])
+        self.assertIn("GET https://www.bing.com/search", search["destinations"])
+        self.assertIn("Bing search query: " + keywords, search["destinations"])
+        sources = record["result"]["sources"]
+        self.assertEqual([row["url"] for row in sources], [publisher])
+        self.assertIn("09:30", sources[0]["excerpt"])
+        self.assertNotIn("06:03", str(record["result"]))
+
+    def test_translated_performer_only_cites_the_calendar_after_exact_directory_match(self):
+        calls = []
+        person, alias = "גאות סגולה", "Violet Tide"
+        year = datetime.now(timezone.utc).year
+        calendar = "https://www.songkick.com/artists/1435-violet-tide/calendar"
+
+        async def read(method, url, *, allowed_hosts, headers, body, **options):
+            parts = urlsplit(url)
+            calls.append(parts.hostname)
+            self.assertEqual((method, tuple(allowed_hosts), body), ("GET", (parts.hostname,), None))
+            self.assertFalse(set(headers) - {"Accept", "User-Agent"})
+            if parts.hostname in ("www.mevalim.co.il", "keeponapp.com"):
+                return HTTPResponse(404, {"content-type": "text/html"}, b"", url)
+            if parts.hostname == "he.wikipedia.org":
+                self.assertEqual(parse_qs(parts.query)["titles"], [person])
+                doc = {"query": {"pages": [{"title": person, "ns": 0, "pageprops": {"wikibase_item": "Q987"},
+                                            "langlinks": [{"lang": "en", "title": alias}]}]}}
+            elif parts.hostname == "www.wikidata.org":
+                self.assertEqual(parse_qs(parts.query)["entity"], ["Q987"])
+                snak = {"property": "P3478", "snaktype": "value", "datatype": "external-id",
+                        "datavalue": {"type": "string", "value": "1435"}}
+                doc = {"claims": {"P3478": [{"id": "Q987$fixture", "type": "statement", "rank": "normal",
+                                             "mainsnak": snak}]}}
+            elif url == "https://www.songkick.com/artists/1435/calendar":
+                return HTTPResponse(301, {"location": calendar}, b"", url)
+            else:
+                self.assertEqual(url, calendar)
+                body = f"<p>Unfortunately there are no concert dates for {alias} scheduled in {year}.</p>"
+                return HTTPResponse(200, {"content-type": "text/html"}, body.encode(), url)
+            return HTTPResponse(200, {"content-type": "application/json"}, json.dumps(doc).encode(), url)
+
+        with patch.object(self.web, "request", read):
+            record = self.finished(self.send(f"מתי ההופעה הבאה של {person}?", mode="auto"))
+        self.direct_search(record)
+        self.assertEqual(calls, ["www.mevalim.co.il", "keeponapp.com", "he.wikipedia.org",
+                                 "www.wikidata.org", "www.songkick.com", "www.songkick.com"])
+        reply = record["result"]
+        self.assertEqual(reply["research"]["trace"]["page_reads"], len(calls))
+        self.assertEqual([row["url"] for row in reply["sources"]], [calendar])
+        self.assertEqual(reply["research"]["assessment"]["status"], "partial")
+        for term in (str(year), person, "Songkick", "[S1]"):
+            self.assertIn(term, reply["answer"])
+
+    def test_saved_search_policy_does_not_acquire_an_unrequested_public_index(self):
         policy = "/integrations/chat-search/policy"
-        self.call("POST", policy, {"enabled": True}, status=403)
-        self.assertFalse(self.call("GET", "/integrations")["features"]["automatic_chat_search"])
-        run = self.send(self.question)
-        self.assertEqual(self.approvals()[0]["status"], "pending")
-        self.call("POST", run + "/cancel")
-        self.call("POST", policy, {"enabled": True}, role="ADMIN")
+        grant = {"enabled": True, "expanded_discovery": True, "adaptive_research": True}
+        self.call("POST", policy, {**grant, "public_index": True}, role="ADMIN")
+        for setting in ({"public_index": False}, {}):
+            with self.subTest(setting=setting):
+                self.call("POST", policy, {**grant, **setting}, role="ADMIN")
+                self.server.close()
+                self.start_server()
+                self.assertFalse(self.call("GET", "/integrations")["features"]["public_index"])
+                calls = []
+
+                async def read(method, url, **options):
+                    host = urlsplit(url).hostname
+                    calls.append(host)
+                    if host == "html.duckduckgo.com":
+                        return HTTPResponse(202, {"content-type": "text/html"}, b"", url)
+                    self.assertEqual(host, "en.wikipedia.org")
+                    return HTTPResponse(200, {"content-type": "application/json"}, b'{"query":{"search":[]}}', url)
+
+                with patch.object(self.web, "request", read):
+                    search = self.direct_search(self.finished(self.send("What are the opening hours of Alder Museum?")))
+                self.assertEqual(calls, ["html.duckduckgo.com", "en.wikipedia.org"])
+                self.assertNotIn("bing.com", str(search["destinations"]))
+                self.assertNotIn("Bing search query:", str(search["destinations"]))
+
+    def test_private_or_local_appearance_questions_never_reach_a_public_index(self):
+        self.assertTrue(self.call("GET", "/integrations")["features"]["public_index"])
+        with patch.object(self.web, "request", new_callable=AsyncMock) as outbound:
+            for question in ("מתי דנה לוי מופיעה ביומן מחלקת שכר?", "מתי מופיע חיוב בכרטיס של יוסי לוי?",
+                             "מתי מופיעה ההודעה בקובץ payroll.py?", "מתי ההודעה מופיעה?"):
+                with self.subTest(question=question):
+                    result = self.finished(self.send(question))
+                    self.assertNotEqual((result.get("plan") or {}).get("strategy"), "research")
+                    outbound.assert_not_awaited()
+        self.assertEqual(self.approvals(), [])
+
+    def test_missing_web_transport_blocks_default_and_saved_search_without_fallback(self):
+        policy = "/integrations/chat-search/policy"
+        available = self.web
+        for configured in (False, True):
+            with self.subTest(configured=configured):
+                if configured:
+                    self.call("POST", policy, {"enabled": True, "expanded_discovery": True}, role="ADMIN")
+                self.server.close()
+                self.web = object()
+                with patch("integrations.net.PublicHTTP.request", new_callable=AsyncMock) as outbound:
+                    self.start_server()
+                    features = self.call("GET", "/integrations")["features"]
+                    for key in ("automatic_chat_search", "expanded_discovery", "follow_links",
+                                "adaptive_research", "secondary_search", "pasted_sources"):
+                        self.assertFalse(features[key], key)
+                    self.call("POST", policy, {"enabled": True}, role="ADMIN", status=403)
+                    run = self.finished(self.send(self.question))
+                    self.assertEqual(run["error"]["code"], "research_unavailable")
+                    self.assertNotIn("approval", run["plan"])
+                    overview = self.call("GET", "/integrations")
+                    self.assertEqual((overview["integrations"], overview["approvals"]), ([], []))
+                    self.server.close()
+                    outbound.assert_not_awaited()
+                self.web = available
+                self.start_server()
+                restored = self.call("GET", "/integrations")["features"]
+                self.assertTrue(restored["automatic_chat_search"])
+                self.assertTrue(restored["expanded_discovery"])
+                self.assertEqual(restored["follow_links"], not configured)
+
+    def test_public_search_defaults_on_and_explicit_opt_out_survives_restart(self):
+        policy = "/integrations/chat-search/policy"
+        self.call("POST", policy, {"enabled": False}, status=403)
+        defaults = self.call("GET", "/integrations")["features"]
+        for key in ("automatic_chat_search", "expanded_discovery", "follow_links", "adaptive_research", "secondary_search"):
+            self.assertTrue(defaults[key], key)
+        self.assertFalse(defaults["pasted_sources"])
+        self.call("POST", policy, {"enabled": False}, role="ADMIN")
         self.server.close()
         self.start_server()
-        self.assertTrue(self.call("GET", "/integrations")["features"]["automatic_chat_search"])
+        self.assertFalse(self.call("GET", "/integrations")["features"]["automatic_chat_search"])
         self.call("POST", "/projects", {"id": "other", "title": "Other"}, project="/api", status=201)
         other = self.call("GET", "/integrations", project="/api/projects/other")
-        self.assertFalse(other["features"]["automatic_chat_search"])
-        self.call("POST", policy, {"enabled": False}, role="ADMIN")
-        latest = self.send(self.question)
-        self.assertEqual(self.call("GET", latest)["plan"]["approval"]["status"], "pending")
+        self.assertTrue(other["features"]["automatic_chat_search"])
+        self.call("POST", policy, {"enabled": True}, status=403)
+        blocked = self.finished(self.send(self.question))
+        self.assertEqual(blocked["error"]["code"], "research_disabled")
+        self.assertNotIn("approval", blocked["plan"])
+        self.assertEqual(self.approvals(), [])
         self.assertEqual(self.web.calls, [])
+        self.call("POST", policy, {"enabled": True}, role="ADMIN")
+        self.assertTrue(self.call("GET", "/integrations")["features"]["automatic_chat_search"])
 
-    def test_revoking_link_permission_before_claim_keeps_search_pending(self):
+    def test_revoking_link_permission_before_dispatch_stops_without_request(self):
         policy = "/integrations/chat-search/policy"
         grant = {"enabled": True, "expanded_discovery": True, "follow_links": True}
         self.call("POST", policy, grant, role="ADMIN")
         state = self.api.app.state.integrations.state
-        claim = state.claim
+        start = state.start_chat_search
 
-        def revoke_then_claim(project, *args, **kwargs):
-            state.set_automatic_chat_search(project, True, "admin", expanded=True, follow_links=False)
-            return claim(project, *args, **kwargs)
+        def revoke_then_start(profile, *args, **kwargs):
+            state.set_automatic_chat_search(profile["project"], True, "admin", expanded=True, follow_links=False)
+            return start(profile, *args, **kwargs)
 
-        with patch.object(state, "claim", side_effect=revoke_then_claim):
-            record = self.call("GET", self.send(self.question))
-        self.assertEqual(record["plan"]["approval"]["status"], "pending")
-        self.assertIn(LINKED_SOURCE_SCOPE, record["plan"]["approval"]["destinations"])
+        with patch.object(state, "start_chat_search", side_effect=revoke_then_start) as dispatch:
+            record = self.finished(self.send(self.question))
+        dispatch.assert_called_once()
+        self.assertEqual(record["error"]["code"], "research_invalidated")
+        self.assertNotIn("approval", record["plan"])
+        self.assertEqual(self.approvals(), [])
         self.assertEqual(self.web.calls, [])
         features = self.call("GET", "/integrations")["features"]
         self.assertEqual([features[key] for key in ("automatic_chat_search", "expanded_discovery", "follow_links")],
@@ -795,10 +1004,13 @@ class ChatResearchTests(unittest.TestCase):
             run = self.send('What is the price of "Lake-81" today?')
             self.assertTrue(started.wait(5))
             self.assertEqual(self.call("POST", run + "/cancel")["status"], "cancelled")
-            receipt = self.wait_for(lambda: self.approvals()[0], lambda row: row["status"] != "executing")
+            receipt = self.wait_for(lambda: self.call("GET", run)["plan"]["web_search"],
+                                    lambda row: row["status"] != "executing")
         self.assertEqual(len(calls), 1)
         self.assertEqual(receipt["error"]["code"], "chat_cancelled")
-        self.assertEqual(self.finished(run)["plan"]["approval"]["status"], "failed")
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(self.finished(run)["status"], "cancelled")
+        self.assertEqual(self.approvals(), [])
 
     def test_cancelling_after_approval_preserves_receipt_without_reviving_chat(self):
         self.profile()
@@ -1128,7 +1340,7 @@ class ChatResearchTests(unittest.TestCase):
                 self.assertTrue(calls)
                 self.assertTrue(set(calls) <= {"html.duckduckgo.com", host}, calls)
 
-    def test_hebrew_rain_uses_the_approved_open_meteo_route_first(self):
+    def test_hebrew_rain_uses_the_direct_open_meteo_route_first(self):
         question = "ירד היום גשם בגן יבנה?"
         day = datetime.now(timezone.utc).date().isoformat()
         geocoding = {"results": [{"name": "גן יבנה", "country_code": "IL", "latitude": 31.8, "longitude": 34.7}]}
@@ -1158,14 +1370,10 @@ class ChatResearchTests(unittest.TestCase):
 
         with patch.object(self.web, "request", read):
             run = self.send(question)
-            approval = self.call("GET", run)["plan"]["approval"]
-            self.assertEqual(approval["arguments"]["query"], question)
-            self.assertEqual(approval["status"], "pending")
-            self.assertEqual(calls, [])
-            self.call("POST", "/integrations/approvals/" + approval["id"] + "/decision", {"approve": True}, role="ADMIN")
             result = self.finished(run)
+        search = self.direct_search(result)
+        self.assertEqual(search["arguments"]["query"], question)
         self.assertEqual(calls, hosts)
-        self.assertEqual(result["status"], "completed", result)
         answer = result["result"]["answer"]
         self.assertIn("1.5 מ״מ", answer)
         self.assertIn("גן יבנה", answer)
@@ -1187,27 +1395,27 @@ class ChatResearchTests(unittest.TestCase):
     def test_last_match_and_followup_reuse_only_the_immediately_preceding_public_search(self):
         self.finished(self.send("שמי אלון."))
         question = "כמה גולים ברצלונה קיבלה במשחק האחרון?"
-        run = self.send(question)
-        decision = "/integrations/approvals/" + run.rsplit("/", 1)[1] + "/decision"
         data = json.dumps(schedule(datetime.now(timezone.utc))).encode()
         response = HTTPResponse(200, {"content-type": "application/json"}, data, sports.selection(question).url)
         with patch.object(self.web, "request", return_value=response) as read:
-            receipt = self.call("POST", decision, {"approve": True}, role="ADMIN")
+            result = self.finished(self.send(question))
+        receipt = self.direct_search(result)
         self.assertEqual(read.await_args.args[:2], ("GET", sports.selection(question).url))
         self.assertNotIn("אלון", repr(read.await_args))
         self.assertEqual(receipt["arguments"]["query"], question)
-        answer = self.finished(run)["result"]["answer"]
-        self.assertIn("מול ריאל מדריד", answer)
+        self.assertIn("מול ריאל מדריד", result["result"]["answer"])
         followup = "ומול מי?"
-        run = self.send(followup)
-        receipt = self.call("GET", run)["plan"]["approval"]
+        with patch.object(self.web, "request", side_effect=NetworkDenied("policy rejected request")) as blocked:
+            failed = self.finished(self.send(followup))
+        self.assertEqual(failed["status"], "failed")
+        self.assertNotIn("אלון", repr(blocked.await_args_list))
+        receipt = failed["plan"]["web_search"]
         self.assertEqual(receipt["arguments"], {"query": f"{question} {followup}", "limit": 4, "sources": [], "adaptive": True})
         self.assertEqual(self.call("GET", self.chat)["messages"][-1]["content"], followup)
-        self.call("POST", "/integrations/approvals/" + receipt["id"] + "/decision", {"approve": False}, role="ADMIN")
-        # The declined request breaks public context continuity.
+        # Failure breaks public context continuity even when an older search succeeded.
         self.assertNotEqual(self.finished(self.send(followup)).get("strategy"), "research")
-        self.assertNotIn("אלון", repr(self.web.calls))
-
+        self.assertEqual(self.web.calls, [])
+        self.assertEqual(self.approvals(), [])
 
     def test_changed_public_condition_is_pinned_to_this_conversation_and_reviewed(self):
         self.profile()

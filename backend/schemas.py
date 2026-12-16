@@ -1,5 +1,5 @@
 from typing import Annotated, Literal
-from pydantic import Field, StrictBool
+from pydantic import Field, StrictBool, model_validator
 
 from backend.api_types import Input, Project
 from orchestration.strength import STRENGTH_CAPS, Strength
@@ -66,6 +66,12 @@ class ExcerptReply(Input):
     comment: Annotated[str, Field(max_length=4000)]
 
 
+def valid_runtime_route(mode, strength, replies, family, language):
+    """Validate operator tags against the requested mode before any tool routing."""
+    return ((mode, strength) in (("dynamic", "medium"), ("auto", "deep")) and not replies
+            and type(family) is int and 1 <= family <= 10 and language in ("en", "he"))
+
+
 class ConversationMessage(Input):
     request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
     strength: Strength = "medium"
@@ -76,3 +82,11 @@ class ConversationMessage(Input):
         default=None, min_length=1, max_length=24)
     runtime_family: Annotated[int, Field(strict=True, ge=1, le=10)] | None = None
     runtime_language: Literal["he", "en"] | None = None
+
+    @model_validator(mode="after")
+    def check_runtime_route(self):
+        if (self.runtime_family is not None or self.runtime_language is not None) and not valid_runtime_route(
+            self.mode, self.strength, self.replies, self.runtime_family, self.runtime_language
+        ):
+            raise ValueError("Runtime labels require Dynamic/Medium or Auto/Deep without quotes")
+        return self

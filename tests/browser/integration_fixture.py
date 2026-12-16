@@ -56,6 +56,10 @@ class IntegrationTransport:
             else:
                 raise AssertionError("Unexpected search query")
             media = "text/html; charset=utf-8"
+        elif (parts.hostname, parts.path) == ("www.bing.com", "/search"):
+            if query != {"q": ["תספר לי חדשות מהיום"], "cc": ["il"], "setlang": ["he"]} or set(headers) != {"Accept"}:
+                raise AssertionError("Unexpected public index query or credentials")
+            return HTTPResponse(202, {"content-type": "text/html"}, b"", url)
         elif (parts.hostname, parts.path) == ("mwmbl.org", "/api/v1/search/"):
             if query.get("s") not in (["מהן התוצאות העדכניות של מפקד הציפורים?"], ["כמה גולים ברצלונה קיבלה במשחק האחרון?"],
                                        ["תמצא מתחרים לאפליקציה קודקס"], ["תספר לי חדשות מהיום"], [search_query(FERRY_QUESTION)]):

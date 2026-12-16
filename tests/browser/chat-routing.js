@@ -11,14 +11,12 @@ async (page) => {
     const response = await page.request.post(url, {headers, data});
     ensure(response.ok(), "Research setup failed: " + response.status());
   }
-  async function signIn() {
-    await page.getByLabel("מפתח גישה", {exact: true}).fill(FIXTURE_ROLE_KEY);
+  async function signIn(key = FIXTURE_ROLE_KEY) {
+    await page.getByLabel("מפתח גישה", {exact: true}).fill(key);
     await page.getByRole("button", {name: "כניסה לסביבת העבודה", exact: true}).click();
   }
   await setup(base, {id: project, title: "ניתוב שיחה"});
-  await setup(base + "/" + project + "/integrations/chat-search/policy",
-    {enabled:true, expanded_discovery:true, adaptive_research:true, secondary_search:true});
-  await signIn();
+  await signIn(FIXTURE_OPERATOR_KEY);
   await shell.savedProject(project);
   const draft = page.getByRole("textbox", {name:"הודעה ל־Relay", exact:true});
   const newChat = page.getByRole("button", {name:"שיחה חדשה", exact:true});
@@ -37,7 +35,7 @@ async (page) => {
   async function checkNoEvidence(text) {
     await latestReply.locator(".reply-markdown > p").filter({hasText:text}).waitFor();
     ensure(!await latestReply.locator(".chat-citation, .chat-sources").count(), "Unavailable evidence became a citation");
-    ensure(!await retry.count() && !await page.locator(".run-error").isVisible() &&
+    ensure(!await retry.count() && !await page.locator(".run-error:visible").count() &&
       !await page.locator(".error-report[open]").count(), "Provider exhaustion appeared as a failed turn");
   }
   const previousApprovals = await approvals();
@@ -58,7 +56,24 @@ async (page) => {
   await newChat.click();
   await sendMessage("תספר לי חדשות מהיום");
   await page.locator('.chat-web-activity[data-stage="search"]').filter({hasText:"html.duckduckgo.com"}).waitFor();
+  ensure(!await page.locator(".chat-approval").count() && await approvals() === previousApprovals,
+    "A fresh operator search created an approval while running");
   await checkNoEvidence("לא הצלחתי לאמת");
+  await shell.plan();
+  await page.locator(".chat-plan-body").getByText("חיפוש אוטומטי באינטרנט", {exact:false}).waitFor();
+  ensure(await approvals() === previousApprovals, "A direct search left an approval in the inbox");
+  await newChat.click();
+  await sendMessage("I booked a tour last week. What are the current opening hours of Cedar Observatory?");
+  await page.locator(".run-error:visible").filter({hasText:"לא נשלח חיפוש"}).waitFor();
+  ensure(!await page.locator(".error-report[open], .chat-approval").count() && await approvals() === previousApprovals,
+    "A mixed turn leaked into the approval workflow");
+  const beforeOff = await approvals();
+  await setup(base + "/" + project + "/integrations/chat-search/policy", {enabled:false});
+  await newChat.click();
+  await sendMessage("Search for bird migration");
+  await page.locator(".run-error").filter({hasText:"החיפוש באינטרנט כבוי"}).waitFor();
+  ensure(!await page.locator(".error-report[open], .chat-approval").count() && await approvals() === beforeOff,
+    "Disabled public search asked for review or opened an unexpected error dialog");
   await setup(base + "/" + project + "/integrations/chat-search/policy", {enabled:true, expanded_discovery:false});
   await newChat.click();
   const repeated = "Search the web for stork migration";
@@ -70,6 +85,14 @@ async (page) => {
   await shell.conversation(repeated);
   await checkNoEvidence("I could not verify");
   await sendMessage(repeated);
+  await page.locator(".assistant-message").nth(1).getByText(/I could not verify/).waitFor();
+  await checkNoEvidence("I could not verify");
+  ensure(await approvals() === previousApprovals, "A repeated search escalated the configured scope to a review");
+  await setup(base + "/" + project + "/integrations", {id:"custom-source", kind:"web",
+    config:{search_provider:"duckduckgo", allowed_hosts:["en.wikipedia.org"]}});
+  await setup(base + "/" + project + "/integrations/custom-source/state", {enabled:true});
+  const individual = "Search for stork migration. Include seasonal patterns.";
+  await sendMessage(individual);
   await page.getByText("en.wikipedia.org", {exact:false}).filter({visible:true}).first().waitFor();
   const scope = page.locator(".chat-approval .review-data");
   await scope.getByText("מונחי החיפוש שעשויים להישלח", {exact:true}).waitFor();
@@ -94,14 +117,15 @@ async (page) => {
   await retry.waitFor();
   await draft.fill("מה קורה?");
   await page.getByRole("button", {name:"שליחת הודעה", exact:true}).click();
-  await page.locator(".assistant-message").nth(1).locator(".reply-markdown > p").first().waitFor();
+  await page.locator(".assistant-message").nth(2).locator(".reply-markdown > p").first().waitFor();
   await page.reload();
   await signIn();
   await shell.savedProject(project);
   await shell.conversation(repeated);
   await page.locator(".user-message").filter({hasText:"מה קורה?"}).waitFor();
-  ensure(await page.locator(".user-message").filter({hasText:repeated}).count() === 1 && !await retry.count(),
-    "Replacing a denied turn removed the completed question or restored the denied duplicate");
+  ensure(await page.locator(".user-message").filter({hasText:repeated}).count() === 2 &&
+    !await page.locator(".user-message").filter({hasText:individual}).count() && !await retry.count(),
+    "Replacing a denied turn removed a completed question or restored the denied turn");
   await page.locator(".assistant-message").first().getByText(/I could not verify/).waitFor();
   ensure(errors.length === 0, errors.join(" | "));
   return "RELAY_CHAT_ROUTING_PASS";

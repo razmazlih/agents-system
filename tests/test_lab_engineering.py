@@ -11,7 +11,7 @@ import httpx
 
 from execution.protocol import ExecutionError
 from execution.sandbox import ContainerSandbox, SandboxResult
-from lab.engineering_candidates import MODULE, SOURCE, TEST, generate_candidate
+from lab.engineering_candidates import HELPER_NAME, MODULE, SOURCE, TEST, _ReviewBroker, generate_candidate
 from lab.pipeline import run_pilot
 from lab.state import LabLedger
 from lab.workspace import CandidateWorkspace
@@ -98,6 +98,19 @@ class LabEngineeringTests(unittest.IsolatedAsyncioTestCase):
         context = json.dumps(fixture.observations)
         for private in ("separate.py", "EXACT = 4", "integration-credentials", str(self.repo), "rankings.json", "observations.json"):
             self.assertNotIn(private, context)
+
+    async def test_review_broker_receives_function_boundary_on_generated_patch(self):
+        seen = []
+        dispatch = _ReviewBroker.call
+
+        async def observe(broker, project, operation, arguments):
+            if operation == "repository.verify" and arguments.get("edits"):
+                seen.append((arguments.get("editable_paths"), arguments.get("body_only")))
+            return await dispatch(broker, project, operation, arguments)
+
+        with patch.object(_ReviewBroker, "call", observe):
+            await generate_candidate(self.workspace, self.sandbox, ModelFixture().gateway())
+        self.assertEqual(seen, [([MODULE], HELPER_NAME)])
 
     async def test_out_of_scope_edits_and_unsupported_runtime_fail_closed(self):
         for path in (TEST, "lab/release.py"):

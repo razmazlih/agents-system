@@ -87,6 +87,10 @@ def _token_value(value):
     return value
 
 
+def _completion_counts(usage):
+    return _token_value(usage["prompt_tokens"]), _token_value(usage["completion_tokens"])
+
+
 def chat_payload(model, system, prompt, max_output, *, json_object=False, stream=False,
                  reasoning_effort=None):
     """Construct a request for the configured local OpenAI-compatible endpoint."""
@@ -350,17 +354,23 @@ async def chat_reply(*, url, model, system, prompt, max_output, input_estimate,
         choice = data["choices"][0]
         truncated = choice.get("finish_reason") == "length"
         text = choice["message"]["content"]
-        if not isinstance(text, str) or not text.strip() or len(text.encode()) > 128 * max_output:
+        if not isinstance(text, str) or len(text.encode()) > 128 * max_output:
+            raise ValueError("Invalid response text")
+        confirmed = data["model"] if require_response_model else None
+        usage = data.get("usage")
+        if not text.strip():
+            # A reasoning model can consume its whole allowance before producing
+            # visible text. Retain confirmed usage on the failed attempt only.
+            if truncated and confirmed and usage is not None and on_delta is None:
+                raise ProviderUnavailable("The local model reached its output limit before answering",
+                                          reason="output_limit", usage=_completion_counts(usage), response_model=confirmed)
             raise ValueError("Invalid response text")
         if on_delta is not None:
             await on_delta(text)
-        usage = data.get("usage")
-        confirmed = data["model"] if require_response_model else None
         if usage is None:
             # Charge the entire reservation if a compatible server omits usage.
             return Reply(text, input_estimate, max_output, True, truncated, response_model=confirmed)
-        return Reply(text, _token_value(usage["prompt_tokens"]), _token_value(usage["completion_tokens"]),
-                     truncated=truncated, response_model=confirmed)
+        return Reply(text, *_completion_counts(usage), truncated=truncated, response_model=confirmed)
     except httpx.TimeoutException:
         raise ProviderUnavailable("Model provider timed out", reason="timeout") from None
     except httpx.ConnectError:

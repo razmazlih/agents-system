@@ -4,28 +4,12 @@ import { el } from "./dom.js";
 import { approvalCard } from "./integration-approvals.js";
 import { decisionLabel } from "./integration-view.js";
 
-export function updateWebReview(panel, run, project, isAdmin, signal) {
-  const approval = run.plan?.approval;
-  const pending = run.status === "running" && approval?.capability === "research.run" && approval.status === "pending";
-  panel.hidden = !pending;
-  if (!pending) {
-    if (panel.childElementCount) panel.replaceChildren();
-    delete panel.dataset.approvalId;
-    return;
-  }
-  if (panel.dataset.approvalId === approval.id) return;
-  panel.dataset.approvalId = approval.id;
+export function webReviewPanel(approval, project, isAdmin, signal) {
   const decide = (id, approve) => api(
     "projects/" + encodeURIComponent(project) + "/integrations/approvals/" + encodeURIComponent(id) + "/decision",
     "POST", {approve}, signal);
-  const card = approvalCard(approval, isAdmin, decide, undefined, true);
-  panel.replaceChildren(card);
-  if (approval.integration === "chat-web" && !approval.arguments?.sources?.length) {
-    (card.querySelector(".review-technical") || card).append(el("p", {class:"muted"}, t(
-      "An administrator can enable automatic searches for the built-in provider in project Integrations.",
-      "כדי לאשר חיפושים עתידיים בספק המובנה, מנהל הפרויקט יכול להפעיל ״חיפוש אוטומטי כשצריך״ במסך האינטגרציות.",
-    )));
-  }
+  return el("section", {class:"chat-approval", "aria-label":t("Web research", "בדיקה באינטרנט")},
+    approvalCard(approval, isAdmin, decide, undefined, true));
 }
 
 export function webActivity(detail) {
@@ -42,9 +26,16 @@ export function webActivity(detail) {
 export function researchPlan(run, caps) {
   if (run.strategy !== "research") return null;
   const approval = run.plan?.approval;
+  const search = run.plan?.web_search;
   return el("div", {class: "plan-content"},
     el("p", {class: "plan-mode"}, t("Web research", "מחקר באינטרנט")),
     plannedTeam(t, run, caps),
+    search && run.status !== "cancelled" ? el("p", {class:"muted"}, search.arguments?.sources?.length
+      ? t("Automatic link reading", "קריאה אוטומטית של קישורים")
+      : t("Automatic web search", "חיפוש אוטומטי באינטרנט"), " · ", decisionLabel(search.status)) : null,
+    run.status === "cancelled" && search ?
+      el("p", {class:"muted"}, t("Search stopped. Requests already sent cannot be recalled.",
+        "החיפוש נעצר. אי אפשר לבטל פניות שכבר נשלחו.")) : null,
     run.status === "cancelled" && approval && approval.status !== "invalidated" ?
       el("p", {class:"muted"}, t("Chat stopped. Requests already sent cannot be recalled. Check Integrations for the final receipt.",
         "השיחה נעצרה. אי אפשר להחזיר בקשות שכבר נשלחו. התוצאה הסופית מופיעה באינטגרציות.")) : null,
@@ -132,6 +123,12 @@ export function chatError(error, {resumable = false} = {}) {
       "מכסת התצוגות מלאה. המשיכו את ההרצה אחרי שקישור קודם יפקע."),
     delivery_unavailable: t("The local preview and download service is unavailable. Try again shortly.",
       "שירות התצוגה וההורדה המקומי אינו זמין. נסו שוב בעוד רגע."),
+    research_public_question_required: t("No search was sent. Ask one clear public question in a single sentence of up to 360 characters, without personal details.",
+      "לא נשלח חיפוש. כתבו את השאלה הציבורית בנפרד, במשפט אחד של עד 360 תווים, בלי פרטים אישיים."),
+    research_disabled: t("Public web search is off for this project. You can find the setting in Integrations.",
+      "החיפוש באינטרנט כבוי בפרויקט הזה. ההגדרה נמצאת במסך האינטגרציות."),
+    research_invalidated: t("The web settings changed. Send the question again to use the current settings.",
+      "הגדרות החיפוש השתנו. אפשר לשלוח את השאלה שוב כדי להשתמש בהגדרות העדכניות."),
     research_unavailable: t("Enable a matching Web integration in this project’s Integrations to check the sources.",
       "כדי לבדוק את המקורות, יש להפעיל חיבור אינטרנט מתאים במסך האינטגרציות של הפרויקט."),
     research_search_unavailable: t("DuckDuckGo returned no results. Try the same question again or send a public source link.",
@@ -149,8 +146,8 @@ export function chatError(error, {resumable = false} = {}) {
     research_timeout: t("The web check timed out before I could verify the answer.",
       "בדיקת המקורות באינטרנט הסתיימה לפני שהצלחתי לאמת את התשובה."),
     research_denied: t("The administrator declined the web check.", "המנהל דחה את הבקשה לבדיקה באינטרנט."),
-    research_expired: t("The web check approval expired. Send the question again to request approval.",
-      "פג תוקף הבקשה לבדיקה באינטרנט. אפשר לשלוח שוב את השאלה כדי לבקש אישור."),
+    research_expired: t("The web check approval expired. Send the question again to retry.",
+      "פג תוקף הבקשה לבדיקה באינטרנט. אפשר לשלוח שוב את השאלה."),
   };
   return labels[error?.code] ?? error?.message ?? "";
 }

@@ -2,6 +2,7 @@ import asyncio
 import json
 import secrets
 import tempfile
+import time
 import unittest
 from contextlib import closing
 from pathlib import Path
@@ -18,6 +19,7 @@ from models.hardware import GPU, Hardware, OllamaInventory
 from models.resources import ResourceManager, inference_probe
 from models.route_evidence import RouteEvidence
 from models.routing import RouteRequest
+from models.tool_calls import prepare_tools
 from orchestration.adaptive import AdaptiveRun
 from orchestration.hebrew import date_and_time_question
 from orchestration.planning import EngineLimits
@@ -443,6 +445,134 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                                        max_output_tokens=1500, min_output_tokens=room + 1)
             self.assertEqual(error.exception.reason, "local_resources")
             self.assertEqual(len(requests), 1)
+
+    def queued_desktop(self, *, on_queue=None, on_call=None):
+        # Physical reserve, fixture weight and fixed workspace leave 4096 tokens.
+        sample = dict(version="mac_unified_v1", total_mib=65536, available_mib=8192 + 21500 + 256 + 768,
+                      cores=16, power="ac", pressure="normal", thermal="nominal", swapout_mib=0)
+        tag = dict(name=STRONG, digest="a" * 64, size=18_800_000_000, capabilities=["completion", "thinking", "tools"])
+        requests, events = [], []
+
+        async def fetch():
+            return dict(sample, sampled_at_ms=time.time_ns() // 1_000_000)
+
+        def transport(request):
+            if request.url.path in {"/api/tags", "/api/ps"}:
+                return httpx.Response(200, json={"models": [tag] if request.url.path == "/api/tags" else []})
+            if request.url.path == "/api/show":
+                return httpx.Response(200, json={"capabilities": tag["capabilities"]})
+            self.assertEqual(request.url.path, "/api/chat")
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, json=on_call(sample) if on_call else native(STRONG, "{}"))
+
+        def track(event):
+            events.append(event)
+            if event["phase"] == "queued":
+                sample["available_mib"] -= 192  # 3072 tokens after the atomic refresh.
+                if on_queue:
+                    on_queue(sample, tag)
+
+        env = ENV | {"RELAY_COMPOSE": "1", "MODEL_LOCAL_SERVICE": "docker-desktop", "RELAY_DESKTOP_TELEMETRY": "1",
+                     "MODEL_LOCAL_URL": "http://host.docker.internal:11434/v1", "MODEL_ENGINE_PARALLEL": "1"}
+        gateway = Gateway.from_env(env, transport=httpx.MockTransport(transport), pinned_model=STRONG)
+        gateway.resources.bind_desktop_telemetry(fetch)
+        args = dict(agent="manager", system="Plan.", prompt="שלום", budget=RunBudget(), max_output_tokens=3600,
+                    min_output_tokens=256, requirements=RouteRequest("structured"), json_object=True, on_route=track)
+        return gateway, args, requests, events
+
+    async def test_queued_desktop_flexible_output_uses_new_lease_without_replaying(self):
+        gateway, args, requests, events = self.queued_desktop()
+        schema = {"type": "object", "properties": {"שם": {"type": "string"}}}
+        room = 3072 - 64 - len("Plan.שלום".encode()) - len(json.dumps(schema, separators=(",", ":")).encode())
+        reply = await gateway.generate(**args, response_schema=schema)
+        self.assertEqual((reply.model, reply.context_tokens, reply.output_limit), (STRONG, 3072, room))
+        sent, = requests
+        self.assertEqual((sent["model"], sent["options"]["num_ctx"], sent["options"]["num_predict"]),
+                         (STRONG, 3072, room))
+        self.assertEqual(sent["format"], schema)
+        self.assertEqual([row["output_limit"] for row in events if row["phase"] == "dispatch"], [room])
+        self.assertEqual((args["budget"].calls, gateway.resources.describe()["active"]), (1, 0))
+
+    async def test_queued_desktop_preserves_native_tools_and_their_floor(self):
+        def call(sample):
+            return self.action_reply(STRONG, [{"function": {"name": "read_note", "arguments": {"name": "job"}}}])
+
+        tools = (self.note_tool,)
+        room = 3072 - 64 - len("Plan.שלום".encode()) - prepare_tools(tools)[1]
+        for minimum in (room, room + 1):
+            with self.subTest(minimum=minimum):
+                gateway, args, requests, _ = self.queued_desktop(on_call=call)
+                args.update(native_tools=tools, min_output_tokens=minimum,
+                            requirements=RouteRequest("structured", requires_tools=True))
+                if minimum == room:
+                    reply = await gateway.generate(**args)
+                    self.assertEqual(reply.tool_call.name, "read_note")
+                    sent, = requests
+                    self.assertEqual(sent["tools"], [self.note_tool.payload()])
+                    self.assertEqual(sent["options"]["num_predict"], room)
+                else:
+                    with self.assertRaises(ProviderUnavailable) as error:
+                        await gateway.generate(**args)
+                    self.assertEqual((error.exception.reason, requests), ("local_resources", []))
+
+    async def test_queued_desktop_bounds_optional_tool_and_plain_fallback_separately(self):
+        def call(sample):
+            if len(requests) == 1:
+                return self.action_reply(STRONG, [{"function": {"name": "invalid", "arguments": {}}}])
+            return native(STRONG, "{}")
+
+        tools = (self.note_tool,)
+        gateway, args, requests, _ = self.queued_desktop(on_call=call)
+        reply = await gateway.generate(**args, native_tools=tools)
+        room = 3072 - 64 - len("Plan.שלום".encode())
+        self.assertEqual([sent["options"]["num_predict"] for sent in requests], [room - prepare_tools(tools)[1], room])
+        self.assertEqual([bool(sent.get("tools")) for sent in requests], [True, False])
+        self.assertEqual((reply.output_limit, args["budget"].calls), (room, 2))
+
+    async def test_queued_desktop_retains_floor_pressure_and_identity_vetoes(self):
+        for minimum, change, reason in (
+            (None, None, "local_resources"), (3100, None, "local_resources"),
+            (256, lambda sample, tag: sample.update(pressure="critical"), "local_resources"),
+            (256, lambda sample, tag: sample.update(power="battery"), "local_resources"),
+            (256, lambda sample, tag: sample.update(thermal="serious"), "local_resources"),
+            (256, lambda sample, tag: sample.update(swapout_mib=513), "local_resources"),
+            (256, lambda sample, tag: sample.clear(), "local_resources"),
+            (256, lambda sample, tag: tag.update(digest="b" * 64), "model_not_installed"),
+        ):
+            with self.subTest(minimum=minimum, reason=reason):
+                gateway, args, requests, events = self.queued_desktop(on_queue=change)
+                args.update(min_output_tokens=minimum)
+                with self.assertRaises(ProviderUnavailable) as error:
+                    await gateway.generate(**args)
+                self.assertEqual((error.exception.reason, requests, args["budget"].calls), (reason, [], 0))
+                self.assertFalse(events[-1]["dispatched"])
+                self.assertEqual(gateway.resources.describe()["active"], 0)
+
+    async def test_queued_desktop_requires_approval_at_dispatch_after_resize(self):
+        gateway, args, requests, events = self.queued_desktop()
+
+        async def revoked():
+            raise PermissionError("revoked")
+
+        with gateway.pin_runtime_model(STRONG, digest="sha256:" + "a" * 64, before_dispatch=revoked):
+            with self.assertRaisesRegex(PermissionError, "revoked"):
+                await gateway.generate(**args)
+        self.assertFalse(any(e["phase"] == "dispatch" for e in events))
+        self.assertEqual((args["budget"].calls, requests, gateway.resources.describe()["active"]), (0, [], 0))
+
+    async def test_queued_desktop_does_not_resize_after_thinking_dispatch(self):
+        def call(sample):
+            sample["available_mib"] -= 192
+            return dict(model=STRONG, message={"thinking": "working", "content": ""}, done=True,
+                        done_reason="length", prompt_eval_count=5, eval_count=900)
+
+        gateway, args, requests, events = self.queued_desktop(on_call=call)
+        args.update(requirements=RouteRequest("analysis"), json_object=False)
+        with self.assertRaises(ProviderUnavailable) as error:
+            await gateway.generate(**args)
+        self.assertEqual((error.exception.reason, len(requests), args["budget"].calls), ("local_resources", 1, 1))
+        self.assertEqual([(e["failure_reason"], e["dispatched"]) for e in events if e["phase"] == "failed"],
+                         [("thinking_exhausted", True), ("local_resources", False)])
 
     async def test_complete_native_text_fallback_does_not_duplicate_inference(self):
         def handler(payload):
@@ -1131,6 +1261,30 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
                          (STRONG, "thinking_exhausted", True, False, 5, 900, "on"))
         self.assertEqual((events[-1]["phase"], events[-1]["fallback_reason"], events[-1]["reasoning_applied"]),
                          ("dispatch", "thinking_exhausted", "none"))
+
+    async def test_runtime_pin_requires_the_approved_digest_before_first_dispatch(self):
+        from models import ProviderIdentityError
+
+        tag = self.models[0]
+        gateway = self.gateway(pinned_model=self.model)
+        with gateway.pin_runtime_model(self.model, digest="sha256:" + "1" * 64):
+            for observed in (None, "2" * 64):
+                tag["digest"] = observed
+                events = []
+                budget = RunBudget()
+                with self.subTest(digest=observed), self.assertRaises(ProviderIdentityError):
+                    await gateway.generate(agent="manager", system="Reply.", prompt="שלום", budget=budget,
+                                           requirements=RouteRequest("analysis"), on_route=events.append)
+                self.assertEqual(budget.snapshot()["calls"], 0)
+                self.assertEqual(events[-1]["failure_reason"], "model_identity")
+                self.assertFalse(events[-1]["dispatched"])
+                self.assertEqual(gateway.resources.describe()["active"], 0)
+                self.assertFalse(self.calls)
+            tag["digest"] = "1" * 64
+            self.assertEqual((await self.ask(gateway)).model, self.model)
+        tag["digest"] = "2" * 64
+        self.assertEqual((await self.ask(gateway)).model, self.model)
+        self.assertEqual(len(self.calls), 2)
 
     async def test_replaced_model_is_not_dispatched_again_after_thinking_retry(self):
         tag = self.models[0]

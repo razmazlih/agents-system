@@ -1,0 +1,235 @@
+"""Discriminating transition checks for revisions to existing static pages."""
+
+from collections import Counter
+from copy import deepcopy
+import re
+
+from execution.browser import MAX_BROWSER_ACTIONS
+from orchestration.reports import InvalidReport
+
+
+_MAX_CLICKS = (MAX_BROWSER_ACTIONS - 1) // 3  # opening, then caption, click and exact observation
+_ID = re.compile(r"#[a-zA-Z][a-zA-Z0-9_-]{0,63}")
+
+
+def requested_checkbox(interface, selectors):
+    fields = [item for group in interface.values() for item in group]
+    boxes = [item for item in fields if item.get("tag") == "input" and item.get("type") == "checkbox"]
+    if len(boxes) == 1 and boxes[0].get("id"):
+        selector = "#" + boxes[0]["id"]
+        if (selector in selectors and _ID.fullmatch(selector)
+                and sum(item.get("id") == boxes[0]["id"] for item in fields) == 1):
+            return selector
+    return None
+
+
+def native_checkboxes(interface):
+    """Only unique literal checkbox IDs qualify as locators, never as evidence of state."""
+    fields = [item for group in interface.values() for item in group if item.get("id")]
+    counts = Counter(item["id"] for item in fields)
+    return {"#" + field["id"] for field in fields
+            if field.get("tag") == "input" and field.get("type") == "checkbox"
+            and counts[field["id"]] == 1 and _ID.fullmatch("#" + field["id"])}
+
+
+def _output_relation(step, prefix, selectors, readings):
+    """Preserve exact change or stability across one switch, without fixing the answer."""
+    kind = step["type"]
+    if kind not in {"expect_text_exact", "expect_value_exact", "click_expect_change"} or step.get("text_parts"):
+        return None
+    target = step["result_selector"] if kind == "click_expect_change" else step["selector"]
+    if target in selectors:
+        return None
+    channel = "value" if kind == "expect_value_exact" else "text"
+    sample = step["text"] if channel == "value" else step["text"].strip()
+    readings[prefix, target, channel] = sample
+    if prefix:
+        operation, control, _ = prefix[-1]
+        if operation in {"click", "set_checked"} and control in selectors:
+            before = readings.get((prefix[:-1], target, channel))
+            if before is not None:
+                return prefix, "checkbox_effect", target, channel, before != sample
+    return None
+
+
+def pending_checkbox_reads(actions, selectors, pending=frozenset()):
+    """A new plan must observe the same switch state after the same interactions.
+
+    A text value cannot establish the checked property. Never turn the bad
+    assertion into a click, a read of initial state or an implicit pass.
+    """
+    invalid, claims = set(), set()
+    history, readings = [], {}
+    for step in actions:
+        kind, target = step["type"], step.get("selector")
+        if kind in {"click", "click_expect_change", "set_checked", "fill", "type_text", "navigate"}:
+            operation = "click" if kind == "click_expect_change" else kind
+            argument = step.get("text") if kind in {"fill", "type_text"} else step.get("checked")
+            history.append((operation, target or step.get("path"), argument))
+        # Recalculate visible values independently. The selector, strength
+        # and interaction prefix of each required assertion must survive.
+        prefix = tuple(history)
+        if relation := _output_relation(step, prefix, selectors, readings):
+            claims.add(relation)
+        if kind == "expect_checked":
+            claims.add((prefix, kind, target, step["checked"]))
+        elif kind in {"expect_text", "expect_text_exact", "expect_value_exact"}:
+            text = step["text"].strip().casefold()
+            if target in selectors and text in {"true", "false"}:
+                invalid.add((prefix, "expect_checked", target, text == "true"))
+            else:
+                claims.add((prefix, kind, target))
+        elif kind == "click_expect_change":
+            claims.add((prefix, kind, step["result_selector"]))
+        elif kind.startswith("expect_"):
+            claims.add((prefix, kind, target))
+    if invalid:
+        return frozenset(pending | invalid | claims)
+    return pending.difference(claims)
+
+
+def with_checkbox_reads(schema):
+    """Offer an extra read operation only to the new compact proposal."""
+    if schema is None:
+        return None
+    revised = deepcopy(schema)
+    options = revised["properties"]["browser"]["properties"]["actions"]["items"]["anyOf"]
+    options.append({"type": "array", "minItems": 3, "maxItems": 3, "prefixItems": [
+        {"const": "expect_checked"}, {"type": "string", "maxLength": 160}, {"type": "boolean"},
+    ]})
+    return revised
+
+
+def weak_reverse_check(actions, checkbox, *, pending=None):
+    """Find a weak reverse transition. A retry must actually cover the same interaction.
+
+    Derive no answer from the page. Compare adjacent exact observations in the
+    proposed plan, excluding forms, reloads and interactions with other options.
+    """
+    # Observing a checkbox neither mutates the page nor proves its effect.
+    actions = [step for step in actions if step["type"] != "expect_checked"]
+    if not checkbox or not actions or actions[0]["type"] != "expect_text_exact":
+        return pending
+    opening = actions[0]
+    target, initial = opening["selector"], opening["text"]
+    if not _ID.fullmatch(target) or target == checkbox or pending and target != pending:
+        return pending
+    enabled, changed, trivial = False, False, False
+    last = None
+    for i, step in enumerate(actions):
+        kind = step["type"]
+        if kind == "expect_text_exact":
+            last = step["text"] if step["selector"] == target else None
+        elif kind == "click_expect_change":
+            last = step["text"] if step["result_selector"] == target and not step.get("text_parts") else None
+        elif kind == "click":
+            last = None
+        elif kind == "set_checked" and step["selector"] == checkbox:
+            following = actions[i + 1] if i + 1 < len(actions) else {}
+            exact = following.get("type") == "expect_text_exact" and following["selector"] == target
+            if exact and last is not None:
+                after = following["text"]
+                if step["checked"]:
+                    changed |= not enabled and last != initial and after not in (initial, last)
+                elif enabled and changed:
+                    if last != initial:
+                        return None
+                    trivial |= after == initial
+            enabled, last = step["checked"], None
+        else:
+            return pending
+    return pending or (target if trivial else None)
+
+
+def button_retry(data, actions):
+    """Recognize a rejected single-output button plan, never operator-prescribed actions."""
+    buttons = data.get("button_captions")
+    labels = data.get("required_control_labels")
+    if (not buttons or not labels or not set(labels) <= set(buttons.values())
+            or data.get("operator_checks") or data.get("replies") or data.get("input_selectors")
+            or not isinstance(actions, list) or len(actions) < 2
+            or not all(isinstance(a, list) and all(isinstance(v, str) for v in a) for a in actions)):
+        return None
+    opening, *steps = actions
+    if len(opening) != 3 or opening[0] != "expect_text_exact":
+        return None
+    _, result, before = opening
+    if not _ID.fullmatch(result) or result in buttons:
+        return None
+    required = {key for key, caption in buttons.items() if caption in labels}
+    required.update(data.get("required_control_selectors", ()))
+    scope = {"result_selector": result}
+    boundaries, repeated = set(), set()
+    previous = None
+    while steps:
+        click = steps.pop(0)
+        if len(click) == 4 and click[0] == "click_expect_change" and click[2] == result:
+            button, after = click[1], click[3]
+        elif len(click) == 2 and click[0] == "click" and steps:
+            observation = steps.pop(0)
+            if len(observation) != 3 or observation[:2] != ["expect_text_exact", result]:
+                return None
+            button, after = click[1], observation[2]
+        else:
+            return None
+        if button not in buttons:
+            return None
+        if button in required and before == after:
+            boundaries.add(button)
+            # Preserve the interaction that exposes a no-op, never the proposed answer.
+            if previous is None:
+                scope["opening_boundary_button"] = button
+            elif previous == (button, True):
+                repeated.add(button)
+        previous = (button, before != after)
+        before = after
+    if repeated:
+        scope["repeated_buttons"] = sorted(repeated)
+    return dict(scope, boundary_buttons=sorted(boundaries))
+
+
+def button_sequence_schema(buttons):
+    text = {"type": "string", "minLength": 1, "maxLength": 256}
+    pair = {"type": "array", "minItems": 2, "maxItems": 2,
+            "prefixItems": [{"type": "string", "enum": sorted(buttons)}, text]}
+    return {"type": "object", "required": ["initial", "sequence"], "additionalProperties": False,
+            "properties": {"initial": text, "sequence": {"type": "array", "minItems": 1,
+                                                        "maxItems": _MAX_CLICKS, "items": pair}}}
+
+
+def expand_button_sequence(raw, scope, buttons):
+    """Require an actual transition on every participating control as well as any retained no-op."""
+    before = raw.get("initial")
+    rows = raw.get("sequence")
+    if (set(raw) != {"initial", "sequence"} or not isinstance(before, str) or not 0 < len(before) <= 256
+            or not isinstance(rows, list) or not 1 <= len(rows) <= _MAX_CLICKS):
+        raise InvalidReport("Invalid button sequence")
+    target = scope["result_selector"]
+    actions = [["expect_text_exact", target, before]]
+    changed, unchanged = set(), set()
+    opening = scope.get("opening_boundary_button")
+    pending = set(scope.get("repeated_buttons", ()))
+    last_change = None
+    for index, row in enumerate(rows):
+        if (not isinstance(row, list) or len(row) != 2 or not all(isinstance(v, str) for v in row)
+                or row[0] not in buttons or not 0 < len(row[1]) <= 256):
+            raise InvalidReport("Use an offered button and its exact result")
+        button, after = row
+        if index == 0 and opening and (button != opening or before != after):
+            raise InvalidReport("Check the unchanged opening state before any other interaction")
+        if before == after:
+            unchanged.add(button)
+            if button == last_change:
+                pending.discard(button)
+            last_change = None
+            actions.extend([["click", button], ["expect_text_exact", target, after]])
+        else:
+            changed.add(button)
+            last_change = button
+            actions.append(["click_expect_change", button, target, after])
+        before = after
+    if pending:
+        raise InvalidReport("Repeat the same button immediately after its change to verify the unchanged result")
+    if not set(scope["boundary_buttons"]) <= unchanged <= changed:
+        raise InvalidReport("Check both the changed and unchanged states of the control")
+    return {"design": "Verify the requested button interactions and boundaries", "browser": {"actions": actions}}

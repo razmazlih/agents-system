@@ -227,10 +227,11 @@ def run_chat(spec):
                            if x["role"] == "assistant" and x["run_id"] == run["id"]), None)
             events = call("GET", path + "/events")
             review = next((x for x in call("GET", "/integrations")["approvals"] if x["id"] == run["id"]), {})
-            evidence = review.get("result") or {}
+            search = (run.get("plan") or {}).get("web_search") or {}
+            evidence = review.get("result") or result.get("research") or {}
             return {"status": run["status"], "error": run.get("error"), "strategy": run.get("strategy"),
                     "answer": answer, "sources": result.get("sources", []), "research": result.get("research"),
-                    "provider_error": review.get("error"), "activity": [e["detail"] for e in events
+                    "provider_error": review.get("error") or search.get("error"), "activity": [e["detail"] for e in events
                     if e["kind"] == "research.activity"], "http_attempts": transport.attempts,
                     "model_calls": calls, "run_usage": run.get("usage"), "wall_seconds": round(time.monotonic() - started, 3),
                     "trace": evidence.get("trace") or (run.get("error") or {}).get("trace"),

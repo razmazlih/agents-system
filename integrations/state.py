@@ -5,11 +5,11 @@ from hashlib import sha256
 import re
 import uuid
 
-from memory.conversation_research import review_changed
+from memory.conversation_research import finish_search, review_changed
 from memory.store import decoded, now
 from security.integration_vault import redact, variants
 
-from .research_destinations import LINKED_SOURCE_SCOPE, review_scope
+from .research_destinations import review_scope
 from .sdk import IntegrationError, canonical, mutating_action
 
 _ID = re.compile(r"[a-z][a-z0-9_-]{0,47}")
@@ -24,10 +24,11 @@ def integration_id(value):
 
 
 class IntegrationState:
-    def __init__(self, store, vault):
+    def __init__(self, store, vault, *, chat_web_available):
         self.store = store
         self.db = store._db
         self.vault = vault
+        self.chat_web_available = chat_web_available
 
     def recover(self):
         with self.store._write():
@@ -59,19 +60,36 @@ class IntegrationState:
                 "SELECT * FROM project_integrations WHERE project=? ORDER BY id", (project,),
             )]
 
-    def automatic_chat_search(self, project, *, expanded=False, follow_links=False, adaptive=False, secondary=False,
-                              pasted_sources=False):
+    @staticmethod
+    def builtin_chat_web(profile):
+        return (profile["kind"] == "web" and profile["id"] == _CHAT_WEB and profile["enabled"]
+                and profile["epoch"].startswith("builtin-") and profile["revision"] == 1
+                and not profile["credential_ref"] and profile["config"] == {
+                    "search_provider": "duckduckgo", "allowed_hosts": [], "discover_sources": True})
+
+    def chat_search_policy(self, project):
+        """Use the public defaults unless this project already limited or disabled search."""
         with self.store._lock:
-            return self.db.execute("""SELECT 1 FROM chat_search_policy
-                WHERE project=? AND expanded_discovery>=? AND follow_links>=? AND adaptive_research>=?
-                AND secondary_search>=? AND pasted_sources>=?""",
-                (project, int(expanded), int(follow_links), int(adaptive), int(secondary),
-                 int(pasted_sources))).fetchone() is not None
+            policy = self.db.execute("""SELECT expanded_discovery, follow_links, adaptive_research,
+                secondary_search, pasted_sources FROM chat_search_policy WHERE project=?""", (project,)).fetchone()
+            # A saved policy predating the wider index never grants new destinations.
+            choice = self.db.execute("""SELECT json_extract(detail,'$.public_index') FROM audit
+                WHERE action='integration.chat_search_policy' AND json_extract(detail,'$.project')=?
+                ORDER BY id DESC LIMIT 1""", (project,)).fetchone()
+            if self.chat_web_available and policy is not None:
+                return {"automatic_chat_search": True, "public_index": bool(choice and choice[0] == 1),
+                        **{name: bool(policy[name]) for name in policy.keys()}}
+            # Turning the setting off deletes the row. The project-scoped audit persists that decision.
+            enabled = self.chat_web_available and choice is None
+            return {"automatic_chat_search": enabled, "expanded_discovery": enabled, "follow_links": enabled,
+                    "adaptive_research": enabled, "secondary_search": enabled, "public_index": enabled, "pasted_sources": False}
 
     def set_automatic_chat_search(self, project, enabled, actor, expanded=False, follow_links=False, adaptive=False,
-                                  secondary=False, pasted_sources=False):
+                                  secondary=False, pasted_sources=False, public_index=False):
         with self.store._write():
             self._project(project)
+            if enabled and not self.chat_web_available:
+                raise IntegrationError("capability_denied", "The host web transport is unavailable")
             if enabled:
                 self.db.execute("""INSERT INTO chat_search_policy(project, expanded_discovery, follow_links, adaptive_research,
                                 secondary_search, pasted_sources) VALUES(?,?,?,?,?,?)
@@ -84,11 +102,13 @@ class IntegrationState:
             self._audit(actor, "chat_search_policy", project, _CHAT_WEB, enabled=enabled,
                         expanded_discovery=bool(enabled and expanded), follow_links=bool(enabled and follow_links),
                         adaptive_research=bool(enabled and adaptive), secondary_search=bool(enabled and secondary),
-                        pasted_sources=bool(enabled and pasted_sources))
+                        pasted_sources=bool(enabled and pasted_sources), public_index=bool(enabled and public_index))
         return {"enabled": enabled}
 
     def chat_web_profiles(self, project):
         """Stage the default only in projects without an operator-defined web policy."""
+        if not self.chat_web_available:
+            return []
         with self.store._write():
             profiles = self.list(project)
             configured = [row for row in profiles if row["kind"] == "web"]
@@ -350,7 +370,7 @@ class IntegrationState:
                 review_changed(self.store.conversations, receipt)
             return receipt
 
-    def claim(self, project, key, approve, actor, *, acknowledge_branch_race=False, expanded_discovery=False, adaptive=False, secondary=False):
+    def claim(self, project, key, approve, actor, *, acknowledge_branch_race=False):
         with self.store._write():
             raw = self.db.execute(
                 "SELECT * FROM integration_approvals WHERE project=? AND id=?", (project, key),
@@ -359,11 +379,6 @@ class IntegrationState:
             if raw["status"] != "pending":
                 raise IntegrationError("conflict", "Approval has already been resolved")
             destination, secret = None, None
-            if actor == "chat-search-policy" and not self.automatic_chat_search(
-                    project, expanded=expanded_discovery, adaptive=adaptive, secondary=secondary,
-                    follow_links=LINKED_SOURCE_SCOPE in item["destinations"],
-                    pasted_sources=bool(item["arguments"].get("sources"))):
-                return item, None, None
             if item["status"] == "expired":
                 state = "expired"
             elif not approve:
@@ -393,30 +408,67 @@ class IntegrationState:
             review_changed(self.store.conversations, item)
             return item, destination, secret
 
-    def chat_research_run(self, project, approval_id):
+    def start_chat_search(self, profile, capability, arguments, actor, run_id, *, policy):
+        """Bind a bounded public read once to the active turn, outside the approval queue."""
+        project, key = profile["project"], profile["id"]
+        if capability.name != "research.run" or not self.builtin_chat_web(profile):
+            raise IntegrationError("capability_denied", "Direct search requires the built-in public provider")
+        if redact(arguments, ()) != arguments:
+            raise IntegrationError("sensitive_input", "Use only public research terms")
+        canonical(arguments, max_bytes=32_000)
+        targets = list(capability.destinations)
+        canonical(targets, max_bytes=24_000)
+        search = {"status": "executing", "integration": key, "revision": profile["revision"],
+                  "arguments": arguments, "destinations": targets}
+        with self.store._write():
+            if (self._get(project, key) != profile or not policy["automatic_chat_search"]
+                    or (arguments["sources"] and not policy["pasted_sources"])
+                    or self.chat_search_policy(project) != policy):
+                raise IntegrationError("research_invalidated", "Project search settings changed during planning")
+            bound = self.db.execute("""UPDATE conversation_runs
+                SET plan=json_set(plan,'$.web_search',json(?)),updated_at=?
+                WHERE id=? AND status='running' AND json_extract(plan,'$.strategy')='research'
+                AND json_type(plan,'$.web_search') IS NULL AND json_type(plan,'$.approval') IS NULL
+                AND (? OR coalesce(json_extract(plan,'$.individual_query_review'),0)=0)
+                AND conversation IN (SELECT id FROM conversations WHERE project=?)""",
+                (canonical(search), now(), run_id, bool(arguments["sources"]), project))
+            if not bound.rowcount:
+                raise IntegrationError("chat_cancelled", "Search cannot start outside an active chat turn")
+            self.store.conversations._event(run_id, "research.search", {"status": "executing"})
+            self._audit(actor, "search.start", project, key, run_id=run_id)
+        return dict(search, id=run_id, project=project, capability=capability.name, effect=capability.effect)
+
+    def finish_chat_search(self, item, actor, *, result=None, error=None, note=None, uncertain=False, chat_answer=None):
+        """Keep the report, terminal status and reply in a single transaction."""
+        with self.store._write():
+            status = finish_search(self.store.conversations, item, result, error, chat_answer)
+            if status:
+                self._audit(actor, "search." + status, item["project"], item["integration"], run_id=item["id"])
+
+    def chat_research_run(self, project, run_id):
         with self.store._lock:
             return self.db.execute("""SELECT r.status, r.strength, r.max_tokens-COALESCE(json_extract(r.usage,'$.total_tokens'),0)
                 AS remaining_tokens FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
                 WHERE r.id=? AND c.project=? AND json_extract(r.plan,'$.strategy')='research'""",
-                (approval_id, project)).fetchone()
+                (run_id, project)).fetchone()
 
-    def research_activity(self, project, approval_id, stage, host=None):
+    def research_activity(self, project, run_id, stage, host=None):
         detail = {"stage": stage}
         if host:
             detail["host"] = host
-        self.research_event(project, approval_id, "research.activity", detail)
+        self.research_event(project, run_id, "research.activity", detail)
 
-    def research_event(self, project, approval_id, kind, detail):
-        # Manual Research requests have no linked turn. An already approved request can
-        # finish after a chat cancellation; only a still-active turn gets live events.
+    def research_event(self, project, run_id, kind, detail):
+        # Both live paths publish progress only to the originating active chat turn.
         with self.store._write():
             running = self.db.execute("""SELECT 1 FROM conversation_runs r
-                JOIN conversations c ON c.id=r.conversation JOIN integration_approvals a ON a.id=r.id
-                WHERE r.id=? AND c.project=? AND a.project=c.project AND a.status='executing'
-                AND r.status='running' AND json_extract(r.plan,'$.strategy')='research'""",
-                (approval_id, project)).fetchone()
+                JOIN conversations c ON c.id=r.conversation
+                WHERE r.id=? AND c.project=? AND r.status='running' AND json_extract(r.plan,'$.strategy')='research'
+                AND (json_extract(r.plan,'$.web_search.status')='executing'
+                     OR json_extract(r.plan,'$.approval.status')='executing')""",
+                (run_id, project)).fetchone()
             if running:
-                self.store.conversations._event(approval_id, kind, detail)
+                self.store.conversations._event(run_id, kind, detail)
 
     def finish(self, item, actor, *, result=None, error=None, note=None, uncertain=False, chat_answer=None):
         project, key = item["project"], item["id"]

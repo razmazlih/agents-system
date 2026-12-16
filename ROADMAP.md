@@ -8,6 +8,12 @@ Monitor [automatic duration updates](docs/validation/full-validation.md#continuo
 
 ## Adaptive execution
 
+Keep [direct public chat search](docs/INTEGRATIONS.md#web-and-cited-research) covered by operator, opt-out and private-context checks. Score retrieval and independent corroboration separately.
+
+Use the [Mac Auto comparison](docs/validation/relay-adaptive-mac-2026-12-16.md) to select the next independent evaluation. Keep the fixed-model arms distinct from adaptive routing. A separate evaluator must register representative tasks for each [policy scope](docs/RUNTIME_POLICY.md), including Auto routing misses, graph fallback and interrupted runs. Release admission still needs the original ledger and successful owner projects. Prioritize independent trials that combine a repair request with a fixed interface, and two-turn changes to framework projects whose existing checks must continue to pass.
+
+Prioritize repeatable full-project delivery over the number of drafts produced. Validate component imports, checkbox reversal away from the initial state, repeated commands and retained page checks against new projects. Preserve the negative cases from the Mac session. For project memory, compare frozen starting artifacts and record the first differing model request before attributing a gain.
+
 The [isolated routing checks](docs/validation/isolated-routing-2026-12-14.md) cover model choice and resource limits. The [Adaptive Regression Engine](docs/validation/adaptive-regression-engine.md) now guides development runs. Monitor real shadow misses and cold startup before proposing changes to mandatory CI policy. Keep delivery reliability and independent evaluation as separate milestones.
 
 The [first compiled frontend profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) supports a reviewed React/Vite dependency set and passed hosted OCI with scripted decisions. Qualify real-model performance before expanding the package catalog or adding another web framework.

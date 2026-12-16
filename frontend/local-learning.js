@@ -109,9 +109,12 @@ export function localLearning(project, signal) {
 
   function policyDetails(policy) {
     const action = {pending:"approve", held:"approve", active:"rollback"}[policy.state];
+    const autoGraph = policy.scope.path === "auto_deep_graph"
+      ? t("Automatic · Deep · workflow graph", "אוטומטי · מעמיק · גרף תהליך עבודה") : "";
     const title = action === "approve" ? t("Approve strategy", "אישור האסטרטגיה")
       : t("Roll back strategy", "חזרה לאסטרטגיה הקודמת");
-    return el("details", {class:"note"}, el("summary", {}, label(policy.state), " · ", code(policy.scope.model)),
+    return el("details", {class:"note"}, el("summary", {}, label(policy.state), " · ", code(policy.scope.model),
+      autoGraph && " · " + autoGraph),
       facts([
         [t("Project", "פרויקט"), project], [t("Experiment", "ניסוי"), policy.experiment],
         [t("Language and task family", "שפה ומשפחת משימות"), policy.scope.language + " / " + policy.scope.family],
@@ -123,7 +126,7 @@ export function localLearning(project, signal) {
         [t("Review digest", "חתימת הבדיקה"), policy.review_digest],
       ]),
       action && actions(button(title, async () => {
-        if (changing || !window.confirm(title + " · " + project + "\n" + policy.review_digest)) return;
+        if (changing || !window.confirm([title + " · " + project, autoGraph, policy.review_digest].filter(Boolean).join("\n"))) return;
         await mutate("/runtime-policies/" + encodeURIComponent(policy.id) + "/" + action, "POST",
           {review_digest:policy.review_digest});
       })));

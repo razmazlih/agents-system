@@ -4,6 +4,7 @@ import json
 import re
 
 from execution.protocol import ExecutionError, digest
+from execution.web_builds import REACT
 
 
 MAX_CHECKS = 5
@@ -79,6 +80,36 @@ def _observation(result, progress):
     return {"profile": profile, "progress": progress}
 
 
+_TS_ERROR = re.compile(r"src/(?:[\w-]+/)*[\w.-]+\.tsx?\([1-9][0-9]*,[1-9][0-9]*\): error TS[0-9]{3,5}: \S")
+
+
+def _compiler_diagnostics(command):
+    """Fingerprint complete, distinct plain tsc diagnostics from the registered driver."""
+    text = command.get("stdout")
+    # Broker._command_receipt retains only the last 4000 characters per stream.
+    # A tail can start with an apparently valid source location.
+    if (set(command) != {"id", "argv", "exit_code", "duration_ms", "stdout", "stderr", "outputs"}
+            or command["argv"] not in (list(REACT.build), list(REACT.typecheck))
+            or command["exit_code"] != 2 or command["stderr"] != "" or command["outputs"] != {}
+            or not isinstance(text, str) or len(text) >= 4000
+            or not text.endswith("\n") or "\ufffd" in text):
+        return None
+    blocks = []
+    for line in text[:-1].split("\n"):
+        if not line.isprintable():
+            return None
+        if _TS_ERROR.match(line):
+            blocks.append(line)
+        elif blocks and line.startswith("  ") and line.strip():
+            blocks[-1] += "\n" + line
+        else:
+            return None
+    # Keep the command and complete location, code, message and continuation
+    # together. Keep these fingerprints private to the repair cursor.
+    keys = {digest(json.dumps([command["argv"], block]).encode()) for block in blocks}
+    return sorted(keys) if len(keys) == len(blocks) else None
+
+
 def _failure_marker(result, profile):
     """Identify a failed check independently of the candidate's source bytes.
 
@@ -127,7 +158,11 @@ def _failure_marker(result, profile):
         # The same command may exit at two unrelated errors. Use the broker's
         # bounded diagnostic, excluding volatile receipt IDs and elapsed time.
         diagnostic = command.get("stderr") or command.get("error_excerpt") or command.get("stdout")
-        return marker("exit", len(commands), command.get("argv"), command["exit_code"], diagnostic)
+        failed = marker("exit", len(commands), command.get("argv"), command["exit_code"], diagnostic)
+        if profile == "commands" and len(commands) == 1 and set(result) <= {"ok", "commands", "browser"}:
+            if errors := _compiler_diagnostics(command):
+                failed["compiler_errors"] = errors
+        return failed
     if profile == "cli":
         cli = result["cli"]
         mismatches = sorted(path for path, match in cli.get("files", {}).items() if match is False)
@@ -148,6 +183,11 @@ def _progress_change(best, progress, previous, current):
         return 1 if progress > best else -1
     if not (previous and current):
         return 0
+    # Keep a partial repair only if it removed errors without introducing or
+    # changing another. Older checkpoints lack this optional comparison.
+    if (previous.get("compiler_errors") and current.get("compiler_errors")
+            and set(current["compiler_errors"]) < set(previous["compiler_errors"])):
+        return 1
     # On a tie, do not trade away an interaction for a layout pass. For
     # layout-only failures require monotone improvement at the same widths.
     if previous["interactions"] != current["interactions"]:

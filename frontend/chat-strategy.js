@@ -13,38 +13,44 @@ export function strategySelection(t, getRoutes, signal) {
   const select = el("select", {"aria-label":title});
   const element = field(title, select);
   element.hidden = true;
-  let routes = [], eligible = false, requested = false;
+  let routes = [], current = null, generation = 0, requested = false;
 
-  function sync(allow, refresh = false) {
-    const entering = allow && !eligible;
-    eligible = allow;
-    if (!allow) select.value = "";
-    element.hidden = !eligible || !routes.length;
-    if (eligible && (entering || refresh)) void load();
+  function sync(path, refresh = false) {
+    const changed = current !== path;
+    if (changed) {
+      // A family label is meaningful only for the approved entry path.
+      current = path;
+      generation++;
+      requested = false;
+      routes = [];
+      select.replaceChildren();
+      element.hidden = true;
+    }
+    if (path && (changed || refresh) && !requested) void load(generation);
   }
-  async function load() {
-    if (requested) return;
+  async function load(version) {
     requested = true;
     try {
-      const packet = await getRoutes(signal);
-      if (signal.aborted) return;
+      const packet = await getRoutes(signal, current);
+      if (signal.aborted || version !== generation) return;
       const selected = select.value;
       routes = packet.strategies.filter(row => Object.hasOwn(families, row.family) && ["en","he"].includes(row.language));
       select.replaceChildren(el("option", {value:""}, t("Default planning", "תכנון רגיל")), ...routes.map(row =>
         el("option", {value:row.family + "-" + row.language}, t(...families[row.family]), " · ",
           row.language === "he" ? t("Hebrew", "עברית") : t("English", "אנגלית"))));
       select.value = [...select.options].some(option => option.value === selected) ? selected : "";
-      element.hidden = !eligible || !routes.length;
+      element.hidden = !routes.length;
     } catch {
+      if (version !== generation) return;
       routes = [];
       select.replaceChildren();
       element.hidden = true;
     } finally {
-      requested = false;
+      if (version === generation) requested = false;
     }
   }
-  function selection() {
-    return eligible && routes.find(row => select.value === row.family + "-" + row.language);
+  function selection(path) {
+    return path && path === current && routes.find(row => select.value === row.family + "-" + row.language);
   }
-  return {element, sync, selection};
+  return {element, sync, selection, clear:() => { select.value = ""; }};
 }

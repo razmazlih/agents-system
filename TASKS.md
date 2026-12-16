@@ -18,6 +18,20 @@
 
 ## Software execution
 
+- [x] Compare scoped edits through ordinary Auto with a fixed local model, retain read-only controls and verify the delivered versions. [Mac report](docs/validation/relay-adaptive-mac-2026-12-16.md)
+- [x] Exercise single-body constraints with broker fixtures, clarification of reported failures and vetoes on edits. Check duplicate framework probes under partial reads, missing imports and low budgets.
+- [x] Separate a requirement to keep a displayed value from a repository write veto. Require a new plan to preserve checkbox states, action order and the associated output changes or invariants after an invalid boolean assertion.
+- [x] Exercise real React builds with two separate missing imports and strict partial progress on the way to a passing typecheck, build and browser run.
+- [x] Compare opt-in project evidence on three new two-turn Auto projects and eight paired check-design decisions. Keep the experimental hint out of the product after the observed regression.
+- [x] Compare a conditional retry after a scripted contradiction against no hint and a generic reminder on twelve new plans. Reject the hint when the only gain occurred without retrieval.
+- [x] Keep the original 20-task internal diagnostic and inspect completed chat answers on failed tasks separately from structured delivery signals.
+- [ ] Improve first-turn explanations that contain contradictory numbers. Check the whole answer and the requested output order on the next independently registered sample.
+- [ ] Establish a future-task gain on matched projects with identical initial artifacts. Keep reviewer selection, model exposure and successful delivery as distinct outcomes.
+- [x] Keep explicit Auto/Deep strategy selection separate from Dynamic/Medium approval and cover cumulative time, fallback and withdrawal in tests.
+- [x] Compare the same six tagged Auto requests at the same revision with and without a synthetic policy lookup. Record settings, worker counts, native calls and answer grades.
+- [ ] Revisit preservation constraints that still return code in chat. Measure continuous draft read coverage before changing the duplicate-action rule.
+- [ ] Collect independently registered, complete paired results for the exact Auto scope before any administrator approval. Keep the release cohort separate.
+
 - [x] Isolate [Desktop resource admission, model selection and context limits](docs/validation/isolated-routing-2026-12-14.md) and check both real model identities.
 - [x] Compare the [Auto execution candidate](docs/validation/general-execution-2026-12-14.md) with refreshed main using an isolated local engine, frozen assessment and independent delivery checks.
 - [ ] Qualify new builds, repository repairs and continuations under the existing sandbox and resource policy on a new cohort. Keep operator adoption and release qualification separate.
@@ -94,6 +108,9 @@ Under the [internal merge policy](docs/CODEX_COMPARISON.md#internal-development-
 - [ ] Qualify sustained concurrency, comparative bilingual quality and one limited foreground/background overlap on Apple Silicon. [Operator procedure](docs/ADAPTIVE_HARDWARE.md)
 
 ## Research validation
+
+- [x] Run ordinary built-in chat searches directly for an operator. Verify zero approval requests, cancellation, submission replay and opt-out across restart.
+- [ ] Extend independent publisher coverage for current facts. One weather feed establishes retrieval only.
 
 Five live chat research questions passed on the same local Qwen 3.6 27B revision. Each answer has exact passages from two independently reviewed publishers. Relay used 2–12 page attempts per question. All 838 offline tests and the Chrome chat research flow passed. The broader development and transfer benchmarks remain open. [Five-question results](docs/validation/live-independent-research-2026-12-02.json)
 

@@ -93,6 +93,7 @@ class DesktopProbe:
         self.fallback = envelope(min(ceiling_mib or FALLBACK_MIB, FALLBACK_MIB))
         self.fetch = None
         self.state = "not_sampled"
+        self.no_recent_swap = False
         self._valid_until = None
 
     @property
@@ -107,6 +108,7 @@ class DesktopProbe:
 
     def _unavailable(self, reason):
         self.state = reason
+        self.no_recent_swap = False
         self._valid_until = None
         return self.fallback
 
@@ -132,6 +134,7 @@ class DesktopProbe:
         self._valid_until = time.monotonic() + (MAX_AGE_MS - max(0, age_ms)) / 1000
         limit = min(sample.total_mib, self.ceiling_mib or sample.total_mib)
         self.state = "measured"
+        self.no_recent_swap = sample.swapout_mib == 0
         if sample.pressure != "normal":
             self.state = "pressure"
         elif sample.thermal in {"serious", "critical"}:

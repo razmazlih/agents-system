@@ -334,8 +334,10 @@ export function integrationsPage(view, { project, session, openConversations }) 
     const followLinks = el("input", { type: "checkbox", checked: data.features.follow_links, disabled: !isAdmin });
     const adaptive = el("input", { type: "checkbox", checked: data.features.adaptive_research, disabled: !isAdmin });
     const secondary = el("input", { type: "checkbox", checked: data.features.secondary_search, disabled: !isAdmin });
+    const publicIndex = el("input", { type: "checkbox", checked: data.features.public_index, disabled: !isAdmin });
     const pasted = el("input", { type: "checkbox", checked: data.features.pasted_sources, disabled: !isAdmin });
-    const controls = { follow_links: followLinks, adaptive_research: adaptive, secondary_search: secondary, pasted_sources: pasted };
+    const controls = { follow_links: followLinks, adaptive_research: adaptive, secondary_search: secondary,
+      public_index: publicIndex, pasted_sources: pasted };
     const scope = {
       expanded_discovery: Boolean(data.features.expanded_discovery),
       ...Object.fromEntries(Object.keys(controls).map(key => [key, Boolean(data.features[key])])),
@@ -355,30 +357,39 @@ export function integrationsPage(view, { project, session, openConversations }) 
     }
     search.onchange = safe(() => {
       const enabled = search.checked;
-      return changePolicy(search, { enabled, ...Object.fromEntries(Object.keys(scope).map(key => [key, enabled])) });
+      return changePolicy(search, { enabled, expanded_discovery: enabled, follow_links: enabled,
+        adaptive_research: enabled, secondary_search: enabled, public_index: enabled, pasted_sources: false });
     });
     for (const [key, control] of Object.entries(controls)) {
       control.onchange = safe(() => changePolicy(control, { enabled: true, ...scope, [key]: control.checked }));
     }
     configuration.replaceChildren(
-      field(t("Search automatically when needed", "חיפוש אוטומטי כשצריך"), search),
-      muted(`Turning on automatic search also lets Relay open up to ${researchPages} public HTTPS links pasted into a question in this project without asking each time. You can turn that permission off separately.`,
-        `הפעלת חיפוש אוטומטי מאפשרת ל־Relay גם לפתוח עד ${researchPages} קישורי HTTPS ציבוריים שהודבקו בשאלה בפרויקט, בלי לבקש אישור בכל פעם. אפשר לכבות את ההרשאה הזאת בנפרד.`),
-      muted("Relay can read official product pages, send public queries to DuckDuckGo and Mwmbl, and use Wikipedia to find publisher references. Weather and match questions can also use Open-Meteo or ESPN. Custom providers require review.",
-        "Relay יכול לקרוא דפי מוצר רשמיים, לחפש ב־DuckDuckGo וב־Mwmbl ולהיעזר בהפניות מוויקיפדיה כדי לאתר פרסומים נוספים. בשאלות מזג אוויר וספורט אפשר לבדוק גם ב־Open-Meteo וב־ESPN. ספקים אחרים דורשים אישור."),
+      field(t("Automatic public search in chat", "חיפוש ציבורי אוטומטי בצ׳אט"), search),
+      data.features.automatic_chat_search
+        ? muted("The built-in search runs short public queries directly. Keep personal details separate. Custom providers still require review.",
+          "החיפוש המובנה בודק שאלות ציבוריות קצרות מיד, בלי לבקש אישור. יש לשלוח את השאלה בנפרד מפרטים אישיים. ספקים שהוגדרו בנפרד עדיין דורשים בדיקה.")
+        : muted("Built-in public search is off for this project. Public queries will stop without requesting approval.",
+          "החיפוש הציבורי המובנה כבוי בפרויקט הזה. חיפוש רגיל ייעצר בלי לשלוח בקשה לאישור."),
+      muted("Relay can send public terms to DuckDuckGo and Mwmbl, read official pages and Wikipedia, and check weather or scores on Open-Meteo or ESPN.",
+        "Relay יכול לשלוח מונחי חיפוש ציבוריים ל־DuckDuckGo ול־Mwmbl, לקרוא דפים רשמיים וויקיפדיה ולבדוק מזג אוויר ותוצאות משחקים ב־Open-Meteo וב־ESPN."),
       ...(data.features.automatic_chat_search ? [
         field(t("Search Mwmbl for independent publishers", "חיפוש מקורות עצמאיים ב־Mwmbl"), secondary),
+        field(t("Use Bing and public event calendars for wider searches", "חיפוש מורחב ב־Bing ובלוחות הופעות ציבוריים"), publicIndex),
+        muted("With expanded, adaptive search, Relay can send public keywords to Bing and artist names to Mevalim, Keepon and Wikipedia, then numeric IDs to Wikidata and Songkick.",
+          "בחיפוש מורחב עם עומק מותאם, Relay יכול לשלוח מונחים ציבוריים ל־Bing ושמות אמנים למבלים, ל־Keepon ולוויקיפדיה, ובהמשך מזהים מספריים לוויקינתונים ול־Songkick."),
         field(t("Adaptive research depth", "עומק מחקר לפי השאלה"), adaptive),
         field(t("Follow links from search results", "מעקב אחרי קישורים מתוצאות החיפוש"), followLinks),
         field(t("Open public links pasted in chat", "פתיחה אוטומטית של קישורים ציבוריים שהודבקו בצ׳אט"), pasted),
+        muted(`Opening up to ${researchPages} pasted public HTTPS links automatically is a separate setting.`,
+          `פתיחה אוטומטית של עד ${researchPages} קישורי HTTPS ציבוריים שהודבקו בשאלה מופעלת בנפרד.`),
       ] : []),
       muted(`With adaptive research, Relay can refine the public query and read up to ${researchPages} pages per question. It stops once it has enough evidence.`,
         `כשעומק המחקר מותאם לשאלה, Relay יכול לחדד את שאילתת החיפוש הציבורית ולקרוא עד ${researchPages} עמודים לשאלה. החיפוש נפסק כשיש מספיק ראיות.`),
       muted("Link following allows up to four reads across two link levels within the page budget. When a publisher is unavailable, Relay can make up to four replacement requests to other cited publishers.",
         "מעקב אחר קישורים מאפשר עד ארבע קריאות דרך שתי רמות של קישורים במסגרת תקציב העמודים. כשפרסום אינו זמין, Relay יכול לבצע עד ארבע בקשות חלופיות למקורות מצוטטים אחרים."),
       ...(data.features.automatic_chat_search && data.features.expanded_discovery === false ? [
-        muted("This project currently allows the earlier search scope. Official product pages require review and Wikipedia fallback is off.",
-          "בפרויקט פעילה הרשאת החיפוש הקודמת. קריאת דפי מוצר רשמיים דורשת אישור בכל בקשה והחיפוש החלופי בוויקיפדיה כבוי."),
+        muted("This project uses a limited search scope. Direct product page lookup and Wikipedia fallback are off.",
+          "החיפוש בפרויקט מוגבל. בדיקה ישירה של דפי מוצר וחיפוש חלופי בוויקיפדיה כבויים."),
         ...(isAdmin ? [button(t("Allow the additional sources", "אישור המקורות הנוספים"),
           safe(() => change("/chat-search/policy", "POST", {
             enabled: true, ...scope, expanded_discovery: true,

@@ -16,8 +16,12 @@ _SHA = re.compile(r"[0-9a-f]{64}")
 SOURCES = {"task", "conversation", "automation"}
 STATES = {"completed", "failed", "interrupted", "cancelled", "expired", "uncertain", "skipped"}
 PROVENANCE = {"simulated", "local_reported", "external_reported", "deterministic", "unattributed"}
+_BROWSER_REJECTIONS = (
+    "browser_effect_missing", "browser_state_conflict", "browser_live_text_missing", "browser_reverse_coverage",
+)
 SIGNALS = {
     "invalid_plan": "planning",
+    **dict.fromkeys(_BROWSER_REJECTIONS, "planning"),
     "frozen_tests_failed": "coding", "check_inventory_mismatch": "coding",
     "tool_call_rejected": "tool_use", "tool_unavailable": "tool_use",
     "index_timeout": "memory", "lexical_fallback": "memory",
@@ -28,8 +32,12 @@ SIGNALS = {
 }
 _ERRORS = {"invalid_plan", "index_timeout", "model_unavailable", "model_error", "attempt_limit",
            "deadline", "budget_exhausted", "sandbox_unavailable", "checks_failed"}
-# SQL projects only a bounded discriminator from structured errors. Never read provider messages.
-_ERROR_SQL = """CASE WHEN json_valid(r.error) THEN substr(json_extract(r.error,'$.code'),1,48) END"""
+# Older SQLite JSON readers and substr() may stop at an embedded NUL.
+# Abstain on such records before extracting a discriminator or digest.
+# Nothing from a private error message crosses this projection.
+_ERROR_SQL = """CASE WHEN json_valid(r.error) AND instr(r.error, char(0))=0
+                         AND instr(r.error, char(92)||'u0000')=0
+                     THEN substr(json_extract(r.error,'$.code'),1,48) END"""
 _SAMPLES = {
     "task": """SELECT r.id,r.status,r.updated_at,NULL AS error,NULL AS strategy,NULL AS simulated
         FROM tasks r WHERE r.project=?""",
@@ -54,6 +62,42 @@ _EVENT_SQL = """SELECT kind,
     WHERE kind IN ('model.call','intent.classified','memory.retrieved','tool.receipt','repository.receipt',
                    'skill.completed','execution.action')
     AND json_valid(detail)"""
+
+# The design validator emits a diagnostic after a model call. Keep the window identical
+# to provenance collection, pair in event order and return only allowlisted signals.
+# An intervening malformed or unrelated call cannot supply evidence for a later draft.
+_REPEATED_BROWSER_REJECTION_SQL = f"""
+    WITH recent AS (
+        SELECT id,kind,detail FROM conversation_run_events WHERE run_id=? ORDER BY id DESC LIMIT ?
+    ), evidence AS (
+        SELECT id,kind,CASE WHEN length(CAST(detail AS BLOB))<=16384 AND json_valid(detail)
+                            AND instr(detail, char(0))=0 AND instr(detail, char(92)||'u0000')=0
+                            THEN detail END AS payload
+        FROM recent WHERE kind IN ('model.call','engineering.draft_diagnostic')
+    ), paired AS (
+        SELECT kind,payload,lag(kind) OVER sequence AS previous,lag(payload) OVER sequence AS model
+        FROM evidence WINDOW sequence AS (ORDER BY id)
+    ), allowed(signal) AS (VALUES {", ".join("(?)" for _ in _BROWSER_REJECTIONS)})
+    SELECT allowed.signal
+    FROM paired JOIN allowed ON json_extract(payload,'$.category')=allowed.signal
+    WHERE kind='engineering.draft_diagnostic' AND previous='model.call'
+      AND json_extract(payload,'$.node_id')='design' AND json_extract(model,'$.node_id')='design'
+      AND json_extract(model,'$.provider') IN ('local','external','mock')
+      AND json_type(model,'$.simulated') IN ('true','false')
+      AND json_type(payload,'$.attempt')='integer' AND json_type(model,'$.attempt')='integer'
+      AND json_extract(payload,'$.attempt') BETWEEN 1 AND 64
+      AND json_extract(payload,'$.attempt')=json_extract(model,'$.attempt')
+      AND json_type(payload,'$.output_tokens')='integer' AND json_type(model,'$.output_tokens')='integer'
+      AND json_extract(payload,'$.output_tokens') BETWEEN 1 AND 1000000
+      AND json_extract(payload,'$.output_tokens')=json_extract(model,'$.output_tokens')
+      AND json_type(payload,'$.draft_digest')='text'
+      AND length(json_extract(payload,'$.draft_digest'))=64
+      AND length(CAST(json_extract(payload,'$.draft_digest') AS BLOB))=64
+      AND json_extract(payload,'$.draft_digest') NOT GLOB '*[^0-9a-f]*'
+    GROUP BY allowed.signal
+    HAVING count(DISTINCT json_extract(payload,'$.attempt'))>=2
+       AND count(DISTINCT json_extract(payload,'$.draft_digest'))>=2
+"""
 
 
 def _digest(value):
@@ -96,6 +140,9 @@ def _observation(db, project, source, row):
         origins.add(_scheduled_provenance(db, row["id"]))
     else:
         table, key = ("events", "task_id") if source == "task" else ("conversation_run_events", "run_id")
+        if source == "conversation" and row["status"] == "failed" and direct_code == "verification_failed":
+            args = (row["id"], _MAX_EVENTS, *_BROWSER_REJECTIONS)
+            signals.update(r[0] for r in db.execute(_REPEATED_BROWSER_REJECTION_SQL, args))
         for event in _records(db, _EVENT_SQL.format(table=table, key=key), (row["id"], _MAX_EVENTS)):
             kind = event["kind"]
             if kind in ("model.call", "intent.classified"):
@@ -180,6 +227,8 @@ def validate_observations(packet, *, max_rows=MAX_ROWS):
                 or type(row["provenance"]) is not str or row["provenance"] not in PROVENANCE
                 or type(row["signals"]) is not list or len(row["signals"]) > _MAX_SIGNALS
                 or any(type(s) is not str or s not in SIGNALS for s in row["signals"])
+                or (not set(_BROWSER_REJECTIONS).isdisjoint(row["signals"])
+                    and (row["source"] != "conversation" or row["status"] != "failed"))
                 or len(set(row["signals"])) != len(row["signals"])):
             raise ValueError("Invalid task observation")
         if row["check"] is not None and (

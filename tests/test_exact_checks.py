@@ -5,6 +5,8 @@ from fractions import Fraction
 
 from orchestration.exact_checks import (
     arithmetic_result,
+    asks_for_single_value,
+    inconsistent_integer_check,
     has_result,
     has_prices,
     price_pair,
@@ -13,6 +15,39 @@ from orchestration.exact_checks import (
     required_literals,
     response_format,
 )
+
+
+class CompactValueTests(unittest.TestCase):
+    def test_conditional_value_is_a_hint_and_does_not_lock_the_fallback_to_one_type(self):
+        for request in (
+            "How many seats are left? Reply with just the total or OMIT if the order is unknown.",
+            "מה הסכום? השב במספר בלבד. אם חסר מחיר, השב חסר.",
+            "Return the label alone.",
+        ):
+            with self.subTest(request=request):
+                self.assertTrue(asks_for_single_value(request))
+                self.assertIsNone(response_format(request))
+        for prompt in (
+            'Discuss the instruction "Return the identifier only."',
+            "Explain the value. Include a single example.",
+            "Return only the modified code.",
+            "Return only the number and cite your sources.",
+            "Give only a JSON object with a name.",
+            "כתוב רק רשימה של הערכים.",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(asks_for_single_value(prompt))
+
+    def test_only_complete_unambiguous_integer_contradictions_are_vetoed(self):
+        self.assertTrue(inconsistent_integer_check("12 * (4 - 2)", "22"))
+        for check, answer in (
+            ("12 * (4 - 2)", "24"), ("12 + 3", "15"), ("2 / 3", "1"), ("20 - 8", "A12"),
+            ("8/2/2025", "2025"), ("3 - 1 for one crate", "9"), ("9-2", "99"),
+            ("1 / 0", "unavailable"), ("3+4", "7.0"), ("1+1; access()", "4"),
+            ("1+" * 1000 + "1", "3"), ("1 + 1", "1"*2000),
+        ):
+            with self.subTest(check=check[:20], answer=answer[:20]):
+                self.assertFalse(inconsistent_integer_check(check, answer))
 
 
 class RequiredLiteralsTest(unittest.TestCase):

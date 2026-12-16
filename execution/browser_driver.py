@@ -26,6 +26,7 @@ import time
 
 ORIGIN = "http://127.0.0.1:4173"
 HEIGHT = 800
+PRIVATE_INPUT_CHECKS = ("expect_value_exact", "expect_checked")
 EVIDENCE = Path("/tmp/relay-controller/browser-evidence")
 EXACT_TEXT = r"""
 var exactText = (element, expected) => {
@@ -78,6 +79,12 @@ def pipe():
     finally:
         for fd in original:
             os.close(fd)
+
+
+def save_preview(data):
+    fd = os.open(EVIDENCE / "preview.png", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
 
 
 class Chrome:
@@ -229,16 +236,39 @@ class Chrome:
             if (location.origin !== ORIGIN) return 'wrong_document';
             let element;
             try {
-                if (ACTION.type === 'expect_background_color' || ACTION.type === 'expect_font_size') {
+                if (['expect_background_color', 'expect_font_size', 'expect_value_exact', 'expect_checked'].includes(ACTION.type)) {
                     const elements = document.querySelectorAll(ACTION.selector);
                     if (!elements.length) return 'selector_missing';
                     if (elements.length !== 1) return 'selector_ambiguous';
-                    const styled = elements[0];
-                    const {width, height} = styled.getBoundingClientRect();
-                    if (width <= 0 || height <= 0 || !styled.checkVisibility({
+                    const target = elements[0];
+                    const {x, y, width, height} = target.getBoundingClientRect();
+                    if (width <= 0 || height <= 0 || !target.checkVisibility({
                         opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
                     })) return 'control_hidden';
-                    const style = getComputedStyle(styled);
+                    const style = getComputedStyle(target);
+                    if (ACTION.type === 'expect_value_exact' || ACTION.type === 'expect_checked') {
+                        // Unknown HTML input types fall back to text. Check the declaration too.
+                        const checkbox = ACTION.type === 'expect_checked';
+                        const allowedTypes = checkbox ? ['checkbox'] : ['text', 'number', 'search'];
+                        const declared = target.getAttribute('type');
+                        if (!(target instanceof HTMLInputElement) || !allowedTypes.includes(target.type)
+                            || (declared !== null && declared.toLowerCase() !== target.type)
+                            || (!checkbox && target.matches('[autocomplete]:not([autocomplete="off" i])')))
+                            return 'control_not_fillable';
+                        if (target.readOnly || target.matches(':disabled')
+                            || target.closest('[inert], [aria-disabled="true" i], [aria-readonly="true" i]'))
+                            return 'control_disabled';
+                        if (target.closest('[hidden], [aria-hidden="true" i]')
+                            || style.getPropertyValue('-webkit-text-security') !== 'none'
+                            || document.elementFromPoint(x + width / 2, y + height / 2) !== target)
+                            return 'control_hidden';
+                        // Read native live state in the isolated world. Do not click or dispatch events.
+                        const read = key => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, key).get.call(target);
+                        if (checkbox) {
+                            return (!read('indeterminate') && read('checked') === ACTION.checked) || 'checked_mismatch';
+                        }
+                        return read('value') === ACTION.text || 'value_mismatch';
+                    }
                     if (ACTION.type === 'expect_font_size') {
                         return style.fontSize === ACTION.pixels + 'px' || 'font_size_mismatch';
                     }
@@ -277,6 +307,7 @@ class Chrome:
                 element.click();
                 return true;
             }
+            if (ACTION.type !== 'fill' && ACTION.type !== 'type_text') return 'control_not_fillable';
             if (!(element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement ||
                 element instanceof HTMLSelectElement)) return 'control_not_fillable';
             if (element instanceof HTMLInputElement && ['checkbox', 'radio'].includes(element.type))
@@ -303,6 +334,10 @@ class Chrome:
             observed = self.evaluate(prefix + EXACT_TEXT + script)
             if observed is True:
                 return True
+            if step["type"] in PRIVATE_INPUT_CHECKS and observed in (
+                    "control_disabled", "control_hidden", "control_not_fillable", "selector_ambiguous",
+                    "selector_invalid", "wrong_document"):
+                return observed
             time.sleep(.05)
         return observed if isinstance(observed, str) else "page_unavailable"
 
@@ -539,14 +574,12 @@ class Chrome:
         })"""
         return self.evaluate(script + "(" + json.dumps(ORIGIN) + ", " + json.dumps(args) + ")") is True
 
-    def screenshot(self):
+    def screenshot(self, save=save_preview):
         result = self.call("Page.captureScreenshot", {"format": "png", "fromSurface": True})
         data = base64.b64decode(result["data"], validate=True)
         if len(data) > 2 * 1024 * 1024:
             raise BrowserError("screenshot_limit")
-        fd = os.open(EVIDENCE / "preview.png", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
+        save(data)
 
 
 def static_server(spec):
@@ -590,7 +623,7 @@ def run_actions(chrome, actions, *, ready=True):
             check = {"type": step["type"], "passed": ready}
             if not ready:
                 check["failure_reason"] = outcome
-                if outcome in {"text_mismatch", "text_unchanged"}:
+                if step["type"] not in PRIVATE_INPUT_CHECKS and outcome in {"text_mismatch", "text_unchanged"}:
                     observed = chrome.observed_text(step.get("result_selector", step["selector"]))
                     if isinstance(observed, str):
                         check["observed_text"] = observed
@@ -602,7 +635,7 @@ def run_actions(chrome, actions, *, ready=True):
     return checks
 
 
-def run_viewport(executable, width, spec, deadline, *, screenshot):
+def run_viewport(executable, width, spec, deadline, *, screenshot, save=save_preview):
     with TemporaryDirectory(dir="/tmp", prefix="relay-chrome-") as profile:
         chrome = Chrome(executable, profile, deadline)
         try:
@@ -614,8 +647,9 @@ def run_viewport(executable, width, spec, deadline, *, screenshot):
             width_css = chrome.evaluate("Math.max(document.documentElement.scrollWidth, document.body.scrollWidth)")
             if spec["require_responsive"]:
                 checks.append({"type": "responsive", "passed": isinstance(width_css, int) and width_css <= width + 1})
-            if screenshot:
-                chrome.screenshot()
+            if screenshot and (all(check["passed"] for check in checks)
+                               or not any(step["type"] in PRIVATE_INPUT_CHECKS for step in spec["actions"])):
+                chrome.screenshot(save)
             row = {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}
             if "observe_selector" in spec and all(check["passed"] for check in checks):
                 text = chrome.probe_text(spec["observe_selector"])
@@ -706,19 +740,29 @@ def run(spec, isolated_backend):
         if not isolated_backend:
             server = static_server(spec)
         wait_for_server(server, deadline)
+        # Capture at most one bounded bitmap. A later successful viewport
+        # cannot make a failed input sequence safe to export.
+        private = any(step["type"] in PRIVATE_INPUT_CHECKS for step in spec["actions"])
+        pending = []
+        views_passed = True
         for index, width in enumerate(spec["viewports"]):
             last = index == len(spec["viewports"]) - 1
-            result["viewports"].append(run_viewport(executable, width, spec, deadline, screenshot=last))
-        result["screenshot"] = True
-        result["passed"] = all(check["passed"] for row in result["viewports"] for check in row["checks"])
+            row = run_viewport(executable, width, spec, deadline,
+                               screenshot=last and (views_passed or not private), save=pending.append)
+            result["viewports"].append(row)
+            views_passed = views_passed and all(check["passed"] for check in row["checks"])
+        result["passed"] = views_passed
         if not result["passed"]:
             result["error"] = "browser_assertion_failed"
         elif spec.get("api_checks"):
             run_api(spec, result, deadline)
+        if pending and (result["passed"] or not private):
+            save_preview(pending[0])
+            result["screenshot"] = True
     except BrowserError as error:
-        result["error"] = str(error)
+        result.update(passed=False, error=str(error))
     except (OSError, ValueError, KeyError):
-        result["error"] = "browser_runtime_error"
+        result.update(passed=False, error="browser_runtime_error")
     finally:
         if server is not None:
             stop(server)

@@ -18,6 +18,7 @@ _PROBES = {
 }
 _EDITS = {"write": {"path", "content"}, "patch": {"path", "old", "new"}}
 MAX_DECISIONS = 48
+MAX_READ_CHARS = 4000
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,7 @@ def _checked(raw, state, existing, manifest, required):
             if raw["path"] not in existing and raw["path"] not in state["files"]:
                 raise Correction("read_listed_paths")
             if (type(raw.get("offset", 0)) is not int or not 0 <= raw.get("offset", 0) <= 262144
-                    or type(raw.get("limit", 1000)) is not int or not 1 <= raw.get("limit", 1000) <= 4000):
+                    or type(raw.get("limit", 1000)) is not int or not 1 <= raw.get("limit", 1000) <= MAX_READ_CHARS):
                 raise Correction("invalid_read_range")
             return {"offset": 0, "limit": 1000, **raw}
         return raw
@@ -139,6 +140,94 @@ def fit_work_sources(data, sources, *, preferred, fits):
             if fits(reduced):
                 data = reduced
     return data
+
+
+def reconsider_starter(data, current, starter, web, *, gaps, incomplete, fits):
+    """Offer new evidence after a duplicate without dispatching it or advancing coverage."""
+    authored = {p: text for p, text in current["files"].items() if starter.get(p) != text and web.editable(p)}
+    if not authored:
+        return data
+    hint = ("That duplicate was not dispatched. Use the draft and last observation. "
+            "Choose a different action. For a partial read continue at next_offset. ")
+    trial = dict(data)
+    if incomplete:
+        hint += "Finish missing files and separate components first."
+    elif gaps:
+        trial["unresolved_local_imports"] = gaps
+        hint += "Check the unresolved imports and complete the missing work."
+    elif current.get("continue_editing"):
+        hint += "Continue your unfinished edits."
+    else:
+        hint += 'If complete, return {"action":"submit"} to run checks. Otherwise edit or try a new probe.'
+    trial["next"] = hint
+    if not fits(trial):
+        return data
+    return fit_work_sources(trial, authored, preferred=set(gaps), fits=fits)
+
+
+def confirmed_draft(state, observation):
+    """Only a confirmed write or a complete reread can trigger early verification."""
+    last = observation or {}
+    if state.get("continue_editing"):
+        return False
+    if set(last) == {"written", "development"}:
+        return isinstance(last["written"], str) and last["written"] in state["files"]
+    # A partial read, a different file or a fresh diagnostic still needs a decision.
+    return bool(last.get("action") == "read" and last.get("ok") is True
+                and last.get("offset") == 0 and last.get("next_offset") is None
+                and isinstance(last.get("path"), str)
+                and last.get("content") and state["files"].get(last["path"]) == last["content"])
+
+
+def _track_draft_read(state, action, observation):
+    """Track only contiguous, byte-for-byte matching windows on an unchanged draft."""
+    path = action.get("path")
+    if (action["action"] != "read" or path not in state["files"] or state.get("continue_editing")
+            or observation.get("ok") is not True or not observation.get("content")):
+        state.pop("draft_inspections", None)
+        return
+    rows = state.setdefault("draft_inspections", {})
+    record = rows.get(path) if action["offset"] else None
+    if not isinstance(record, dict):
+        record = {"through": 0, "requests": []}
+    source, text, offset = state["files"][path], observation["content"], action["offset"]
+    end = offset + len(text)
+    if (offset != record["through"] or source[offset:end] != text
+            or observation.get("next_offset") != (end if end < len(source) else None)):
+        state.pop("draft_inspections", None)
+        return
+    record["requests"].append(action_key(state["files"], action))
+    record["through"] = end
+    rows[path] = record
+
+
+def inspection_followup(state, raw, starter):
+    """Use an exact repeat to inspect the next authored file, or verify a fully read draft."""
+    inspected = state.get("draft_inspections", {})
+    if (not inspected or state.get("continue_editing") or not isinstance(raw, dict)
+            or raw.get("action") != "read" or not isinstance(raw.get("path"), str)):
+        return None
+    files = state["files"]
+    authored = {p for p, text in files.items() if starter.get(p) != text}
+    if raw["path"] not in authored.intersection(inspected) or any(
+            not isinstance(row, dict) or p not in files or row.get("through") != len(files[p])
+            for p, row in inspected.items()):
+        return None
+    try:
+        action = _checked(raw, state, {}, (), set())
+    except Correction:
+        return None
+    if action_key(files, action) not in inspected[action["path"]]["requests"]:
+        return None
+    remaining = authored.difference(inspected)
+    if not remaining:
+        return {"action": "submit"}
+    # Do not infer coverage. The broker must still observe this exact source,
+    # and the normal persisted action journal checks for duplicate dispatch.
+    path = min(remaining, key=lambda p: (len(files[p]), p))
+    if len(files[path]) <= MAX_READ_CHARS:
+        return {"action": "read", "path": path, "limit": MAX_READ_CHARS}
+    return None
 
 
 def _record_read(state, observation, existing):
@@ -235,6 +324,7 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
             if not result["ok"]:
                 raise ExecutionError("invalid_source", "The broker rejected the source draft")
             current["files"] = files
+            current["continue_editing"] = action.get("continue", False)
             current["read"].pop(action["path"], None)
             # Only a closed inventory or a repair has a known end. Hand the
             # exact draft to the verifier without spending another decision on
@@ -262,6 +352,8 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
             observation = {"action": name, "ok": result["ok"], "truncated": True,
                            "excerpt": json.dumps(observation, ensure_ascii=False)[:3000]}
         current["observation"] = observation
+        if not existing and not failure and contract is None and workspace.get("selected_web_build"):
+            _track_draft_read(current, action, observation)
         current.pop("failed_patch", None)
         current.pop("needs_read", None)
         current["history"] = (current["history"] + [

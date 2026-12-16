@@ -1,4 +1,4 @@
-"""Run linked-source research through chat, real approval storage and an in-memory HTTPS fixture."""
+"""Run direct searches and individually reviewed source reads through chat with an in-memory HTTPS fixture."""
 
 import hashlib
 from html import escape
@@ -89,7 +89,29 @@ class ResearchTraversalTests(TestCase):
         run = self.call("POST", self.chat + "/messages", {"prompt": query}, status=202)
         return self.chat + "/runs/" + run["id"]
 
-    def approve(self, query=QUESTION):
+    def direct(self, query):
+        route = self.send(query)
+        deadline = time.monotonic() + 5
+        while True:
+            run = self.call("GET", route)
+            self.assertNotIn("approval", run.get("plan") or {})
+            if run["status"] not in {"queued", "running"} or time.monotonic() >= deadline:
+                break
+            time.sleep(.02)
+        self.assertEqual(run["status"], "completed", run.get("error"))
+        search = run["plan"]["web_search"]
+        self.assertEqual((search["integration"], search["status"]), ("chat-web", "completed"))
+        self.assertEqual(search["arguments"]["query"], query)
+        research = run["result"]["research"]
+        self.assertEqual(research["mode"], "direct")
+        self.assertNotIn("approval", research)
+        events = [e["kind"] for e in self.call("GET", route + "/events")]
+        self.assertIn("research.activity", events)
+        self.assertNotIn("research.review", events)
+        self.assertNotIn(run["id"], {item["id"] for item in self.call("GET", "/integrations")["approvals"]})
+        return run
+
+    def approve(self, query):
         route = self.send(query)
         review = self.call("GET", route)["plan"]["approval"]
         self.assertEqual(review["status"], "pending")
@@ -104,9 +126,9 @@ class ResearchTraversalTests(TestCase):
             + link("https://person@public.example.com/private", TOPIC)
             + '<div hidden>' + link("https://metrics.example.com/hidden", TOPIC) + "</div>"
         )
-        report, chat = self.approve()
+        chat = self.direct(QUESTION)["result"]
         self.assertEqual(self.transport.page_requests, [INDEX, GUIDE, PAPER])
-        sources = {row["url"]: row for row in report["sources"]}
+        sources = {row["url"]: row for row in chat["sources"]}
         self.assertEqual((sources[PAPER]["discovered_from"], sources[PAPER]["depth"]), (GUIDE, 2))
         self.assertEqual((sources[GUIDE]["discovered_from"], sources[GUIDE]["depth"]), (INDEX, 1))
         self.assertEqual(sources[PAPER]["sha256"], hashlib.sha256(self.transport.pages[PAPER].encode()).hexdigest())
@@ -123,35 +145,28 @@ class ResearchTraversalTests(TestCase):
         self.transport.pages[INDEX] = "<p>Catalog references only.</p>" + "".join(
             link(target, TOPIC + " bulletin") for target in targets
         )
-        report, chat = self.approve()
+        chat = self.direct(QUESTION)["result"]
         attempts = self.transport.page_requests[1:]
         self.assertEqual(len(attempts), 4)
         self.assertEqual(len(set(attempts)), 4)
         self.assertTrue(set(attempts).issubset(targets))
-        self.assertEqual(report["unavailable"], 4)
-        self.assertEqual([row["url"] for row in report["sources"]], [INDEX])
+        self.assertEqual(chat["research"]["unavailable"], 4)
+        self.assertEqual([row["url"] for row in chat["sources"]], [INDEX])
         self.assertIn("could not verify", chat["answer"])
         self.assertNotIn(ANSWER, chat["answer"])
 
     def test_high_relevance_link_after_directory_entries_is_included(self):
         directory = "".join(link(f"/archive-{n}", f"Archive {n}") for n in range(12))
         self.transport.pages[INDEX] = "<p>Publication directory.</p>" + directory + link(PAPER, TOPIC + " count")
-        report, chat = self.approve()
+        chat = self.direct(QUESTION)["result"]
         self.assertIn(PAPER, self.transport.page_requests[1:])
         self.assertLessEqual(len(self.transport.page_requests[1:]), 4)
-        self.assertIn(PAPER, {row["url"] for row in report["sources"]})
+        self.assertIn(PAPER, {row["url"] for row in chat["sources"]})
         self.assertIn(ANSWER, chat["answer"])
 
     def test_existing_expanded_standing_consent_keeps_links_unvisited(self):
         self.call("POST", "/integrations/chat-search/policy", {"enabled": True, "expanded_discovery": True})
-        route = self.send(QUESTION)
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            run = self.call("GET", route)
-            if run["status"] in {"completed", "failed"}:
-                break
-            time.sleep(.02)
-        self.assertEqual(run["status"], "completed", run)
+        run = self.direct(QUESTION)
         self.assertEqual(self.transport.page_requests, [INDEX])
         self.assertEqual([row["url"] for row in run["result"]["sources"]], [INDEX])
 
@@ -205,10 +220,10 @@ class ResearchTraversalTests(TestCase):
         self.transport.pages[INDEX] = f"<p>{unrelated}</p>" + link(PAPER, TOPIC + " publication")
         self.transport.pages[PAPER] = f"<p>{ANSWER}</p>"
         verdicts = self.model_for(ANSWER, misleading=(claim, unrelated))
-        report, chat = self.approve()
+        chat = self.direct(QUESTION)["result"]
         self.assertEqual(self.transport.page_requests, [INDEX, PAPER])
         self.assertEqual(verdicts, [[claim], [ANSWER]])
-        self.assertEqual(report["method"], "local_model")
+        self.assertEqual(chat["research"]["method"], "local_model")
         self.assertIn(ANSWER, chat["answer"])
         self.assertNotIn(claim, chat["answer"])
 
@@ -218,9 +233,9 @@ class ResearchTraversalTests(TestCase):
             with self.subTest(verdict=verdict):
                 self.transport.requests.clear()
                 calls = self.model_for(ANSWER, malformed=verdict)
-                report, chat = self.approve()
+                chat = self.direct(QUESTION)["result"]
                 self.assertEqual(calls, [[ANSWER]])
-                self.assertEqual(report["method"], "extractive")
+                self.assertEqual(chat["research"]["method"], "extractive")
                 self.assertIn("could not verify", chat["answer"])
                 self.assertIn(ANSWER, chat["answer"])
                 self.assertIn(INDEX, chat["answer"])
@@ -231,9 +246,9 @@ class ResearchTraversalTests(TestCase):
         guide = "https://records.independent.org/census-guide"
         self.transport.pages[guide] = f"<p>{ANSWER}</p>" + link(PAPER, TOPIC + " annex")
         self.model_for(ANSWER)
-        report, chat = self.approve()
+        chat = self.direct(QUESTION)["result"]
         self.assertEqual(self.transport.page_requests, [INDEX, guide])
-        self.assertEqual(report["method"], "local_model")
+        self.assertEqual(chat["research"]["method"], "local_model")
         self.assertIn(ANSWER, chat["answer"])
         self.assertNotIn(PAPER, chat["answer"])
 
@@ -264,10 +279,14 @@ class ResearchTraversalTests(TestCase):
         for url in papers:
             self.transport.pages[url] = ("<title>" + "א" * 215 + "</title><p>" + "נתון חשוב " * 115
                                          + "Ambergrove harvest census count search online</p>")
-        report, chat = self.approve()
-        self.assertEqual({row["url"] for row in report["sources"]}, {seed, *papers})
-        self.assertTrue(all(row["discovered_from"] == seed for row in report["sources"] if row["url"] in papers))
+        chat = self.direct(QUESTION)["result"]
         self.assertEqual({row["url"] for row in chat["sources"]}, {seed, *papers})
+        self.assertTrue(all(row["discovered_from"] == seed for row in chat["sources"] if row["url"] in papers))
+        note, = self.call("GET", "/knowledge")
+        self.assertEqual((note["id"], note["scope"], note["kind"]), (chat["research"]["note_id"], "private", "document"))
+        for source in chat["sources"]:
+            self.assertIn(source["url"], note["content"])
+            self.assertIn(source["sha256"], note["content"])
 
     def wikipedia_fixture(self, *, full_text_available):
         titles = {"Citrus trees": 14, "Ambergrove census": 27}
@@ -330,12 +349,12 @@ class ResearchTraversalTests(TestCase):
     def test_verified_wikipedia_full_text_precedes_external_references(self):
         page, stages, references = self.wikipedia_fixture(full_text_available=True)
         verdicts = self.model_for(ANSWER)
-        report, chat = self.approve()
+        chat = self.direct(QUESTION)["result"]
         self.assertEqual(stages, ["duckduckgo", "secondary search", "wiki search", "intro Ambergrove census",
                                   "intro Citrus trees", "full Ambergrove census", references[0]])
         self.assertEqual(verdicts, [[ANSWER], [ANSWER]])
-        self.assertEqual(report["method"], "local_model")
-        cited = next(row for row in report["sources"] if row["url"] == page)
+        self.assertEqual(chat["research"]["method"], "local_model")
+        cited = next(row for row in chat["sources"] if row["url"] == page)
         self.assertIn(ANSWER, cited["excerpt"])
         self.assertIn(f"{ANSWER} [{cited['id']}]", chat["answer"])
         self.assertNotIn(PAPER, chat["answer"])
@@ -343,11 +362,11 @@ class ResearchTraversalTests(TestCase):
     def test_failed_wikipedia_full_text_leaves_three_attempts_for_references(self):
         page, stages, references = self.wikipedia_fixture(full_text_available=False)
         self.model_for(ANSWER)
-        report, chat = self.approve()
+        chat = self.direct(QUESTION)["result"]
         self.assertEqual(stages, ["duckduckgo", "secondary search", "wiki search", "intro Ambergrove census",
                                   "intro Citrus trees", "full Ambergrove census", *references[:3]])
-        self.assertEqual(report["unavailable"], 3)
-        cited = next(row for row in report["sources"] if row["url"] == PAPER)
+        self.assertEqual(chat["research"]["unavailable"], 3)
+        cited = next(row for row in chat["sources"] if row["url"] == PAPER)
         self.assertEqual((cited["discovered_from"], cited["depth"]), (page, 1))
-        self.assertEqual(report["method"], "local_model")
+        self.assertEqual(chat["research"]["method"], "local_model")
         self.assertIn(f"{ANSWER} [{cited['id']}]", chat["answer"])

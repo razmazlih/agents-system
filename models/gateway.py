@@ -3,6 +3,7 @@
 import asyncio
 import json
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -20,6 +21,14 @@ from .tool_calls import ToolCall, prepare_tools
 
 
 _runtime_pin = ContextVar("relay_runtime_model_pin", default=None)
+
+
+@dataclass(frozen=True)
+class _RuntimePin:
+    gateway: "Gateway"
+    model: str
+    digest: str | None
+    before_dispatch: Callable[[], Awaitable[None]] | None
 
 
 @dataclass(frozen=True)
@@ -187,7 +196,13 @@ class Gateway:
 
     def _pin(self):
         scoped = _runtime_pin.get()
-        return scoped[1] if scoped and scoped[0] is self else self._instance_pin
+        return scoped.model if scoped and scoped.gateway is self else self._instance_pin
+
+    def runtime_model_fixed(self, model):
+        """True when a policy pin cannot change the current local model choice."""
+        if pinned := self._pin():
+            return pinned == model
+        return self.uses_ollama and self._confirmed_chat_models() == (model,)
 
     def _local_choice(self, agent):
         if pin := self._pin():
@@ -280,8 +295,8 @@ class Gateway:
         return None
 
     @contextmanager
-    def pin_runtime_model(self, model):
-        token = _runtime_pin.set((self, _local_model(model)))
+    def pin_runtime_model(self, model, *, digest=None, before_dispatch=None):
+        token = _runtime_pin.set(_RuntimePin(self, _local_model(model), digest, before_dispatch))
         try:
             yield
         finally:
@@ -710,7 +725,7 @@ class Gateway:
 
     async def _dispatch_route(self, route, agent, system, prompt, input_bytes, output, budget, requirements,
                               json_object, on_delta, reasons, on_status, minimum, tools, tool_bytes,
-                              on_route, attempted, response_schema=None):
+                              on_route, attempted, response_schema=None, flexible=False, recovered=None):
         profile = route.profile
         policy = self.settings.hardware_policy
         native = self.uses_ollama and profile is not None
@@ -725,6 +740,8 @@ class Gateway:
                          domain=requirements.domain, complexity=requirements.complexity)
         if len(reasons) > 1:
             trace["fallback_reason"] = reasons[-2]
+        if recovered:
+            trace["thermal_wait_ms"] = recovered.elapsed_ms
 
         def stage(phase, **changes):
             if on_route is not None:
@@ -740,6 +757,13 @@ class Gateway:
             if self._model_inventory().installed is None:
                 reject("Ollama became unavailable before dispatch.", "ollama_offline")
             self._refresh_model_identities()
+            # A new profile may already have replaced the approved tag when
+            # routing starts. Also compare against the operator's original pin.
+            scoped = _runtime_pin.get()
+            if scoped and scoped.gateway is self and scoped.digest is not None and (
+                    route.model != scoped.model or not profile.digest or "sha256:" + profile.digest != scoped.digest):
+                stage("failed", failure_reason="model_identity", dispatched=False)
+                raise ProviderIdentityError("The selected model no longer matches its runtime policy")
             if self._installed_profile(route.model) != profile:
                 reject("The Ollama model changed or was removed before dispatch.", "model_not_installed")
 
@@ -766,7 +790,8 @@ class Gateway:
                     raise BudgetExceeded("Task model deadline reached before retry dispatch") from None
                 verify_identity()
                 renewed = self.resources.recheck(lease)
-                if renewed is None:
+                # Retries must still fit the complete envelope agreed at dispatch.
+                if renewed is None or renewed.context_limit < context:
                     reject("The model no longer fits current resources.", "local_resources")
                 kwargs["ollama_context"] = min(kwargs["ollama_context"], self._context_window(profile),
                                                renewed.context_limit)
@@ -809,10 +834,15 @@ class Gateway:
 
         if self.resources is None or profile is None:
             return await attempt(output, reasons)
-        context = self._input_estimate(route.provider, input_bytes) + output
-        if tool_output:
-            context = max(context, self._input_estimate(route.provider, input_bytes + tool_bytes) + tool_output)
-        if self._input_estimate(route.provider, input_bytes) + output > self._context_window(profile):
+        prompt_tokens = self._input_estimate(route.provider, input_bytes)
+        tool_tokens = self._input_estimate(route.provider, input_bytes + tool_bytes) if tool_output else 0
+        context = max(prompt_tokens + output, tool_tokens + tool_output)
+        # Desktop admission charges the entire fresh wire window. Only flexible requests
+        # can trade output space for a smaller window. Never drop a selected tool schema.
+        resize = (flexible and native and self.settings.inference_scope == "desktop_host"
+                  and self.settings.desktop_telemetry)
+        required = max(prompt_tokens, tool_tokens) + minimum if resize else context
+        if prompt_tokens + output > self._context_window(profile):
             reject("The prompt and output allowance exceed the local model context.", "local_context")
         if on_status is not None:
             on_status("model_queued")
@@ -821,7 +851,7 @@ class Gateway:
         async with AsyncExitStack() as stack:
             try:
                 lease = await stack.enter_async_context(self.resources.reserve(
-                    route.model, profile.memory_mib, context, profile.kv_mib_per_ktoken,
+                    route.model, profile.memory_mib, required, profile.kv_mib_per_ktoken,
                     deadline=budget.deadline, **self._admission(profile)))
             except ResourceUnavailable:
                 if time.monotonic() >= budget.deadline:
@@ -837,6 +867,19 @@ class Gateway:
                 kwargs["ollama_context"] = self._context_window(profile)
                 if self.settings.inference_scope == "desktop_host":
                     kwargs["ollama_context"] = min(kwargs["ollama_context"], lease.context_limit)
+                    if recovered and (not recovered.has_room() or kwargs["ollama_context"] != recovered.context
+                                      or budget.deadline - time.monotonic() < 65
+                                      or self.resources.thermal_observation(
+                                          profile, recovered.context, lease=lease) != "normal"):
+                        reject("The recovered model no longer fits the request.", "local_resources")
+                    if resize and kwargs["ollama_context"] < context:
+                        if (kwargs["ollama_context"] < required
+                                or self.resources.describe().get("desktop_telemetry") != "measured"):
+                            reject("The model no longer fits current resources.", "local_resources")
+                        context = kwargs["ollama_context"]
+                        output = min(output, context - prompt_tokens)
+                        tool_output = min(tool_output, context - tool_tokens)
+                        applied = self._attempt_effort(profile, requirements, output)[1]
                 kwargs["ollama_keep_alive"] = "30s" if policy.mode == "eco" else "90s"
                 if not self.resources.loaded(route.model):
                     # Transient classifiers and recovery calls can otherwise
@@ -870,7 +913,8 @@ class Gateway:
             try:
                 return await attempt(output, reasons, disable_thinking=disable_thinking, fallback_reason=fallback_reason)
             except ProviderUnavailable as error:
-                if (not native or tool_output or applied in {None, "none"} or False not in profile.thinking_controls
+                if (recovered or not native or tool_output or applied in {None, "none"}
+                        or False not in profile.thinking_controls
                         or error.reason != "thinking_exhausted"):
                     raise
                 retry_output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
@@ -929,11 +973,28 @@ class Gateway:
         budget.check(Usage(input_estimate, floor, Decimal(0)))
         routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
                                        min_output, tool_bytes, schema=response_schema is not None)
+        recovery = (getattr(budget, "thermal_recovery", None) if isinstance(budget, RunBudget)
+                    and requirements and requirements.action == "implementation" and self.uses_ollama
+                    and not strengthen_after and not tools and _runtime_pin.get() is None else None)
+        recovered = None
+        can_wait = recovery and not recovery.used
+        if not routes and can_wait:
+            blocked = self._no_route(agent, requirements, required_bytes,
+                                     floor if min_output is not None else max_output, budget.deadline)
+            if blocked.reason == "local_resources" and await recovery.wait(self, budget, on_route):
+                budget.check(Usage(input_estimate, floor, Decimal(0)))
+                fresh = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
+                                              min_output, tool_bytes, schema=response_schema is not None)
+                if (fresh and fresh[0].profile == recovery.previous
+                        and self._context_window(recovery.previous) == recovery.context):
+                    routes = fresh[:1]
+                    recovered = recovery
         if not routes:
             error = self._no_route(agent, requirements, required_bytes,
                                    floor if min_output is not None else max_output, budget.deadline)
             if self.uses_ollama and on_route is not None:
                 on_route({"provider": "local", "phase": "failed", "failure_reason": error.reason,
+                          **({"thermal_wait_ms": recovery.elapsed_ms} if can_wait and recovery.used else {}),
                           "dispatched": False, "action": requirements.action if requirements else None,
                           "simulated": self.uses_injected_transport})
             raise error
@@ -951,12 +1012,16 @@ class Gateway:
             if output < floor:
                 raise BudgetExceeded("Task model token limit reached")
             try:
-                return await self._dispatch_route(
+                result = await self._dispatch_route(
                     route, agent, system, prompt, input_bytes, output, budget, requirements, json_object, on_delta,
                     (*reasons, route.reason), on_status, floor,
                     tools if index == 0 or requirements and requirements.requires_tools else (), tool_bytes, on_route,
-                    attempted, response_schema=response_schema,
+                    attempted, response_schema=response_schema, flexible=min_output is not None and not attempts,
+                    recovered=recovered,
                 )
+                if recovery:
+                    recovery.observed(route.profile, result)
+                return result
             except ResourceUnavailable as error:
                 reasons.append("local_resources")
                 if index or not alternates or time.monotonic() >= budget.deadline:
@@ -1004,6 +1069,11 @@ class Gateway:
                        ollama_context=None, ollama_keep_alive=None, on_status=None, tools=(), ollama_think=None,
                        reasoning_requested=None, reasoning_applied=None, require_tool_call=False,
                        on_dispatch=None, on_failure=None, response_schema=None):
+        scoped = _runtime_pin.get()
+        if scoped and scoped.gateway is self and scoped.before_dispatch is not None:
+            # A queued lease or a fallback can outlive the operator's approval.
+            # Check before charging the attempt or publishing a dispatch event.
+            await scoped.before_dispatch()
         cfg = self.settings
         if provider == "local" and self._ollama_context is not None:
             ollama_context = min(ollama_context or self._ollama_context, self._ollama_context)

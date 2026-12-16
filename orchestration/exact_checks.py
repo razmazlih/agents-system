@@ -305,6 +305,32 @@ def _json_format(clause: str, kind: str) -> ResponseFormat:
     return ResponseFormat(kind)
 
 
+def asks_for_single_value(goal: str) -> bool:
+    """A prompt hint only. A conditional fallback can preclude a fixed response format."""
+    text = _QUOTED.sub(lambda m: " " * len(m[0]), goal)
+    for request in _COMMAND.finditer(text):
+        clause = re.split(r"[.!?;\n]|\b(?:if|unless|otherwise|אם|אחרת)\b",
+                          text[request.end():], maxsplit=1, flags=re.I)[0]
+        if len(clause) > 120 or not _EXCLUSIVE.search(clause):
+            continue
+        if re.search(r"\b(?:JSON|explanations?|describe|reasons?|list|paragraph|and|cite|citations?|sources?|"
+                     r"ו?הסבר|ו?נימוק|רשימה|ו?מקורות|ו?ציין)\b", clause, re.I):
+            continue
+        if (any(re.search(pattern, clause, re.I) for pattern in _SHAPES.values())
+                or re.search(r"\b(?:label|total|amount|value|result|ה?(?:תווית|סכום|כמות|ערך|תוצאה))\b",
+                             clause, re.I)):
+            return True
+    return False
+
+
+def inconsistent_integer_check(check: str, answer: str) -> bool:
+    """Flag a contradictory complete expression, never infer that its operands are authoritative."""
+    if not re.fullmatch(r"-?[0-9]{1,80}", answer) or not re.fullmatch(r"[0-9()+*/ -]{3,160}", check):
+        return False
+    value = arithmetic_result(check)
+    return value is not None and value.denominator == 1 and int(answer) != value
+
+
 def response_format(goal: str) -> ResponseFormat | None:
     """Recognize an explicit final output directive, excluding quoted examples and conditional branches."""
     masked = _QUOTED.sub(lambda m: " " * len(m[0]), goal)

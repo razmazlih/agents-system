@@ -230,6 +230,7 @@ def main():
     parser.add_argument("--automation-screenshot", type=Path, help="Optional Hebrew scheduled workflow screenshot")
     parser.add_argument("--dynamic-screenshot", type=Path, help="Optional Hebrew dynamic evaluation screenshot")
     parser.add_argument("--learning-screenshot", type=Path, help="Optional mobile Hebrew local learning capture")
+    parser.add_argument("--strategy-screenshot", type=Path, help="Optional mobile Auto/Deep selector capture")
     parser.add_argument("--workspace-screenshot", type=Path, help="Optional Hebrew workspace screenshot")
     parser.add_argument("--application-screenshot", type=Path, help="Optional synthetic equipment screenshot")
     parser.add_argument("--application-releases", type=Path, help="Fresh directory for the two verified equipment ZIPs")
@@ -255,7 +256,8 @@ def main():
     if not browser:
         parser.exit(2, "BLOCKED: install Chrome or Chromium, or specify --browser-executable.\n")
     for target in (args.approval_mobile_screenshot, args.approval_screenshot, args.login_screenshot, args.intelligence_screenshot, args.intelligence_mobile_screenshot, args.dynamic_screenshot, args.mobile_screenshot, args.code_screenshot, args.quote_screenshot, args.home_screenshot, args.screenshot, args.research_screenshot, args.memory_screenshot, args.automation_screenshot,
-                   args.workspace_screenshot, args.learning_screenshot, args.application_screenshot, args.plan_screenshot, args.plan_mobile_screenshot, args.chat_sources_screenshot,
+                   args.workspace_screenshot, args.learning_screenshot, args.strategy_screenshot, args.application_screenshot,
+                   args.plan_screenshot, args.plan_mobile_screenshot, args.chat_sources_screenshot,
                    args.chat_sources_mobile_screenshot, args.source_preview_screenshot, args.work_tools_screenshot, args.home_mobile_screenshot,
                    args.task_trace_screenshot, args.task_trace_mobile_screenshot, args.chat_visual_screenshot):
         if target:
@@ -583,16 +585,19 @@ def run_flow(args, browser, cli_path, completed):
                         FIXTURE_SOURCE_PREVIEW_SCREENSHOT=str(args.source_preview_screenshot.resolve()) if args.source_preview_screenshot else None,
                         FIXTURE_SOURCES_MOBILE_SCREENSHOT=str(args.chat_sources_mobile_screenshot.resolve()) if args.chat_sources_mobile_screenshot else None)
             open_chrome(fresh=True)
-            verify_flow("chat-routing.js", "RELAY_CHAT_ROUTING_PASS", FIXTURE_ROLE_KEY=key,
+            verify_flow("chat-routing.js", "RELAY_CHAT_ROUTING_PASS", FIXTURE_ROLE_KEY=key, FIXTURE_OPERATOR_KEY=operator,
                         FIXTURE_REVIEW_MOBILE=str(args.approval_mobile_screenshot.resolve()) if args.approval_mobile_screenshot else None)
             requests = [json.loads(line) for line in transport_log.read_text().splitlines()]
             news = ["html.duckduckgo.com", "/html/", {"q": ["תספר לי חדשות מהיום"]}]
             following = ["html.duckduckgo.com", "/html/", {"q": ["Search the web for stork migration"]}]
             secondary_news = ["mwmbl.org", "/api/v1/search/", {"s": ["תספר לי חדשות מהיום"]}]
             news_calls = requests[requests.index(news):requests.index(following)]
-            if news_calls not in ([news], [news, secondary_news]):
+            wider = ["www.bing.com", "/search", {"q": ["תספר לי חדשות מהיום"], "cc": ["il"], "setlang": ["he"]}]
+            if news_calls != [news, wider, secondary_news]:
                 raise RuntimeError("Challenged current news reached an unexpected fallback destination")
-            print("Chrome E2E passed: casual chat, current-news restraint, verified match scores, manual fallback review, "
+            if requests[requests.index(following):] != [following, following]:
+                raise RuntimeError("Repeated lookups escaped scope, or declined or disabled research sent a request")
+            print("Chrome E2E passed: direct operator search, repeated queries, scoped reviews, disabled search, verified match scores, "
                   "mobile citations, keyboard disclosure and restored research history (fixture transport).")
 
         def verify_skills():
@@ -701,7 +706,8 @@ def run_flow(args, browser, cli_path, completed):
                 fixture = export_fixture(root / "private-lab", lab_reviews, child_env)
                 verify_flow("laboratory.js", "RELAY_LAB_DASHBOARD_BROWSER_PASS", FIXTURE_LAB_RUNS=fixture,
                             FIXTURE_ADMIN_KEY=key, FIXTURE_OPERATOR_KEY=operator, FIXTURE_VIEWER_KEY=viewer,
-                            FIXTURE_LEARNING_SCREENSHOT=str(args.learning_screenshot.resolve()) if args.learning_screenshot else None)
+                            FIXTURE_LEARNING_SCREENSHOT=str(args.learning_screenshot.resolve()) if args.learning_screenshot else None,
+                            FIXTURE_STRATEGY_SCREENSHOT=str(args.strategy_screenshot.resolve()) if args.strategy_screenshot else None)
                 if client.post(route, json={}).status_code != 405:
                     raise RuntimeError("Dashboard accepted a write method")
                 original = lab_reviews.read_bytes()

@@ -169,6 +169,38 @@ class ExecutionStrengthTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(chosen.mode, mode)
             classify.assert_awaited_once()
 
+    async def test_project_recall_is_not_a_command_to_resume_software_work(self):
+        async def route(prompt, *, existing=False):
+            context = {"artifact": {"mode": "engineering"} if existing else None,
+                       "artifact_is_latest": existing, "recent": []}
+            return await select_strategy(ConversationMessage(prompt=prompt), context, gateway=None,
+                                         capacity=None, limits=self.limits)
+
+        with patch("backend.strategy_routing._classify", return_value=(("continue", "current"), None, None)) as classify:
+            for question in (
+                "Resume our studio project. What paper weight did we pick?",
+                "Continue the bridge project. Which inspection day did we agree on?",
+                "Back to the discussion: What code name did I choose?",
+                "נחזור לפרויקט הדפוס. איזה גוון בחרנו?",
+                "המשך בשיחה על הגינה. מה החלטנו לגבי ההשקיה?",
+            ):
+                for existing in (False, True):
+                    with self.subTest(question=question, existing=existing):
+                        choice = await route(question, existing=existing)
+                        self.assertEqual((choice.mode, choice.local_answer), ("auto", True))
+            classify.assert_not_awaited()
+            for request in (
+                "Continue the bridge project.",
+                "Resume our studio project. What paper weight did we pick? Update the order form.",
+                "Continue building the bridge project. Which day did we choose?",
+                "Resume our studio project. Which color did we pick and can you apply it?",
+                "המשך בפרויקט הגינה. מה החלטנו? הוסף כפתור.",
+            ):
+                with self.subTest(execution=request):
+                    choice = await route(request, existing=True)
+                    self.assertFalse(choice.local_answer)
+                    self.assertEqual(choice.mode, "engineering")
+
     async def test_followup_keeps_software_domain_and_current_language_at_dispatch(self):
         goal = "תמשיך"
         earlier = "Compare the software architectures for a Python application and evaluate their trade-offs."

@@ -10,6 +10,7 @@ from typing import Annotated
 
 from pydantic import Field, JsonValue, model_validator
 
+from .function_scope import changed_body
 from .protocol import ExecutionError, Strict
 from .repository_edits import BUILTINS, MAX_MODULE_BYTES, MAX_NODES, Module, _inspect_function, eligible_source_path, is_public_test_path, node_test_path, validate_added_python_test
 
@@ -77,25 +78,6 @@ class FrameworkBehavior(Strict):
         tree = ast.parse(content)
         return sum(isinstance(node, ast.FunctionDef) for node in ast.walk(tree))
 
-    def _function(self, content):
-        if len(content) > MAX_MODULE_BYTES:
-            raise ValueError("module size")
-        text = content.decode("utf-8")
-        if re.search(br"coding[:=]\s*[-\w.]+", b"\n".join(content.split(b"\n", 2)[:2])):
-            raise ValueError("source encoding")
-        tree = ast.parse(text)
-        values = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == self.symbol]
-        if len(values) != 1:
-            raise ValueError("a unique top level function is required")
-        fn = values[0]
-
-        def offset(line, column):
-            # Python AST columns are UTF-8 byte offsets.
-            return sum(map(len, content.splitlines(keepends=True)[:line - 1])) + column
-
-        first = fn.body[0]
-        return tree, fn, (offset(first.lineno, first.col_offset), offset(fn.end_lineno, fn.end_col_offset))
-
     def validate(self, before, after):
         """Retain the pinned module byte-for-byte outside the enrolled function body."""
         if self.node:
@@ -105,10 +87,7 @@ class FrameworkBehavior(Strict):
                 raise ExecutionError("limit", "Enrolled module exceeds the function profile")
             return
         try:
-            _, _, (old_start, old_end) = self._function(before)
-            tree, fn, (start, end) = self._function(after)
-            if before[:old_start] != after[:start] or before[old_end:] != after[end:]:
-                raise ValueError("outside enrolled function")
+            tree, fn = changed_body(before, after, self.symbol, max_bytes=MAX_MODULE_BYTES)
             if len([item for stmt in fn.body for item in ast.walk(stmt)]) > MAX_NODES:
                 raise ValueError("function size")
             if any(isinstance(n, ast.ImportFrom) and any(a.name == "*" for a in n.names) for n in ast.walk(tree)):
@@ -124,7 +103,10 @@ class FrameworkBehavior(Strict):
             # Signature bytes were retained, defaults may be framework objects. Never evaluate them here.
             checked.args.defaults = []
             checked.args.kw_defaults = [None] * len(checked.args.kwonlyargs)
-            calls = _inspect_function(checked, Module({}, {}, set()), utf8_methods=True)
+            profile = Module({}, {}, set())
+            calls = _inspect_function(checked, profile, utf8_methods=True)
+            if profile.repair_only:
+                raise ValueError("unsupported function body")
             if calls & BUILTINS & shadowed:
                 raise ValueError("global builtin shadow")
             compile(tree, "<candidate>", "exec", dont_inherit=True)

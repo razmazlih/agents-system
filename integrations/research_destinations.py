@@ -55,7 +55,7 @@ def review_scope(arguments, destinations):
                 scope["hosts"].append(host)
         elif target.startswith("Primary search: "):
             primary = target.removeprefix("Primary search: ")
-        elif target.startswith(("Additional search query: ", "Mwmbl search query: ", "Wikipedia search query: ")):
+        elif target.startswith(("Additional search query: ", "Mwmbl search query: ", "Bing search query: ", "Wikipedia search query: ")):
             value = target.partition(": ")[2]
             if target.startswith("Wikipedia search query: "):
                 value = value.removesuffix(" (read up to 512 KiB of article and citation metadata)")

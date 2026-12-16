@@ -2,6 +2,7 @@
 
 from collections import Counter
 import re
+import unicodedata
 
 CHECKLIST = {
     "exact_answer": "Return the exact requested answer without surrounding commentary.",
@@ -11,8 +12,31 @@ CHECKLIST = {
 }
 
 
+REFERENCE = re.compile(r"\[[A-Za-z][A-Za-z0-9_-]{0,31}\]")
+
+
 def input_class(prompt):
-    return "referenced" if re.search(r"\[[A-Za-z][A-Za-z0-9_-]{0,31}\]", prompt) else "plain"
+    return "referenced" if REFERENCE.search(prompt) else "plain"
+
+
+def prompt_key(case):
+    """Detect textual replays, including a relabeling of the same source references."""
+    from .evaluation import _normalize
+    text = unicodedata.normalize("NFKC", case.request["prompt"])
+    text = "".join(char for char in text if unicodedata.category(char) not in {"Cf", "Mn"})
+    labels = {}
+
+    def label(match):
+        return f"[{labels.setdefault(match[0], len(labels))}]"
+
+    return " ".join(_normalize(REFERENCE.sub(label, text)).split())
+
+
+def check_study_prompts(dataset):
+    keys = [prompt_key(case) for case in dataset.cases if "prompt" in case.request]
+    if not all(keys) or len(set(keys)) != len(keys):
+        raise ValueError("Use distinct visible and heldout study prompts")
+    return set(keys)
 
 
 def validate_policy(policy, models):
@@ -32,7 +56,7 @@ def derive_policies(dataset, repeats, alternate=None):
     if len(repeats) != 2 or any(r["split"] != "visible" or r["evidence"] != "local_model" or
                                 r["dataset_digest"] != dataset.digest or r["simulated"] for r in repeats):
         return {}, []
-    if repeats[0]["config"] != repeats[1]["config"]:
+    if repeats[0]["config"] != repeats[1]["config"] or repeats[0].get("model_protocol") != repeats[1].get("model_protocol"):
         raise ValueError("Visible reproductions must use the same incumbent")
     observations = [{r["id"]: r for r in report["cases"]} for report in repeats]
     eligible = {c.id: c for c in dataset.cases if c.split == "visible" and c.category in {"research", "answer"}}

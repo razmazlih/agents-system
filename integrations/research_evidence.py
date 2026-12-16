@@ -481,7 +481,7 @@ def assess(question, sources, claims, *, as_of=None, score_summary=None, require
                 peer = _price_peer(question, finding, by_id[finding["source"]], sources, _reference_day(question, today))
                 if peer:
                     finding["corroboration"] = peer
-        if not findings or not all("corroboration" in finding for finding in findings):
+        if findings and not all("corroboration" in finding for finding in findings):
             gaps.append(_gap("independent_source_missing"))
     complete = bool(findings and not gaps and not conflicts)
     if not findings:
@@ -520,6 +520,12 @@ def render_answer(question, sources, ledger, *, score_summary=None):
         return re.sub(r"([\\`*_{}\[\]()<>#!|~:])", r"\\\1", " ".join(value.split()))
 
     if not sources:
+        from .event_evidence import artist
+
+        if subject := artist(question):
+            return (f"לא מצאתי מועד עתידי מאומת להופעה של {literal(subject)}. "
+                    "ייתכן שיש הופעות שלא הופיעו במקורות הזמינים לי." if he else
+                    f"I could not verify a future date for {literal(subject)}. Other calendars may list shows.")
         return ("לא הצלחתי לאמת תשובה לשאלה במקורות הזמינים." if he else
                 "I could not verify an answer to the question from the available sources.")
     if ledger["status"] == "supported":
@@ -552,6 +558,8 @@ def render_answer(question, sources, ledger, *, score_summary=None):
             missing.append(_FACETS[gap["field"]][3 if he else 2] if "field" in gap else gap["literal"])
         elif gap["reason"] in {"coverage_incomplete", "incomplete_support"}:
             missing.append("כיסוי מלא של הבקשה" if he else "full coverage of the requested information")
+        elif gap["reason"] == "no_announced_date":
+            lines.append("ייתכן שיפורסמו מועדים בלוחות אחרים." if he else "Other calendars may list dates.")
         elif gap["reason"] == "independent_source_missing":
             missing.append("אימות הממצא בפרסום עצמאי נוסף" if he else "corroboration of the finding by an independent publisher")
         elif gap["reason"] == "conflict_outside_citation_limit":

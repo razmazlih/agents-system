@@ -20,6 +20,7 @@ import httpx
 from automation.triggers import stamp
 from automation.webhooks import signing_message
 from scripts.accept_engineering import stop, wait_ready
+from scripts.acceptance_profile import parse_acceptance_args
 
 PROJECT = "automation-lab"
 BASE = f"/api/projects/{PROJECT}/automations"
@@ -122,6 +123,8 @@ def exercise(client, launch, process, output, args):
             report = live_model["steps"][1]["result"]
             assert report["simulated"] is False and report["usage"]["cost_usd"] == 0
             assert PROJECT in report["text"], report
+            if args.native:
+                check_native_summary(report, args.native.profile.model)
         controls = require(client.post("/api/automations/kill-switch", json={"enabled": False}))
         assert controls["enabled"] is False
         response = client.post(f"{BASE}/{interval['id']}/run", json={"idempotency_key": "after-global-stop"})
@@ -131,9 +134,18 @@ def exercise(client, launch, process, output, args):
             "one_time": one_run, "interval_occurrence": interval_run, "interval_next_due": row["next_due"],
             "signed_synthetic_event": event_run, "replay_after_restart": replayed, "caught_up": recovered,
             "local_inference": live_model, "manual_run_denied_after_kill": True,
+            **({"native_ollama": args.native.receipt()} if args.native else {}),
         }, indent=2, ensure_ascii=False) + "\n")
     finally:
         stop(restarted)
+
+
+def check_native_summary(report, model):
+    usage = report["usage"]
+    if not (report.get("model") == model and report.get("simulated") is False
+            and type(usage.get("calls")) is int and usage["calls"] > 0
+            and type(usage.get("uncertain_calls")) is int and usage["uncertain_calls"] == 0):
+        raise RuntimeError("Scheduled local model response could not be confirmed")
 
 
 def main():
@@ -141,7 +153,7 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--model-url", help="Optional already installed local Ollama HTTP /v1 endpoint")
     parser.add_argument("--model", default="qwen2.5:7b")
-    args = parser.parse_args()
+    args = parse_acceptance_args(parser)
     args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="relay-aut-", dir="/tmp") as directory, closing(socket.socket()) as listener:
         listener.bind(("127.0.0.1", 0))
@@ -152,16 +164,20 @@ def main():
         settings = {**credentials, "DATA_DIR": str(root / "data"), "MODEL_PROVIDER": "mock"}
         if args.model_url:
             settings.update(MODEL_PROVIDER="local", MODEL_LOCAL_URL=args.model_url, MODEL_LOCAL_NAME=args.model)
+        if args.native:
+            settings.update(args.native.settings())
+        pin = args.native.profile.model if args.native else None
         (root / "acceptance_app.py").write_text(
             'import json, os\nfrom backend.app import create_app\n'
-            'def app():\n    return create_app(json.loads(os.environ["RELAY_AUTOMATION_ACCEPTANCE_SETTINGS"]))\n'
+            'def app():\n    settings, pin = json.loads(os.environ["RELAY_AUTOMATION_ACCEPTANCE_SETTINGS"])\n'
+            '    return create_app(settings, pinned_model=pin)\n'
         )
 
         def launch():
             process = subprocess.Popen([
                 sys.executable, "-m", "uvicorn", "--app-dir", directory, "--factory", "acceptance_app:app",
                 "--fd", str(listener.fileno()), "--no-access-log", "--log-level", "warning",
-            ], env={**os.environ, "RELAY_AUTOMATION_ACCEPTANCE_SETTINGS": json.dumps(settings)},
+            ], env={**os.environ, "RELAY_AUTOMATION_ACCEPTANCE_SETTINGS": json.dumps([settings, pin])},
                 pass_fds=(listener.fileno(),))
             try:
                 with httpx.Client(trust_env=False, timeout=.5) as probe:

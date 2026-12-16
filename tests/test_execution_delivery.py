@@ -217,6 +217,151 @@ class DeliveryPortTests(TestCase):
 
 
 class BrowserProtocolTests(TestCase):
+    def test_expect_checked_requires_a_boolean_and_cannot_replace_behavior(self):
+        from execution.broker import Broker
+        from execution.protocol import ExecutionError
+
+        action = {"type": "expect_checked", "selector": "#delivery", "checked": False}
+        for value in (True, False):
+            step = dict(action, checked=value)
+            self.assertEqual(BrowserCheck(actions=[step]).actions[0].model_dump(), step)
+        for update in ({"checked": 0}, {"checked": 1}, {"checked": "false"}, {"checked": None}, {"text": "true"},
+                       {"selector": "#a\n"}, {"selector": "x" * 161}, {"script": "run()"}):
+            with self.subTest(update=update), self.assertRaises(ValidationError):
+                BrowserCheck(actions=[dict(action, **update)])
+        with self.assertRaises(ValidationError):
+            BrowserCheck(actions=[{"type": "expect_checked", "selector": "#delivery"}])
+        with self.assertRaises(ValidationError):
+            BrowserCheck(actions=[action] * (MAX_BROWSER_ACTIONS + 1))
+
+        with TemporaryDirectory() as root:
+            broker = Broker(Path(root), Mock(), Mock())
+            scope = {"conversation": "a" * 32, "fresh": True}
+            base = broker.dispatch("preview", "engineering.inspect", scope)["base"]
+            with self.assertRaises(ExecutionError) as denied:
+                broker.dispatch("preview", "engineering.verify", {
+                    **scope, "base": base, "browser": {"actions": [action]},
+                    "edits": [{"path": "index.html", "content": "<input>", "expected_sha256": None}],
+                })
+            self.assertEqual(denied.exception.code, "checks_unavailable")
+            broker.sandbox.run.assert_not_called()
+
+    def test_checked_receipts_cannot_report_values_or_substitute_a_write(self):
+        action = {"type": "expect_checked", "selector": "#delivery", "checked": True}
+        check = BrowserCheck(server="node", entry="app.js", viewports=[390],
+                             actions=[action, dict(action, type="set_checked")])
+        namespace = {"__name__": "browser_driver_fixture"}
+        exec(BROWSER_DRIVER, namespace)
+        chrome = Mock()
+        chrome.action.return_value = "checked_mismatch"
+        chrome.navigate.return_value = 200
+        chrome.evaluate.return_value = 390
+        namespace["Chrome"] = Mock(return_value=chrome)
+        row = namespace["run_viewport"]("chrome", 390, check.model_dump(), 999, screenshot=True)
+        failure = {"type": "expect_checked", "passed": False, "failure_reason": "checked_mismatch"}
+        self.assertEqual(row["checks"][1:3], [failure, {"type": "set_checked", "passed": False, "skipped": True}])
+        chrome.action.assert_called_once_with(action)
+        chrome.observed_text.assert_not_called()
+        chrome.screenshot.assert_not_called()
+
+        report = {"passed": False, "error": "browser_assertion_failed", "screenshot": True,
+                  "isolated_backend": True, "viewports": [row]}
+        sandbox = Mock()
+        result = Mock(exit_code=0, duration_ms=1, artifacts={"preview.png": b"\x89PNG\r\n\x1a\nprivate"},
+                      stdout=json.dumps(report), stderr="private")
+        sandbox.run.return_value = result
+        receipt, screenshot = check_browser(sandbox, {}, check)
+        self.assertEqual(receipt["viewports"][0]["checks"][1], failure)
+        self.assertIsNone(screenshot)
+        self.assertIsNone(receipt["screenshot_sha256"])
+        self.assertNotIn("backend_log_excerpt", receipt)
+        for update in ({"observed_text": "false"}, {"checked": False}, {"expected_in_control_value": True},
+                       {"passed": True}, {"failure_reason": "value_mismatch"}, {"failure_reason": "text_mismatch"},
+                       {"failure_reason": None}, {"type": "set_checked", "failure_reason": "value_rejected"}):
+            with self.subTest(update=update):
+                row["checks"][1] = dict(failure, **update)
+                result.stdout = json.dumps(report)
+                self.assertEqual(check_browser(sandbox, {}, check)[0]["error"], "invalid_browser_receipt")
+        row["checks"][1] = dict(failure, type="set_checked")
+        result.stdout = json.dumps(report)
+        write = BrowserCheck(server="node", entry="app.js", viewports=[390], actions=[dict(action, type="set_checked")] * 2)
+        self.assertEqual(check_browser(sandbox, {}, write)[0]["error"], "invalid_browser_receipt")
+
+    def test_exact_value_is_bounded_and_cannot_replace_behavior_or_reload_evidence(self):
+        from execution.broker import Broker
+        from execution.browser import observes_page_reload
+        from execution.protocol import ExecutionError
+
+        action = {"type": "expect_value_exact", "selector": "#amount", "text": "0"}
+        for text in ("", " ", " 007 ", '"; throw new Error(); //', "x" * 256):
+            step = dict(action, text=text)
+            self.assertEqual(BrowserCheck(actions=[step]).actions[0].model_dump(), step)
+        for update in ({"text": 0}, {"text": "\0"}, {"text": "a\nb"}, {"text": "a\rb"}, {"text": "x" * 257},
+                       {"selector": ""}, {"selector": "#a\n"}, {"script": "1"}, {"type": "expect_value"}):
+            with self.subTest(update=update), self.assertRaises(ValidationError):
+                BrowserCheck(actions=[dict(action, **update)])
+        with self.assertRaises(ValidationError):
+            BrowserCheck(actions=[action] * (MAX_BROWSER_ACTIONS + 1))
+        plan = {"server": "static", "actions": [
+            {"type": "click_expect_change", "selector": "button", "result_selector": "#amount", "text": "0"},
+            {"type": "navigate", "path": "/"}, action,
+        ]}
+        self.assertFalse(observes_page_reload(plan))
+        plan["actions"][-1] = dict(action, type="expect_text_exact")
+        self.assertTrue(observes_page_reload(plan))
+
+        with TemporaryDirectory() as root:
+            broker = Broker(Path(root), Mock(), Mock())
+            scope = {"conversation": "a" * 32, "fresh": True}
+            base = broker.dispatch("preview", "engineering.inspect", scope)["base"]
+            with self.assertRaises(ExecutionError) as denied:
+                broker.dispatch("preview", "engineering.verify", {
+                    **scope, "base": base, "browser": {"actions": [action]},
+                    "edits": [{"path": "index.html", "content": "<input>", "expected_sha256": None}],
+                })
+            self.assertEqual(denied.exception.code, "checks_unavailable")
+            broker.sandbox.run.assert_not_called()
+            self.assertFalse(broker._tickets)
+
+    def test_exact_value_failure_is_private_and_stops_dependent_actions(self):
+        namespace = {"__name__": "browser_driver_fixture"}
+        exec(BROWSER_DRIVER, namespace)
+        chrome = Mock()
+        chrome.action.return_value = "value_mismatch"
+        chrome.navigate.return_value = 200
+        chrome.evaluate.return_value = 390
+        namespace["Chrome"] = Mock(return_value=chrome)
+        action = {"type": "expect_value_exact", "selector": "#amount", "text": "0"}
+        check = BrowserCheck(server="python", entry="app.py", viewports=[390],
+                             actions=[action, {"type": "click", "selector": "button"}])
+        row = namespace["run_viewport"]("chrome", 390, check.model_dump(), 999, screenshot=True)
+        failure = {"type": "expect_value_exact", "passed": False, "failure_reason": "value_mismatch"}
+        self.assertEqual(row["checks"][1:3], [failure, {"type": "click", "passed": False, "skipped": True}])
+        chrome.action.assert_called_once_with(action)
+        chrome.observed_text.assert_not_called()
+        chrome.expected_in_control_value.assert_not_called()
+        chrome.screenshot.assert_not_called()
+
+        report = {"passed": False, "error": "browser_assertion_failed", "screenshot": True,
+                  "isolated_backend": True, "viewports": [row]}
+        sandbox = Mock()
+        result = Mock(exit_code=0, duration_ms=1, artifacts={"preview.png": b"\x89PNG\r\n\x1a\nprivate"},
+                      stdout=json.dumps(report), stderr="private")
+        sandbox.run.return_value = result
+        receipt, screenshot = check_browser(sandbox, {}, check)
+        self.assertEqual(receipt["viewports"][0]["checks"][1], failure)
+        self.assertIsNone(screenshot)
+        self.assertIsNone(receipt["screenshot_sha256"])
+        self.assertNotIn("backend_log_excerpt", receipt)
+        for update in ({"observed_text": "private"}, {"expected_in_control_value": True}, {"passed": True},
+                       {"failure_reason": "text_mismatch"}, {"failure_reason": None}, {"type": "expect_text_exact"}):
+            with self.subTest(update=update):
+                row["checks"][1] = dict(failure, **update)
+                result.stdout = json.dumps(report)
+                receipt, screenshot = check_browser(sandbox, {}, check)
+                self.assertEqual(receipt["error"], "invalid_browser_receipt")
+                self.assertIsNone(screenshot)
+
     def test_background_color_requires_canonical_hex_and_sanitized_receipt(self):
         action = {"type": "expect_background_color", "selector": "#swatch", "color": "#155eef"}
         check = BrowserCheck.model_validate({"viewports": [390], "actions": [action]})
@@ -317,6 +462,54 @@ class BrowserProtocolTests(TestCase):
         receipt, screenshot = check_browser(sandbox, {}, check)
         self.assertTrue(receipt["passed"])
         self.assertEqual(screenshot, bitmap)
+
+    def test_input_previews_wait_for_all_viewports_and_api_checks(self):
+        from base64 import b64encode
+        from functools import partial
+
+        for failure in ("mobile", "desktop", "api", "ordinary", None):
+            with self.subTest(failure=failure), TemporaryDirectory() as root:
+                namespace = {"__name__": "browser_driver_fixture"}
+                exec(BROWSER_DRIVER, namespace)
+                driver = namespace["Chrome"]
+                mobile, desktop = Mock(), Mock()
+                evidence = Path(root) / "evidence"
+                preview = evidence / "preview.png"
+                bitmap = b"\x89PNG\r\n\x1a\nfixture"
+                for location, chrome in (("mobile", mobile), ("desktop", desktop)):
+                    chrome.navigate.return_value = 200
+                    chrome.evaluate.return_value = 380
+                    chrome.action.return_value = "value_mismatch" if location == failure else True
+                    if failure == "ordinary" and location == "mobile":
+                        chrome.action.return_value = "text_mismatch"
+                    chrome.call.return_value = {"data": b64encode(bitmap).decode("ascii")}
+                    chrome.screenshot.side_effect = partial(driver.screenshot, chrome)
+                chrome_lib = Mock()
+                chrome_lib.CDLL.return_value.prctl.return_value = 0
+                namespace.update(EVIDENCE=evidence, CHROMIUM=(__file__,), ctypes=chrome_lib,
+                                 Chrome=Mock(side_effect=[mobile, desktop]), wait_for_server=Mock())
+
+                def api_request(*_):
+                    self.assertFalse(preview.exists())
+                    return {"status": 200, "passed": failure != "api"}
+
+                namespace["check_api"] = api_request
+                action = "expect_text_exact" if failure == "ordinary" else "expect_value_exact"
+                check = BrowserCheck(server="python", entry="app.py",
+                                     actions=[{"type": action, "selector": "#amount", "text": "1"}],
+                                     api_checks=[{"method": "GET", "path": "/v", "status": 200, "expect": 1}])
+                report = namespace["run"](check.model_dump(), True)
+                self.assertEqual(report["passed"], failure is None)
+                expected_image = failure in (None, "ordinary")
+                self.assertEqual(report["screenshot"], expected_image)
+                self.assertEqual(preview.exists(), expected_image)
+                if failure:
+                    expected = "api_assertion_failed" if failure == "api" else "browser_assertion_failed"
+                    self.assertEqual(report["error"], expected)
+                    if failure != "api":
+                        self.assertNotIn("api_results", report)
+                if expected_image:
+                    self.assertEqual(preview.read_bytes(), bitmap)
 
     def test_viewports_use_distinct_browser_profiles(self):
         namespace = {"__name__": "browser_driver_fixture"}
@@ -559,6 +752,172 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_expect_checked_reads_live_state_without_clicking_or_dispatching_events(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        page = (b'<input id="flag" type="checkbox" checked><output id="events">0</output>'
+                b'<button id="clear">Clear</button><script src="app.js"></script>')
+        script = b"""const flag = document.querySelector('#flag');
+        const events = document.querySelector('#events');
+        for (const name of ['click', 'input', 'change']) {
+            flag.addEventListener(name, () => events.textContent = String(Number(events.textContent) + 1));
+        }
+        document.querySelector('#clear').onclick = () => { flag.checked = false; };"""
+        expect = {"type": "expect_checked", "selector": "#flag", "checked": True}
+        count = {"type": "expect_text_exact", "selector": "#events", "text": "0"}
+        check = BrowserCheck(actions=[
+            expect, {"type": "click", "selector": "#clear"}, dict(expect, checked=False), count,
+            dict(expect, type="set_checked"), expect, expect, dict(count, text="3"),
+        ])
+        report, png = check_browser(sandbox, {"index.html": page, "app.js": script}, check)
+        self.assertTrue(report["passed"], report)
+        self.assertIsNotNone(png)
+        for row in report["viewports"]:
+            self.assertEqual(row["checks"][3], {"type": "expect_checked", "passed": True})
+
+    def test_expect_checked_denies_ambiguous_hidden_disabled_wrong_and_mixed_controls(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        step = {"type": "expect_checked", "selector": "#flag", "checked": True}
+        box = '<input id="flag" type="checkbox" checked>'
+        for markup, action, reason in (
+            (box, dict(step, checked=False), "checked_mismatch"),
+            (box, dict(step, selector="#absent"), "selector_missing"),
+            (box + box, step, "selector_ambiguous"),
+            ('<div hidden>' + box + '</div>', step, "control_hidden"),
+            ('<fieldset disabled>' + box + '</fieldset>', step, "control_disabled"),
+            ('<input id="flag" type="radio" checked>', step, "control_not_fillable"),
+            (box + '<script src="mixed.js"></script>', step, "checked_mismatch"),
+            (box, {"type": "expect_text_exact", "selector": "#flag", "text": "true"}, "text_mismatch"),
+        ):
+            with self.subTest(markup=markup, action=action):
+                plan = BrowserCheck(viewports=[390], actions=[action])
+                source = {"index.html": markup.encode(), "mixed.js": b"document.querySelector('#flag').indeterminate = true;"}
+                receipt, png = check_browser(sandbox, source, plan)
+                self.assertFalse(receipt["passed"], receipt)
+                result = receipt["viewports"][0]["checks"][1]
+                self.assertEqual(result["failure_reason"], reason)
+                if action["type"] == "expect_checked":
+                    self.assertEqual(result, {"type": "expect_checked", "passed": False, "failure_reason": reason})
+                    self.assertIsNone(png)
+
+    def test_exact_value_reads_live_input_and_blocks_regressed_replay(self):
+        from execution.broker import Broker
+        from execution.engineering_checks import verification_digest
+
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        with TemporaryDirectory() as root:
+            publication = Mock()
+            publication.publish.return_value = {}
+            broker = Broker(Path(root), sandbox, publication)
+            scope = {"conversation": "a" * 32, "fresh": True}
+            html = ('<h1>Meter</h1><input id="amount" type="number" value="0">'
+                    '<input id="query" type="search"><input id="label" value=" 007 ">')
+            amount = {"type": "expect_value_exact", "selector": "#amount", "text": "0"}
+            literal = '"; document.querySelector("h1").textContent="changed"; //'
+            heading = {"type": "expect_text_exact", "selector": "h1", "text": "Meter"}
+            actions = [amount, dict(amount, selector="#label", text=" 007 "), dict(amount, selector="#query", text=""),
+                       dict(amount, type="fill", selector="#query", text=literal),
+                       dict(amount, selector="#query", text=literal), dict(amount, type="fill", text="7"),
+                       dict(amount, text="7"), heading]
+            request = {**scope, "base": broker.dispatch("preview", "engineering.inspect", scope)["base"],
+                       "edits": [{"path": "index.html", "content": html, "expected_sha256": None}],
+                       "browser": {"actions": actions, "viewports": [390, 1280]}}
+            proof = broker.dispatch("preview", "engineering.verify", request)
+            self.assertTrue(proof["ok"], proof)
+            self.assertEqual(proof["verification_sha256"], verification_digest("preview", request, []))
+            self.assertTrue(proof["browser"]["screenshot_sha256"])
+            delivered = broker.dispatch("preview", "engineering.deliver",
+                                        {"ticket": proof["ticket"], "conversation": scope["conversation"]})
+            retained = {"conversation": scope["conversation"], "revision": delivered["revision"]}
+            replay = broker.dispatch("preview", "engineering.verify", {
+                **retained, "base": broker.dispatch("preview", "engineering.inspect", retained)["base"],
+                "edits": [{"path": "index.html", "content": html.replace('value="0"', 'value="87654321"'),
+                           "expected_sha256": sha256(html.encode()).hexdigest()}],
+                "replay_previous_browser": True, "browser": {"actions": [heading]},
+            })
+            self.assertFalse(replay["ok"])
+            self.assertEqual(replay["error"], "retained_browser_replay_failed")
+            self.assertNotIn("ticket", replay)
+            self.assertNotIn("87654321", json.dumps(replay))
+            failed = replay["browser_replays"][0]
+            self.assertIsNone(failed["screenshot_sha256"])
+            self.assertEqual(failed["viewports"][0]["checks"][1]["failure_reason"], "value_mismatch")
+            publication.publish.assert_called_once()
+
+    def test_input_failure_on_a_single_viewport_keeps_the_reason_and_no_preview(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        files = {"index.html": b"""<!doctype html><meta name="viewport" content="width=device-width">
+                 <input id="amount" value="0"><script src="screen.js"></script>""",
+                 "screen.js": b"if (innerWidth < 600) document.querySelector('#amount').value = '451029';"}
+        action = {"type": "expect_value_exact", "selector": "#amount", "text": "0"}
+        for widths in ([390, 1280], [1280, 390], [1280]):
+            with self.subTest(widths=widths):
+                check = BrowserCheck(viewports=widths, actions=[action])
+                receipt, png = check_browser(sandbox, files, check)
+                self.assertEqual(receipt["passed"], 390 not in widths, receipt)
+                self.assertEqual([v["width"] for v in receipt["viewports"]], widths, receipt)
+                if len(widths) == 1:
+                    self.assertTrue(png)
+                    self.assertEqual(receipt["screenshot_sha256"], sha256(png).hexdigest())
+                else:
+                    self.assertEqual(receipt["error"], "browser_assertion_failed")
+                    self.assertIsNone(png)
+                    self.assertIsNone(receipt["screenshot_sha256"])
+                    self.assertNotIn("451029", json.dumps(receipt))
+                    steps = {v["width"]: v["checks"][1] for v in receipt["viewports"]}
+                    self.assertEqual(steps[390]["failure_reason"], "value_mismatch")
+                    self.assertTrue(steps[1280]["passed"])
+
+    def test_input_preview_with_a_failed_backend_api_check_stays_private(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        source = b"""from http.server import BaseHTTPRequestHandler, HTTPServer
+class Server(BaseHTTPRequestHandler):
+    def do_GET(self):
+        api = self.path == "/state"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json" if api else "text/html")
+        self.end_headers()
+        self.wfile.write(b'{"count":3}' if api else b'<input id="amount" value="3">')
+HTTPServer(("127.0.0.1",4173), Server).serve_forever()
+"""
+        check = BrowserCheck(server="python", entry="app.py", viewports=[390],
+                             actions=[{"type": "expect_value_exact", "selector": "#amount", "text": "3"}],
+                             api_checks=[{"method": "GET", "path": "/state", "status": 200, "expect": {"count": 4}}])
+        report, png = check_browser(sandbox, {"app.py": source}, check)
+        self.assertFalse(report["passed"])
+        self.assertEqual(report["error"], "api_assertion_failed", report)
+        self.assertTrue(report["viewports"][0]["checks"][1]["passed"])
+        self.assertIsNone(png)
+        self.assertIsNone(report["screenshot_sha256"])
+        self.assertNotIn("backend_log_excerpt", report)
+
+    def test_exact_value_denies_unsafe_inputs_and_preserves_text_semantics(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        action = {"type": "expect_value_exact", "selector": "input", "text": "7"}
+        for markup, step, reason in (
+            ('<input type="password" value="7">', action, "control_not_fillable"),
+            ('<input type="file">', dict(action, text=""), "control_not_fillable"),
+            ('<input type="unknown" value="7">', action, "control_not_fillable"),
+            ('<input type="hidden" value="7">', action, "control_hidden"),
+            ('<input readonly value="7">', action, "control_disabled"),
+            ('<fieldset disabled><input value="7"></fieldset>', action, "control_disabled"),
+            ('<input value="7"><input value="7">', action, "selector_ambiguous"),
+            ('<input value=" 7 ">', action, "value_mismatch"),
+            ('<input value="7">', dict(action, type="expect_text_exact"), "text_mismatch"),
+        ):
+            with self.subTest(markup=markup):
+                plan = BrowserCheck(viewports=[390], actions=[step])
+                receipt, png = check_browser(sandbox, {"index.html": markup.encode()}, plan)
+                self.assertFalse(receipt["passed"], receipt)
+                self.assertEqual(receipt["viewports"][0]["checks"][1]["failure_reason"], reason)
+                if step["type"] == "expect_value_exact":
+                    self.assertIsNone(png)
+
     def test_draft_probe_reads_visible_effect_without_publication(self):
         from execution.broker import Broker
 

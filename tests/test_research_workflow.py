@@ -15,6 +15,7 @@ class ApprovedResearchTests(TestCase):
     setUp = fixture.ResearchTraversalTests.setUp
     send = fixture.ResearchTraversalTests.send
     call = fixture.ResearchTraversalTests.call
+    direct = fixture.ResearchTraversalTests.direct
     question = "What is the current admission price and which entry times apply for a child visiting the Fen Hall museum today?"
 
     def setup_pages(self):
@@ -44,17 +45,12 @@ class ApprovedResearchTests(TestCase):
         self.transport.request = request
         return observed, official
 
-    def test_missing_conditions_trigger_the_exact_reviewed_query_and_cite_read_source(self):
+    def test_missing_conditions_trigger_the_exact_planned_query_and_cite_read_source(self):
         observed, official = self.setup_pages()
-        run = self.send(self.question)
-        review = self.call("GET", run)["plan"]["approval"]
+        completed = self.direct(self.question)
         second = refinement(self.question)
         self.assertIsNotNone(second)
-        self.assertIn(refinement_scope(second), review["destinations"])
-        self.assertEqual(observed, [])
-        self.call("POST", "/integrations/approvals/" + review["id"] + "/decision", {"approve": True})
-        completed = self.call("GET", run)
-        self.assertEqual(completed["status"], "completed", completed["error"])
+        self.assertIn(refinement_scope(second), completed["plan"]["web_search"]["destinations"])
         result = completed["result"]
         self.assertEqual([parse_qs(urlsplit(url).query)["q"][0] for url in observed
                           if urlsplit(url).hostname == "html.duckduckgo.com"], [self.question, second])
@@ -65,33 +61,28 @@ class ApprovedResearchTests(TestCase):
         self.assertEqual(trace["model_usage"]["calls"], 0)
 
     def test_review_rejection_and_limited_standing_consent_cannot_send_a_variant(self):
-        import time
         observed, _ = self.setup_pages()
-        run = self.send(self.question)
+        mixed = self.call("GET", self.send(self.question + " Include all ages."))
+        self.assertEqual(mixed["error"]["code"], "research_public_question_required")
+        self.assertNotIn("approval", mixed["plan"])
+        self.assertEqual(self.call("GET", "/integrations")["approvals"], [])
+        run = self.send("Check https://museum.example.org/admission")
         review = self.call("GET", run)["plan"]["approval"]
+        self.assertEqual(review["status"], "pending")
+        self.assertEqual(observed, [])
         self.call("POST", "/integrations/approvals/" + review["id"] + "/decision", {"approve": False})
+        self.assertEqual(self.call("GET", run)["error"]["code"], "research_denied")
         self.assertEqual(observed, [])
         self.call("POST", "/integrations/chat-search/policy", {"enabled": True})
         self.app.state.integrations.research_limits = ResearchLimits(pages=3)
-        run = self.send(self.question)
-        deadline = time.monotonic() + 4
-        while time.monotonic() < deadline:
-            record = self.call("GET", run)
-            if record["status"] in {"completed", "failed"}:
-                break
-            time.sleep(.01)
-        self.assertEqual(record["status"], "completed", record)
-        self.assertFalse(any("Additional search query:" in target for target in record["plan"]["approval"]["destinations"]))
+        record = self.direct(self.question)
+        self.assertFalse(any("Additional search query:" in target for target in record["plan"]["web_search"]["destinations"]))
         self.assertEqual(record["result"]["research"]["trace"]["searches"], 1)
 
     def test_page_budget_includes_failures_and_preserves_partial_sources(self):
         observed, _ = self.setup_pages()
         self.app.state.integrations.research_limits = ResearchLimits(pages=1)
-        run = self.send(self.question)
-        review = self.call("GET", run)["plan"]["approval"]
-        self.call("POST", "/integrations/approvals/" + review["id"] + "/decision", {"approve": True})
-        record = self.call("GET", run)
-        self.assertEqual(record["status"], "completed", record)
+        record = self.direct(self.question)
         trace = record["result"]["research"]["trace"]
         self.assertEqual((trace["page_reads"], trace["stop_reason"]), (1, "page_budget"))
         self.assertNotIn("https://museum.example.org/admission", observed)

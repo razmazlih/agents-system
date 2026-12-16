@@ -581,6 +581,16 @@ class ResearchSourceTests(unittest.IsolatedAsyncioTestCase):
             self.url, transport=_ProviderTransport((status, media, payload)),
         )
 
+    async def test_markup_only_lead_is_not_the_citation_title_or_an_instruction_to_parse_html(self):
+        for media in ("text/plain", "text/markdown"):
+            content = b'<div class="brand">\nThe route is open.\n</div>'
+            source = await self.read(200, media, content)
+            self.assertEqual(source["title"], "bulletin.example")
+            self.assertEqual(source["text"], content.decode())
+            self.assertEqual(source["sha256"], hashlib.sha256(content).hexdigest())
+            plain = await self.read(200, media, b"Adults < 25 and children > 5\nSeasonal tariff")
+            self.assertEqual(plain["title"], "Adults < 25 and children > 5")
+
     async def test_html_table_and_explicit_dates_survive_extraction(self):
         page = b"""<html><head><title>Tariffs</title>
         <meta property="article:published_time" content="2025-06-19">

@@ -8,7 +8,7 @@ import logging
 import re
 import sqlite3
 from collections import deque
-from contextlib import nullcontext
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from decimal import Decimal
 
@@ -17,14 +17,16 @@ from backend.chat_research import select_research_query, submit_research
 from backend.extensions import execution_capabilities
 from backend.local_page import run_local_page
 from backend.pending_delivery import publish_pending_deliveries
+from backend.schemas import valid_runtime_route
 from memory.conversation_research import cancel_review
 from execution.protocol import ExecutionError, source_path
 from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, AttemptLimit, ConversationConflict
 from memory.continuity import compact
 from memory.store import packed
 from models import BudgetExceeded, ModelError, ProviderIdentityError, ProviderUnavailable, RunBudget
+from models.thermal_recovery import ThermalRecovery
 from orchestration.capacity import EngineUnavailable, JobCapacity
-from orchestration.adaptive import DYNAMIC_MODEL_CALLS
+from orchestration.adaptive import DYNAMIC_MODEL_CALLS, TruncatedAnswer, auto_graph_requested, history_scope
 from orchestration.candidate_loop import CandidateRecoveryExhausted
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
 from orchestration.exact_checks import arithmetic_result
@@ -114,11 +116,14 @@ class _Dispatch:
     cancel_actor: str | None = None
     token_ceiling: int | None = None
     timeout_seconds: float | None = None
-    runtime_route: tuple[int, str] | None = None
 
 
 class WorkflowStalled(InvalidTask):
     pass
+
+
+class InactiveRuntimePolicy(Exception):
+    """A revoked dispatch must never be treated as a repairable plan error."""
 
 
 def _failure(error):
@@ -144,6 +149,9 @@ def _failure(error):
                     "message": _TRANSIENT_UNAVAILABLE[error.reason]
                     or "Requested model route is unavailable",
                     "retryable": True}
+    if isinstance(error, TruncatedAnswer):
+        return {"code": "verification_failed", "reason": "output_limit", "retryable": True,
+                "message": _TRANSIENT_UNAVAILABLE["output_limit"]}
     if isinstance(error, AnswerLanguageError):
         return {"code": "verification_failed", "reason": "response_language", "retryable": True,
                 "message": "The model could not answer in the requested language"}
@@ -155,7 +163,7 @@ def _failure(error):
         (AttemptLimit, "attempt_limit", "A step reached its lifetime attempt limit", False),
         (InvalidReport, "verification_failed", "The model response could not be verified", True),
         (WorkflowStalled, "workflow_stalled", "The adaptive workflow could not resolve a required dependency", False),
-        (InvalidTask, "invalid_plan", "The saved plan is incompatible with current execution policy", False),
+        ((InvalidTask, InactiveRuntimePolicy), "invalid_plan", "The saved plan is incompatible with current execution policy", False),
         (PermissionError, "denied", "Run capability denied", False),
         (ModelError, "model_error", "The local model route could not complete the request", False),
     )
@@ -238,12 +246,11 @@ class ConversationRuns:
             raise EngineUnavailable("Scheduler unavailable")
         self.capacity.require_space()
 
-    def _dispatch(self, record, *, token_ceiling=None, timeout_seconds=None, runtime_route=None):
+    def _dispatch(self, record, *, token_ceiling=None, timeout_seconds=None):
         run_id = record["id"]
         self.capacity.admitted()
         task = asyncio.create_task(self._drive(record), name=run_id)
-        self._jobs[run_id] = _Dispatch(task, token_ceiling=token_ceiling, timeout_seconds=timeout_seconds,
-                                       runtime_route=runtime_route)
+        self._jobs[run_id] = _Dispatch(task, token_ceiling=token_ceiling, timeout_seconds=timeout_seconds)
         task.add_done_callback(self._finished)
         return record
 
@@ -268,9 +275,9 @@ class ConversationRuns:
             raise InvalidTask("Unknown execution strength")
         if runtime_route is not None:
             family, language = runtime_route
-            if (mode != "dynamic" or strength != "medium" or replies or type(family) is not int
-                    or not 1 <= family <= 10 or language not in ("en", "he")):
-                raise InvalidTask("A runtime family and language require a medium dynamic conversation")
+            if not valid_runtime_route(mode, strength, replies, family, language):
+                raise InvalidTask("A runtime family and language require Dynamic/Medium or Auto/Deep without quotes")
+            submission_diagnostic = {**(submission_diagnostic or {}), "runtime_route": [family, language]}
         engineering = mode == "engineering"
         repository = mode == "repository"
         plan = None
@@ -354,8 +361,7 @@ class ConversationRuns:
             self.limits.max_tokens,
             actor=actor, engineering=engineering, plan=plan, replies=replies, strength=strength,
             delivery_route=delivery_route, routing_usage=routing_usage, submission_diagnostic=submission_diagnostic,
-            **({"submission": submission} if submission else {})),
-            runtime_route=runtime_route)
+            **({"submission": submission} if submission else {})))
 
     async def resume(self, project, conversation, run_id, *, actor, max_additional_tokens=None, timeout_seconds=None):
         record = self.store.run(project, conversation, run_id)
@@ -422,9 +428,11 @@ class ConversationRuns:
                 if strategy in {"repository", "application"}:
                     lifetime = min(lifetime, record["plan"]["timeout_seconds"])
                 dynamic = record["mode"] == "dynamic" or (record.get("plan") or {}).get("mode") == "dynamic"
+                tagged = (record.get("submission_receipt") or {}).get("runtime_route")
                 # The initial dispatch inherits intent-routing time. Execution and
-                # dynamic graphs also retain their cumulative deadline on resume.
-                if record["dispatches"] == 1 or strategy in {"repository", "application", "engineering"} or dynamic:
+                # tagged requests keep their deadline even before a graph exists.
+                if (record["dispatches"] == 1 or strategy in {"repository", "application", "engineering"}
+                        or dynamic or tagged):
                     remaining = lifetime - record["usage"].get("elapsed_ms", 0) / 1000
                     if remaining <= 0:
                         raise BudgetExceeded("The run used its cumulative execution time")
@@ -441,6 +449,8 @@ class ConversationRuns:
                         budget.limit_calls(self.model_call_limit)
                     if record["mode"] == "dynamic":
                         budget.limit_calls(DYNAMIC_MODEL_CALLS)
+                    if strategy == "engineering" and record["dispatches"] == 1 and job.token_ceiling is None:
+                        budget.thermal_recovery = ThermalRecovery(self.capacity.spare_foreground_slot)
                     result = await self._execute(record, budget, retrieve_memory=job.token_ceiling is None)
                 if job.stop_status is not None:
                     raise asyncio.CancelledError
@@ -582,7 +592,10 @@ class ConversationRuns:
                     return {"answer": exact.message(), "sources": [], "simulated": False,
                             "verification": {"status": "needs_review", "criteria": [], "fallback": False}}
                 goal = exact.expression
-        context = self.store.context(conversation, run_id) if exact is None and not read_only else []
+        history_policy = "thread" if engineering or replies else history_scope(goal)
+        context = []
+        if exact is None and not read_only and history_policy != "fresh":
+            context = self.store.context(conversation, run_id, user_only=history_policy == "user")
         runner = self.engineering if engineering else self.orchestrator
         if runner is None:
             raise ExecutionError("broker_unavailable", "Software engineering requires the local execution broker")
@@ -606,6 +619,10 @@ class ConversationRuns:
 
         async def publish(fragment):
             nonlocal visible_partial
+            # A governed call can finish after withdrawal. Publish its answer
+            # only through the final transcript after approval is rechecked.
+            if assignment:
+                return
             # Keep the visible draft in place while retries produce the final transcript answer.
             if correcting_answer:
                 return
@@ -620,7 +637,7 @@ class ConversationRuns:
         memory = None
         compaction = None
         if self.memory and exact is None and not read_only:
-            compaction = compact(self.database, conversation, run_id)
+            compaction = compact(self.database, conversation, run_id) if history_policy != "fresh" else None
             if compaction:
                 context.insert(0, {"role": "compacted", "content": packed(compaction, 8192)})
                 emit("context.compacted", {"before_message": compaction["before_message"],
@@ -629,7 +646,8 @@ class ConversationRuns:
                 memory = checkpoints["design"].get("consulted_memory")
             elif retrieve_memory:
                 previous = next((row["content"] for row in reversed(context) if row["role"] == "user"), "")
-                query = goal[:390] + (" " + previous[:100] if previous else "")
+                # Prior text is a search hint for a continuing thread only.
+                query = goal[:390] + (" " + previous[:100] if previous and history_policy == "thread" else "")
                 remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens
                 memory = await self.memory.evidence(
                     record["project"], query, (remaining - len(goal)) // 5, shared_query=goal[:390],
@@ -642,19 +660,47 @@ class ConversationRuns:
                 ]})
         assignment = None
         previous = (self.store.planned_runtime_policy(run_id)
-                    if record["plan"] and record["mode"] == "dynamic" else None)
-        policy_route = job.runtime_route
+                    if record["plan"] and record["mode"] in ("dynamic", "auto") else None)
+        if (previous and record["mode"] == "auto" and previous.get("applied") is False
+                and record["plan"].get("mode") != "dynamic"):
+            # A saved Auto fallback used the default strategy. Its fixed work
+            # remains resumable after withdrawal of the abandoned graph policy.
+            previous = None
+        policy_route = None
         if previous:
             policy_route = (previous["scope"]["family"], previous["scope"]["language"])
+        elif record["plan"] is None:
+            # The validated submission survives cancellation before plan publication.
+            policy_route = tuple((record.get("submission_receipt") or {}).get("runtime_route", ()))
+        if record["mode"] == "auto" and policy_route and not previous:
+            if (exact is not None or record["strength"] != "deep" or replies or selection_problem(goal) is not None
+                    or not auto_graph_requested(goal, runner.registry, record["strength"])):
+                policy_route = None
         if self.runtime_policies and policy_route:
             seconds = job.timeout_seconds or self.limits.timeout_seconds
             if int(seconds) == seconds:
                 assignment = await self.runtime_policies.select(record["project"], policy_route, runner,
-                                                                budget.max_tokens, int(seconds))
+                                                                budget.max_tokens, int(seconds), mode=record["mode"])
         if previous and (not assignment or previous["id"] != assignment["id"]):
             raise InvalidTask("The saved runtime policy is no longer active or compatible")
-        model = assignment["scope"]["model"] if assignment else None
-        with runner.gateway.pin_runtime_model(model) if model else nullcontext():
+
+        async def check_approval():
+            if not await asyncio.to_thread(
+                    self.runtime_policies.still_active, record["project"], assignment, runner.strategy):
+                raise InactiveRuntimePolicy()
+
+        async def check_assignment():
+            if not assignment:
+                return
+            if not await asyncio.to_thread(self.runtime_policies.identity_current, runner.gateway, assignment):
+                raise ProviderIdentityError("Runtime policy model or source identity changed")
+            await check_approval()
+
+        with ExitStack() as pins:
+            if assignment:
+                scope = assignment["scope"]
+                pins.enter_context(runner.gateway.pin_runtime_model(
+                    scope["model"], digest=scope["model_digest"], before_dispatch=check_approval))
             if record["plan"] is None:
                 emit("run.stage", {"stage": "plan"})
                 options = {"strength": record["strength"]} if record.get("strength") else {}
@@ -672,8 +718,16 @@ class ConversationRuns:
                 plan = parse_plan(raw_plan)
                 runtime_trace = None
                 if assignment:
-                    runtime_trace = {"id": assignment["id"], "version": assignment["version"], "applied": True,
+                    # Dynamic retains the strategy's worker cap in a fixed
+                    # fallback. Auto abandons the strategy with its graph.
+                    applied = record["mode"] == "dynamic" or isinstance(plan, DynamicGoalPlan)
+                    runtime_trace = {"id": assignment["id"], "version": assignment["version"],
+                                     "applied": applied,
                                      "mode": plan.mode, "scope": assignment["scope"]}
+                    if not applied:
+                        pins.close()
+                        assignment = None
+                    await check_assignment()
                 self.store.set_plan(run_id, raw_plan, runtime_policy=runtime_trace)
             else:
                 plan = parse_plan(record["plan"])
@@ -683,17 +737,16 @@ class ConversationRuns:
 
             async def execute(step, active_plan):
                 await self._execute_node(runner, record, active_plan, step, goal, context, budget, checkpoints,
-                                         emit, memory, reference, publish, exact=exact)
+                                         emit, memory, reference, publish, check_assignment, exact=exact)
 
             if isinstance(plan, DynamicGoalPlan):
                 budget.limit_calls(DYNAMIC_MODEL_CALLS)
-                plan = await self._execute_graph(record, plan, goal, budget, checkpoints, emit, execute)
+                plan = await self._execute_graph(record, plan, goal, budget, checkpoints, emit, execute,
+                                                 check_assignment)
             else:
                 resources = getattr(getattr(runner, "gateway", None), "resources", None)
                 await self._execute_fixed(plan, checkpoints, execute, resources=resources)
-            if assignment:
-                if not await asyncio.to_thread(self.runtime_policies.identity_current, runner.gateway, assignment):
-                    raise ProviderIdentityError("Runtime policy model or source identity changed")
+            await check_assignment()
         result = checkpoints[plan.nodes[-1].id]
         if not isinstance(result.get("answer"), str) or not result["answer"].strip():
             raise InvalidReport("Final step did not provide a verified answer")
@@ -748,7 +801,7 @@ class ConversationRuns:
                     group.create_task(execute(step, plan))
             pending = [step for step in pending if step.id not in checkpoints]
 
-    async def _execute_graph(self, record, plan, goal, budget, checkpoints, emit, execute):
+    async def _execute_graph(self, record, plan, goal, budget, checkpoints, emit, execute, check_assignment):
         run_id = record["id"]
 
         async def run_step(step, active_plan):
@@ -771,11 +824,13 @@ class ConversationRuns:
                 failures = [step for step in plan.nodes if step.purpose != "repair" and step.id not in covered
                             and step.id in checkpoints and checkpoint_outcome(checkpoints[step.id]) == "failed"]
                 if failures and self.store.claim_replan(run_id, failures[0].id):
+                    await check_assignment()
                     previous = plan
                     failed = failures[0]
                     revised = await self.orchestrator.replan(
                         plan, failed, goal, checkpoints, budget, emit, strength=record.get("strength"))
                     if revised is not None:
+                        await check_assignment()
                         self.store.revise_plan(run_id, previous.as_data(), revised.as_data(),
                                                {"revision": revised.revision, "node_id": failed.id,
                                                 "reason": "A required contribution failed."})
@@ -808,12 +863,13 @@ class ConversationRuns:
         return plan
 
     async def _execute_node(self, runner, record, plan, step, goal, context, budget, checkpoints, emit, memory,
-                            reference, publish, *, exact=None):
+                            reference, publish, check_assignment, *, exact=None):
         run_id = record["id"]
         meta = {"node_id": step.id, "agent": step.agent}
         prior = {key: checkpoints[key] for key in step.dependencies}
         try:
             for retry in range(self.limits.max_retries + 1):
+                await check_assignment()
                 attempt = self.store.begin_node(run_id, step.id, step.agent)
                 try:
                     retrieved = {"memory": memory} if memory and memory["items"] else {}
@@ -859,6 +915,7 @@ class ConversationRuns:
                         not isinstance(result.get("answer"), str) or not result["answer"].strip()
                     )):
                         raise InvalidReport("Execution step did not return a valid checkpoint")
+                    await check_assignment()
                     self.store.checkpoint(run_id, step.id, step.agent, result)
                     checkpoints[step.id] = result
                     return

@@ -26,7 +26,7 @@ class WriteNotSent(IntegrationError):
 
 
 def mutating_action(kind, name, effect):
-    # Web searches can disclose a query and require review, but only retrieve data.
+    # Web searches can disclose a query. They only retrieve data.
     return effect != "read" and not (kind == "web" and name in {"search", "research.run"})
 
 

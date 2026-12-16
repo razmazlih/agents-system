@@ -1,5 +1,6 @@
 """Bounded, revision-bound model decisions over the broker's repository maintenance surface."""
 
+import ast
 import asyncio
 import copy
 from dataclasses import replace
@@ -37,10 +38,23 @@ PATCH_POLICY_GUIDANCE = {
                        "imports, library calls, top-level effects and changes to tests."),
     "test_profile": "Leave frozen tests unchanged. Any approved new test must use the static assertion profile.",
 }
+PYTHON_LOOPS = "Iterate over items directly or with enumerate or zip. Only literal integers are allowed in range()."
 PYTHON_EDIT_GUIDANCE = (
     "For Python edits, use arithmetic, ordinary conditions and existing approved local imports or helpers. "
-    "The permitted builtins are " + ", ".join(sorted(BUILTINS)) + "."
+    + PYTHON_LOOPS + " Use local assignments and comprehensions. Avoid while, lambda and mutating methods. "
+    "The other permitted builtins are " + ", ".join(sorted(BUILTINS - {"range"})) + "."
 )
+SOURCE_ALTERNATIVES = {
+    "python_range": (
+        "Rewrite the loop without any range call. Use 'for item in items:' or "
+        "'for index, item in enumerate(items):' and test any index condition inside the loop."
+    ),
+    "python_mutation": (
+        "Use a different algorithm. Keep state in scalar local variables and update them as you iterate. "
+        "Construct any new collection with a comprehension or concatenation. "
+        "Never call append, use indexed assignment or modify an input."
+    ),
+}
 REVIEW_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["accept", "reason"],
     "properties": {"accept": {"type": "boolean"}, "reason": {"type": "string", "minLength": 1, "maxLength": 360}},
@@ -74,7 +88,8 @@ ACT = POLICY + (
     'If baseline checks are requested and verification is null, choose verify before editing. '
     'After inspecting the relevant source, choose patch when you have enough evidence. Patches apply in order '
     'to the current candidate. The search must cover all old lines being replaced. Do not replace only a '
-    'function declaration when also supplying a new body. For an authorized new file use an empty search. '
+    'function declaration when also supplying a new body. Use a single edit for a multiline replacement. '
+    'Never include unchanged edits. Only an authorized new file can have an empty search. '
     'A patch automatically runs the frozen checks. Patch entries must use editable_paths. '
     'Omit test edits unless the exact new test path is in editable_paths. Original tests, policies and dependencies are immutable. '
     'If development.authorization_request is present, {"action":"request_dependencies"} records a request '
@@ -85,6 +100,15 @@ COMPACT_ACT = POLICY + (
     'verify, diff, stop or {"action":"patch","edits":[{"path":"...","search":"exact","replacement":"..."}]}. '
     'Read existing targets first. Only edit editable_paths. Frozen checks run after each patch.'
 )
+BODY_RETRY = POLICY + (
+    'Choose one action. You may inspect, stop, or submit a patch with one edit. '
+    'For a patch, provide path, the exact original function as search, and body_lines, '
+    'an array of indented lines of Python for the entire new body. Start each line with '
+    'four spaces per indentation level. Omit the signature. The application keeps it unchanged '
+    'and joins lines with newlines. Only edit the permitted path. Frozen checks run after a patch.'
+)
+MAX_BODY_LINES = 80
+MAX_LINE_LENGTH = 512
 REVIEW = POLICY + (
     'Independently review the candidate diff against the operator task and frozen test receipt. '
     'Check the new behavior against the current request and relevant earlier context. '
@@ -162,12 +186,19 @@ def development_summary(value):
             "packages": rows, **revisions, "authorization_request": request}
 
 
+def _source_rule(error):
+    """Map an exact broker diagnostic to a fixed rule without retaining rejected source."""
+    if error.category == "source_profile":
+        for code in SOURCE_PROFILE_DIAGNOSTICS:
+            if str(error) == f"{SOURCE_PROFILE_ERROR} ({code})":
+                return code
+    return None
+
+
 def patch_policy_guidance(error):
     guidance = PATCH_POLICY_GUIDANCE[error.category]
-    if error.category == "source_profile":
-        for code, diagnostic in SOURCE_PROFILE_DIAGNOSTICS.items():
-            if str(error) == f"{SOURCE_PROFILE_ERROR} ({code})":
-                return f"{diagnostic} {guidance}"
+    if code := _source_rule(error):
+        return f"{SOURCE_PROFILE_DIAGNOSTICS[code]} {SOURCE_ALTERNATIVES.get(code, guidance)}"
     return guidance
 
 
@@ -305,6 +336,62 @@ def source_observation(observed, action, revision, *, pinned=False):
     record["end_offset"] = observed.get("end_offset", action["offset"] + len(observed["content"]))
     record["content"] = observed["content"]
     return record
+
+
+def _retry_anchor(state):
+    """Constrain a retry to one already-visible, small function's old text.
+
+    This is a decoding hint only. Exact-match dispatch and the broker's
+    independent scope, source and verification checks remain mandatory.
+    """
+    paths = state["editable_paths"]
+    if len(paths) != 1 or state["edits"] or not paths[0].endswith(".py"):
+        return None
+    path, revision = paths[0], state["candidate_revision"]
+    shown = state.get("shown_coverage", {}).get(key([revision, path]), [])
+    for page in reversed(state["read_context"]):
+        if (page.get("candidate_revision") != revision or page.get("path") != path
+                or page.get("offset") != 0 or page.get("next_offset", 0) is not None):
+            continue
+        text = page["content"]
+        if (page.get("end_offset") != len(text) or shown != [[0, len(text)]]
+                or sha256(text.encode()).hexdigest() != page.get("sha256")
+                or len(json.dumps(text)) > 512 or "\r" in text):
+            continue
+        lines = text.splitlines()
+        if (len(lines) < 2 or not lines[0].startswith("def ") or not lines[0].endswith(":")
+                or "#" in text or not all(not line or line.startswith(" ") for line in lines[1:])):
+            continue
+        try:
+            tree = ast.parse(text)
+        except (ValueError, SyntaxError, RecursionError):
+            continue
+        if len(tree.body) != 1 or not isinstance(tree.body[0], ast.FunctionDef):
+            continue
+        function = tree.body[0]
+        if ast.get_docstring(function) is None and not any(
+                node is not function and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                for node in ast.walk(function)):
+            return text.rstrip("\n")
+    return None
+
+
+def _retry_edit(proposal, anchor):
+    """Translate a bounded line proposal into the usual untrusted, exact patch."""
+    if proposal.get("action") != "patch":
+        return proposal
+    edits = proposal.get("edits")
+    edit = edits[0] if type(edits) is list and len(edits) == 1 else None
+    if (type(edit) is not dict or set(edit) != {"path", "search", "body_lines"}
+            or edit["search"] != anchor):
+        raise _ActionFormat("invalid_edit_fields", "Use one exact edit against the current source.")
+    lines = edit["body_lines"]
+    if (type(lines) is not list or not 1 <= len(lines) <= MAX_BODY_LINES
+            or any(not isinstance(line, str) or len(line) > MAX_LINE_LENGTH or
+                   (line and (not line.startswith(" ") or line.splitlines() != [line])) for line in lines)):
+        raise _ActionFormat("invalid_edit_text", "Use indented Python lines with no embedded line breaks.")
+    replacement = "\n".join([anchor.split("\n", 1)[0], *lines])
+    return dict(proposal, edits=[dict(path=edit["path"], search=anchor, replacement=replacement)])
 
 
 def _cached_page(state, action):
@@ -547,6 +634,8 @@ class _Iteration:
         if args and set(paths) != set(args["editable_paths"]):
             raise ExecutionError("denied", "Broker returned an unexpected editable scope")
         constraints = repository_constraints(self.goal)
+        self.body_only = None
+        self.no_imports = False
         existing = {f["path"] for f in receipt["files"]}
         if not self.scope.get("test_only"):
             if constraints.blocked:
@@ -558,6 +647,22 @@ class _Iteration:
                 if not 1 <= len(paths) <= 24:
                     raise ExecutionError("scope_denied", "Choose between one and 24 permitted edit paths")
                 self.scope = dict(self.scope, editable_paths=paths)
+            self.body_only = constraints.body_only
+            self.no_imports = constraints.no_imports
+            if constraints.fixed_signature and not self.body_only:
+                # The inspection index may be truncated. Only an unambiguous,
+                # parsed symbol may narrow the path. The broker re-parses both
+                # modules and compares every byte outside the function body.
+                symbols = receipt.get("symbols")
+                if (len(paths) != 1 or not isinstance(symbols, list) or not 1 <= len(symbols) < 24
+                        or not all(isinstance(row, dict) and isinstance(row.get("path"), str)
+                                   and isinstance(row.get("symbol"), str) for row in symbols)):
+                    raise ExecutionError("scope_denied", "Provide a single function name and a complete symbol index")
+                local = [row for row in symbols if row["path"] == paths[0]]
+                if (len(local) != 1 or local[0].get("approximate") is not False
+                        or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", local[0]["symbol"])):
+                    raise ExecutionError("scope_denied", "Name a single function whose signature must stay unchanged")
+                self.body_only = local[0]["symbol"]
         original = receipt.get("source_sha256")
         if not isinstance(original, str) or not BASE.fullmatch(original):
             raise InvalidReport("Missing original source fingerprint")
@@ -670,6 +775,10 @@ class _Iteration:
         args = {"base": self.s["base"], "edits": self.s["edits"]}
         if self.scope.get("editable_paths") is not None:
             args["editable_paths"] = self.s["editable_paths"]
+        if self.body_only:
+            args["body_only"] = self.body_only
+        if self.no_imports:
+            args["no_imports"] = True
         return args
 
     def charge_model(self):
@@ -873,9 +982,26 @@ class _Iteration:
                        "are in the current file. Removed lines are gone. Anchor the correction to the current file.")
         if s["stage"] == "act" and any(path.endswith(".py") for path in s["read_paths"]):
             system += "\n" + PYTHON_EDIT_GUIDANCE
+        if self.body_only:
+            system += (f"\nOnly the function body of {self.body_only} may change. Keep the signature and all "
+                       "surrounding source bytes unchanged.")
+        if s["stage"] == "act" and (rule := SOURCE_PROFILE_DIAGNOSTICS.get(s.get("source_rule"))):
+            # A later hunk mismatch does not undo a restriction on this revision.
+            system += "\nPrevious patch rejected. " + rule
+            if alternative := SOURCE_ALTERNATIVES.get(s["source_rule"]):
+                system += " " + alternative + " Propose a changed replacement using the original source as the search."
+            if s["observation"].get("reconsider") and not s.get("action_format"):
+                system += ("\nTwo edits failed the same source rule. Start your JSON with a one-item plan naming "
+                           "a different approach that avoids the rejected operation. Then give one action. "
+                           "The rejected edits never changed the file. If patching, give one complete changed "
+                           "replacement. Copy a unique contiguous search block from recent_reads. Preserve "
+                           "unrelated lines. Never split out unchanged lines as separate edits or omit the body.")
+                if response_schema and _retry_anchor(s):
+                    system += " Put the new body only in body_lines. Keep one physical line per entry."
         if s.get("repair_only") and not s["edits"]:
-            system += ("\nThe following source needs repair before it can run. Rewrite variable range loops "
-                       "using direct iteration, zip or enumerate while fixing the requested behavior: "
+            system += ("\nThe following source needs repair before it can run. In the same patch, remove any unused "
+                       "standard-library import, replace variable range loops with direct iteration, zip or enumerate, "
+                       "and rewrite any map call as a comprehension, as applicable while fixing the requested behavior: "
                        + packed(s["repair_only"][:5]))
         native_enabled = getattr(self.runner.gateway, "supports_native_tools", False) is True
         has_source = bool(s["read_paths"] or s.get("source_coverage"))
@@ -894,11 +1020,12 @@ class _Iteration:
         native = s["stage"] == "act" and native_enabled and not (correction or has_source)
         native_tools = (action_tool(s),) if native else ()
         minimum = min(agent.max_output_tokens, 384 if s["stage"] == "act" else 192)
-        if s["model_calls"] == 0 and getattr(self.runner.gateway, "refresh_local_models", None):
+        reserve_edit = s["stage"] == "act" and (has_source or cutoff)
+        # Source reads can outlive the Mac telemetry cache. Refresh before
+        # sizing the prompt, while keeping the final gateway admission mandatory.
+        if (not s["model_calls"] or reserve_edit) and getattr(self.runner.gateway, "refresh_local_models", None):
             await self.runner.gateway.refresh_local_models()
         preview = getattr(self.runner.gateway, "request_output_limit", None)
-
-        reserve_edit = s["stage"] == "act" and (has_source or cutoff)
 
         def build_prompt(*, require_read=False):
             data = self.model_input(system, agent, route, minimum, native_tools, response_schema,
@@ -936,7 +1063,7 @@ class _Iteration:
         # from the instructions and then the schema before shrinking the edit.
         preferred = agent.max_output_tokens if cutoff else minimum
         if allowance < preferred and s["stage"] == "act":
-            system = system.replace(ACT, COMPACT_ACT, 1).replace("\n" + PYTHON_EDIT_GUIDANCE, "")
+            system = system.replace(ACT, COMPACT_ACT, 1).replace("\n" + PYTHON_EDIT_GUIDANCE, "\n" + PYTHON_LOOPS)
             prompt, allowance = build_prompt(require_read=response_schema is None)
         if response_schema is not None and allowance < preferred:
             # Preserve the complete review diff or the latest source observation.
@@ -1094,7 +1221,9 @@ class _Iteration:
                 # The existing format retry uses the same closed action schema as
                 # native proposals, without asking Ollama to dispatch a tool.
                 denied_read = s["observation"].get("read_denied")
-                retry = s.get("action_format") or s["observation"].get("warning") or denied_read
+                reconsider = s["observation"].get("reconsider") and not s.get("action_format")
+                anchor = None
+                retry = s.get("action_format") or s["observation"].get("warning") or denied_read or reconsider
                 schema = (action_tool(s).parameters if retry and getattr(self.runner.gateway, "uses_ollama", False) is True
                           else None)
                 if (schema and denied_read and not s["edits"] and not s.get("checkout") and s["inventory"]
@@ -1116,7 +1245,27 @@ class _Iteration:
                     # or its checks. The next decision can continue the edit.
                     schema["properties"].pop("plan")
                     schema["properties"]["edits"]["maxItems"] = 1
-                proposal = await self.model("software_engineer", ACT, response_schema=schema)
+                elif schema and reconsider:
+                    # Keep the same decisions and ceilings. Request a strategy
+                    # change alongside the action, without another planning call.
+                    fields = schema["properties"]
+                    # A single coherent hunk avoids partial edits or unchanged
+                    # anchors. Additional decisions still allow further edits.
+                    fields["edits"]["maxItems"] = 1
+                    if anchor := _retry_anchor(s):
+                        edit = fields["edits"]["items"]
+                        edit["properties"].pop("replacement")
+                        edit["properties"]["search"] = {"type": "string", "enum": [anchor]}
+                        edit["properties"]["body_lines"] = {
+                            "type": "array", "minItems": 1, "maxItems": MAX_BODY_LINES,
+                            "items": {"type": "string", "maxLength": MAX_LINE_LENGTH}}
+                        edit["required"] = ["path", "search", "body_lines"]
+                    plan_field = fields.pop("plan")
+                    schema["properties"] = {"plan": dict(plan_field, maxItems=1), **fields}
+                    schema["required"] = ["plan", "action"]
+                proposal = await self.model("software_engineer", BODY_RETRY if anchor else ACT, response_schema=schema)
+                if anchor:
+                    proposal = _retry_edit(proposal, anchor)
                 if s["model_calls"] == 1 and set(proposal) == {"plan"}:
                     # Preserve a voluntary first plan without treating it as
                     # action evidence or allowing a second planning loop.
@@ -1228,7 +1377,11 @@ class _Iteration:
                              "If essential information is inaccessible, stop instead of guessing.", read_denied=True)
                 return
             if kind == "patch" and error.code == "policy_denied" and error.category in PATCH_POLICY_GUIDANCE:
-                self.setback(patch_policy_guidance(error))
+                rule = _source_rule(error)
+                reconsider = rule is not None and rule == s.get("source_rule")
+                if rule:
+                    s["source_rule"] = rule
+                self.setback(patch_policy_guidance(error), reconsider=reconsider)
                 return
             if kind == "patch" and error.code in {"invalid_patch", "invalid_edit", "invalid_source"}:
                 ambiguous = AMBIGUOUS_EDIT.fullmatch(str(error)) if error.code == "invalid_edit" else None
@@ -1243,7 +1396,9 @@ class _Iteration:
                     read = next((row for row in reversed(s["read_context"])
                                  if row["path"] in targets and row["candidate_revision"] == s["candidate_revision"]), None)
                     self.setback("No unique changed range. Copy a literal search string including whitespace from "
-                                 "the current source. Supply a different replacement. Read only missing lines.",
+                                 "the current source. Supply a different replacement. Read only missing lines. "
+                                 "For an existing file never use an empty search or unchanged edit. "
+                                 "Put all new lines in one replacement.",
                                  **({"action": "read", "data": read} if read else {}))
                 else:
                     self.setback("The broker rejected the proposed source edits. Inspect the current source and revise them.")
@@ -1266,6 +1421,7 @@ class _Iteration:
             s["read_context"] = [item for item in s["read_context"] if item["path"] not in changed]
             changes = [{"path": c["path"], "diff": c["diff"], "truncated": c["truncated"]} for c in changes]
             diff = {"changes": changes, "truncated": observed.get("truncated", False) or any(c["truncated"] for c in changes)}
+            s.pop("source_rule", None)
             s.update(edits=args["edits"], candidate=candidate, candidate_revision=revision, diff=diff, stage="verify",
                      pending=None, verification=None, adoption=None)
         else:

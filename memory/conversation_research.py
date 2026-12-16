@@ -1,4 +1,4 @@
-"""Bind an integration receipt and its answer to the originating conversation turn."""
+"""Bind public searches and reviewed research to their originating conversation turns."""
 
 from .store import decoded, now, packed
 
@@ -41,12 +41,53 @@ def review_changed(conversations, receipt, *, answer=None):
     conversations._event(run_id, "research.review", {"status": status, "approval": run_id})
     if status in {"pending", "executing"}:
         return
+    _resolve_research(conversations, current, run_id, status, receipt.get("result"), receipt.get("error"),
+                      answer, direct=False)
+
+
+def finish_search(conversations, item, report, error, answer):
+    """Finalize one direct search without an approval, even when the reader returned after cancellation."""
+    db = conversations._db
+    assert db.in_transaction
+    run_id = item["id"]
+    row = db.execute("""SELECT r.status,r.plan,r.usage FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
+        WHERE r.id=? AND c.project=? AND r.status IN ('running','cancelled') AND json_extract(r.plan,'$.strategy')='research'
+        AND json_extract(r.plan,'$.web_search.status')='executing'""", (run_id, item["project"])).fetchone()
+    if row is None:
+        return None
+    current = decoded(row, "plan", "usage")
+    plan = current["plan"]
+    search = plan["web_search"]
+    if current["status"] == "cancelled":
+        error = {"code": "chat_cancelled"}
+    status = "failed" if error else "completed"
+    search["status"] = status
+    if error:
+        search["error"] = {"code": error["code"]}
+    db.execute("UPDATE conversation_runs SET plan=?,updated_at=? WHERE id=?", (packed(plan), now(), run_id))
+    if current["status"] == "cancelled":
+        return status
     if status == "completed":
-        report = receipt["result"]
+        note_id = conversations._store._insert_note(item["project"], "private", "user", report["title"],
+                                                    report["report"], "document")
+        report = dict(report, note_id=note_id)
+    conversations._event(run_id, "research.search", {"status": status})
+    _resolve_research(conversations, current, run_id, status, report, error, answer, direct=True)
+    return status
+
+
+def _resolve_research(conversations, current, run_id, status, report, failure, answer, *, direct):
+    plan = current["plan"]
+    if status == "completed":
         collected = (report.get("trace") or {}).get("model_usage")
         usage = combine_research_usage(current["usage"], collected) if collected else None
         result = {"answer": answer, "sources": report["sources"], "simulated": False,
-                  "research": {"method": report["method"], "note_id": report["note_id"], "approval": run_id}}
+                  "research": {"method": report["method"], "note_id": report["note_id"]}}
+        if direct:
+            result["research"].update(mode="direct", unavailable=report["unavailable"],
+                                      independent_hosts=report["independent_hosts"])
+        else:
+            result["research"]["approval"] = run_id
         result["research"].update({key: report[key] for key in ("trace", "assessment") if key in report})
         if plan.get("public_subquestion"):
             result["research"]["scope"] = "public_subquestion"
@@ -57,11 +98,11 @@ def review_changed(conversations, receipt, *, answer=None):
             result["answer"] = notice + "\n\n" + answer
         conversations._finish(run_id, "completed", result, None, usage, None)
     else:
-        message = (receipt.get("error") or {}).get("message") or _FAILURES.get(status, "The web check failed.")
+        message = (failure or {}).get("message") or _FAILURES.get(status, "The web check failed.")
         error = {"code": "research_" + status, "message": message, "retryable": False}
-        provider_error = (receipt.get("error") or {}).get("code")
-        if "trace" in (receipt.get("error") or {}):
-            error["trace"] = receipt["error"]["trace"]
+        provider_error = (failure or {}).get("code")
+        if "trace" in (failure or {}):
+            error["trace"] = failure["trace"]
         if status == "failed" and provider_error in {"search_unavailable", "weather_unavailable", "no_sources",
                                                       "provider_unavailable", "provider_http_error", "timeout"}:
             error["code"] = "research_" + provider_error
@@ -99,9 +140,9 @@ def cancel_review(conversations, project, conversation, run_id, actor):
         plan = decoded(row, "plan")["plan"]
         if not plan or plan.get("strategy") != "research" or row["status"] != "running":
             return False
-        invalidated = conversations._db.execute("""UPDATE integration_approvals SET status='invalidated'
-            WHERE project=? AND id=? AND status='pending'""", (project, run_id))
-        if invalidated.rowcount:
+        if plan.get("approval", {}).get("status") == "pending" and conversations._db.execute(
+                """UPDATE integration_approvals SET status='invalidated'
+                   WHERE project=? AND id=? AND status='pending'""", (project, run_id)).rowcount:
             plan["approval"]["status"] = "invalidated"
             conversations._db.execute("UPDATE conversation_runs SET plan=? WHERE id=?", (packed(plan), run_id))
         conversations._finish(run_id, "cancelled", None, None, None, actor)

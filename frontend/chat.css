@@ -1167,6 +1167,16 @@ details.plan-criteria > summary { padding-block: .4rem; }
 }
 .chat-options-toggle .chat-icon { flex:none; width:1rem; height:1rem; }
 .depth-picker { min-width:0; padding-inline:.2rem; }
+.depth-picker > label {
+  margin:.35rem .45rem .55rem;
+  font-size:.82rem;
+  color:var(--muted);
+}
+.depth-picker > label select {
+  min-width:0;
+  min-height:2.75rem;
+  font-size:1rem;
+}
 .depth-heading {
   padding-inline:.45rem;
   color:var(--heading);

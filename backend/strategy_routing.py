@@ -10,11 +10,13 @@ from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, Run
 from orchestration.model_requirements import action_route, depth_receipt, emit_model_call, route_event
 from orchestration.delivery_intent import (
     capability_question, conversation_text_reference, delivery_intent, explicitly_read_only_check,
-    likely_delivery_request, requested_source_inventory, short_factual_question, work_directive,
+    likely_delivery_request, project_recall_question, requested_source_inventory, short_factual_question, work_directive,
 )
 from orchestration.conversation_math import explanation_source, math_request, quantity_question
-from orchestration.web_intent import answer_request, translation_payload, web_intent
+from orchestration.web_intent import answer_request, public_site_inquiry, translation_payload, web_intent
 from orchestration.finite_selection import selection_problem
+from orchestration.adaptive import history_scope
+from orchestration.exact_checks import asks_for_single_value
 from orchestration.goals import read_object
 from orchestration.reports import InvalidReport
 
@@ -200,6 +202,8 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy(message.mode, blocker="discussion_requested" if discussion else None)
     if not message.editable_paths and translation_payload(message.prompt):
         return Strategy("auto", "answer", local_answer=True)
+    if not message.editable_paths and not fast.confirm_scoped_edit and project_recall_question(message.prompt):
+        return Strategy("auto", "answer", local_answer=True)
     if capability_question(message.prompt):
         return Strategy("auto", "capabilities")
     if math_request(message.prompt, context["recent"]) is not None:
@@ -211,8 +215,11 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
     # Keep delivery and public lookup candidates separate. A question about supplied
     # quantities is not authority to build, even when the software model would say so.
     if (fast.mode == "auto" and not fast.confirm_scoped_edit and not message.editable_paths
-            and not work_directive(message.prompt, current_artifact=previous is not None)):
-        if answer_request(message.prompt):
+            and (previous is None and public_site_inquiry(message.prompt)
+                 or not work_directive(message.prompt, current_artifact=previous is not None))):
+        if (answer_request(message.prompt) or
+                previous is None and history_scope(message.prompt) == "user"
+                and asks_for_single_value(message.prompt) and web_intent(message.prompt) == "local"):
             return Strategy("auto", "answer", local_answer=True)
         web = web_intent(message.prompt)
         if web != "local":
@@ -220,13 +227,13 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         if quantity_question(message.prompt, context["recent"]):
             return Strategy("auto", "answer", local_answer=True)
     if fast.discussion:
-        return Strategy("auto")
+        return Strategy("auto", blocker="intent_unclear" if fast.unresolved_archive else None)
     if fast.reference_only and not context.get("artifact_is_latest"):
         return Strategy("auto")
+    if fast.artifact_scope_needed and previous not in {"engineering", "application"}:
+        return Strategy("auto", blocker="prior_delivery_unavailable")
     if fast.follows_project_work and previous in EXECUTION_MODES and not fast.explicit_managed_edit:
         return Strategy(previous, "repair" if fast.repository_scope_needed else "edit")
-    if fast.artifact_scope_needed:
-        return Strategy("auto", blocker="prior_delivery_unavailable")
     if fast.mode != "auto":
         # A managed-edit expression must resolve to an existing app in the broker.
         return Strategy(fast.mode, "edit" if fast.follows_project_work else
@@ -244,6 +251,12 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
     # A short-circuit above must be supported by a known intent. Every remaining local
     # Auto request can be classified, including work with no recognized software words.
     likely_work = fast.confirm_scoped_edit or likely_delivery_request(message.prompt, current_artifact=previous is not None)
+    if previous is None and not likely_work:
+        policy = history_scope(message.prompt)
+        if policy == "fresh":
+            context = {**context, "recent": [], "turns": []}
+        elif policy == "user":
+            context = {**context, "turns": [row for row in context.get("turns", ()) if row["role"] == "user"]}
     decision, usage, detail = await _classify(gateway, capacity, limits, model_call_limit, message.prompt, context,
                                               strength=getattr(message, "strength", None), scoped=fast.confirm_scoped_edit)
     if decision is None:
@@ -256,7 +269,7 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
             fast.confirm_scoped_edit or requested_source_inventory(message.prompt)))
         return Strategy("auto", intent, "intent_unclear" if unresolved else None, usage)
     if fast.confirm_scoped_edit:
-        if intent not in {"edit", "repair", "continue"} or target not in {"repository", "current"}:
+        if fast.illustrative or intent not in {"edit", "repair", "continue"} or target not in {"repository", "current"}:
             return Strategy("auto", intent, "intent_unclear", usage)
         return Strategy("repository", intent, "workspace_required", usage)
     if target == "current" and previous:

@@ -318,24 +318,6 @@ class ConversationStore:
                 data["runs"].append(info)
             return data
 
-    def repeats_unavailable_search(self, conversation, run_id, integration, query):
-        """Match only the immediately preceding receipt for this turn and provider."""
-        with self._store._lock:
-            row = self._db.execute("""
-                SELECT 1 FROM conversation_runs current
-                JOIN conversation_runs previous ON previous.conversation=current.conversation
-                    AND previous.sequence=(SELECT max(sequence) FROM conversation_runs
-                        WHERE conversation=current.conversation AND sequence<current.sequence)
-                JOIN integration_approvals a ON a.id=previous.id
-                WHERE current.conversation=? AND current.id=? AND a.integration=?
-                AND a.capability='research.run'
-                AND ((a.status='failed' AND json_extract(a.error,'$.code')='search_unavailable')
-                    OR (a.status='completed' AND json_array_length(a.result,'$.sources')=0
-                        AND json_extract(a.result,'$.trace.errors.search_unavailable')>0))
-                    AND json_extract(a.arguments,'$.query')=?
-                """, (conversation, run_id, integration, query)).fetchone()
-            return row is not None
-
     def delivery_context(self, project, conversation):
         """Read the last verified deliverable and bounded user context from this thread."""
         expire_review(self, project, conversation)
@@ -388,13 +370,17 @@ class ConversationStore:
         with self._store._lock:
             self._conversation(project, conversation)
             row = self._db.execute("""
-                SELECT json_extract(a.arguments, '$.query') AS query FROM conversation_runs r
-                JOIN integration_approvals a ON a.id=r.id AND a.project=?
+                SELECT coalesce(json_extract(r.plan,'$.web_search.arguments.query'),
+                                json_extract(a.arguments,'$.query')) AS query
+                FROM conversation_runs r
+                LEFT JOIN integration_approvals a ON a.id=r.id AND a.project=? AND a.capability='research.run'
                 WHERE r.id=(SELECT id FROM conversation_runs WHERE conversation=? ORDER BY sequence DESC LIMIT 1)
-                AND r.status='completed' AND a.status='completed' AND a.capability='research.run'
-                AND json_array_length(a.arguments, '$.sources')=0
-                AND json_array_length(a.result, '$.sources')>0
+                AND r.status='completed' AND json_extract(r.plan,'$.strategy')='research'
                 AND COALESCE(json_extract(r.plan,'$.individual_query_review'), 0)=0
+                AND json_array_length(r.result,'$.sources')>0
+                AND ((json_extract(r.plan,'$.web_search.status')='completed'
+                      AND json_array_length(r.plan,'$.web_search.arguments.sources')=0)
+                     OR (a.status='completed' AND json_array_length(a.arguments,'$.sources')=0))
                 """, (project, conversation)).fetchone()
             return row["query"] if row else None
 
@@ -820,6 +806,9 @@ class ConversationStore:
 
     def recover(self):
         with self._store._write():
+            self._db.execute("""UPDATE conversation_runs
+                SET plan=json_set(plan,'$.web_search.status','interrupted')
+                WHERE status IN ('running','cancelled') AND json_extract(plan,'$.web_search.status')='executing'""")
             ids = self._db.execute("SELECT id FROM conversation_runs WHERE status IN ('queued','running')").fetchall()
             for row in ids:
                 self._finish(row["id"], "interrupted", None, INTERRUPTED, None, None)

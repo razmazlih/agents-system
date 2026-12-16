@@ -45,6 +45,33 @@ async page => {
   await button("Save learning settings", local).click();
   await local.getByText("Off", {exact:true}).waitFor();
   ensure(await tokenLimit.inputValue() === "2048", "Disabling learning reset its budget");
+  // A fixture exposes the approval boundary without staging or approving a real policy.
+  const disabled = await (await page.request.get(url(""), {headers})).json();
+  const autoPolicy = {id:"a".repeat(32), state:"pending", experiment:"fixture", review_digest:"b".repeat(64),
+    scope:{path:"auto_deep_graph", model:"fixture:local", family:1, language:"en", revision:"c".repeat(40)},
+    candidate:{max_agents:1}, baseline:{max_agents:3}, evidence:{pairs:30, gains:11, regressions:0}};
+  await page.route(url(""), route => route.fulfill({json:{...disabled, policies:[autoPolicy]}}));
+  await button("Refresh experiments").click();
+  const autoLabel = "Automatic · Deep · workflow graph";
+  const autoReview = local.locator("details").filter({hasText:autoLabel});
+  await autoReview.locator("summary").click();
+  // Observe and cancel at the native dialog boundary. Never authorize a fixture.
+  const confirmation = await button("Approve strategy", autoReview).evaluate(element => {
+    const ask = window.confirm;
+    let message = "";
+    try {
+      window.confirm = text => { message = text; return false; };
+      element.click();
+      return message;
+    } finally {
+      window.confirm = ask;
+    }
+  });
+  ensure(confirmation.includes(autoLabel) && confirmation.includes(autoPolicy.review_digest),
+    "Auto approval did not identify the exact entry path and digest");
+  await page.unroute(url(""));
+  await button("Refresh experiments").click();
+  await autoReview.waitFor({state:"detached"});
   const pending=panel("Pending proposals"),history=panel("Experiment history"),learning=panel("Learning records");
   await pending.waitFor();
   ensure(await pending.locator("article").count()===1,"Only the routing candidate should qualify");
@@ -94,15 +121,59 @@ async page => {
   }
   await shell.account("English");await heading("Experiment history").waitFor();
   ensure(calls.length && calls.every(method=>method==="GET"),"Unexpected dashboard mutation");
-  // Supply only the bounded selector projection. The message goes through the normal API;
-  // backend lifecycle tests supply independently evaluated evidence for actual adoption.
+  // Supply only the operator projection. The message uses the normal API.
+  // The lifecycle tests exercise evidence binding with synthetic fixtures.
   await page.route("**/api/projects/default/learning/strategies", route =>
     route.fulfill({json:{strategies:[{family:2,language:"en"}]}}));
+  const autoRoutes = url("/strategies?path=auto_deep_graph");
+  await page.route(autoRoutes, route => route.fulfill({json:{strategies:[{family:7,language:"en"}]}}));
   await shell.navigate("Conversations");
+  const chooser = page.getByLabel("Approved strategy (when compatible)", {exact:true});
+  const depth = page.getByRole("slider", {name:"Depth level", exact:true});
+  await button("Chat options").click();
+  ensure(!await page.locator("#chat-options details").evaluate(node => node.open),
+    "Auto opened the advanced execution controls");
+  ensure(!await chooser.isVisible(), "Default Auto must not offer unapproved tags");
+  await depth.press("ArrowRight");
+  await chooser.waitFor({state:"visible"});
+  await chooser.selectOption("7-en");
+  ensure(await chooser.locator("option").count() === 2, "Auto offered a Dynamic-only approval");
+  await depth.press("ArrowLeft");
+  await chooser.waitFor({state:"hidden"});
+  await depth.press("ArrowRight");
+  await chooser.waitFor({state:"visible"});
+  ensure(await chooser.inputValue() === "", "A previous depth retained an approval selection");
+  await chooser.selectOption("7-en");
+  await page.emulateMedia({colorScheme:"dark",reducedMotion:"reduce"});
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+  ensure(await chooser.evaluate(node => {
+    const box = node.getBoundingClientRect();
+    return box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth &&
+      document.documentElement.scrollWidth <= innerWidth;
+  }), "The approved route was clipped in the mobile composer");
+  if (FIXTURE_STRATEGY_SCREENSHOT)
+    await page.screenshot({path:FIXTURE_STRATEGY_SCREENSHOT,animations:"disabled"});
+  await page.emulateMedia({colorScheme:null,reducedMotion:null});
+  await chooser.press("Escape");
+  const autoPosted = page.waitForRequest(request => request.method() === "POST" &&
+    /\/api\/projects\/default\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname));
+  await page.getByLabel("Message Relay", {exact:true}).fill("Compare the two release schedules and review compatibility.");
+  await button("Send message").click();
+  const autoRequest = await autoPosted;
+  const autoBody = autoRequest.postDataJSON();
+  ensure(autoBody.runtime_family === 7 && autoBody.runtime_language === "en" && autoBody.strength === "deep" &&
+    autoBody.mode === "auto" && (await autoRequest.response())?.status() === 202,
+    "A selected Auto strategy must reach the ordinary message API");
+  await button("Send message").waitFor();
+  await button("Chat options").click();
+  await chooser.waitFor({state:"visible"});
+  ensure(await chooser.inputValue() === "", "Auto reused an explicit strategy on a different task");
+  await depth.press("ArrowLeft");
+  await depth.press("Escape");
   await shell.mode("dynamic");
   await button("Chat options").click();
-  const chooser = page.getByLabel("Approved strategy (when compatible)", {exact:true});
   await chooser.selectOption("2-en");
+  ensure(await chooser.locator("option").count() === 2, "Dynamic offered an Auto-only approval");
   await chooser.press("Escape");
   const posted = page.waitForRequest(request => request.method() === "POST" &&
     /\/api\/projects\/default\/conversations\/[^/]+\/messages$/.test(new URL(request.url()).pathname));
@@ -114,6 +185,7 @@ async page => {
     body.mode === "dynamic" && (await message.response())?.status() === 202,
     "The selected strategy scope did not reach the ordinary conversation API");
   await page.unroute("**/api/projects/default/learning/strategies");
+  await page.unroute(autoRoutes);
   for(const key of [FIXTURE_OPERATOR_KEY,FIXTURE_VIEWER_KEY]){
     const count = calls.length;
     await shell.account("Sign out");await signIn(key);
