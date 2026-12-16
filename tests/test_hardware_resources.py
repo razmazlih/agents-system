@@ -111,6 +111,30 @@ class DesktopTelemetryTests(unittest.IsolatedAsyncioTestCase):
         await manager.refresh()
         self.assertTrue(manager.fits("small", 3200, 512))
 
+    async def test_mlx_credit_tracks_the_window_after_desktop_resizing(self):
+        self.sample.update(thermal="fair", available_mib=20000)
+        manager = self.manager()
+        self.residents = (ResidentModel("large", 29000, 29000, 16384, "mlx"),)
+        await manager.refresh()
+        request = ("large", 21500, 2400, 192)
+        planned = manager.context_window("large", 21500, 16384, 192)
+        self.assertEqual(planned, 16384)
+        self.assertTrue(manager.fits(*request, context_limit=planned))
+        # A warm runner grows while the request waits. The constrained cap now
+        # forces a smaller wire context and incremental headroom is insufficient.
+        self.residents = (ResidentModel("large", 30000, 30000, 16384, "mlx"),)
+        with self.assertRaises(ResourceUnavailable):
+            async with manager.reserve(*request, deadline=time.monotonic() + 1, context_limit=planned):
+                self.fail("Resized wire window retained same-context credit")
+        self.sample.update(available_mib=22000)
+        await manager.refresh()
+        # 22000 - 8192 reserve - (30000 - 17915) pending - 256 workspace.
+        expected = 1467 * 1024 // 192
+        self.assertEqual(manager.context_window("large", 21500, 16384, 192), expected)
+        async with manager.reserve(*request, deadline=time.monotonic() + 1, context_limit=planned) as lease:
+            self.assertEqual(lease.context_limit, expected)
+        self.assertFalse(manager.fits("large", 21500, expected + 1, 192, context_limit=planned))
+
     async def test_engine_preallocation_is_not_the_number_of_client_requests(self):
         from models.settings import Settings
 

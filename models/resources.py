@@ -374,6 +374,12 @@ class ResourceManager:
             # and minimum output still have to fit the selected wire window.
             free_kv = min(cap - weight, headroom - (weight - credit)) - 256
             window = min(window, free_kv * 1024 // (parallel * kv_mib_per_1k))
+            if resident and credit > observed_weights and window != resident.context_tokens:
+                # Full MLX credit requires the actual wire window to match.
+                # Shrinking after a queue refresh invalidates that assumption.
+                credit = observed_weights
+                free_kv = min(cap - weight, headroom - (weight - credit)) - 256
+                window = min(window, free_kv * 1024 // (parallel * kv_mib_per_1k))
             if window < max(512, context_tokens):
                 return None
             if resident and resident.runner != "mlx" and not resident_context:

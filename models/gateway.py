@@ -725,7 +725,7 @@ class Gateway:
 
     async def _dispatch_route(self, route, agent, system, prompt, input_bytes, output, budget, requirements,
                               json_object, on_delta, reasons, on_status, minimum, tools, tool_bytes,
-                              on_route, attempted, response_schema=None):
+                              on_route, attempted, response_schema=None, flexible=False):
         profile = route.profile
         policy = self.settings.hardware_policy
         native = self.uses_ollama and profile is not None
@@ -788,7 +788,8 @@ class Gateway:
                     raise BudgetExceeded("Task model deadline reached before retry dispatch") from None
                 verify_identity()
                 renewed = self.resources.recheck(lease)
-                if renewed is None:
+                # Retries must still fit the complete envelope agreed at dispatch.
+                if renewed is None or renewed.context_limit < context:
                     reject("The model no longer fits current resources.", "local_resources")
                 kwargs["ollama_context"] = min(kwargs["ollama_context"], self._context_window(profile),
                                                renewed.context_limit)
@@ -831,10 +832,15 @@ class Gateway:
 
         if self.resources is None or profile is None:
             return await attempt(output, reasons)
-        context = self._input_estimate(route.provider, input_bytes) + output
-        if tool_output:
-            context = max(context, self._input_estimate(route.provider, input_bytes + tool_bytes) + tool_output)
-        if self._input_estimate(route.provider, input_bytes) + output > self._context_window(profile):
+        prompt_tokens = self._input_estimate(route.provider, input_bytes)
+        tool_tokens = self._input_estimate(route.provider, input_bytes + tool_bytes) if tool_output else 0
+        context = max(prompt_tokens + output, tool_tokens + tool_output)
+        # Desktop admission charges the entire fresh wire window. Only flexible requests
+        # can trade output space for a smaller window. Never drop a selected tool schema.
+        resize = (flexible and native and self.settings.inference_scope == "desktop_host"
+                  and self.settings.desktop_telemetry)
+        required = max(prompt_tokens, tool_tokens) + minimum if resize else context
+        if prompt_tokens + output > self._context_window(profile):
             reject("The prompt and output allowance exceed the local model context.", "local_context")
         if on_status is not None:
             on_status("model_queued")
@@ -843,7 +849,7 @@ class Gateway:
         async with AsyncExitStack() as stack:
             try:
                 lease = await stack.enter_async_context(self.resources.reserve(
-                    route.model, profile.memory_mib, context, profile.kv_mib_per_ktoken,
+                    route.model, profile.memory_mib, required, profile.kv_mib_per_ktoken,
                     deadline=budget.deadline, **self._admission(profile)))
             except ResourceUnavailable:
                 if time.monotonic() >= budget.deadline:
@@ -859,6 +865,14 @@ class Gateway:
                 kwargs["ollama_context"] = self._context_window(profile)
                 if self.settings.inference_scope == "desktop_host":
                     kwargs["ollama_context"] = min(kwargs["ollama_context"], lease.context_limit)
+                    if resize and kwargs["ollama_context"] < context:
+                        if (kwargs["ollama_context"] < required
+                                or self.resources.describe().get("desktop_telemetry") != "measured"):
+                            reject("The model no longer fits current resources.", "local_resources")
+                        context = kwargs["ollama_context"]
+                        output = min(output, context - prompt_tokens)
+                        tool_output = min(tool_output, context - tool_tokens)
+                        applied = self._attempt_effort(profile, requirements, output)[1]
                 kwargs["ollama_keep_alive"] = "30s" if policy.mode == "eco" else "90s"
                 if not self.resources.loaded(route.model):
                     # Transient classifiers and recovery calls can otherwise
@@ -977,7 +991,7 @@ class Gateway:
                     route, agent, system, prompt, input_bytes, output, budget, requirements, json_object, on_delta,
                     (*reasons, route.reason), on_status, floor,
                     tools if index == 0 or requirements and requirements.requires_tools else (), tool_bytes, on_route,
-                    attempted, response_schema=response_schema,
+                    attempted, response_schema=response_schema, flexible=min_output is not None and not attempts,
                 )
             except ResourceUnavailable as error:
                 reasons.append("local_resources")
