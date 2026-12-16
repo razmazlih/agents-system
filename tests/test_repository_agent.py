@@ -147,6 +147,83 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(model.calls[0]["prompt"])["editable_paths"], ["a.py"])
         self.assertEqual(set(self.broker.ops), {"repository.inspect"})
 
+    async def test_an_unresolved_inner_limit_never_expands_to_the_whole_file(self):
+        model = Decisions([])
+        runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+        self.broker.paths = ["a.py"]
+        for goal in (
+            "Fix the return in a.py. Change just the function value. Keep tests unchanged.",
+            "Fix the return in a.py. Only touch the body of value. Keep tests unchanged.",
+            "Fix the return in a.py. Leave the function definitions unchanged. Preserve tests.",
+            "Fix the return in a.py. Preserve the public interface. Keep tests unchanged.",
+            "Fix the return in a.py. Keep function value intact. Preserve tests.",
+            "In the repository, fix only the function `value` in `a.py`. Preserve tests.",
+            "תקן את הלוגיקה בקובץ a.py. רק בגוף הפונקציה value. אל תשנה את הבדיקות.",
+            "תקן את הלוגיקה בקובץ a.py. שמור על הממשק הציבורי. אל תשנה את הבדיקות.",
+            "In the future, fix the calculation. Edit only a.py.",
+        ):
+            with self.subTest(goal=goal), self.assertRaises(ExecutionError) as error:
+                await runner.run(project="p", goal=goal, scope={}, budget=RunBudget(),
+                                 emit=lambda *_: None, persist=self.copies.append)
+            self.assertEqual(error.exception.code, "scope_denied")
+        self.assertEqual(model.calls, [])
+        self.assertEqual(set(self.broker.ops), {"repository.inspect"})
+
+    async def test_unnamed_signature_requires_an_unambiguous_parsed_symbol_and_broker_guard(self):
+        original = self.broker.call
+        symbol = {"path": "a.py", "symbol": "value", "approximate": False}
+        other = dict(symbol, path="test_a.py")
+        goal = "Fix a.py in this repository. Keep the signature unchanged. Preserve tests."
+
+        async def inspect(project, op, args):
+            if op != "repository.inspect":
+                self.assertEqual((op, args["body_only"], args["editable_paths"]),
+                                 ("repository.explore", "value", ["a.py"]))
+                raise asyncio.CancelledError()
+            return dict(await original(project, op, args), symbols=rows)
+
+        model = Decisions(['{"action":"read","path":"a.py"}'])
+        runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+        with patch.object(self.broker, "call", inspect):
+            for rows in ([], [symbol, None], [symbol, {}], [dict(symbol, symbol=42)], [symbol, dict(symbol, symbol="another")],
+                         [dict(symbol, approximate=True)],
+                         [symbol] + [other] * 23, [other, symbol]):
+                allowed = rows == [other, symbol]
+                with self.subTest(rows=len(rows)), self.assertRaises(asyncio.CancelledError if allowed else ExecutionError):
+                    await runner.run(project="p", goal=goal, scope={}, budget=RunBudget(16000),
+                                     emit=lambda *_: None, persist=self.copies.append)
+                self.assertEqual(len(model.calls), int(allowed))
+
+    async def test_function_body_scope_is_derived_from_the_goal_and_rechecked_on_resume(self):
+        model = Decisions(['{"action":"read","path":"a.py"}', asyncio.CancelledError()])
+        self.broker.paths = ["a.py", "other.py"]
+        runner = RepositoryAgent(self.broker, model, AgentRegistry.load())
+        dispatch = self.broker.call
+        scopes = []
+
+        async def record(project, operation, args):
+            if operation != "repository.inspect":
+                scopes.append((operation, args["editable_paths"], args.get("body_only")))
+            if operation == "repository.explore" and args["kind"] == "diff":
+                raise asyncio.CancelledError()
+            return await dispatch(project, operation, args)
+
+        async def run(**options):
+            await runner.run(project="p", goal="Repair only the function value in a.py. Preserve the signature.",
+                             scope={}, budget=RunBudget(16000), persist=self.copies.append, emit=lambda *_: None, **options)
+
+        with patch.object(self.broker, "call", record):
+            with self.assertRaises(asyncio.CancelledError):
+                await run()
+            saved = copy.deepcopy(self.copies[-1])
+            model.responses = iter([json.dumps({"action": "patch", "edits": [
+                {"path": "a.py", "search": "return 1", "replacement": "return 2"}]})])
+            with self.assertRaises(asyncio.CancelledError):
+                await run(state=saved)
+        self.assertEqual(scopes, [("repository.explore", ["a.py"], "value")] * 2)
+        self.assertIn("function body", model.calls[-1]["system"])
+        self.assertIn("value", model.calls[-1]["system"])
+
     async def test_requested_baseline_and_preservation_bind_the_broker_across_resume(self):
         original = self.broker.call
         checks = []
@@ -338,6 +415,227 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         source = evidence[-1]["observation"]["data"]
         self.assertGreater(len(source["content"]), 0)
         self.assertEqual(source["next_offset"], len(source["content"]))
+
+    async def test_read_budget_is_refreshed_before_cutting_a_completed_source_page(self):
+        from execution.source_index import source_excerpt
+
+        fresh = False
+        source = "def labels(rows):\n    # Keep caller ordering, whitespace and duplicate rows.\n    return tuple(rows)\n"
+        original = self.broker.call
+
+        async def refresh(*_):
+            nonlocal fresh
+            fresh = True
+
+        def preview(self, agent, route, size, maximum, budget, **options):
+            return maximum if fresh else 0
+
+        async def read(project, operation, args):
+            nonlocal fresh
+            if operation == "repository.explore" and args["kind"] == "read":
+                fresh = False  # The previous generation and broker read outlived a telemetry sample.
+                return source_excerpt("a.py", source, args["offset"], args["limit"])
+            return await original(project, operation, args)
+
+        with (patch.object(Decisions, "refresh_local_models", refresh, create=True),
+              patch.object(Decisions, "request_output_limit", preview, create=True),
+              patch.object(self.broker, "call", read), self.assertRaisesRegex(ExecutionError, "Model stopped")):
+            await self.run_agent(['{"action":"read","path":"a.py"}', '{"action":"stop"}'])
+        request = self.model.calls[-1]
+        observed = json.loads(request["prompt"])["observation"]["data"]
+        self.assertEqual(observed["content"], source)
+        self.assertIsNone(observed["next_offset"])
+        self.assertIn("literal", request["system"])
+        self.assertIn("enumerate", request["system"])
+        self.assertEqual(self.broker.ops, ["repository.inspect"])
+
+    async def test_previous_source_rule_survives_a_different_patch_failure_on_the_same_revision(self):
+        original = self.broker.call
+        snapshot = {"a.py": b"def value():\n    return 1\n"}
+
+        async def broker(project, operation, args):
+            if operation == "repository.explore" and args["kind"] == "diff":
+                prepare_repository_edits(snapshot, args["edits"], {"a.py"})
+                self.fail("Neither refused proposal should be executable")
+            return await original(project, operation, args)
+
+        def edit(search, replacement):
+            return json.dumps({"action": "patch", "edits": [
+                {"path": "a.py", "search": search, "replacement": replacement},
+            ]})
+
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await self.run_agent(['{"action":"read","path":"a.py"}',
+                                  edit("return 1", "return sum(range(len([1])))"),
+                                  edit("", "return 2"), '{"action":"stop"}'], timeout_seconds=60)
+        last = self.model.calls[-1]
+        self.assertIn("variable range", last["system"])
+        self.assertIn("empty search", json.loads(last["prompt"])["correction"]["repair"])
+        self.assertEqual(self.copies[-1]["candidate"], ORIGINAL)
+        self.assertNotIn("repository.verify", self.broker.ops)
+
+    async def test_rejected_source_gets_a_specific_alternative_without_resending_the_attempt(self):
+        original = self.broker.call
+        snapshot = {"a.py": b"def value():\n    return 1\n"}
+        refused = []
+
+        async def broker(project, operation, args):
+            if operation == "repository.explore" and args["kind"] == "diff":
+                refused.append(args["edits"])
+                prepare_repository_edits(snapshot, args["edits"], {"a.py"})
+                self.fail("An invalid proposal was executable")
+            return await original(project, operation, args)
+
+        def edit(statement):
+            return json.dumps({"action": "patch", "edits": [
+                {"path": "a.py", "search": "return 1", "replacement": "secret_value = [1]\n    " + statement},
+            ]})
+
+        indexed = edit("return sum(i for i in range(len(secret_value)))")
+        mutation = edit("secret_value.append(2)\n    return 2")
+        with patch.object(self.broker, "call", broker), self.assertRaisesRegex(ExecutionError, "Model stopped"):
+            await self.run_agent(['{"action":"read","path":"a.py"}', indexed, mutation, mutation,
+                                  '{"action":"stop"}'], timeout_seconds=60)
+        self.assertEqual(len(refused), 2)
+        self.assertIn("enumerate(", self.model.calls[2]["system"])
+        for call in self.model.calls[3:]:
+            self.assertIn("scalar", call["system"])
+            self.assertNotIn("secret_value", call["system"] + call["prompt"])
+            self.assertIn("return 1", call["prompt"])
+        self.assertNotIn("repository.verify", self.broker.ops)
+
+    async def test_two_denials_of_the_same_kind_request_one_alternative_before_dispatch(self):
+        from execution.source_index import source_excerpt
+
+        original = self.broker.call
+        snapshot = {"a.py": b"def value():\n    return 1\n"}
+        attempts = []
+
+        async def broker(project, operation, args):
+            if operation == "repository.explore" and args["kind"] == "read":
+                return source_excerpt("a.py", snapshot["a.py"].decode(), args["offset"], args["limit"])
+            if operation == "repository.explore" and args["kind"] == "diff":
+                attempts.append(args["edits"])
+                prepare_repository_edits(snapshot, args["edits"], {"a.py"})
+                self.fail("Neither proposal should run")
+            return await original(project, operation, args)
+
+        responses = ['{"action":"read","path":"a.py"}', *[
+            json.dumps({"action": "patch", "edits": [{"path": "a.py", "search": "return 1",
+                        "replacement": f"return sum(range({i}, len([1])))"}]}) for i in (1, 2)
+        ], '{"plan":["Need a larger project scope"],"action":"stop"}']
+        with (patch.object(Decisions, "uses_ollama", True, create=True), patch.object(self.broker, "call", broker),
+              self.assertRaisesRegex(ExecutionError, "Model stopped")):
+            await self.run_agent(responses, timeout_seconds=60)
+        self.assertEqual(len(attempts), 2)
+        self.assertNotIn("response_schema", self.model.calls[2])
+        recovery = self.model.calls[-1]
+        schema = recovery["response_schema"]
+        self.assertEqual(schema["required"], ["plan", "action"])
+        self.assertEqual(next(iter(schema["properties"])), "plan")
+        self.assertEqual(schema["properties"]["plan"]["maxItems"], 1)
+        self.assertEqual(schema["properties"]["edits"]["maxItems"], 1)
+        self.assertIn("one complete", recovery["system"])
+        self.assertIn("unchanged", recovery["system"])
+        self.assertIn("stop", schema["properties"]["action"]["enum"])
+        self.assertEqual(schema["properties"]["edits"]["items"]["properties"]["path"]["enum"], ["a.py"])
+        self.assertEqual(schema["properties"]["edits"]["items"]["properties"]["search"]["enum"],
+                         [snapshot["a.py"].decode().rstrip("\n")])
+        self.assertIn("different approach", recovery["system"])
+        self.assertIn("return 1", recovery["prompt"])
+        self.assertNotIn("repository.verify", self.broker.ops)
+
+    def test_retry_anchor_needs_a_complete_verified_preimage_already_shown_to_the_model(self):
+        from execution.source_index import source_excerpt
+        from orchestration.repository_agent import _retry_anchor
+
+        text = "def volume(w, h):\n    return w + h\n"
+        page = dict(source_excerpt("a.py", text, 0, 200), candidate_revision=BASE)
+        state = dict(candidate_revision=BASE, editable_paths=["a.py"], edits=[], read_context=[page],
+                     shown_coverage={key([BASE, "a.py"]): [[0, len(text)]]})
+        self.assertEqual(_retry_anchor(state), text.rstrip("\n"))
+        for change in (dict(editable_paths=["b.py"]), dict(editable_paths=["a.py", "b.py"]),
+                       dict(edits=[{}]), dict(candidate_revision=ORIGINAL), dict(shown_coverage={}),
+                       dict(shown_coverage={key([BASE, "a.py"]): [[0, len(text)-1]]})):
+            with self.subTest(change=change):
+                self.assertIsNone(_retry_anchor({**state, **change}))
+        for mutation in (dict(next_offset=40), dict(sha256=ORIGINAL), dict(candidate_revision=ORIGINAL),
+                         dict(content="def volume(w, h):"), dict(end_offset=1), dict(offset=1)):
+            with self.subTest(mutation=mutation):
+                self.assertIsNone(_retry_anchor(dict(state, read_context=[{**page, **mutation}])))
+        for other in (text + "total = 3\n", text + "\ndef helper():\n    pass\n", text + "    " + "א" * 480, "do_work()",
+                      text + "    # keep this\n", "def f():\n    def g():\n        pass\n    return 1",
+                      'def f():\n    """Contract."""\n    return 1\n', "def f( :\n    return 1"):
+            new = dict(source_excerpt("a.py", other, 0, 4000), candidate_revision=BASE)
+            self.assertIsNone(_retry_anchor(dict(state, read_context=[new],
+                                                 shown_coverage={key([BASE, "a.py"]): [[0, len(other)]]})))
+
+    async def test_repeated_denials_can_propose_body_lines_without_weakening_frozen_checks(self):
+        source = "def extra(prices):\n    return 0\n"
+        checked = ("import unittest\nfrom prices import extra\nclass Tax(unittest.TestCase):\n"
+                   "    def test_extra(self): self.assertEqual(extra([2, 4, 7]), 11)\n")
+        lines = ["    total = 0", "    for index, price in enumerate(prices):",
+                 "        if index:", "            total += price", "    return total"]
+        expected = source.splitlines()[0] + "\n" + "\n".join(lines) + "\n"
+        runs = []
+
+        def run(files, argv, **kwargs):
+            self.assertEqual(files, {"prices.py": expected.encode(), "test_prices.py": checked.encode()})
+            self.assertEqual(argv, ("python", "-m", "unittest", "discover"))
+            with TemporaryDirectory() as path:
+                for name, content in files.items():
+                    (Path(path) / name).write_bytes(content)
+                done = subprocess.run([sys.executable, "-B", *argv[1:]], cwd=path, text=True,
+                                      capture_output=True, timeout=5)
+            runs.append(done.returncode)
+            return SandboxResult(done.returncode, done.stdout, done.stderr, {}, 1)
+
+        with TemporaryDirectory() as path:
+            broker = Broker(Path(path), SimpleNamespace(run=run), None)
+            broker.dispatch("p", "files.import", {"files": {"prices.py": source, "test_prices.py": checked}})
+
+            async def call(project, operation, arguments):
+                return broker.dispatch(project, operation, arguments)
+
+            self.broker = SimpleNamespace(call=call)
+            actions = [{"action": "read", "path": "prices.py"}]
+            for start in (0, 1):
+                actions.append({"action": "patch", "edits": [{"path": "prices.py", "search": "return 0",
+                                "replacement": f"return sum([prices[i] for i in range({start}, len(prices))])"}]})
+            actions.append({"plan": ["Track the index with enumerate"], "action": "patch", "edits": [
+                {"path": "prices.py", "search": source.rstrip("\n"), "body_lines": lines}]})
+            with patch.object(Decisions, "uses_ollama", True, create=True):
+                result = await self.run_agent(map(json.dumps, actions), scope={}, timeout_seconds=60)
+            self.assertEqual(len(self.model.calls), 4)
+            last = self.model.calls[-1]
+            self.assertIn("body_lines", last["system"])
+            self.assertNotIn('"replacement":', last["system"])
+            self.assertIn("body_lines", last["response_schema"]["properties"]["edits"]["items"]["required"])
+            self.assertEqual(runs, [0])
+            self.assertEqual(result["verification"]["status"], "passed")
+            self.assertTrue(result["repository"]["adoption"])
+            self.assertEqual(broker.dispatch("p", "files.read", {"path": "prices.py"})["content"], source)
+
+    def test_body_lines_require_one_exact_anchor_and_still_go_through_policy(self):
+        from orchestration.repository_agent import _retry_edit, parse_action, _ActionFormat
+
+        anchor = "def value(items):\n    return 0"
+        edit = {"path": "a.py", "search": anchor, "body_lines": ["    return sum(range(len(items)))"]}
+        value = {"action": "patch", "edits": [edit]}
+        normal = parse_action(_retry_edit(value, anchor), ["a.py"])
+        with self.assertRaisesRegex(ExecutionError, "python_range"):
+            prepare_repository_edits({"a.py": anchor.encode()}, normal["edits"], {"a.py"})
+        for change in ({"search": "return 0"}, {"other": 1}, {"replacement": "oops"},
+                       *({"body_lines": lines} for lines in (None, 7, [], [2], ["    pass\n    pass"],
+                         ["    pass\r"], ["pass"], ["    pass"] * 81, [" " * 513]))):
+            with self.subTest(change=change), self.assertRaises(_ActionFormat):
+                _retry_edit({**value, "edits": [{**edit, **change}]}, anchor)
+        with self.assertRaises(_ActionFormat):
+            _retry_edit(dict(value, edits=[edit, edit]), anchor)
+        with self.assertRaises(ExecutionError):
+            parse_action(_retry_edit(dict(value, edits=[dict(edit, path="b.py")]), anchor), ["a.py"])
+        with self.assertRaises(_ActionFormat):
+            parse_action(value, ["a.py"])
 
     async def test_compacted_page_continues_from_the_first_unseen_character_without_refetch(self):
         import httpx
@@ -906,6 +1204,55 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipts[2]["error"], "scope_denied")
         for private in ("PRIVATE_QUERY", "PRIVATE_DIAGNOSTIC", "PRIVATE_MODEL_PLAN", "return 1"):
             self.assertNotIn(private, str(self.events))
+
+    async def test_unused_import_repair_reaches_review_only_after_frozen_checks_on_strict_source(self):
+        source = "import statistics\n\ndef weight(item, count): return item + count\n"
+        expected = "def weight(item, count): return item * count\n"
+        checked = ("import unittest\nfrom cargo import weight\nclass Cargo(unittest.TestCase):\n"
+                   "    def test_weight(self): self.assertEqual(weight(*(5, 7)), 35)\n")
+        exits = []
+
+        def run(files, argv, **kwargs):
+            self.assertEqual(files, {"cargo.py": expected.encode(), "test_cargo.py": checked.encode()})
+            self.assertEqual(argv, ("python", "-m", "unittest", "discover"))
+            with TemporaryDirectory() as directory:
+                for path, content in files.items():
+                    (Path(directory) / path).write_bytes(content)
+                result = subprocess.run([sys.executable, "-B", *argv[1:]], cwd=directory,
+                                        capture_output=True, text=True, timeout=5)
+            exits.append(result.returncode)
+            return SandboxResult(result.returncode, result.stdout, result.stderr, {}, 1)
+
+        with TemporaryDirectory() as directory:
+            broker = Broker(Path(directory), SimpleNamespace(run=run), None)
+            files = {"cargo.py": source, "test_cargo.py": checked}
+            broker.dispatch("p", "files.import", {"files": files})
+
+            async def call(project, operation, arguments):
+                return broker.dispatch(project, operation, arguments)
+
+            self.broker = SimpleNamespace(call=call)
+            receipt = broker.dispatch("p", "repository.inspect", {})
+            with self.assertRaisesRegex(ExecutionError, "requires repair"):
+                broker.dispatch("p", "repository.verify", {"base": receipt["base"], "edits": []})
+
+            def proposal(search, replacement):
+                edit = {"path": "cargo.py", "search": search, "replacement": replacement}
+                return {"action": "patch", "edits": [edit]}
+
+            actions = [{"action": "read", "path": "cargo.py"}, proposal("item + count", "item * count"),
+                       proposal(source, expected)]
+            result = await self.run_agent(map(json.dumps, actions), scope={})
+            self.assertIn("unused", self.model.calls[1]["system"])
+            self.assertIn("Python import", json.loads(self.model.calls[2]["prompt"])["correction"]["repair"])
+            self.assertNotIn("test_weight", str(self.model.calls))
+            denials = [v for k, v in self.events if k == "repository.receipt" and v["outcome"] == "denied"]
+            self.assertEqual([v["policy_category"] for v in denials], ["source_profile"])
+            self.assertEqual(exits, [0])
+            self.assertEqual(result["verification"]["status"], "passed")
+            self.assertTrue(result["repository"]["adoption"])
+            for path, original in files.items():
+                self.assertEqual(broker.dispatch("p", "files.read", {"path": path})["content"], original)
 
     async def test_rounding_repair_after_read_scope_and_source_profile_denials(self):
         source = "def cartons(items, size):\n    return items // size\n"

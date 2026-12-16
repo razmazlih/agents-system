@@ -8,13 +8,18 @@ from orchestration.action_engine import run_actions
 from orchestration.reports import InvalidReport
 
 
+_FILE_COUNTS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+                "שני": 2, "שלושה": 3, "ארבעה": 4, "חמישה": 5, "שישה": 6}
+_COUNT = r"(?:[0-9]{1,2}|" + "|".join(_FILE_COUNTS) + ")"
 _MANIFEST_REQUEST = re.compile(
     r"(?:^|(?<=[.!?;\n]))\s*(?:(?:please\s+)?(?:use (?:exactly|only)|"
     r"(?:deliver|serve|provide)\s+[^.!?;\n]{0,80}\bpreview\s+(?:from|(?P<preview>using|with))|"
     r"(?:deliver|provide)\s+(?:[^.!?;\n]{1,80}\band )?(?:(?:a|an|the) )?(?:downloadable )?"
     r"(?P<archive>archive|zip|bundle)\s+(?:containing|with) (?:exactly|only))\s+|"
     r"(?:השתמש|השתמשי|תשתמש|תשתמשי) (?:בדיוק|רק) ב[-־]?|"
-    r"(?:מסור|ספק|צור) (?P<archive_he>ארכיון|zip) (?:שכולל|שמכיל) (?:בדיוק|רק) (?:את )?)\s*", re.I,
+    r"(?:מסור|ספק|צור) (?:תצוגה [^.!?;\n]{0,72}ו[-־]?)?(?:קובץ )?(?P<archive_he>ארכיון|zip) "
+    r"(?:(?:שכולל|שמכיל) (?:בדיוק|רק) (?:את )?|"
+    rf"עם (?P<count>{_COUNT}) קבצים בלבד(?: בשם |[ \t]*[:,][ \t]*)))\s*", re.I,
 )
 QUOTED_EXAMPLE = re.compile(r'```[\s\S]*?(?:```|\Z)|~~~[\s\S]*?(?:~~~|\Z)|["“][^"”\n]*["”]|^>[^\n]*', re.M)
 _WEB_FILENAME = re.compile(
@@ -22,8 +27,32 @@ _WEB_FILENAME = re.compile(
     r"(?=$|[\s,;:!?)]|\.(?![\w./]))", re.I,
 )
 _FILES_JOIN = re.compile(r"\s*(?:,\s*(?:and\s+|ו[-־]\s*)?|and\s+|ו[-־]\s*)", re.I)
+_LIST_LABEL = re.compile(
+    rf"(?:(?:(?:the following|these|the) )?(?:(?P<count>{_COUNT}) )?files?|קבצים(?: הבאים)?|קובץ)"
+    r"(?:[ \t]*:[ \t]*|\s+)", re.I,
+)
+_LIST_END = re.compile(r"[ \t]*(?:$|\n|[.!?;](?:\s|$)|,\s*(?:without|with no|בלי|ללא)\b)", re.I)
+_ARCHIVE_END = re.compile(
+    r"[ \t]*(?:,[ \t]*(?:(?:all|each) non[- ]?empty|עם תוכן בכל אחד))?[ \t]*(?:$|\n|[.!?;](?:\s|$))", re.I,
+)
 _STANDALONE_BROWSER_FILE = r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.(?:html|css|js)"
 DECLARED_BROWSER_FILES = rf"{_STANDALONE_BROWSER_FILE}(?:{_FILES_JOIN.pattern}{_STANDALONE_BROWSER_FILE})*"
+
+
+_COMPONENTS = re.compile(r"\b(?:components?|ה?רכיבים|ה?קומפוננטות)\b", re.I)
+_SEPARATE_FILES = re.compile(
+    r"\b(?:(?:separate|different|individual|distinct|multiple|own) (?:\.?tsx )?(?:modules?|files?)|"
+    r"[בל]?קבצי(?:ם| tsx) נפרדים)\b", re.I,
+)
+_SINGLE_OR_NEGATED = re.compile(
+    r"\b(?:don't|do not|never|without|no|one file|single file|אל|בלי|ללא|לא|בקובץ אחד)\b", re.I,
+)
+
+
+def separate_component_files(goal):
+    """Recognize an explicit multi-file request, without assigning paths to the model."""
+    return any(_COMPONENTS.search(part) and _SEPARATE_FILES.search(part) and not _SINGLE_OR_NEGATED.search(part)
+               for part in re.split(r"[!?;\n]|\.(?=\s|$)", QUOTED_EXAMPLE.sub("…", goal)))
 
 
 def standalone_manifest(goal):
@@ -31,17 +60,27 @@ def standalone_manifest(goal):
     goal = QUOTED_EXAMPLE.sub("…", goal)
     for request in _MANIFEST_REQUEST.finditer(goal):
         start = request.end()
+        label = _LIST_LABEL.match(goal, start)
+        if label:
+            start = label.end()
         paths = []
+        last = start
         while match := _WEB_FILENAME.match(goal, start):
             paths.append(source_path(match["path"]))
+            last = match.end()
             join = _FILES_JOIN.match(goal, match.end())
             if join is None:
                 break
             start = join.end()
-        if ((request["archive"] or request["archive_he"] or request["preview"]) and
-                (match is None or not re.match(r"[ \t]*(?:$|\n|[.!?;](?:\s|$))", goal[match.end():]))):
+        if request["archive"] or request["archive_he"] or request["preview"]:
+            if not _ARCHIVE_END.match(goal, last):
+                continue
+        elif label and not _LIST_END.match(goal, last):
             continue
         if any(path.rsplit("/", 1)[-1] == "index.html" for path in paths):
+            count = request["count"] or (label and label["count"])
+            if count and len(paths) != (int(count) if count.isdigit() else _FILE_COUNTS.get(count.casefold())):
+                raise InvalidReport("The declared source count must match the listed files")
             if len(paths) > 24 or len({path.casefold() for path in paths}) != len(paths):
                 raise InvalidReport("Use a distinct list of up to 24 source files")
             roots = [path.rpartition("/")[0] or "." for path in paths

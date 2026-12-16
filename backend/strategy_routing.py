@@ -10,7 +10,7 @@ from models import BudgetExceeded, Gateway, ModelError, ProviderUnavailable, Run
 from orchestration.model_requirements import action_route, depth_receipt, emit_model_call, route_event
 from orchestration.delivery_intent import (
     capability_question, conversation_text_reference, delivery_intent, explicitly_read_only_check,
-    likely_delivery_request, requested_source_inventory, short_factual_question, work_directive,
+    likely_delivery_request, project_recall_question, requested_source_inventory, short_factual_question, work_directive,
 )
 from orchestration.conversation_math import explanation_source, math_request, quantity_question
 from orchestration.web_intent import answer_request, translation_payload, web_intent
@@ -200,6 +200,8 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy(message.mode, blocker="discussion_requested" if discussion else None)
     if not message.editable_paths and translation_payload(message.prompt):
         return Strategy("auto", "answer", local_answer=True)
+    if not message.editable_paths and not fast.confirm_scoped_edit and project_recall_question(message.prompt):
+        return Strategy("auto", "answer", local_answer=True)
     if capability_question(message.prompt):
         return Strategy("auto", "capabilities")
     if math_request(message.prompt, context["recent"]) is not None:
@@ -223,10 +225,10 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         return Strategy("auto")
     if fast.reference_only and not context.get("artifact_is_latest"):
         return Strategy("auto")
+    if fast.artifact_scope_needed and previous not in {"engineering", "application"}:
+        return Strategy("auto", blocker="prior_delivery_unavailable")
     if fast.follows_project_work and previous in EXECUTION_MODES and not fast.explicit_managed_edit:
         return Strategy(previous, "repair" if fast.repository_scope_needed else "edit")
-    if fast.artifact_scope_needed:
-        return Strategy("auto", blocker="prior_delivery_unavailable")
     if fast.mode != "auto":
         # A managed-edit expression must resolve to an existing app in the broker.
         return Strategy(fast.mode, "edit" if fast.follows_project_work else
@@ -256,7 +258,7 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
             fast.confirm_scoped_edit or requested_source_inventory(message.prompt)))
         return Strategy("auto", intent, "intent_unclear" if unresolved else None, usage)
     if fast.confirm_scoped_edit:
-        if intent not in {"edit", "repair", "continue"} or target not in {"repository", "current"}:
+        if fast.illustrative or intent not in {"edit", "repair", "continue"} or target not in {"repository", "current"}:
             return Strategy("auto", intent, "intent_unclear", usage)
         return Strategy("repository", intent, "workspace_required", usage)
     if target == "current" and previous:

@@ -87,6 +87,305 @@ class CliSandbox:
 
 
 class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
+    async def test_a_positive_model_label_cannot_authorize_an_example_or_future_work(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+
+        async def route(prompt, mode):
+            with patch("backend.strategy_routing._classify", return_value=(("edit", "current"), None, None)):
+                return await select_strategy(ConversationMessage(prompt=prompt, mode=mode),
+                                             {"artifact": {"mode": "repository"}, "recent": []},
+                                             gateway=None, capacity=None, limits=None)
+
+        for text in (
+            "In the future, fix the importer. Edit only imports.py.",
+            "For future reference, update the same app now.",
+            "For future reference, here are commands. Modify the same project now.",
+            "For future reference, keep the list. Modify this project if approved now.",
+            "For future reference, keep the list. Update the app now. Only acknowledge.",
+            "For future reference, keep this rule. Wait for my OK. Build a site now.",
+            'For future reference, keep the list. "Update the project now."',
+            "For future reference, use the other project. Update the page now.",
+            "For a hypothetical example, change the logger. Edit only audit.py.",
+            "Here is a hypothetical example. Fix the cache. Edit only server.py.",
+            "בדוגמה בלבד, תקן את המיון. שנה רק את indexer.py.",
+            "In the future, run the tests without changing anything.",
+            "במאגר הקודם, תקן את המיון. שנה רק את indexer.py.",
+            "Fix the filter in view.py. Apply to the other repository. Preserve tests.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual((await route(text, "auto")).mode, "auto")
+                self.assertEqual((await route(text, "repository")).blocker, "discussion_requested")
+
+    async def test_current_chat_cannot_authorize_deferred_or_cross_scope_actions(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import explicitly_read_only_check
+
+        for request in (
+            "Repair pricing in costs.py. Keep the tests intact. Explain only.",
+            "Repair pricing in costs.py. Preserve tests. Wait for my OK.",
+            "Fix the total in sum.py. Do not edit tests. Only after I give the go-ahead.",
+            "Fix the total in sum.py. Preserve tests. I haven't approved this.",
+            "Fix the total in sum.py. Preserve tests. Show a preview before making any changes.",
+            "עדכני את החישוב בקובץ cart.py. אל תשני את הבדיקות. לפני כל שינוי, שאלי אותי.",
+            "תקן את החישוב בקובץ unit.py. אל תשנה את הבדיקות. רק לאחר שאתן אישור.",
+            "תקן את החישוב בקובץ unit.py. אל תשנה את הבדיקות. הצג תוכנית לפני הביצוע.",
+            "For example, create a React dashboard. Preserve package.json.",
+            "For future reference, modify that same app.",
+            "In the previous conversation, update the same dashboard.",
+            "In another project, extend the same page.",
+            "בשיחה אחרת, עדכן את אותו אתר.",
+            "במאגר אחר, תקן את הקוד בקובץ map.py. אל תשנה את הבדיקות.",
+            "Update the same site. Do not alter the files.",
+            "Change the same page. Don't touch any code.",
+            "Update that same app. Only show me the plan.",
+            "Modify that same site. Show me a plan first.",
+            "Update the same app. On each click, sort without changing the dependency order.",
+            "שנה את אותו אתר. בכל לחיצה עדכן צבע בלי לשנות את סדר הייבוא.",
+            "Run the tests without changing anything. Do not run any tests yet.",
+            "Run the tests without editing. First get my approval.",
+            "Run the tests without modifying files. Wait for my consent.",
+            "הרץ את הבדיקות בלי לשנות קבצים. אל תריץ כרגע.",
+        ):
+            with self.subTest(request=request), patch("backend.strategy_routing._classify",
+                                                      return_value=(("edit", "current"), None, None)):
+                self.assertFalse(explicitly_read_only_check(request))
+                for previous in ("engineering", "repository"):
+                    context = {"artifact": {"mode": previous}, "recent": []}
+                    result = await select_strategy(ConversationMessage(prompt=request), context,
+                                                   gateway=None, capacity=None, limits=None)
+                    self.assertEqual(result.mode, "auto")
+
+    def test_preservation_must_match_the_profile_used_by_the_executor(self):
+        from orchestration.delivery_intent import delivery_intent
+
+        for prompt in (
+            "Create a React page. Preserve Package.json.",
+            "Build a Vite site. Keep package.JSON unchanged.",
+            'Build a React web page. Keep package.json unchanged. Title it "React Native".',
+            'Build a React dashboard. Keep package.json unchanged. Include the notice "no React".',
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(delivery_intent(prompt, check_workspace=True).discussion)
+
+    async def test_same_page_interaction_can_preserve_a_live_value_but_not_waive_a_veto(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for request in (
+            "Modify this same app. On each click, refresh the chart without changing the selected value.",
+            "Update the same portal website. Recompute on every toggle without changing the row count, "
+            "and keep the original selection.",
+            "עדכני את אותו עמוד. בכל לחיצה סמני את הפריט בלי לשנות את סדר השורות.",
+            "שנה את אותו אתר. בכל הקלדה הצג סיכום בלי לשנות את הערך.",
+        ):
+            with self.subTest(request=request):
+                self.assertTrue(repository_constraints(request).blocked)
+                for previous in (None, "engineering"):
+                    context = {"artifact": {"mode": previous} if previous else None, "recent": []}
+                    strategy = await select_strategy(ConversationMessage(prompt=request), context,
+                                                     gateway=None, capacity=None, limits=None)
+                    if previous:
+                        self.assertEqual((strategy.mode, strategy.intent, strategy.blocker), (previous, "edit", None))
+                    else:
+                        self.assertEqual(strategy.blocker, "prior_delivery_unavailable")
+                self.assertTrue(delivery_intent(request + " Wait for my approval.").discussion)
+                self.assertTrue(delivery_intent(request + " אין לבצע שינויים.").discussion)
+        for request in (
+            "Update this same site. On click, refresh the chart without changing any files.",
+            "Modify this same app. On each click, show a popup without changing the code or the tests.",
+            "Update this same app. On click, refresh without changing the file count.",
+            "Update this same site. On click, reset without changing the score or anything else.",
+            "Update this same site. On click, reset without changing the score, or any files.",
+            "Update this same app without changing the order.",
+            "עדכן את אותו אתר. בכל לחיצה סמן בחירה בלי לשנות את הקוד.",
+            "שנה את אותו אתר. בכל הקלדה החלף טקסט בלי לשנות את סדר הקבצים.",
+            "עדכן את אותו אתר. בלי לשנות את סדר העמודות. בכל לחיצה הצג שעה.",
+            "Update this same app. On click, sort without changing the order. Keep utils.py unchanged.",
+        ):
+            with self.subTest(request=request):
+                decision = delivery_intent(request, check_workspace=True)
+                self.assertTrue(decision.discussion)
+                self.assertFalse(decision.artifact_scope_needed)
+
+    async def test_explicit_continuations_bind_to_the_previous_deliverable_or_stop(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import delivery_intent
+
+        for goal in (
+            "Modify that same travel app. Add a filter by city.",
+            "Extend the same Vue/TypeScript site with an image slider.",
+            "Update this same dashboard to show two independent charts.",
+            "הרחב את אותה אפליקציה והוסף אזור מועדפים.",
+            "עדכן את אותו אתר. הוסף טבלת תוצאות.",
+        ):
+            for previous in (None, "repository", "engineering", "application"):
+                with self.subTest(goal=goal, previous=previous), patch(
+                        "backend.strategy_routing._classify", side_effect=AssertionError("ambiguous route")):
+                    context = {"artifact": {"mode": previous} if previous else None, "recent": []}
+                    choice = await select_strategy(ConversationMessage(prompt=goal), context,
+                                                   gateway=None, capacity=None, limits=None)
+                    if previous in ("engineering", "application"):
+                        self.assertEqual((choice.mode, choice.intent, choice.blocker), (previous, "edit", None))
+                    else:
+                        self.assertEqual(choice.blocker, "prior_delivery_unavailable")
+        for goal in ("Explain how to modify the same map site.", "Modify that same app. Ask me first.",
+                     "Update this same report about an application.", "Modify that same app description.",
+                     "הסבר איך לשנות את אותה אפליקציה."):
+            with self.subTest(goal=goal):
+                self.assertFalse(delivery_intent(goal, check_workspace=True).artifact_scope_needed)
+
+    def test_later_clauses_can_withhold_authority_without_disabling_product_waits(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for lead, restrictions in (
+            ("Repair the filter in search.py. Keep tests unchanged.", (
+                "Only after I approve.", "This is a dry run.", "Show the plan before editing.",
+                "For now, explain the issue instead.", "I want to approve the patch first.",
+                "Just explain the proposed changes.", "Wait until I confirm.", "Ask before running tests.",
+                "Wait for my review.", "Wait until I reply.", "First show me your plan.",
+                "First explain your plan and await my approval.", "Only if I say yes.",
+            )),
+            ("תקני את המיון בקובץ order.py. אל תשני את הבדיקות.", (
+                "רק אם אאשר את התוכנית.", "ואל תריצי שום קוד.", "ואין לבצע שינויים כרגע.",
+                "כרגע רק תסבירי את הבעיה.", "קודם תבקש אישור.", "תמתין לאישור שלי.",
+                "תחכה שאאשר.", "חכה לתשובה שלי.", "רק אם אגיד כן.", "קודם תראה לי את התוכנית.",
+            )),
+        ):
+            for instruction in restrictions:
+                with self.subTest(instruction=instruction):
+                    prompt = f"{lead} {instruction}"
+                    self.assertTrue(repository_constraints(prompt).blocked)
+                    for mode in ("auto", "repository"):
+                        self.assertTrue(delivery_intent(prompt, mode=mode, check_workspace=True).discussion)
+
+        for prompt in (
+            "Build a website with a timer. Wait for a click to start counting.",
+            "בנה אתר עם שעון עצר. המתן ללחיצה על הכפתור.",
+            'Create a website with a button labelled "Wait for my approval".',
+            "Build a website. Wait until the user clicks before displaying the reply.",
+            'Create a web page with a button labelled "First show me your plan".',
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(delivery_intent(prompt, check_workspace=True).mode, "engineering")
+
+    def test_check_only_is_also_subject_to_withheld_approval(self):
+        from orchestration.delivery_intent import explicitly_read_only_check
+
+        request = "Run the tests without changing anything."
+        self.assertTrue(explicitly_read_only_check(request))
+        for wait in ("Await my review.", "Wait until I reply.", "First show me your plan.", "חכה שאאשר."):
+            with self.subTest(wait=wait):
+                self.assertFalse(explicitly_read_only_check(f"{request} {wait}"))
+
+    def test_body_only_repairs_remain_within_a_single_named_python_function(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for text, confirm in (
+            ("Fix only the function crop in grid.py without modifying the public API or tests.", False),
+            ("The crop area is negative. Please change only crop in grid.py. Keep tests unchanged.", True),
+            ("חלק מהתוצאות שגויות. תקני בבקשה רק את crop בקובץ grid.py. בלי לשנות את הממשק או את הבדיקות.", True),
+            ("עדכן רק את הפונקציה crop בקובץ grid.py. אל תשנה את הבדיקות.", False),
+        ):
+            with self.subTest(text=text):
+                constraints = repository_constraints(text)
+                self.assertFalse(constraints.blocked)
+                self.assertEqual((constraints.only, constraints.body_only), (("grid.py",), "crop"))
+                decision = delivery_intent(text, check_workspace=True)
+                self.assertEqual(decision.confirm_scoped_edit, confirm)
+                self.assertEqual(decision.mode, "auto" if confirm else "repository")
+        for text in (
+            "Fix only crop in grid.py. Also edit sample.py.",
+            "If the site is deployed. Fix only crop in grid.py.",
+            "Explain this request. Fix only crop in grid.py.",
+            "Fix only crop in test_grid.py. Preserve tests.",
+            "Fix only crop in grid.py if needed.",
+            "Fix only crop in grid.py. Wait for my confirmation.",
+            "Fix only crop in grid.py.bak",
+            "Fix only crop in grid.py.html. Preserve tests.",
+            "Fix only crop in grid.py,backup without changing tests.",
+            "Fix only crop(x) in grid.py",
+            "Only fix crop in grid.py",
+            "תקן רק את crop בקובץ grid.py.old",
+            "Fix only crop in grid.py without modifying the API or files.",
+            "תקן רק את crop בקובץ grid.py. בלי לשנות את הממשק או את הקוד.",
+        ):
+            with self.subTest(text=text):
+                decision = delivery_intent(text, check_workspace=True)
+                self.assertTrue(decision.discussion)
+                self.assertFalse(decision.confirm_scoped_edit)
+                self.assertTrue(delivery_intent(text, mode="repository").discussion)
+
+    async def test_preserving_tests_with_an_explicit_edit_object_narrows_the_workspace(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import repository_constraints
+
+        async def route(text):
+            with patch("backend.strategy_routing._classify", return_value=(("repair", "current"), None, None)):
+                return await select_strategy(ConversationMessage(prompt=text), {"artifact": None, "recent": []},
+                                             gateway=None, capacity=None, limits=None)
+
+        for prompt, target in (
+            ("Please fix the date rollover in lib/calendar_day.py. Preserve the original tests.", "lib/calendar_day.py"),
+            ("עדכן את פענוח הטקסט בקובץ decoder.py. אל תשנה את הבדיקות.", "decoder.py"),
+            ("Refactor parser.ts without modifying the tests.", "parser.ts"),
+            ("Repair the loop in table.py. Run the tests before editing. Keep tests unchanged.", "table.py"),
+            ("Run the tests first, then repair the filter in items.js. Leave the tests intact.", "items.js"),
+            ("תקן במאגר את חישוב המחיר בקובץ cost.py. אל תשנה את הבדיקות.", "cost.py"),
+            ("Fix the failure in tests/test_dispatch.py. Edit only dispatch.py. Preserve tests.", "dispatch.py"),
+            ("Repair the mismatch described in README.md. Edit only flux.py.", "flux.py"),
+        ):
+            with self.subTest(prompt=prompt):
+                choice = await route(prompt)
+                self.assertEqual((choice.mode, choice.blocker), ("repository", "workspace_required"))
+                constraints = repository_constraints(prompt)
+                self.assertFalse(constraints.blocked)
+                self.assertEqual(constraints.only, (target,))
+
+        for prompt in (
+            "Explain how to fix the parser in data.py. Preserve tests.",
+            'Consider this example: "Fix the parser in data.py." Preserve tests.',
+            "Should I fix the parser in data.py? Preserve tests.",
+            "Fix the parser in data.py? Preserve tests.",
+            "Fix the parser in data.py. Preserve tests. Do not run anything.",
+            "Fix the parser in data.py. Preserve data.py and tests.py.",
+            "Fix the parser in data.py. Edit only other.py. Preserve tests.",
+            "Fix the parser in one.py or two.py. Preserve tests.",
+            "Fix the parser in ../outside.py. Preserve tests.",
+            "Fix the parser in tests/test_data.py. Preserve tests.",
+            "Fix the parser in the sample below. Preserve data.py.",
+            "Fix the parser in data.py if I approve later. Preserve tests.",
+            "Fix the parser in data.py. Wait for my approval before editing. Preserve tests.",
+            "Fix the parser in data.py. This is only an example. Preserve tests.",
+            "Modify the parser in this repository. Edit only data.py. Ask me first.",
+            "תקן את החישוב בקובץ cost.py. המתן לאישור שלי לפני ביצוע השינוי. אל תשנה את הבדיקות.",
+            "תקן במאגר את הסכום בקובץ cost.py. זו רק דוגמה. אל תשנה את הבדיקות.",
+            "רק הסבר למה כתוב 'תקן בקובץ data.py'. אל תשנה את הבדיקות.",
+            "עדכן את החישוב בקובץ data.py. אל תשנה את הבדיקות. כרגע רק אשר.",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual((await route(prompt)).mode, "auto")
+
+        for prompt in (
+            "Repair task.py in this repo now. Change queue.py later. Preserve tests.",
+            "Fix task.py now and edit queue.py tomorrow in this repo. Keep tests unchanged.",
+            "תקן את task.py במאגר עכשיו. תקן את queue.py אחר כך. אל תשנה את הבדיקות.",
+            "Fix task.py. Keep tests unchanged. Wait until I reply.",
+            "תקן את task.py במאגר רק אם אגיד כן. אל תשנה את הבדיקות.",
+            "Fix task.py. Keep tests unchanged. First show me your plan.",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(repository_constraints(prompt).blocked)
+                self.assertEqual((await route(prompt)).mode, "auto")
+
+        multi = "Fix the logic in this repo in cart.py. Update taxes.py to match. Preserve tests."
+        self.assertEqual((await route(multi)).mode, "repository")
+        self.assertEqual(repository_constraints(multi).only, ())
+
     async def test_independent_edit_and_a_file_limit_require_workspace_evidence(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy
@@ -138,6 +437,38 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone((await route(ordinary, ("other", "none"))).blocker)
         request = "We need a web app. Provide a preview with index.html and plan.js."
         self.assertEqual((await route(request, ("other", "none"))).blocker, "intent_unclear")
+
+    async def test_explicit_build_survives_a_comma_numbers_and_a_named_file_list(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import work_directive
+        from orchestration.source_actions import standalone_manifest
+
+        for request, inventory in (
+            ("בנה לוח סימון, בכל לחיצה הוסף 5 עד 20. ",
+             "השתמש רק בקבצים index.html, board.css ו־turn.js, בלי חיבור לרשת."),
+            ("בני טופס הנחה, שמחשב 12 אחוזים מהמחיר. ",
+             "השתמשי בדיוק בקבצים הבאים: index.html, board.css ו-turn.js."),
+            ("Create a working attendance tool, count 3 sessions for each participant. ",
+             "Use only the following files: index.html, board.css and turn.js."),
+        ):
+            with self.subTest(request=request):
+                self.assertTrue(work_directive(request, current_artifact=False))
+                self.assertEqual(standalone_manifest(request + inventory), (("index.html", "board.css", "turn.js"), "."))
+                with patch("backend.strategy_routing._classify", side_effect=AssertionError("explicit files")):
+                    route = await select_strategy(ConversationMessage(prompt=request + inventory),
+                                                  {"artifact": None, "recent": []},
+                                                  gateway=None, capacity=None, limits=None)
+                self.assertEqual((route.mode, route.intent), ("engineering", "build"))
+
+        for text in (
+            "Use only the files index.html and other resources.",
+            "השתמש רק בקבצים index.html ועוד קבצים מתאימים.",
+            "Use only these files from the folder index.html.",
+            'Explain the instruction "Use only the following files: index.html and turn.js."',
+        ):
+            with self.subTest(prompt=text):
+                self.assertEqual(standalone_manifest(text), ((), None))
 
     async def test_source_brief_with_interactions_never_completes_as_page_clarification(self):
         prompt = ("We need a working offline dashboard. Click a room to select it. "
@@ -510,6 +841,25 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                                   for event in events if event["kind"] == "model.call"],
                                  [("intent", "fixture:local"), ("answer", "fixture:local")])
                 self.assertFalse(any(event["kind"] == "intent.classified" for event in events))
+
+    async def test_auto_policy_labels_do_not_override_or_block_specialized_execution(self):
+        with TemporaryDirectory(dir="/tmp") as root:
+            async with services(Path(root), None, client_role="OPERATOR") as (api, _):
+                chats = "/api/projects/default/conversations"
+                created = (await api.post(chats, json={"title": "Auto routing"})).raise_for_status().json()
+                path = f"{chats}/{created['id']}"
+                body = {"prompt": "Build a static website for a calculator", "mode": "auto", "strength": "deep",
+                        "runtime_family": 7, "runtime_language": "en"}
+                for invalid in ({"runtime_language": None}, {"mode": "engineering"}, {"strength": "strong"}):
+                    response = await api.post(path + "/messages", json={**body, **invalid})
+                    self.assertEqual(response.status_code, 422)
+                self.assertEqual((await api.get(path)).raise_for_status().json()["runs"], [])
+                response = await api.post(path + "/messages", json=body)
+                self.assertEqual(response.status_code, 202, response.text)
+                run, events = await observe_run(api, f"{path}/runs/{response.json()['id']}", timeout=10)
+                self.assertEqual(run["strategy"], "engineering")
+                self.assertNotIn("runtime_route", run["submission_receipt"])
+                self.assertNotIn("runtime.policy", [row["kind"] for row in events])
 
     async def test_engineering_admission_requires_a_compatible_broker(self):
         operations = []
