@@ -20,7 +20,7 @@ from orchestration.hebrew import date_and_time_question, mixed_words, requests_h
 from orchestration.auto_routing import distinct_specialists, has_task_structure, route_goal, shared_brief, warrants_deliberation
 from orchestration.answer_review import (
     GROUNDING, REVIEW_INSTRUCTIONS, Assessment, assess_response, deliberate_review, dependent_quantities,
-    requested_outcomes, review_limitation, review_reason,
+    dependent_records, requested_outcomes, review_limitation, review_reason, review_records, review_schema,
 )
 from orchestration.goals import EXCERPT_INSTRUCTIONS, MODES, GoalPlan, PlanProposal, Step, build_plan, memory_requested, planning_preferences, read_object
 from orchestration.model_requirements import (
@@ -661,8 +661,10 @@ class AdaptiveRun:
             risk = "coverage"
         system = (f"{_ASSIGNED if step.assigned_role else agent.role}\n" if specialist else "") + _answer_instructions(goal, replies)
         if risk:
-            system += ("\nCheck every conclusion against the supplied facts and constraints. Keep alternatives distinct. "
-                       "If a necessary fact is absent, say which one. Give only the final answer and its useful basis.")
+            system += ("\nCheck each conclusion against the supplied facts. Preserve who did what, scope, "
+                       "conditions and certainty. Distinguish proposals, authorization and execution. "
+                       "Unless the record is exhaustive, silence leaves an event unknown either way. "
+                       "Keep alternatives distinct. Give the requested result and only the gaps needed to understand it.")
         if outcomes:
             system += ("\nCover every requested result, preserving completed work when correcting omissions. "
                        "State any unfinished part and the specific blocker. Do not claim actions without evidence.")
@@ -712,9 +714,10 @@ class AdaptiveRun:
             system += ("\nUse these application-verified prices and return only the requested JSON object: "
                        + json.dumps({name: float(value) for name, value in prices.items()}))
         json_output = bool(audit_answer or contract and contract.kind == "json_object" and provider == "local")
-        # For dependent quantities the first draft is the most useful place to
-        # spend reasoning effort. The gateway still caps it inside this output.
-        deliberate = (not contract and (dependent_quantities(risk, goal, history) or bool(outcomes))
+        # Reconcile interacting premises before writing. Reasoning shares
+        # the answer budget and remains subject to the requested depth.
+        deliberate = (not contract and (dependent_quantities(risk, goal, history) or dependent_records(risk, goal)
+                                         or bool(outcomes))
                       and getattr(self.gateway, "native_selection", False))
         requirements = action_route(capability, goal, strength=strength, action=action, domain=domain, topic=topic,
                                     complexity="complex" if synthesis or audit_answer or deliberate else None,
@@ -734,6 +737,8 @@ class AdaptiveRun:
 
         def answer_route():
             route = replace(requirements, action=recovery_action) if recovery_action else requirements
+            if recovery_action == "repair" and objection:
+                route = replace(route, prefer_quality=True, complexity="complex", reasoning=True)
             return replace(route, requires_structured=True) if language_json else route
 
         async def fit_prompt(history, route):
@@ -793,6 +798,7 @@ class AdaptiveRun:
         fallback = False
         assessment = Assessment({})
         candidate_reviews = {}
+        objection = None
         rejected_criteria = set()
         differences = None
         text = ""
@@ -899,9 +905,13 @@ class AdaptiveRun:
                 # Never spend a reviewer call on a draft already known to require replacement.
                 assessment = await self._assess(
                     step, criteria, goal, text, budget, emit, history=history, sources=sources, replies=replies,
-                    strength=strength, topic=topic, domain=domain, risk=risk)
+                    strength=strength, topic=topic, domain=domain, risk=risk, objection=objection,
+                    review_digest=(reply.inventory_digest if reply.reasoning_observed and not reply.estimated
+                                   and reply.response_model == reply.model else None))
                 if assessment.rejected:
                     candidate_reviews[review_key] = assessment
+                    if assessment.issue:
+                        objection = assessment.issue
             # An unknown or unavailable second review cannot clear a previous
             # objection. Preserve each unresolved criterion through retries.
             rejected_criteria.update(key for key, value in assessment.verdicts.items() if value == "fail")
@@ -930,7 +940,10 @@ class AdaptiveRun:
             needs_alternate = known_wrong or language_drift or assessment.rejected or (
                 differences and any(differences.values()))
             recovery_action = "repair" if needs_alternate else "format"
-            strengthen_after = reply.model if needs_alternate else None
+            # A grounded objection changes the task. On the first such repair
+            # rank for that work, then rotate on further failures.
+            focused = not attempt and assessment.rejected and (assessment.issue or {}).get("evidence")
+            strengthen_after = reply.model if needs_alternate and not focused else None
             if language_drift and _HEBREW_RETRY not in system:
                 system = (system.replace(_HEBREW_DEFAULT, _HEBREW_RETRY)
                           if _HEBREW_DEFAULT in system else system + "\n" + _HEBREW_RETRY)
@@ -1026,19 +1039,35 @@ class AdaptiveRun:
         return reply.text, reply
 
     async def _assess(self, step, criteria, goal, answer, budget, emit, *, history, sources, replies,
-                      strength=None, topic=None, domain=None, risk=None):
+                      strength=None, topic=None, domain=None, risk=None, objection=None, review_digest=None):
         checks = {item.id: item.description for item in criteria if model_criterion(item)}
         if not checks:
             return Assessment({})
         # Check the same evidence actually available to the writer. Never trim
         # away a record just to turn an over-budget review into a pass.
-        prompt = _data(task=goal, conversation=history, evidence=sources, replies=replies or [],
-                       candidate=answer, criteria=checks)
-        remaining = budget.deadline - time.monotonic()
         receipt = {"node_id": step.id, "reason": risk or "criteria", "checks": list(checks), "records": len(sources),
                    "turns": len(history), "replies": len(replies or ())}
+        instructions = REVIEW_INSTRUCTIONS
+        if objection:
+            # A tighter budget can drop a turn while fitting the repair.
+            # Never reintroduce a detached fragment as primary evidence.
+            quote = objection.get("evidence")
+            if quote and not any(quote in record for record in review_records(goal, history, sources, replies)):
+                emit("answer.review", {**receipt, "outcome": "unavailable"})
+                return Assessment({})
+            instructions += ("\nThe prior objection is a hypothesis about a different draft. Check the current "
+                             "answer against the original records. A paraphrase may repeat the same defect. "
+                             "Allow a supported correction or retraction, including a clear statement of uncertainty.")
+        if history:
+            instructions += ("\nConversation runs from oldest to newest. The task is the latest user turn. "
+                             "Apply its revisions before checking the candidate. Do not reverse a correction "
+                             "merely because an older record disagrees.")
+        prompt = _data(conversation=history, evidence=sources, replies=replies or [],
+                       **({"prior_objection": objection} if objection else {}),
+                       task=goal, candidate=answer, criteria=checks)
+        remaining = budget.deadline - time.monotonic()
         if (remaining < 1 or budget.max_calls is not None and budget.calls >= budget.max_calls
-                or not self.gateway.local_request_fits(budget, REVIEW_INSTRUCTIONS, prompt, 96)):
+                or not self.gateway.local_request_fits(budget, instructions, prompt, 96)):
             emit("answer.review", {**receipt, "outcome": "budget"})
             return Assessment({})
         # Keep half the remaining wall time and at least another output's worth
@@ -1046,13 +1075,27 @@ class AdaptiveRun:
         # the context window, the user's depth and supported thinking levels.
         reason = (remaining >= 36 and getattr(self.gateway, "native_selection", False)
                   and deliberate_review(strength, risk, goal, history)
-                  and self.gateway.local_request_fits(budget, REVIEW_INSTRUCTIONS, prompt, 2 * 1024))
+                  and self.gateway.local_request_fits(budget, instructions, prompt, 2 * 1024))
         route = action_route("structured", goal, strength=strength, action="review", topic=topic,
                              complexity="complex", domain=domain, structured=True, reasoning=reason)
+        if review_digest:
+            route = replace(route, review_digest=review_digest)
+        maximum = 1024 if reason else 256
         try:
             async with asyncio.timeout(min(remaining / 2, 18)):
-                reply = await self._generate(step.id, "manager", REVIEW_INSTRUCTIONS, prompt, budget, emit,
-                                             "structured", 1024 if reason else 256, json_object=True, requirements=route)
+                schema = None
+                if risk and set(checks) == {"grounding"} and getattr(self.gateway, "uses_ollama", False) is True:
+                    # A long answer can outlive the resource sample. Reobserve
+                    # before sizing, with the same deadline as the review.
+                    await refresh_context(self.gateway, budget)
+                    shape = review_schema()
+                    size = len(instructions.encode()) + len(prompt.encode())
+                    if self.gateway.request_output_limit(self.registry["manager"].model, route, size, maximum, budget,
+                                                         response_schema=shape) >= maximum:
+                        schema = shape
+                reply = await self._generate(step.id, "manager", instructions, prompt, budget, emit,
+                                             "structured", maximum, json_object=True, requirements=route,
+                                             response_schema=schema)
             if reply.simulated or reply.truncated:
                 raise InvalidReport("Incomplete assessment")
             # A well-formed rejection and a well-formed pass are equally valid
@@ -1078,7 +1121,8 @@ class AdaptiveRun:
         return result
 
     async def _generate(self, node_id, agent_id, system, prompt, budget, emit, capability, maximum, attempt=1,
-                        on_delta=None, strengthen_after=None, *, json_object=False, requirements=None, native_tools=()):
+                        on_delta=None, strengthen_after=None, *, json_object=False, requirements=None, native_tools=(),
+                        response_schema=None):
         started = time.monotonic()
         show_progress = on_delta is not None
         route = requirements or RouteRequest(capability, prefer_quality=capability != "conversation")
@@ -1088,6 +1132,7 @@ class AdaptiveRun:
                if show_progress else {}),
             allow_external=False, max_output_tokens=maximum,
             **({"json_object": True} if json_object or native_tools else {}),
+            **({"response_schema": response_schema} if response_schema else {}),
             **({"native_tools": native_tools} if native_tools else {}),
             requirements=route, on_route=route_event(emit, node_id, agent_id),
             **({"strengthen_after": strengthen_after} if strengthen_after and self.gateway.resources else {}),

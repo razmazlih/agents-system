@@ -169,6 +169,36 @@ class ActionRoutingTests(unittest.IsolatedAsyncioTestCase):
         gateway = self.serve(self.small, self.specialist)
         self.assertEqual((await self.ask(gateway, strengthen_after=failed)).model, self.small["name"])
 
+    async def test_review_can_reuse_a_reasoning_peer_only_within_equivalent_residents(self):
+        from unittest.mock import AsyncMock
+
+        peers = [self.small, dict(self.specialist, priority=self.small["priority"])]
+        inventory = [dict(name=row["name"], size=row["memory_mib"] * 2**20, digest=digit * 64,
+                          capabilities=["completion"]) for row, digit in zip(peers, "ab")]
+        first, second = (row["name"] for row in peers)
+        route = RouteRequest("structured", action="review", strength="medium", complexity="complex",
+                             requires_structured=True, reasoning=False, review_digest="b" * 64)
+
+        def serve(rows, loaded):
+            gateway = make_gateway(lambda payload: httpx.Response(200, json=native(payload["model"], "{}")),
+                                   env={"MODEL_LOCAL_CATALOG": json.dumps(rows)}, installed=inventory, loaded=loaded)
+            gateway._inventory_client.model_details = AsyncMock(return_value=None)
+            return gateway
+
+        gateway = serve(peers, inventory)
+        self.assertEqual((await self.ask(gateway, replace(route, review_digest=None))).model, first)
+        self.assertEqual((await self.ask(gateway, route)).model, second)
+        self.assertEqual((await self.ask(gateway, replace(route, review_digest="f" * 64))).model, first)
+        with gateway.pin_runtime_model(first):
+            self.assertEqual((await self.ask(gateway, route)).model, first)
+        self.assertEqual((await self.ask(serve(peers, inventory[:1]), route)).model, first)
+        ranked = [dict(peers[0], priority=45), peers[1]]
+        self.assertEqual((await self.ask(serve(ranked, inventory), route)).model, first)
+        with self.assertRaises(ValueError):
+            replace(route, action="answer")
+        with self.assertRaises(ValueError):
+            replace(route, review_digest=second)
+
     async def test_depth_cannot_override_explicit_capability_limits(self):
         plain = dict(self.small, capabilities=["conversation", "structured"])
         gateway = self.serve(plain)

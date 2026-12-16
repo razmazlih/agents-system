@@ -89,9 +89,14 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["evidence"][0]["text"], memory["items"][0]["excerpt"])
                 self.assertEqual(data["evidence"][0]["trust"], "user_recorded")
                 if data["candidate"] == bad:
+                    self.assertNotIn("prior_objection", data)
                     return response(json.dumps({"grounding": "fail", "issue": {
                         "kind": "unsupported", "claim": "was released", "evidence": "Release requires inspection"}}))
                 self.assertEqual(data["candidate"], fixed)
+                self.assertEqual(data["prior_objection"], {
+                    "kind": "unsupported", "claim": "was released", "evidence": "Release requires inspection"})
+                self.assertLess(list(data).index("conversation"), list(data).index("task"))
+                self.assertNotIn("was released", body["messages"][0]["content"])
                 return response('{"grounding":"pass"}')
             if "correction" in data:
                 issue = data["correction"]["issue"]
@@ -243,6 +248,9 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
             ("A shelf fits 14 boxes. There are 92 boxes. How many shelves?", "medium", "low"),
             ("חוזה עולה 7 לשעה. הוספנו 3 שעות. כמה התווסף?", "medium", "low"),
             ("A shelf fits 14 boxes. There are 92 boxes. How many shelves?", "instant", "none"),
+            ("All volunteers were invited. Erin was invited. Is Erin a volunteer?", "medium", "low"),
+            ("לפי הדוח: הצוות הציע להאריך את הניסוי. ההצבעה נדחתה. מה אושר?", "medium", "low"),
+            ("All volunteers were invited. Erin was invited. Is Erin a volunteer?", "instant", "none"),
             ("What is a shelf? Keep it under 20 words.", "medium", "none"),
         ):
             with self.subTest(goal=goal, strength=strength):
@@ -277,6 +285,22 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(rejected.issue)
             with self.assertRaises(InvalidReport):
                 assess(grounding="pass", **fields)
+
+        # A previous objection may cite a turn evicted to fit the repair.
+        # Its snippet alone cannot support a pass on the revised answer.
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from orchestration.answer_review import GROUNDING
+
+        runner = self.runtime()
+        runner._generate = AsyncMock()
+        check = await runner._assess(
+            SimpleNamespace(id="answer"), [GROUNDING], "What did they decide?", "No decision yet.",
+            RunBudget(), self.emit, history=[], sources=[], replies=[], risk="records",
+            objection={"kind": "unsupported", "claim": "booked", "evidence": "waiting for a vote"})
+        runner._generate.assert_not_awaited()
+        self.assertFalse(check.verdicts)
+        self.assertEqual(self.events[-1][1]["outcome"], "unavailable")
 
     async def test_multiple_requested_outcomes_recheck_every_part_after_targeted_repair(self):
         goal = "Compare rent and purchase, then draft an invitation to discuss the choice."

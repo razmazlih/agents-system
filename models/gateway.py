@@ -690,7 +690,11 @@ class Gateway:
 
         def startup_key(profile):
             language = requirements.language == "he" and "hebrew" in profile.capabilities
-            return (not loaded(profile), not language, profile.latency_ms or float("inf"),
+            # Among otherwise equivalent residents, keep the capability just
+            # used for reasoning instead of switching purely for smaller RAM.
+            resident = loaded(profile)
+            reuse = resident and requirements.review_digest and profile.digest == requirements.review_digest
+            return (not resident, not language, not reuse, profile.latency_ms or float("inf"),
                     profile.memory_mib, profile.name)
 
         # Compare observed timing only among peers with comparable samples.

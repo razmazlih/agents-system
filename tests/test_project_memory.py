@@ -243,6 +243,38 @@ class ProjectMemoryTests(unittest.TestCase):
                 items = result["result"].get("memory", {}).get("items", [])
                 self.assertEqual({item["trust"] for item in items}, expected)
 
+    def test_auto_retains_a_recent_fact_among_many_earlier_topic_matches(self):
+        gateway = self.app.state.integrations.gateway
+        original = gateway.generate
+        for earlier, change, question in (
+            ("The Linden exhibit fabric is cotton.", "Linden now uses linen.",
+             "What is the fabric for the Linden exhibit?"),
+            ("החומר לפסל בנחלון הוא עץ.", "תיקון: בנחלון משתמשים בזכוכית.",
+             "מה החומר לפסל בנחלון?"),
+        ):
+            with self.subTest(question=question):
+                prompts = [f"{earlier} ({i})" for i in range(17)]
+                prompts += ["The lobby opens at noon.", change, *(f"Sketch {i}." for i in range(8))]
+                path, _, _ = self.finished_turn("one", prompts[0], mode="auto")
+                observed = []
+
+                async def capture(**kwargs):
+                    if kwargs["prompt"].startswith("{"):
+                        data = json.loads(kwargs["prompt"])
+                        if data.get("task") == question:
+                            observed.extend(row["content"] for row in data["conversation"])
+                    return await original(**kwargs)
+
+                with patch.object(gateway, "generate", capture):
+                    for prompt in [*prompts[1:], question]:
+                        run = self.call("POST", path + "/messages", {"mode": "auto", "prompt": prompt}, status=202)
+                        route = path + "/runs/" + run["id"]
+                        self.client.get(route + "/stream", headers=self.headers["OPERATOR"]).raise_for_status()
+                        self.assertEqual(self.call("GET", route)["status"], "completed")
+                self.assertIn(change, observed)
+                self.assertIn(prompts[16], observed)
+                self.assertLess(observed.index(prompts[16]), observed.index(change))
+
     def edit(self, row, **changes):
         payload = {key: row[key] for key in ("title", "content", "key", "status", "model_context")}
         payload.update(expected_revision=row["revision"], **changes)

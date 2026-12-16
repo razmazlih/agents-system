@@ -37,6 +37,23 @@ class BilingualMemoryTests(unittest.IsolatedAsyncioTestCase):
         for word, unrelated in (("בית", "בבית"), ("news", "new"), ("class", "clas"), ("file42", "file42s")):
             self.assertEqual(PassageQuery(word).score(unrelated), 0)
 
+    def test_short_budget_keeps_strongest_match_and_newer_input_before_weak_echoes(self):
+        rows = [{"role": "user", "content": item} for item in (
+            "Bayview apple harvest proposal", "Bayview apple harvest estimate",
+            "New plan for Bayview", "Other harvests", "Unrelated topic",
+        )]
+        rows.append({"role": "assistant", "content": "Bayview apple harvest guess"})
+        query = PassageQuery("What is the Bayview apple harvest?")
+        self.assertEqual(query.priority(rows)[:2], [1, 2])
+        # A later question can mention a different part of the query.
+        rows[4]["content"] = "Which apple do we want for the festival?"
+        self.assertEqual(set(query.priority(rows)[:3]), {1, 2, 4})
+        # An adjacent correction can inherit the topic without repeating it.
+        corrected = [rows[1], {"role": "user", "content": "Correction: September."}]
+        self.assertEqual(query.priority(corrected), [1, 0])
+        self.assertEqual(PassageQuery("Repeat my first message about Bayview.").priority(rows)[0], 0)
+        self.assertEqual(PassageQuery("What did you say about Bayview?").priority(rows)[0], 5)
+
     def test_focused_passage_keeps_verbatim_bilingual_evidence_and_recency(self):
         passage = "📎 " * 90 + "Cache expiry is set to 19 minutes."
         result = PassageQuery("בַּמִּטְמוֹן").excerpt(passage, 112)

@@ -96,10 +96,11 @@ def compact(store, conversation, run_id, *, user_only=False):
         # Scan a bounded history for matching messages. Locate precise windows only in
         # the best candidates since window selection walks a long message several times.
         candidates.sort(key=lambda row: row["id"])
-        scores = {row["id"]: score for row, score in zip(candidates, query.turn_scores(candidates))}
+        ranks = {row["id"]: rank for row, rank in zip(candidates, query.retention(candidates))}
 
         def rank(message_id, role, passage_score, explicit):
-            return (message_id == first_id, query.relevance(role, scores[message_id]),
+            keep, score = ranks[message_id]
+            return (message_id == first_id, keep, query.relevance(role, score),
                     passage_score, explicit, message_id)
 
         shortlist = sorted(candidates, key=lambda r: rank(r["id"], r["role"], 0, bool(_EXACT.search(r["content"]))),

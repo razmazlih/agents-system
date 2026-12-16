@@ -271,6 +271,37 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(limit(), 0)
         self.assertEqual(budget.calls, 0)
 
+    async def test_grounding_schema_is_sized_with_fresh_residency_and_keeps_the_veto(self):
+        from types import SimpleNamespace
+        from orchestration.answer_review import GROUNDING
+
+        sent = []
+
+        def handler(payload):
+            sent.append(payload)
+            # A provider can ignore constrained decoding. Keep the veto
+            # without accepting its invented evidence as a record.
+            raw = json.dumps({"grounding": "fail", "issue": {
+                "kind": "unsupported", "claim": "installed", "evidence": "invented record"}})
+            return httpx.Response(200, json=native(payload["model"], raw))
+
+        loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,
+                   "context_length": 4096}]
+        gateway = make_gateway(handler, available=19_000, loaded=loaded, pinned_model=STRONG)
+        runner = AdaptiveRun(AgentRegistry.load(), gateway, None, EngineLimits())
+        await gateway.refresh_local_models()
+        gateway.resources._refreshed_at -= 10
+        result = await runner._assess(SimpleNamespace(id="answer"), [GROUNDING],
+                                      "Check the record.\nHardware was ordered.", "It was installed.",
+                                      RunBudget(), lambda *_: None, history=[], sources=[], replies=[],
+                                      strength="medium", risk="records")
+        self.assertEqual(len(sent), 1)
+        self.assertIsInstance(sent[0]["format"], dict)
+        self.assertEqual(sent[0]["format"]["required"], ["grounding"])
+        self.assertTrue(result.rejected)
+        self.assertFalse(result.conforms)
+        self.assertEqual(result.issue, {"kind": "unsupported", "claim": "installed"})
+
     async def test_warm_route_satisfies_routine_action_without_unnecessary_thinking(self):
         requests = []
         loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,

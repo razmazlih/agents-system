@@ -49,38 +49,56 @@ class PassageQuery:
         self.previous = bool(_PREVIOUS_TURN.search(sample))
 
     def score(self, text):
+        return self._match(text)[0]
+
+    def _match(self, text):
         if not self.direct:
-            return 0
+            return 0, self.direct
         found = set(search_words(text))
-        matches = 2 * len(self.direct & found) + len(self.translations & found)
+        exact = self.direct & found
+        matches = 2 * len(exact) + len(self.translations & found)
         missing = self.direct - found
         if not missing:
-            return matches
+            return matches, exact
         variants = {alternate for word in found if (alternate := term_variant(word))}
-        return matches + sum(word in variants or self.variants[word] in found or self.variants[word] in variants
-                             for word in missing)
+        matches += sum(word in variants or self.variants[word] in found or self.variants[word] in variants
+                       for word in missing)
+        return matches, exact
 
     def turn_scores(self, rows):
+        return [score for score, _ in self._turn_matches(rows)]
+
+    def _turn_matches(self, rows):
         """A terse update or reply may omit the topic from the preceding user message.
 
         Propagate topical relevance only. Never merge speakers or treat a link as evidence.
         """
-        scores = []
         user_score = 0
         for index, row in enumerate(rows):
-            score = self.score(row["content"])
+            score, exact = self._match(row["content"])
             if row["role"] == "user":
                 if _UPDATE.match(row["content"]):
                     score = max(score, user_score)
                 user_score = score
             elif self.role == "assistant" and index and rows[index - 1]["role"] == "user":
                 score = max(score, user_score)
-            scores.append(score)
-        return scores
+            yield score, exact
 
     def relevance(self, role, score):
         """Among topical matches prefer user inputs unless asked for a model response."""
         return bool(score), role == (self.role or "user"), score
+
+    def retention(self, rows):
+        """Keep a recent user input per match pattern before repeating that pattern."""
+        matches = list(self._turn_matches(rows))
+        keep = set()
+        if not (self.first or self.previous or self.role == "assistant"):
+            # A short correction may repeat only the subject or inherit its score.
+            # A single weak word variant does not justify reserving a slot.
+            newest = {(score, exact): i for i, (score, exact) in enumerate(matches)
+                      if score >= 2 and rows[i]["role"] == "user"}
+            keep.update(newest.values())
+        return [(i in keep, score) for i, (score, _) in enumerate(matches)]
 
     def priority(self, rows):
         """Use the same speaker and recency signal before and after budget reductions."""
@@ -89,14 +107,14 @@ class PassageQuery:
             indices = range(len(rows))
             target = next((i for i in (indices if self.first else reversed(indices))
                            if rows[i]["role"] == self.role), None)
-        scores = self.turn_scores(rows)
+        ranks = self.retention(rows)
 
         def rank(index):
             row = rows[index]
-            score = scores[index]
+            keep, score = ranks[index]
             # For an elliptical follow-up with no topical match keep recency,
             # including the immediately preceding answer.
-            return index == target, self.relevance(row["role"] if score or self.role else None, score), index
+            return index == target, keep, self.relevance(row["role"] if score or self.role else None, score), index
 
         return sorted(range(len(rows)), key=rank, reverse=True)
 

@@ -730,6 +730,15 @@ def supplied_question(text: str) -> bool:
             or _PRODUCT_DISCOVERY.search(text) or _DOCUMENT_REQUEST.search(text)):
         return False
     premises = " ".join(parts[:-1])
+    cues = list(_TIMELY.finditer(text))
+    if (cues and all(cue.lastgroup == "continuation" for cue in cues)
+            and (len(parts) >= 3 or not _TIMELY.search(question))
+            and re.match(r"^(?:what|which|how many|מה|אילו|איזה|כמה)\b", question)
+            and not _VISITOR_INFO.search(question)
+            and not any(pattern.search(text) for pattern in (_NEWS_REQUEST, _TOPIC_QUERY))):
+        # A question about what remains unresolved can apply to the
+        # preceding statements even without quotation marks or numbers.
+        return True
     return not _TIMELY.search(question) and len(re.findall(r"\d+(?:[.,]\d+)?", premises)) >= 2
 
 

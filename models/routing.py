@@ -37,6 +37,9 @@ class RouteRequest:
     domain: str | None = None
     requires_tools: bool = False
     requires_structured: bool = False
+    # Transient hint from the gateway receipt of the answer under review.
+    # Never a pin, an authorization, or a measure of answer quality.
+    review_digest: str | None = None
 
     def __post_init__(self):
         if (self.capability not in CAPABILITIES or type(self.prefer_quality) is not bool
@@ -45,7 +48,10 @@ class RouteRequest:
                 or self.complexity not in {"routine", "standard", "complex"}
                 or not _route_label(self.action) or self.domain is not None and not _route_label(self.domain)
                 or self.language is not None and self.language not in {"he", "en", "other"}
-                or type(self.requires_tools) is not bool or type(self.requires_structured) is not bool):
+                or type(self.requires_tools) is not bool or type(self.requires_structured) is not bool
+                or self.review_digest is not None and (
+                    self.action != "review" or type(self.review_digest) is not str
+                    or not re.fullmatch(r"[a-f0-9]{64}", self.review_digest))):
             raise ValueError("Invalid model routing requirements")
 
     @property

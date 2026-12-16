@@ -84,10 +84,20 @@ class ChatWebIntentTests(unittest.TestCase):
             "There are 7 items in stock, reserved in lots of 3. How many whole lots are available?",
             "The note says 'We still intend to deliver in May.' What did the author commit to?",
             "The record says 'It requires committee consent. The vote was postponed.' What is still undecided?",
+            "A grant requires two approvals. One was given. What is still missing?",
+            "The gate opens only after two approvals. One was given. What is still missing?",
+            "The renovation still requires a vote. What has been authorized?",
+            "השיבוץ עדיין תלוי באישור. מה סוכם?",
+            "המועד אושר. המקום מחייב חתימה נוספת. מה עדיין חסר?",
         ):
             self.assertFalse(needs_web_research(prompt), prompt)
         for prompt in (
             "Are the 16 GB and 32 GB models still in stock?",
+            "A library had two branches. One moved. Is the second still open?",
+            "The project released a client. Months have passed. Is it still maintained?",
+            "The gate was replaced. The owner has changed. What days is the site still open?",
+            "The team still has a budget. Who is the current president of France?",
+            "הסדנה עברה ליום אחר. האולם השתנה. מה המחיר העדכני?",
             "A group has 5 adults and 3 children. What are the current ticket prices?",
             "מחר יש שתי קבוצות של 20 ו-30 איש. מהן שעות הפתיחה של המוזיאון?",
             "Check online for today's fare for 2 adults and 3 children.",
