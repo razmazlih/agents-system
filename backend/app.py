@@ -48,7 +48,7 @@ from integrations.recipes import router as recipes
 from integrations.research_plan import ResearchLimits
 from integrations.sdk import IntegrationError
 from integrations.service import IntegrationService
-from memory.conversations import ConversationConflict
+from memory.conversations import ConversationConflict, ProjectConflict
 from memory.knowledge import MemoryConflict
 from memory.service import MemoryService
 from memory.store import Store
@@ -235,6 +235,10 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     app.add_exception_handler(FileExistsError, handler(409, "File already exists"))
     app.add_exception_handler(FileNotFoundError, handler(404, "File unavailable"))
     app.add_exception_handler(ConversationConflict, handler(409))
+
+    @app.exception_handler(ProjectConflict)
+    async def project_conflict(request, exc):
+        return JSONResponse({"detail": str(exc), "code": exc.code, "execution_route": "engineering"}, 409)
     app.add_exception_handler(MemoryConflict, handler(409))
     app.add_exception_handler(SkillConflict, handler(409))
     app.add_exception_handler(EngineBusy, handler(429, "Task queue is full"))
@@ -317,6 +321,8 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
             "execution_strength": {"default": "medium", "caps": STRENGTH_CAPS},
             "features": {"conversations": True, "conversation_memory": request.state.role != "viewer",
                          "conversation_receipts": request.state.role != "viewer",
+                         "quick_start": request.state.role != "viewer" and "engineering" in strategies,
+                         "project_rename": request.state.role != "viewer",
                          "project_insights": request.state.role != "viewer", "skills": True,
                          "engineering": "engineering" in strategies,
                          "repository": "repository" in strategies, "application": "application" in strategies,

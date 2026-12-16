@@ -1,10 +1,50 @@
 import { sectionSwitch } from "./tool-panels.js";
-import { safe, t } from "./app.js";
+import { api, safe, t } from "./app.js";
 import { actions, brokerLink, button, el, facts, field, panel } from "./dom.js";
-import { engineeringRequest } from "./engineering.js";
+import { downloadLink, engineeringRequest, workspaceFiles } from "./engineering.js";
 import { developmentEnvironment } from "./development.js";
 import { managedApplication } from "./application.js";
 import { pinnedCheckout } from "./checkout.js";
+
+function versionBrowser(project, signal) {
+  const path = "projects/" + encodeURIComponent(project) + "/engineering/builds";
+  const label = t("Recent verified versions", "גרסאות מאומתות אחרונות");
+  const versions = el("select", {"aria-label":t("Project version", "גרסת הפרויקט")});
+  const format = new Intl.DateTimeFormat(document.documentElement.lang, {
+    day:"2-digit", month:"2-digit", year:"numeric", hour:"2-digit", minute:"2-digit", hourCycle:"h23",
+  });
+  const output = el("div", {class:"tools-output"});
+  const body = el("div", {class:"stack"});
+  function select() {
+    const base = path + "/" + encodeURIComponent(versions.value);
+    const links = el("div", {role:"status"});
+    const renew = button(t("Get ZIP link", "קבלת קישור ל־ZIP"), safe(async () => {
+      renew.disabled = true;
+      try {
+        const delivery = await api(base + "/links", "POST", {}, signal);
+        links.replaceChildren(downloadLink(delivery) ?? t("Download unavailable.", "ההורדה אינה זמינה."));
+      } finally { renew.disabled = false; }
+    }));
+    output.replaceChildren(workspaceFiles(base, signal, true), actions(renew, links));
+  }
+  versions.addEventListener("change", select);
+  const load = button(label, safe(async () => {
+    load.disabled = true;
+    try {
+      const {builds} = await api(path, "GET", undefined, signal);
+      if (!builds.length) {
+        body.replaceChildren(t("No verified project builds yet.", "עדיין אין גרסאות מאומתות לפרויקט הזה."));
+        return;
+      }
+      versions.replaceChildren(...builds.map(({revision, created_at}, index) =>
+        el("option", {value:revision}, [index ? "" : t("Latest", "עדכנית"),
+          format.format(new Date(created_at)), "\u2066" + revision.slice(0,12) + "\u2069"].filter(Boolean).join(" · "))));
+      body.replaceChildren(versions, output);
+      select();
+    } finally { load.disabled = false; }
+  }));
+  return panel(t("Project versions", "גרסאות הפרויקט"), el("div", {class:"stack"}, actions(load), body));
+}
 
 function sourceBrowser(call) {
   const files = el("select", { dir: "ltr" });
@@ -83,13 +123,14 @@ export function projectTools(view, { project, session, sectionTarget, preference
   if (session.role !== "viewer") {
     if (session.features.engineering) Object.assign(rows, {
       source: sourceBrowser(call), checkout: pinnedCheckout(project, admin, lifecycle.signal),
+      versions: project === "default" ? null : versionBrowser(project, lifecycle.signal),
       terminal: terminal(call), artifacts: exportsPanel(call),
     });
     if (session.features.development) rows.environment = developmentEnvironment(project, admin, lifecycle.signal);
     if (session.features.application) rows.preview = managedApplication(project, admin, lifecycle.signal);
   }
   const groups = [
-    ["source", t("Files & Git", "קבצים ו־Git"), rows.source, rows.checkout],
+    ["source", t("Files & Git", "קבצים ו־Git"), rows.versions, rows.source, rows.checkout],
     ["terminal", t("Terminal", "מסוף"), rows.terminal],
     ["artifacts", t("Artifacts", "תוצרים"), rows.artifacts],
     ["environment", t("Environment", "סביבת פיתוח"), rows.environment],

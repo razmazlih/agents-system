@@ -1,5 +1,9 @@
 # Engineering checkpoint
 
+## Quick Start and retained source · 2026-12-16
+
+See the [two-chat exercise and recovery limits](validation/project-continuity-2026-12-16.md). Workbench schema v19 adds the project revision index. Restart testing uses disposable, matching workbench and broker generations. Keep old-format backups for rollback. Recheck new builds, project-level decisions, stale drafts and broker restoration on the frozen revision. The private acceptance ledger remains outside this checkout.
+
 ## Unified candidate · 2026-12-16
 
 The approved branch is `codex/adaptive-conversation-intelligence` with upstream base `9e2e99fdb3f090fb5713f923410a0285620e4331`. The unified run started from `8f98f254a24b5838c616f5d957ae3d467a629d33`. Delivery and privacy changes through `4e01a0157759d597871b00c5b84c0aa8b9075c53` passed hosted checks. A fresh internal test still detected synthetic personal context at the mock search transport. Keep unattended use of private prompts out of acceptance until retested.

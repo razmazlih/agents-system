@@ -21,7 +21,7 @@ async def run_local_page(broker, record, target, prompt, emit):
                          actions=[{"type": "fill_click_read_number", **action}])
     args = {"check": check.model_dump()}
     if target["revision"]:
-        args.update(conversation=record["conversation"], revision=target["revision"])
+        args.update(conversation=target.get("project_scope") or record["conversation"], revision=target["revision"])
     try:
         receipt = await broker.call(record["project"], "browser.check", args)
     except ExecutionError as error:

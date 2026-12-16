@@ -21,6 +21,47 @@ from scripts.archive import DATABASE, MANIFEST, backup, restore, verify
 
 
 class ConversationStorageTests(unittest.TestCase):
+    def test_only_a_verified_current_writer_can_advance_the_project(self):
+        with closing(Store(":memory:")) as store:
+            chats = store.conversations
+            project, scope = "gallery", "d" * 32
+            chats.create_project(project, "Gallery", actor="operator")
+            route = {"head": None, "mode": "engineering", "intent": "build", "project_scope": scope}
+            delivery = {"source_sha256": "a" * 64, "sha256": "b" * 64, "revision": "c" * 32,
+                        "status": "waiting_for_delivery", "download_url": None}
+            result = ConversationRuns._engineering_completion({
+                "answer": "A candidate", "simulated": False,
+                "engineering": {"source_sha256": "a" * 64, "archive_sha256": "b" * 64, "revision": "c" * 32},
+                "delivery": delivery, "verification": {"status": "passed"},
+            }, route)
+
+            def writer():
+                conversation = chats.create_conversation(project, "Trial", actor="operator")["id"]
+                run = chats.create_run(project, conversation, "Create a gallery", "auto", 512, actor="operator",
+                                       delivery_route=route, engineering=True)
+                chats.start(run["id"])
+                return conversation, run["id"]
+
+            _, fixture = writer()
+            chats.finish(fixture, "completed", result=dict(result, simulated=True))
+            self.assertEqual(chats.builds(project), [])
+            chat, run_id = writer()
+            with self.assertRaises(ValueError):
+                chats.finish(run_id, "completed", result=dict(result, delivery=dict(delivery, sha256="1" * 64)))
+            self.assertEqual(chats.builds(project), [])
+            # Inject a head change between admission and finish. Completion
+            # must retain the losing revision without replacing the winner.
+            with store._write():
+                store._db.execute("INSERT INTO project_revisions VALUES(NULL,?,?,?,?,?,?,?,?)",
+                                  (project, scope, "e" * 32, "", "a" * 64, "b" * 64, "f" * 32, "2026-12-16"))
+            chats.finish(run_id, "completed", result=result)
+            chats.resolve_delivery(project, chat, run_id, dict(delivery, download_url="/d/other"))
+            saved = chats.run(project, chat, run_id)["result"]
+            self.assertEqual(saved["completion"]["status"], "project_conflict")
+            self.assertEqual(saved["delivery"]["revision"], "c" * 32)
+            self.assertEqual([r["revision"] for r in chats.builds(project)], ["e" * 32])
+            self.assertEqual(chats.delivery_context(project, chat)["artifact"]["revision"], "e" * 32)
+
     def test_immediate_and_pending_archives_must_match_the_verified_revision_and_parent(self):
         from execution.protocol import ExecutionError
 

@@ -157,6 +157,55 @@ async (page) => {
   await page.locator(".user-message .message-text").filter({ hasText: /^Check the delivery date in South$/ }).waitFor();
   await page.locator(".assistant-message").waitFor();
   ensure(await page.locator(".user-message").count() === 1, "Recovering an accepted goal sent it twice");
+  // Simulate another chat committing while this draft is open. Reload must
+  // reconcile the version without submitting the old request on its own.
+  const draft = field("Message Relay");
+  const change = "Update the project status display";
+  const versions = [];
+  const chatPath = "**/api/projects/" + sibling + "/conversations/*";
+  const revised = "b".repeat(32);
+  await page.route(chatPath + "/messages", async route => {
+    versions.push(route.request().postDataJSON().project_revision);
+    await route.fulfill({status:409, json:{code:"project_changed", execution_route:"engineering"}});
+  });
+  await page.route(chatPath, async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json:{...await response.json(), project_revision:revised}});
+  });
+  // Hold an accepted message while the user writes the NEXT draft. Its
+  // original project precondition must survive the previous response.
+  let resumeMessage, acceptedMessage;
+  const holdMessage = new Promise(resolve => { resumeMessage = resolve; });
+  const messageSeen = new Promise(resolve => { acceptedMessage = resolve; });
+  await page.route(chatPath + "/messages", async route => {
+    const response = await route.fetch();
+    acceptedMessage(response.status());
+    await holdMessage;
+    await route.fulfill({response});
+  }, {times:1});
+  const question = "What is the capital of France?";
+  await draft.fill(question);
+  await draft.press("Enter");
+  ensure(await messageSeen === 202, "The preceding message was not accepted");
+  await draft.fill(change);
+  resumeMessage();
+  await page.locator(".user-message .message-text").filter({hasText:question}).waitFor();
+  await page.locator('button[aria-label="Send message"]:enabled:visible').waitFor();
+  ensure(await draft.inputValue() === change, "Previous receipt dropped the next draft");
+  await draft.press("Enter");
+  const refresh = button("Load latest version");
+  await refresh.waitFor();
+  ensure(versions.length === 1 && versions[0] === "empty", "Missing original project precondition");
+  const previous = await draft.elementHandle();
+  await refresh.click();
+  await page.waitForFunction(old => !old.isConnected, previous);
+  await draft.waitFor();
+  ensure(await draft.inputValue() === change && versions.length === 1, "Reload lost or sent a stale draft");
+  await draft.press("Enter");
+  await refresh.waitFor();
+  ensure(versions.length === 2 && versions[1] === revised, "Review did not rebind the updated project version");
+  await page.unroute(chatPath + "/messages");
+  await page.unroute(chatPath);
   await shell.navigate("Workspace");
   for (const width of [1360, 375]) {
     await page.setViewportSize({ width, height: width < 800 ? 812 : 900 });

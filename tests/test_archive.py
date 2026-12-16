@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from backend.runtime import InstanceLock
 from memory.store import SCHEMA_VERSION, Store, check_schema
-from tests.legacy_storage import before_local_learning
+from tests.legacy_storage import before_local_learning, before_project_revisions
 from scripts import archive
 from scripts.accept_restore import REVIEWED_V5_RELEASE, expected_upgrade, record_hashes
 from scripts.archive import DATABASE, MANIFEST, backup, restore, verify
@@ -102,6 +102,29 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse((self.fresh / ".env").exists())
         self.assertFalse((self.archive / ".env").exists())
         self.assertFalse((self.fresh / MANIFEST).exists())
+
+    def test_v18_upgrade_does_not_assign_a_chat_artifact_to_a_project(self):
+        with closing(Store(self.data / DATABASE)) as previous:
+            chats = previous.conversations
+            chat = chats.create_conversation("demo", "Old work", actor="operator")["id"]
+            run = chats.create_run("demo", chat, "A private draft", "auto", 500, actor="operator")
+            chats.start(run["id"])
+            chats.finish(run["id"], "completed", result={"answer": "ok", "delivery": {"revision": "b" * 32}})
+        with closing(sqlite3.connect(self.data / DATABASE)) as source, source:
+            before_project_revisions(source)
+            self.assertEqual(check_schema(source), 18)
+        snapshot = backup(self.data, self.archive)
+        self.assertEqual(restore(self.archive, self.fresh), snapshot)
+        with closing(Store(self.fresh / DATABASE)) as upgraded:
+            self.assertEqual(check_schema(upgraded._db), SCHEMA_VERSION)
+            chats = upgraded.conversations
+            self.assertEqual(chats.builds("demo"), [])
+            self.assertEqual(chats.delivery_context("demo", chat)["artifact"]["revision"], "b" * 32)
+            fresh = chats.create_conversation("demo", "Unrelated", actor="operator")["id"]
+            self.assertIsNone(chats.delivery_context("demo", fresh)["artifact"])
+        self.assertEqual(verify(self.archive), snapshot)
+        with closing(sqlite3.connect(self.data / DATABASE)) as source:
+            self.assertEqual(check_schema(source), 18)
 
     def test_v17_restore_upgrades_only_the_new_copy_and_retains_private_state(self):
         with closing(sqlite3.connect(self.data / DATABASE)) as source, source:

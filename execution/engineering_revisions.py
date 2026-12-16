@@ -23,6 +23,10 @@ MAX_SERVICE_STATE_BYTES = 16 * 1024 * 1024
 MAX_SERVICE_STATES = 32
 
 
+def service_lease_name(project, conversation, revision):
+    return "service-lease-" + digest(json.dumps([project, conversation, revision]).encode())
+
+
 @dataclass(frozen=True)
 class EngineeringRevision:
     sources: dict[str, bytes]
@@ -144,10 +148,24 @@ class EngineeringRevisions:
         return state
 
     def claim_service(self, project, conversation, revision):
+        # A deferred preview may start after the broker dispatch releases its
+        # shared lock. Hand off that same lock to the revision lease without a
+        # gap in which cold recovery could miss the new service.
+        root = os.open(self.database.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            try:
+                fcntl.flock(root, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ExecutionError("service_busy", "Broker storage is in use by cold recovery.") from None
+            return self._claim_service(root, service_lease_name(project, conversation, revision))
+        finally:
+            os.close(root)
+
+    @staticmethod
+    def _claim_service(root, filename):
         # The hostname process owns this fence until checkpoint and sandbox
         # shutdown finish. The candidate never reads or writes broker files.
-        filename = "service-lease-" + digest(json.dumps([project, conversation, revision]).encode())
-        fd = os.open(self.database.parent / filename, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        fd = os.open(filename, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=root)
         try:
             info = os.fstat(fd)
             if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()

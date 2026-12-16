@@ -1,6 +1,86 @@
-"""Require a checked nondefault state after the requested page reload."""
+"""Validate browser state across retained revisions and page reloads."""
 
 import re
+
+
+def _exact_observations(browser):
+    """Map identical interaction prefixes and targets to exact text assertions.
+
+    A click with an embedded assertion and a click followed by an exact read
+    observe the same state. Stop at unknown actions. Inputs never leave this
+    comparison and an initial page open is distinct from a subsequent reload.
+    """
+    prefix = []
+    for index, action in enumerate(browser.get("actions", ())):
+        kind = action["type"]
+        if kind == "navigate" and not index and action.get("path") == browser.get("path", "/"):
+            continue
+        if kind == "click_expect_change":
+            prefix.append(("click", action["selector"]))
+            selector = action["result_selector"]
+        elif kind == "expect_text_exact":
+            selector = action["selector"]
+        elif kind == "click":
+            prefix.append(("click", action["selector"]))
+            continue
+        elif kind in ("fill", "type_text"):
+            prefix.append((kind, action["selector"], action["text"]))
+            continue
+        elif kind == "expect_text":
+            continue
+        else:
+            break
+        # A partial read or a rendered list can permit multiple spellings.
+        if not action.get("text_parts") and "\n" not in action["text"]:
+            yield (tuple(prefix), selector), action["text"]
+
+
+def repeated_effects(retained, controls):
+    """Capture repeated relationships without sending prior strings or test cases.
+
+    Use only isolated, exactly checked clicks. Never infer a rule from one
+    example, mix in a form's data or extrapolate an observed effect as proof.
+    """
+    observations = {}
+    for previous in retained:
+        exact = dict(_exact_observations(previous))
+        for (prefix, target), after in exact.items():
+            if (not prefix or prefix[-1][0] != "click" or prefix[-1][1] not in controls
+                    or any(action != prefix[-1] for action in prefix)
+                    or not re.fullmatch(r"#[a-zA-Z][a-zA-Z0-9_-]{0,63}", target)):
+                continue
+            before = exact.get((prefix[:-1], target))
+            if before is not None:
+                observations.setdefault((prefix[-1][1], target), set()).add((before, after))
+
+    effects = []
+    for (control, target), pairs in observations.items():
+        if len({before for before, _ in pairs}) < 2:
+            continue
+        effect = {"control": control, "output": target}
+        if all(re.fullmatch(r"-?[0-9]{1,5}", value) for pair in pairs for value in pair):
+            offsets = {int(after) - int(before) for before, after in pairs}
+            if len(offsets) == 1:
+                effect["observed_change_per_click"] = offsets.pop()
+        if len(pairs) == 2 and all(a != b and (b, a) in pairs for a, b in pairs):
+            effect["reversed_after_second_click"] = True
+        if len(effect) > 2:
+            effects.append(effect)
+    return effects[:4]
+
+
+def replay_conflict(browser, retained):
+    """Identify the conflicting phase without publishing any prior answers."""
+    for previous in retained:
+        if (previous.get("entry") != browser.get("entry") or previous.get("server") != browser.get("server")
+                or previous.get("path", "/") != browser.get("path", "/")
+                or not set(previous.get("viewports", (390, 1280))).intersection(browser.get("viewports", (390, 1280)))):
+            continue
+        facts = dict(_exact_observations(previous))
+        for key, value in _exact_observations(browser):
+            if key in facts and facts[key] != value:
+                return "interaction" if key[0] else "opening"
+    return None
 
 
 _REQUEST = re.compile(

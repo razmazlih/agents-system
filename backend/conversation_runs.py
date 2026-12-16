@@ -264,7 +264,8 @@ class ConversationRuns:
 
     async def submit(self, project, conversation, prompt, *, mode="auto", actor, editable_paths=None, replies=None,
                      strength=None, runtime_route=None, submission=None, delivery_route=None, routing_usage=None,
-                     capability_report=False, local_page=None, submission_diagnostic=None, local_answer=False):
+                     capability_report=False, local_page=None, submission_diagnostic=None, local_answer=False,
+                     new_project_title=None):
         if asyncio.current_task().cancelling():
             raise asyncio.CancelledError
         if not isinstance(prompt, str) or len(prompt) > self.limits.max_prompt_chars:
@@ -361,6 +362,7 @@ class ConversationRuns:
             self.limits.max_tokens,
             actor=actor, engineering=engineering, plan=plan, replies=replies, strength=strength,
             delivery_route=delivery_route, routing_usage=routing_usage, submission_diagnostic=submission_diagnostic,
+            **({"new_project_title": new_project_title} if new_project_title else {}),
             **({"submission": submission} if submission else {})))
 
     async def resume(self, project, conversation, run_id, *, actor, max_additional_tokens=None, timeout_seconds=None):
@@ -455,7 +457,8 @@ class ConversationRuns:
                 if job.stop_status is not None:
                     raise asyncio.CancelledError
                 self.store.finish(run_id, "completed", result=result, usage=budget.snapshot())
-                self._learn(record, result=result)
+                if (result.get("completion") or {}).get("status") != "project_conflict":
+                    self._learn(record, result=result)
         except asyncio.CancelledError:
             if job.running:
                 status = job.stop_status or "interrupted"
@@ -886,7 +889,8 @@ class ConversationRuns:
                     retrieved = {"memory": memory} if memory and memory["items"] else {}
                     delivery = record.get("delivery_route")
                     if runner is self.engineering and delivery:
-                        retrieved.update(conversation=record["conversation"], intent=delivery.get("intent"),
+                        retrieved.update(conversation=delivery.get("project_scope") or record["conversation"],
+                                         intent=delivery.get("intent"),
                                          revision=(delivery.get("base") or {}).get("revision"))
                     if runner is self.engineering and step.id == "implementation":
                         retrieved["construction_state"] = self.store.engineering_progress(run_id, "engineering_build")

@@ -1,5 +1,9 @@
 # Validation backlog for phases 8–14
 
+## Project continuity
+
+Use the [two-chat protocol](validation/project-continuity-2026-12-16.md). Keep the original and changed behavior checks separate. A stale write, lost parent, missing browser replay, leaked message or inaccessible old source blocks qualification. Repeat with a dependency-backed project and a project memory decision. Direct access to user-selected host folders requires separate containment and revocation tests.
+
 ## Adaptive regression
 
 Compare predictions with observed failures across hosted lanes. Track cold-start latency separately from total work. Reproduce [native receipt reuse](validation/adaptive-delivery.md) only after operator approval of the trusted installation. Keep independent merge-tree, enforced OCI and model claims distinct. [Restart point](validation/adaptive-regression-engine.md)

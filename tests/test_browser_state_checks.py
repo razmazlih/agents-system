@@ -242,6 +242,77 @@ class NativeStateTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RevisionCheckTests(unittest.IsolatedAsyncioTestCase):
+    def test_effect_hints_are_relations_between_repeated_isolated_checks(self):
+        from orchestration.browser_persistence import repeated_effects
+
+        def history(control, start, *after):
+            return {"actions": _design_actions([observe(start), *(
+                ["click_expect_change", control, "#item", text] for text in after)])}
+
+        old = history("#turn", "110", "97", "84")
+        swap = history("#flip", "Internal status", "Second status", "Internal status")
+        form = history("#apply", "10", "20", "30")
+        form["actions"].insert(0, {"type": "fill", "selector": "#account", "text": "Private input"})
+        focus = {"#turn", "#flip", "#apply"}
+        self.assertEqual(repeated_effects([old, swap, form], focus), [
+            {"control": "#turn", "output": "#item", "observed_change_per_click": -13},
+            {"control": "#flip", "output": "#item", "reversed_after_second_click": True},
+        ])
+        for previous in ([history("#turn", "110", "97")], [old, history("#turn", "60", "40")],
+                         [history("#flip", "Private A", "Private B", "Private C")],
+                         [history("#apply", "100002", "100008", "100014")], [form]):
+            self.assertEqual(repeated_effects(previous, focus), [])
+        self.assertEqual(repeated_effects([old], {"#other"}), [])
+
+    def test_replay_conflict_requires_the_same_page_inputs_action_prefix_and_exact_target(self):
+        from orchestration.browser_persistence import replay_conflict
+
+        def page(actions):
+            return {"server": "static", "entry": ".", "path": "/", "actions": _design_actions(actions)}
+
+        first = ["fill", "#title", "first"]
+        second = ["fill", "#title", "second"]
+        save = ["click", "#store"]
+        saved = page([first, save, observe("Saved"), save, observe("Already exists")])
+        fresh = [["navigate", "/"], first, ["click_expect_change", "#store", "#item", "Rejected"]]
+        self.assertEqual(replay_conflict(page(fresh), [saved]), "interaction")
+        self.assertEqual(replay_conflict(page([first, save, save, observe("Saved")]), [saved]), "interaction")
+        self.assertEqual(replay_conflict(page([observe("A")]), [page([observe("B")])]), "opening")
+        for different in (
+                [second, save, observe("Rejected")],
+                [first, save, ["expect_text_exact", "#other", "Rejected"]],
+                [first, save, observe("Saved"), save, observe("Already exists")],
+                [first, save, ["navigate", "/"], observe("Reset")],
+                [first, save, ["expect_text", "#item", "Save"]],
+        ):
+            self.assertIsNone(replay_conflict(page(different), [saved]))
+        self.assertIsNone(replay_conflict(page(fresh), [dict(saved, path="/other")]))
+
+    async def test_compatible_replan_keeps_the_original_checks_and_never_discloses_earlier_text(self):
+        runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        prior = {"server": "static", "entry": ".", "actions": _design_actions([
+            ["click", "#archive"], observe("Prior project text")])}
+        workspace = {"base": "a" * 64, "files": [{"path": "index.html", "sha256": "b" * 64}],
+                     "revision": "b" * 32, "verification": {"browser": prior}}
+        change = ["click_expect_change", "#restore", "#item", "Ready"]
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(
+            text=json.dumps({"design": "verify", "browser": {"actions": proposal}}),
+            model="local", output_tokens=60) for proposal in
+            ([["click_expect_change", "#archive", "#item", "Assumed"], change], [change])])
+        events = []
+        with patch("orchestration.engineering.develop", AsyncMock(
+                return_value=[{"path": "index.html", "content": '<button id="restore">Restore</button>'}])):
+            result = await runner._work(EngineeringPlan(adaptive=True).nodes[1],
+                                        "Add a restore control that returns the status to Ready",
+                                        workspace, {"conversation": "a" * 32, "revision": "b" * 32},
+                                        "home", "run", RunBudget(24000), lambda k, d: events.append((k, d)),
+                                        context=[], replies=None, memory=None, state=None, persist=None)
+        self.assertEqual([d["category"] for k, d in events if k == "engineering.proposal_rejected"],
+                         ["browser_state_conflict"])
+        self.assertEqual(result["contract"]["browser"]["actions"], _design_actions([change]))
+        self.assertTrue(result["contract"]["replay_previous_browser"])
+        self.assertNotIn("Prior project text", str([call.args[1:3] for call in runner._generate.await_args_list]))
+
     async def verify(self, second, *, explicit=False, no_revision=False, replies=None):
         self.runner = runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())
         runner._generate = AsyncMock(side_effect=[SimpleNamespace(

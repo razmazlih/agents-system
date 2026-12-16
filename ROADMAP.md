@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Keep the project as the unit of version ownership. Test multi-chat edits with concurrent writers, recovery from old backups, renewed ZIPs and explicit user decisions. Before supporting [linked host folders](docs/ENGINEERING.md#project-continuity), qualify directory grants, revocation, import checks and safe publication on each supported host.
+
 Prioritize open-work recovery when outputs are cut short, preservation of requirements across revisions and proof against the delivered artifact. Keep the restricted SDK comparison distinct from user-facing product evaluation. Coordinate execution and admission changes with the infrastructure owner.
 
 Track [adaptive conversation quality](docs/validation/adaptive-conversation-2026-12-16.md) on genuinely new tasks. Compare material errors, false rejections, latency, tokens and measured local identities. Retain separate gates for protected evaluation, public-source quality, long conversations under pressure and transfer of a learned strategy through a reviewed runtime release.

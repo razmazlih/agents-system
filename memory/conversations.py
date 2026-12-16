@@ -6,6 +6,7 @@ import json
 import re
 import uuid
 
+from . import project_revisions
 from .conversation_research import expire_review
 from .passages import PassageQuery
 from .scope import PROJECT_ID
@@ -23,6 +24,18 @@ INTERRUPTED = {"code": "interrupted", "message": "Execution was interrupted", "r
 
 class ConversationConflict(ValueError):
     """The requested change conflicts with the current persisted conversation state."""
+
+
+class ProjectConflict(ConversationConflict):
+    def __init__(self, code):
+        self.code = code
+        super().__init__("Another build is in progress in this project." if code == "project_busy"
+                         else "The project changed. Review the latest version before resending.")
+
+
+def build_project(conversation):
+    """Stable managed scope for one new build, independent of its display name."""
+    return "quick-" + identifier(conversation)
 
 
 class AttemptLimit(ValueError):
@@ -92,16 +105,31 @@ class ConversationStore:
                 (beginning, checked_limit(limit, 100)))]
 
     def create_project(self, project, title, *, actor):
-        data = {"id": _project(project), "title": _title(title),
-                "created_at": now()}
-        data["updated_at"] = data["created_at"]
         with self._store._write():
-            inserted = self._db.execute(
-                "INSERT OR IGNORE INTO projects VALUES(:id,:title,:created_at,:updated_at)", data)
-            if not inserted.rowcount:
-                raise ConversationConflict("Project already exists")
-            self._store._audit(actor, "project.create", {"project": project})
+            return self._insert_project(project, title, actor)
+
+    def _insert_project(self, project, title, actor, timestamp=None):
+        data = {"id": _project(project), "title": _title(title),
+                "created_at": timestamp or now()}
+        data["updated_at"] = data["created_at"]
+        inserted = self._db.execute(
+            "INSERT OR IGNORE INTO projects VALUES(:id,:title,:created_at,:updated_at)", data)
+        if not inserted.rowcount:
+            raise ConversationConflict("Project already exists")
+        self._store._audit(actor, "project.create", {"project": project})
         return data
+
+    def rename_project(self, project, title, *, expected_title, actor):
+        title = _title(title)
+        with self._store._write():
+            saved = self.project(project)
+            if saved["title"] == title:
+                return saved
+            if saved["title"] != _title(expected_title):
+                raise ConversationConflict("Project name changed. Refresh and try again.")
+            self._db.execute("UPDATE projects SET title=?,updated_at=? WHERE id=?", (title, now(), project))
+            self._store._audit(actor, "project.rename", {"project": project})
+            return self.project(project)
 
     def _require_project(self, project):
         if not self._db.execute("SELECT 1 FROM projects WHERE id=?", (_project(project),)).fetchone():
@@ -109,8 +137,26 @@ class ConversationStore:
 
     def project(self, project):
         with self._store._lock:
-            return decoded(self._db.execute(
+            data = decoded(self._db.execute(
                 "SELECT * FROM projects WHERE id=?", (_project(project),)).fetchone())
+            if current := project_revisions.head(self._db, project):
+                data["revision"] = current["revision"]
+            return data
+
+    def builds(self, project):
+        with self._store._lock:
+            self._require_project(project)
+            return [dict(row) for row in self._db.execute("""
+                SELECT revision,nullif(parent_revision,'') AS parent_revision,source_sha256,sha256,created_at
+                FROM project_revisions WHERE project=? ORDER BY sequence DESC LIMIT 24
+            """, (project,))]
+
+    def build(self, project, revision):
+        with self._store._lock:
+            return decoded(self._db.execute("""
+                SELECT project_scope,revision,source_sha256,sha256,run_id FROM project_revisions
+                WHERE project=? AND revision=?
+            """, (_project(project), revision)).fetchone())
 
     def conversations(self, project, limit=100, *, before=None):
         with self._store._lock:
@@ -136,7 +182,11 @@ class ConversationStore:
             try:
                 return self._conversation(project, conversation)
             except KeyError:
-                return None
+                if project != "default":
+                    return None
+                # Only a creation receipt can follow the initial draft to its
+                # deterministic project. Transcript reads stay strictly scoped.
+                return self.created_conversation(build_project(conversation), conversation)
 
     def create_conversation(self, project, title, *, actor, conversation=None):
         data = {"id": conversation or uuid.uuid4().hex, "project": _project(project), "title": _title(title),
@@ -144,7 +194,8 @@ class ConversationStore:
         data["updated_at"] = data["created_at"]
         with self._store._write():
             self._require_project(project)
-            if conversation and (saved := self.created_conversation(project, conversation)) is not None:
+            saved = self.created_conversation(project, conversation) if conversation else None
+            if saved:
                 if saved["title"] != data["title"]:
                     raise ConversationConflict("This request key belongs to a different conversation")
                 return saved
@@ -286,6 +337,8 @@ class ConversationStore:
                 if message["replies"] is None:
                     del message["replies"]
             data["messages"] = list(reversed(messages))
+            if current := project_revisions.head(self._db, project):
+                data["project_revision"] = current["revision"]
             data["next_cursor"] = messages[-1]["id"] if overflow else None
             ids = tuple(dict.fromkeys(message["run_id"] for message in messages))
             placeholders = ",".join("?" for _ in ids) or "NULL"
@@ -327,7 +380,7 @@ class ConversationStore:
         """, (conversation,)).fetchone() is not None
 
     def delivery_context(self, project, conversation):
-        """Read the last verified deliverable and bounded user context from this thread."""
+        """Select project files independently from this thread's private turns."""
         expire_review(self, project, conversation)
         with self._store._lock:
             self._conversation(project, conversation)
@@ -342,7 +395,11 @@ class ConversationStore:
                        coalesce(json_extract(result,'$.delivery.revision'),
                                 json_extract(result,'$.application.candidate_revision'),
                                 json_extract(result,'$.repository.adoption.candidate_revision')) AS revision,
-                       json_extract(result,'$.application.base_revision') AS base
+                       json_extract(result,'$.application.base_revision') AS base,
+                       (SELECT json_extract(e.detail,'$.project_scope')
+                          FROM conversation_run_events e
+                         WHERE e.run_id=conversation_runs.id AND e.kind='delivery.route'
+                         LIMIT 1) AS project_scope
                 FROM conversation_runs
                 WHERE conversation=? AND status='completed'
                 AND (json_type(result,'$.delivery')='object'
@@ -352,7 +409,17 @@ class ConversationStore:
             """, (conversation,)).fetchone()
             artifact = dict(row) if row else None
             artifact_is_latest = bool(artifact and artifact.pop("run_id") == head["id"])
+            scope = artifact.pop("project_scope") if artifact else None
+            current = project_revisions.head(self._db, project)
+            if current and artifact and artifact["mode"] == "engineering" and scope != current["project_scope"]:
+                # A pre-upgrade delivery lives under its conversation ID. A
+                # sibling's newer project build must never retarget that chat.
+                current = None
+            if current and (not artifact or artifact["mode"] == "engineering"):
+                artifact = {"mode": "engineering", "revision": current["revision"], "base": None}
+                artifact_is_latest = not head or current["run_id"] == head["id"]
             return {"head": head["id"] if head else None, "active": bool(head and head["status"] in ACTIVE),
+                    "project_build": current,
                     "artifact": artifact, "artifact_is_latest": artifact_is_latest,
                     "recent": [item["content"] for item in recent if item["role"] == "user"],
                     "turns": recent, "exclude_chat_web": exclude_web}
@@ -469,7 +536,7 @@ class ConversationStore:
 
     def create_run(self, project, conversation, prompt, mode, max_tokens, *, actor, engineering=False, plan=None,
                    replies=None, strength=None, submission=None, delivery_route=None, routing_usage=None,
-                   submission_diagnostic=None):
+                   submission_diagnostic=None, new_project_title=None):
         expire_review(self, project, conversation)
         if not replies or prompt:
             text_field(prompt, "prompt", 64_000)
@@ -496,11 +563,24 @@ class ConversationStore:
         intent_events = initial_usage.pop("intent_events", ())
         run_id, timestamp = submission[0] if submission else uuid.uuid4().hex, now()
         with self._store._write():
+            if new_project_title is not None:
+                # A new build claims an empty draft, never an existing transcript.
+                # Roll the project and draft ownership back if run admission fails.
+                self._conversation("default", conversation)
+                if (project != build_project(conversation) or not submission or replies
+                        or not (engineering or (plan or {}).get("strategy") == "application")
+                        or (delivery_route or {}).get("intent") != "build" or self._latest(conversation)):
+                    raise ConversationConflict("Quick Start requires an empty chat and a new software build")
+                self._insert_project(project, new_project_title, actor, timestamp)
+                self._db.execute("UPDATE conversations SET project=? WHERE id=?", (project, conversation))
+                self._store._audit(actor, "project.start", {"project": project, "conversation": conversation})
             self._conversation(project, conversation)
             if delivery_route:
                 head = self._latest(conversation)
                 if (head["id"] if head else None) != delivery_route["head"]:
                     raise ConversationConflict("The conversation changed while selecting its workspace. Send the request again.")
+                if code := project_revisions.conflict(self._db, project, delivery_route):
+                    raise ProjectConflict(code)
             if self._db.execute("""
                 SELECT 1 FROM conversation_runs WHERE conversation=? AND status IN ('queued','running')
             """, (conversation,)).fetchone():
@@ -556,6 +636,8 @@ class ConversationStore:
             data = self._run(project, conversation, run_id)
             if not data["resumable"]:
                 raise ConversationConflict("This run cannot be resumed")
+            if code := project_revisions.conflict(self._db, project, data.get("delivery_route")):
+                raise ProjectConflict(code)
             timestamp = now()
             self._db.execute("""
                 UPDATE conversation_runs SET status='queued', error=NULL, dispatches=dispatches+1,
@@ -758,7 +840,10 @@ class ConversationStore:
 
     def _finish(self, run_id, status, result, error, usage, actor):
         row = self._db.execute("""
-            SELECT status,conversation,usage FROM conversation_runs WHERE id=?
+            SELECT r.status,r.conversation,r.usage,c.project,e.detail AS route
+            FROM conversation_runs r JOIN conversations c ON c.id=r.conversation
+            LEFT JOIN conversation_run_events e ON e.run_id=r.id AND e.kind='delivery.route'
+            WHERE r.id=?
         """, (run_id,)).fetchone()
         if status not in TERMINAL or row is None or row["status"] not in ACTIVE:
             raise RuntimeError("Invalid terminal run transition")
@@ -767,6 +852,9 @@ class ConversationStore:
         if status == "completed":
             if row["status"] != "running":
                 raise RuntimeError("Cannot complete a run before execution")
+            if row["route"]:
+                project_revisions.record(self._db, row["project"], run_id, json.loads(row["route"]),
+                                         result, timestamp)
             answer = text_field(result["answer"], "assistant answer", 131_072)
             self._db.execute("""
                 INSERT INTO conversation_messages(conversation,run_id,role,content,created_at)
@@ -791,9 +879,11 @@ class ConversationStore:
         with self._store._lock:
             rows = self._db.execute("""
                 SELECT r.rowid AS position, r.id, r.conversation, c.project,
-                       json_extract(r.result, '$.delivery') AS delivery
+                       json_extract(r.result, '$.delivery') AS delivery,
+                       json_extract(e.detail, '$.project_scope') AS project_scope
                 FROM conversation_runs AS r
                 JOIN conversations AS c ON c.id=r.conversation
+                LEFT JOIN conversation_run_events e ON e.run_id=r.id AND e.kind='delivery.route'
                 WHERE r.rowid>? AND r.status='completed'
                   AND json_extract(r.result, '$.completion.status')='waiting_for_delivery'
                   AND json_extract(r.result, '$.delivery.status')='waiting_for_delivery'
@@ -807,7 +897,8 @@ class ConversationStore:
             row = self._run_row(project, conversation, run_id)
             result = json.loads(row["result"]) if row["result"] else {}
             current = result.get("delivery") or {}
-            if row["status"] != "completed" or current.get("status") != "waiting_for_delivery":
+            if (row["status"] != "completed" or current.get("status") != "waiting_for_delivery"
+                    or (result.get("completion") or {}).get("status") != "waiting_for_delivery"):
                 return
             keys = ("revision", "source_sha256", "sha256")
             if not delivery.get("download_url") or any(delivery.get(key) != current.get(key) for key in keys):

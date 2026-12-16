@@ -15,9 +15,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+from . import project_revisions
 from .retrieval import index_terms, rank
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 MAX_NOTES = 256
 # Project/actor identifiers are portable URL and directory components.
 SLUG = re.compile(r"[\w][\w.-]{0,63}", re.UNICODE)
@@ -156,6 +157,8 @@ def check_schema(connection):
             expected.execute(PASTED_SOURCES_COLUMN)
         if version >= 18:
             expected.executescript(LEARNING_SCHEMA.read_text())
+        if version >= 19:
+            expected.execute(project_revisions.SCHEMA)
         if [tuple(row) for row in connection.execute(query)] != expected.execute(query).fetchall():
             raise ValueError("Database schema does not match the application release")
     return version
@@ -283,6 +286,8 @@ class Store:
                     self._db.execute(PASTED_SOURCES_COLUMN)
                 if 1 <= version < 18:
                     _create_schema(self._db, LEARNING_SCHEMA)
+                if 1 <= version < 19:
+                    self._db.execute(project_revisions.SCHEMA)
                 if 1 <= version < SCHEMA_VERSION:
                     self._db.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
                 check_schema(self._db)

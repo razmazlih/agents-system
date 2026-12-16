@@ -13,9 +13,9 @@ _BATCH_SIZE = 8
 _WAIT_CODES = {"delivery_capacity", "delivery_unavailable", "broker_unavailable"}
 
 
-async def reopen_delivery(broker, store, project, conversation, run_id, expected, *, memory=None):
+async def reopen_delivery(broker, store, project, conversation, run_id, expected, *, memory=None, project_scope=None):
     result = await broker.call(project, "engineering.reopen", {
-        "conversation": conversation, "revision": expected["revision"],
+        "conversation": project_scope or conversation, "revision": expected["revision"],
     })
     keys = ("revision", "sha256", "source_sha256")
     if not result.get("download_url") or any(result.get(key) != expected.get(key) for key in keys):
@@ -48,7 +48,7 @@ async def publish_pending_deliveries(broker, store, *, memory=None):
         for row in rows:
             try:
                 await reopen_delivery(broker, store, row["project"], row["conversation"],
-                                      row["id"], row["delivery"], memory=memory)
+                                      row["id"], row["delivery"], memory=memory, project_scope=row.get("project_scope"))
             except ExecutionError as error:
                 if error.code in _WAIT_CODES:
                     # Try the same revision next time. No resource was reserved.

@@ -1,5 +1,12 @@
 # Task ledger
 
+## Workspace continuity
+
+- [x] Preserve named engineering revisions across new chats and application restarts. Bind stale drafts and block competing writers. Keep each transcript private to its chat.
+- [x] Exercise cold recovery of a retained revision after deleting the source chat, with project and role denials.
+- [ ] Qualify [host-selected folders](docs/ENGINEERING.md#project-continuity), independent per-root grants, revocation and conflict-safe synchronization.
+- [ ] Qualify cross-chat updates to pending managed applications and service-state migration without implicit adoption.
+
 ## Adaptive conversation intelligence
 
 - [x] Bind automatic search to the originating turn. Replay nested records, follow-ups, user exclusions, redirects and public controls through a synthetic transport.

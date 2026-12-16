@@ -29,6 +29,7 @@ _CATALOG = {
     16: (57, "da8a5261844d07120c72833de10311e498dd78fb2cafba4a4dd190df7fa16d24"),
     17: (57, "e77aac74c805fa32ed43361f6218a63bd8e4201f0eba8610ffa3890a9e670cba"),
     18: (63, "cb198c63d53822ae821f7ef9ff71676066726ea8f8f7ddb460fe4d4af1256f83"),
+    19: (64, "8f2e9ba3728f419d74abd1a06afe7ddb8fbedefef92a3d4789180bfd592e4965"),
 }
 _PROJECT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}")
 _RUN_ID = re.compile(r"[0-9a-f]{32}")

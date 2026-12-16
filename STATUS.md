@@ -1,5 +1,9 @@
 # Status
 
+## Project continuity · 2026-12-16
+
+Two internal [Quick Start exercises](docs/validation/project-continuity-2026-12-16.md) used a real local model and isolated Chrome. A new chat retained a verified build across a restart, and the old ZIP and files remained accessible. The first attempts exposed wrong predictions in generated verification plans. These are development results. Host directory grants, independent product qualification and a live upgrade are still open.
+
 ## Static verification and delivery · 2026-12-16
 
 An isolated project with two HTML pages passed the original sandbox checks but opened its old index in Chrome. The candidate opened the checked nested page on delivery and reopen. Both archives had the same digest. Removing a linked stylesheet now prevents publication. The local Chromium checks also refused covered controls and invisible output. These are delivery diagnostics with authored fixtures, not model task completions.

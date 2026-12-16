@@ -21,5 +21,7 @@ test("incomplete, stopped and unsuccessful runs override stale receipts", () => 
   assert.equal(state("failed", "verified"), "failed");
   assert.equal(state("cancelled", "verified"), "inactive");
   assert.equal(state("completed", "partial"), "waiting");
+  assert.equal(state("completed", "project_conflict"), "waiting");
+  assert.equal(state("cancelled", "project_conflict"), "inactive");
   assert.equal(state("completed", "blocked"), "failed");
 });

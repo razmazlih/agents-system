@@ -87,23 +87,46 @@ def _delivered_run(request, project, conversation, run_id):
     if (run["status"] != "completed" or not result.get("engineering")
             or not delivery.get("revision") or not isinstance(source, str) or not SHA.fullmatch(source)):
         raise KeyError("Verified project revision unavailable")
-    return delivery
+    return delivery, (run.get("delivery_route") or {}).get("project_scope")
+
+
+@router.get("/builds")
+def project_builds(request: Request, project: Project):
+    return {"builds": request.app.state.store.conversations.builds(project)}
+
+
+@router.get("/builds/{revision}/files")
+async def project_files(request: Request, project: Project, revision: RunID,
+                        path: Annotated[str | None, Query(min_length=1, max_length=180)] = None):
+    build = request.app.state.store.conversations.build(project, revision)
+    return await _broker(request, project).call(project, "engineering.source", {
+        "conversation": build["project_scope"], "revision": revision, "paths": [path] if path else [],
+    })
+
+
+@router.post("/builds/{revision}/links")
+async def project_links(request: Request, project: Project, revision: RunID):
+    store = request.app.state.store.conversations
+    build = store.build(project, revision)
+    return await reopen_delivery(_broker(request, project), store, project, build["project_scope"],
+                                 build["run_id"], build)
 
 
 @router.get(_DELIVERED_RUN + "/files")
 async def delivered_files(request: Request, project: Project, conversation: RunID, run_id: RunID,
                           path: Annotated[str | None, Query(min_length=1, max_length=180)] = None):
-    delivery = _delivered_run(request, project, conversation, run_id)
+    delivery, scope = _delivered_run(request, project, conversation, run_id)
     return await _broker(request, project).call(project, "engineering.source", {
-        "conversation": conversation, "revision": delivery["revision"], "paths": [path] if path else [],
+        "conversation": scope or conversation, "revision": delivery["revision"], "paths": [path] if path else [],
     })
 
 
 @router.post(_DELIVERED_RUN + "/links")
 async def delivered_links(request: Request, project: Project, conversation: RunID, run_id: RunID):
-    delivery = _delivered_run(request, project, conversation, run_id)
+    delivery, scope = _delivered_run(request, project, conversation, run_id)
     return await reopen_delivery(_broker(request, project), request.app.state.store.conversations,
-                                 project, conversation, run_id, delivery, memory=request.app.state.memory)
+                                 project, conversation, run_id, delivery, memory=request.app.state.memory,
+                                 project_scope=scope)
 
 
 @router.post("/approval")

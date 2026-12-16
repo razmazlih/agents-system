@@ -809,6 +809,19 @@ def _profile_already_protects(instruction, constraints, profile):
             and paths <= {path for path in profile.starter() if not profile.editable(path)})
 
 
+def build_subject(prompt):
+    """A bounded display suggestion from the build directive. Never a path."""
+    directive, _ = _directive(prompt.strip().replace("’", "'"))
+    subject = re.sub(_BUILD + _ARTICLE, "", directive, count=1, flags=re.I)
+    clause = re.split(r"[.!?;,\n:\x60<>|/\\]|[—–]", subject, maxsplit=1)[0].strip()
+    words = []
+    for word in clause.split()[:9]:
+        if not re.fullmatch(r"[\w\u0591-\u05c7'’\"״-]{1,24}", word) or len(" ".join([*words, word])) > 48:
+            break
+        words.append(word)
+    return " ".join(words).strip("'’\"״-")
+
+
 def delivery_intent(prompt, *, mode="auto", check_workspace=False):
     text = prompt.lstrip().replace("’", "'")
     directive, repository = _directive(text)
