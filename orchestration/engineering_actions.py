@@ -220,6 +220,21 @@ def visible_patch(raw, windows):
     return any(raw["old"] in part for part in (visible if isinstance(visible, list) else [visible]))
 
 
+def _draft_read_windows(body, offset, excerpt):
+    """Complete a clipped line from the matching draft, without joining disjoint spans."""
+    end = offset + len(excerpt)
+    if end == len(body) or body[end] == "\n" or excerpt.endswith("\n"):
+        return excerpt, ""
+    stop = body.find("\n", end, end + 320)
+    if stop < 0:
+        return (body[offset:] if len(body) - end <= 320 else excerpt), ""
+    current = body[offset:stop + 1]
+    if len(body) - stop <= 800:
+        return current, body[stop + 1:]
+    tail = body.find("\n", len(body) - 800)
+    return current, body[tail + 1:] if tail > stop else ""
+
+
 def edit_schema(inspected=None, paths=None, *, development=None, coordinated=False, investigate=False):
     """Keep each proposal's fields separate. All authority remains in _checked and the broker."""
     string = {"type": "string"}
@@ -371,11 +386,19 @@ def inspected_patch_plan(current, inputs, sizes, *, fits, typed):
         # Budget across edits before spending the context on a single file.
         # The ledger is clipped mid-token and must not masquerade as patchable source.
         if focus_read:
-            windows[selected] = last["content"]
+            excerpt, tail = _draft_read_windows(material[selected], last["offset"], last["content"])
             trial["read_offset"] = last["offset"]
             if last.get("next_offset") is not None:
                 trial["next_offset"] = last["next_offset"]
-            prompt = (_PATCH_WINDOW + " This is the exact range you requested in the current draft. "
+            if tail.strip():
+                windows[selected] = [excerpt, tail]
+                prompt = (_PATCH_WINDOW + " The requested range is from the current draft. "
+                          "A separate window shows its end. Compare the existing edits. "
+                          "Add only what is missing. Only source_windows is editable.")
+                if fits(prompt, trial, schema):
+                    return prompt, trial, schema
+            windows[selected] = excerpt
+            prompt = (_PATCH_WINDOW + " This window contains the requested range from the current draft. "
                       "Implement the missing part here with a small patch if visible. Only source_windows is editable.")
             return (prompt, trial, schema) if fits(prompt, trial, schema) else None
         trial["changed_files"] = list(changes)
@@ -492,7 +515,8 @@ def _continue_duplicate_read(state, action, base):
             or last["offset"] + len(last["content"]) != end):
         return None
     if path in state["files"]:
-        if state.get("draft_inspections", {}).get(path, {}).get("through") != end:
+        record = state.get("draft_inspections", {}).get(path, {})
+        if record.get("through") != end or action_key(state["files"], action) not in record.get("requests", ()):
             return None
     elif len(state["partial"].get(path, "")) != end:
         return None
@@ -504,10 +528,11 @@ def _continue_duplicate_read(state, action, base):
     return None
 
 
-def _track_draft_read(state, action, observation):
+def _track_draft_read(state, action, observation, revision):
     """Track only contiguous, byte-for-byte matching windows on an unchanged draft."""
     path = action.get("path")
     if (action["action"] != "read" or path not in state["files"] or state.get("continue_editing")
+            or state.get("development_revision", revision) != revision
             or observation.get("ok") is not True or not observation.get("content")):
         state.pop("draft_inspections", None)
         return
@@ -517,7 +542,8 @@ def _track_draft_read(state, action, observation):
         record = {"through": 0, "requests": []}
     source, text, offset = state["files"][path], observation["content"], action["offset"]
     end = offset + len(text)
-    if (offset != record["through"] or source[offset:end] != text
+    if (offset != record["through"] or len(text) > action["limit"] or source[offset:end] != text
+            or "sha256" in observation and observation["sha256"] != digest(source.encode())
             or observation.get("next_offset") != (end if end < len(source) else None)):
         state.pop("draft_inspections", None)
         return
@@ -587,7 +613,7 @@ def _record_read(state, observation, existing):
 
 async def develop(*, workspace, scope, project, goal, broker, propose, emit, node_id, persist, state,
                   manifest=(), contract=None, initial=None, previous=(), failure=None, binding=None, required=(),
-                  read_fits=None, prepare_read=None, investigation_only=False):
+                  read_fits=None, prepare_read=None, investigation_only=False, fresh_page=False):
     """Collect model-selected actions until a draft is submitted. No verification authority here."""
     base = workspace["base"]
     existing = {row["path"]: row["sha256"] for row in workspace["files"]}
@@ -624,9 +650,9 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
                 submit = _checked({"action": "submit"}, current, existing, manifest, required)
                 emit("engineering.adapting", {"node_id": node_id, "reason": "verify_staged_repair"})
                 return submit
-            # Unfinished construction has its own inspection/submission policy.
-            # Advance only retained sources and drafts under a real repair.
-            if (action["action"] == "read" and (failure or action["path"] not in current["files"])
+            # Extend a selected range only through a new broker read. A page
+            # boundary does not make a draft eligible for verification.
+            if (action["action"] == "read" and (failure or fresh_page or action["path"] not in current["files"])
                     and (followup := _continue_duplicate_read(current, action, base))):
                 emit("engineering.adapting", {"node_id": node_id, "reason": "continue_observed_read"})
                 return _checked(followup, current, existing, manifest, required)
@@ -709,8 +735,8 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
             observation = {"action": name, "ok": result["ok"], "truncated": True,
                            "excerpt": json.dumps(observation, ensure_ascii=False)[:3000]}
         current["observation"] = observation
-        if failure or (not existing and contract is None and workspace.get("selected_web_build")):
-            _track_draft_read(current, action, observation)
+        if failure or fresh_page or (not existing and contract is None and workspace.get("selected_web_build")):
+            _track_draft_read(current, action, observation, result.get("candidate_revision"))
         current.pop("failed_patch", None)
         current.pop("needs_read", None)
         current["history"] = (current["history"] + [

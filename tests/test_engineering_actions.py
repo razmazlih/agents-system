@@ -268,6 +268,50 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         state["observation"] = dict(read, content="obsolete")
         self.assertIsNone(plan())
 
+    def test_partial_draft_lines_and_separate_tail_do_not_create_synthetic_anchors(self):
+        from orchestration.engineering_actions import inspected_patch_plan, visible_patch
+
+        first = "function show() {\n  return labels[current];\n}\n"
+        middle = "// לא בטווח\n" + "// body\n" * 610
+        tail = "start.addEventListener('click', show);\n"
+        script = first + middle + tail
+        files = {"ui.js": script, "page.htm": "keep"}
+        stop = first.index("current") + 3
+        observation = {"action": "read", "path": "ui.js", "ok": True, "offset": 0,
+                       "content": script[:stop], "next_offset": stop}
+        state = {"files": files, "changes": {"ui.js": "show", "page.htm": "keep"}, "read": {},
+                 "action_engine": {"feedback": None}, "observation": observation}
+
+        def plan(limit):
+            return inspected_patch_plan(state, {"requirements": "Connect the other button"},
+                                        {p: len(body) for p, body in files.items()}, typed=True,
+                                        fits=lambda _, data, schema: len(json.dumps(data)) <= limit)
+
+        _, data, _ = plan(1600)
+        windows = data["source_windows"]
+        start, end = windows["ui.js"]
+        self.assertTrue(start.endswith("return labels[current];\n"))
+        self.assertTrue(script.startswith(start) and script.endswith(end))
+        self.assertLessEqual(len(end), 800)
+        self.assertEqual(data["next_offset"], stop)
+        action = {"action": "patch", "path": "ui.js", "old": tail}
+        self.assertTrue(visible_patch(action, windows))
+        self.assertFalse(visible_patch(dict(action, old="לא בטווח"), windows))
+        self.assertFalse(visible_patch(dict(action, old=start + end), windows))
+        _, small, _ = plan(400)
+        self.assertEqual(small["source_windows"], {"ui.js": start})
+        self.assertIsNone(plan(10))
+        # A local continuation near EOF must still leave room for a smaller context.
+        files["ui.js"] = "// head\n" * 600 + first + "/*" + "x" * 570 + "*/"
+        observation.update(offset=4800, next_offset=4800 + stop)
+        self.assertEqual(plan(400)[1]["source_windows"]["ui.js"], start)
+        observation.update(offset=0, next_offset=stop)
+        # A single long line must never force unbounded extra source into the request.
+        files["ui.js"] = observation["content"] + "x" * 6700
+        self.assertEqual(plan(400)[1]["source_windows"]["ui.js"], observation["content"])
+        files["ui.js"] = script.replace("current", "changed")
+        self.assertIsNone(plan(1600))
+
     def test_revisiting_edits_shares_the_window_and_does_not_offer_clipped_change_logs_as_source(self):
         from orchestration.engineering_actions import inspected_patch_plan, visible_patch
         files = {path: "a" * 3000 + symbol + "value += 1" + "b" * 2900
@@ -1392,6 +1436,116 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                     if scenario == "partial":
                         self.assertIn("next_offset", retry["next"])
                 self.assertFalse(any(x.get("reason") == "verify_inspected_draft" for x in events))
+
+    async def test_fresh_page_repeated_reads_use_current_broker_windows_before_check_design(self):
+        plan = EngineeringPlan(adaptive=True)
+        page = ('<link rel="stylesheet" href="sea.css"><h1 id="month">September</h1>'
+                """<button id="next" onclick="document.querySelector('#month').textContent='October'">Advance</button>""")
+        style = "/* גוון */ h1 { color: #024; }"
+        show = {"action": "write", "path": "index.html", "content": page}
+        theme = {"action": "write", "path": "sea.css", "content": style}
+        read = {"action": "read", "path": "index.html"}
+        inspect = {"action": "read", "path": "sea.css", "limit": 18}
+        opening = ["expect_text_exact", "#month", "September"]
+        check = {"design": "Confirm the month", "source_files": ["index.html", "sea.css"],
+                 "browser": {"server": "static", "entry": ".", "actions": [opening,
+                     ["expect_text_exact", "#next", "Advance"], ["click_expect_change", "#next", "#month", "October"]]}}
+        incomplete = dict(check, browser=dict(check["browser"], actions=[opening]))
+        for mode in ("paged", "sibling", "full"):
+            with self.subTest(mode=mode), TemporaryDirectory() as root:
+                sandbox = SimpleNamespace(image="sha256:" + "e" * 64, run=Mock())
+                broker = Broker(Path(root), sandbox, None)
+                reads, events = [], []
+
+                async def call(project, operation, arguments):
+                    result = broker.dispatch(project, operation, arguments)
+                    if result.get("action") == "read":
+                        reads.append((result["path"], result["offset"]))
+                    return result
+
+                runner = EngineeringRun(SimpleNamespace(call=call), SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args, **kwargs: True
+                runner._advice = AsyncMock(return_value=[])
+                review = {"paged": [inspect] * 3, "sibling": [read, read],
+                          "full": [dict(inspect, limit=1000)] * 2}[mode]
+                designs = iter([incomplete, check])
+                decisions = iter([show, read, theme, read, *review, review[-1]])
+
+                async def reply(step, *args, **kwargs):
+                    row = next(designs if step.id == "design" else decisions)
+                    return SimpleNamespace(text=json.dumps(row), model="fixture", output_tokens=32)
+
+                runner._generate = AsyncMock(side_effect=reply)
+                goal = "Build an interactive calendar website with an Advance button. Show October when I click it."
+                args = dict(plan=plan, goal=goal,
+                            context=[], budget=RunBudget(30000), project="home", run_id="run",
+                            emit=lambda _, detail: events.append(detail), conversation=SCOPE["conversation"], intent="build")
+                first = await runner.execute_step(plan.nodes[0], prior={}, **args)
+                self.assertTrue(first["adaptive"])
+                self.assertIn("browser_effect_missing", [e.get("category") for e in events])
+                result = await runner.execute_step(plan.nodes[1], prior={"design": first}, **args)
+                # The first read belongs to an older draft and cannot cover this revision.
+                self.assertEqual(reads, [("index.html", 0), ("index.html", 0), ("sea.css", 0)]
+                                 + ([("sea.css", 18)] if mode == "paged" else []))
+                reasons = [e.get("reason") for e in events]
+                self.assertEqual(reasons.count("verify_inspected_draft"), 1)
+                self.assertEqual(reasons.count("inspect_next_source"), int(mode == "sibling"))
+                self.assertEqual(reasons.count("continue_observed_read"), int(mode == "paged"))
+                self.assertEqual(runner._generate.await_count, 6 + len(review))
+                self.assertEqual(set(result), {"edits", "contract"})
+                self.assertEqual(result["contract"]["browser"]["actions"][-1]["type"], "click_expect_change")
+                self.assertEqual({e["path"]: e["content"] for e in result["edits"]},
+                                 {"index.html": page, "sea.css": style})
+                sandbox.run.assert_not_called()
+
+    async def test_fresh_page_repeat_cannot_submit_incomplete_or_unbound_source(self):
+        for mode in ("continue", "missing_asset", "missing_module", "component", "named", "mismatch",
+                     "revision", "digest", "gap", "cli", "existing"):
+            with self.subTest(mode=mode):
+                self.calls.clear()
+                page = "<h1>Spring</h1>"
+                if mode == "missing_asset":
+                    page += '<link rel="stylesheet" href="absent.css">'
+                if mode == "missing_module":
+                    page += '<script type="module">import "./absent.js"</script>'
+                goal = {
+                    "component": "Build a website. Put components in separate files.",
+                    "named": "Build a website. Use sea.css.",
+                    "cli": "Write a CLI to export a website.",
+                }.get(mode, "Build a website.")
+                put = {"action": "write", "path": "index.html", "content": page, "continue": mode == "continue"}
+                read = {"action": "read", "path": "index.html", "offset": int(mode == "gap")}
+                if mode == "cli":
+                    read["limit"] = 8
+
+                async def observe(project, op, args):
+                    row = await self.probe(project, op, args)
+                    if row["action"] == "read":
+                        cmd = args["action"]
+                        row.update(source_excerpt("index.html", page, cmd["offset"], cmd["limit"]))
+                        if mode == "mismatch":
+                            row["content"] = page.replace("Spring", "Autumn")
+                        if mode == "revision":
+                            row["candidate_revision"] = "f" * 64
+                        if mode == "digest":
+                            row["sha256"] = digest(b"different bytes")
+                    return row
+
+                self.broker.call.side_effect = observe
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args, **kwargs: True
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(row), model="fixture") for row in (put, read, read, read)])
+                scope = {} if mode == "existing" else SCOPE
+                with self.assertRaises(ExecutionError) as stalled:
+                    await runner._work(EngineeringPlan().nodes[1], goal, {"base": BASE, "files": []},
+                                       scope, "home", "run", RunBudget(24000), lambda *_: None,
+                                       context=[], replies=None, memory=None, state=None, persist=None)
+                self.assertEqual(stalled.exception.code, "stalled")
+                self.assertEqual([row["action"]["name"] for row in self.calls], ["inspect", "read"])
+                runner._model.assert_not_awaited()
 
     async def test_duplicate_framework_read_can_inspect_another_authored_file_before_design(self):
         from execution.web_builds import REACT

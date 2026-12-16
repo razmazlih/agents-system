@@ -15,7 +15,8 @@ from typing import Annotated
 from pydantic import Field, TypeAdapter, ValidationError
 
 from execution.browser import Action, BrowserCheck, MAX_BROWSER_ACTIONS
-from execution.delivery import preview_asset_error
+from execution.delivery import preview_asset_error, resolve_preview_asset
+from execution.development_profiles import JS_IMPORT
 from execution.engineering_checks import CliCheck, verification_digest
 from execution.protocol import Candidate, ExecutionError, SourceEdit, Strict, WEB_BUILD_PREFLIGHT, digest, source_path
 from models.budget import BudgetExceeded
@@ -1553,6 +1554,20 @@ def _static_components(goal, scope, workspace, design):
     if design is None:
         return _wants_browser(goal)
     return (design.get("browser") or {}).get("server") == "static" and not design.get("build_outputs")
+
+
+def _inspectable_static_page(goal, files):
+    """Defer to the author when a fresh page still has visible source gaps."""
+    if ("index.html" not in files or not set(_NAMED_WEB_SOURCE.findall(goal)) <= files.keys()
+            or not all(p.endswith((".html", ".htm", ".js", ".mjs", ".css")) for p in files)):
+        return False
+    documents = [p for p in files if p.endswith((".html", ".htm"))]
+    if preview_asset_error({p: body.encode() for p, body in files.items()}, "", documents):
+        return False
+    if any(not ref.startswith(("./", "../")) or resolve_preview_asset(files, "", path, "script", ref)[1]
+           for path, body in files.items() if not path.endswith(".css") for ref in JS_IMPORT.findall(body)):
+        return False
+    return not separate_component_files(goal) or linked_components(files, {"entry": "."})
 
 
 def _covers_live_text(actions, target=None):
@@ -4707,6 +4722,10 @@ class EngineeringRun:
             inputs["project_evidence"] = memory_items
             system += "\n" + _PROJECT_CONTEXT
         saved = workspace.get("verification") or {}
+        fresh_page = (scope.get("fresh") is True and contract is None and _wants_browser(goal)
+                      and not (known or previous or web or manifest or failure or saved or scope.get("revision")
+                               or _BACKEND_SERVICE.search(goal) or _BUILD_STACK.search(goal)
+                               or self._requires_service_state(goal, saved)))
         replay = [saved["browser"], *saved.get("browser_replays", ())] if saved.get("browser") else []
         references = {}
         if replay:
@@ -5034,11 +5053,14 @@ class EngineeringRun:
                 raw = {"action": "write", **raw}
             if need_component and raw.get("action") == "submit":
                 raise Correction("missing_component_file")
-            if starter and not failure and complete and (followup := inspection_followup(current, raw, starter)):
+            if ((starter or fresh_page) and not failure and complete
+                    and (followup := inspection_followup(current, raw, starter))):
+                if fresh_page and not _inspectable_static_page(goal, current["files"]):
+                    return raw
                 if followup["action"] == "submit":
                     emit("engineering.adapting", {"node_id": step.id, "reason": "verify_inspected_draft"})
                     return followup
-                if (web.editable(followup["path"]) and not unresolved_imports(current["files"], web)
+                if ((fresh_page or web.editable(followup["path"]) and not unresolved_imports(current["files"], web))
                         and Gateway.local_request_fits(budget, instructions, payload, _VERIFICATION_RESERVE + 256)):
                     emit("engineering.adapting", {"node_id": step.id, "reason": "inspect_next_source"})
                     return followup
@@ -5058,7 +5080,7 @@ class EngineeringRun:
             emit=emit, node_id=step.id, persist=persist, state=state, manifest=manifest, contract=contract,
             initial=initial, previous=previous, failure=failure, binding=[run_id, replies, step.strength],
             prepare_read=lambda: refresh_context(self.gateway, budget),
-            required=required, read_fits=read_fits, investigation_only=bool(recovery),
+            required=required, read_fits=read_fits, investigation_only=bool(recovery), fresh_page=fresh_page,
         )
         if missing_component(edit["path"] for edit in edits):
             raise InvalidReport("The requested component files are missing from the draft")
