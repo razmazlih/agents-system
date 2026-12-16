@@ -629,6 +629,7 @@ class DeliveryIntent:
     artifact_scope_needed: bool = False
     confirm_scoped_edit: bool = False
     illustrative: bool = False
+    unresolved_archive: bool = False
 
 
 def _directive(prompt):
@@ -642,6 +643,35 @@ def _directive(prompt):
     if preface:
         return _REQUEST.sub("", text[preface.end():]), bool(_REPO.search(preface[0]))
     return text, False
+
+
+# This never grants execution. A request for a concrete downloadable result
+# cannot be fulfilled by a prose answer when the edit scope was unresolved.
+_ARCHIVE_ORDER = re.compile(
+    r"(?:^|[.!?;,\n]\s*|\band |\bו)(?:please |בבקשה )?"
+    r"(?:deliver|provide|return|give me|send me|מסור|מסרי|החזר|החזירי|תן לי|תני לי)\s+"
+    r"(?P<object>[^.?!;\n]{0,100})\b(?:ו?[בכל]?־?zip|downloadable (?:archive|files?)|קובץ להורדה)\b",
+    re.I,
+)
+# A ZIP can be the topic of an explanation. Only exempt a single textual
+# object. A later demand for an archive still needs resolution.
+_ARCHIVE_TOPIC = re.compile(
+    r"(?:(?:an?|the) )?(?:(?:short|simple|brief|concise|detailed|step-by-step) )?"
+    r"(?:explanation|definition|description|instructions|guide) (?:of|on|about|for|to) "
+    r"(?:(?:how to [a-z]{2,24}|[a-z]{2,24}ing) )?(?:an? |the )?"
+    r"|(?:הסבר|הגדרה|תיאור|הוראות|מדריך) (?:קצר(?:ה)? |פשוט(?:ה)? )?(?:על |ל|של )"
+    r"(?:(?:יצירת|פתיחת) )?(?:ה?קובץ )?",
+    re.I,
+)
+
+
+def _unresolved_edit(instruction):
+    requested = (_BUILD_DIRECTIVE.match(instruction) or _REPOSITORY_EDIT.match(instruction)
+                 or _EDIT.match(instruction) or _SAME_ARTIFACT.match(instruction))
+    archive = bool(requested) and any(
+        not _ARCHIVE_TOPIC.fullmatch(order["object"]) for order in _ARCHIVE_ORDER.finditer(instruction)
+    )
+    return DeliveryIntent(discussion=True, unresolved_archive=archive)
 
 
 def requested_source_inventory(text):
@@ -838,7 +868,7 @@ def delivery_intent(prompt, *, mode="auto", check_workspace=False):
                 or not (repository_edit or mode == "repository" and edit_directive)
                 or _MANAGED_EDIT.match(directive)
                 or _BUILD_DIRECTIVE.match(directive) and not (repository_edit and constraints.only)):
-            return DeliveryIntent(discussion=True)
+            return _unresolved_edit(instruction)
         if confirm_edit:
             # A later imperative in an unscoped narrative could be an
             # illustration. Require the semantic decision as well.
@@ -848,7 +878,7 @@ def delivery_intent(prompt, *, mode="auto", check_workspace=False):
         if (mode == "auto" and local_page and (same_artifact or _PAGE_EDIT.match(instruction))
                 and _display_only_constraint(rules)):
             return DeliveryIntent(follows_project_work=True, artifact_scope_needed=True)
-        return DeliveryIntent(discussion=True)
+        return _unresolved_edit(instruction)
     if _BUILD_DIRECTIVE.match(directive) and web_builds.requested(instruction) and not repository_edit:
         return DeliveryIntent(mode="engineering")
     if _MANAGED_EDIT.match(directive):

@@ -222,7 +222,7 @@ async def select_strategy(message, context, *, gateway, capacity, limits, model_
         if quantity_question(message.prompt, context["recent"]):
             return Strategy("auto", "answer", local_answer=True)
     if fast.discussion:
-        return Strategy("auto")
+        return Strategy("auto", blocker="intent_unclear" if fast.unresolved_archive else None)
     if fast.reference_only and not context.get("artifact_is_latest"):
         return Strategy("auto")
     if fast.artifact_scope_needed and previous not in {"engineering", "application"}:

@@ -1314,6 +1314,44 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(row["result"]["capabilities"]["tools"], extension["tools"])
                     self.assertTrue(any(event["kind"] == "plan.route" for event in events))
 
+    async def test_unresolved_archive_request_cannot_end_in_a_chat_claim(self):
+        """A textual response cannot satisfy an explicit request for a real archive."""
+        with TemporaryDirectory() as root:
+            async with chat_api(root, {"MODEL_PROVIDER": "mock", "RELAY_AUTOMATIONS_DISABLED": "1"}) as api:
+                for text in (
+                    "Build a status dashboard. Leave the source untouched. No changes. Deliver the finished ZIP.",
+                    "Extend the directory with images without changing the original. Provide a downloadable archive.",
+                    "עדכן את עמוד ההודעות בלי לערוך קבצים. מסור את התוצאה כקובץ ZIP.",
+                    "Build a page. No changes. Provide an explanation and a ZIP.",
+                    "Update the guide. No edits. Provide instructions for creating a ZIP. Deliver the ZIP.",
+                    "Build a page. No changes. Provide a description of the page and a ZIP.",
+                    "Update the guide. No edits. Provide the explanation as a downloadable archive.",
+                    "Update the guide. No edits. Provide a definition of ZIP and a working ZIP.",
+                ):
+                    with self.subTest(text=text):
+                        _, result = await self.submit(api, text)
+                        self.assertEqual(result.status_code, 422, result.text)
+                        self.assertEqual(result.json()["code"], "intent_unclear")
+                        self.assertNotIn("id", result.json())
+                for text in (
+                    "Explain the instruction: Build a page without changes. Deliver the ZIP.",
+                    "Build a report. Do not edit the files. Only explain how to deliver the ZIP.",
+                    "הסבר איך למסור קובץ ZIP בלי לשנות קבצים.",
+                    "Update the documentation. No edits. Provide instructions for the unzip command.",
+                    "Update the instructions. Do not edit files. Quote 'Provide a ZIP.'",
+                    "Make it simple. Give me a short explanation of a ZIP archive without creating files.",
+                    "Update the documentation. No edits. Provide instructions for creating a ZIP archive.",
+                    "Update the documentation. No edits. Give me a definition of ZIP.",
+                    "Update the guide. No edits. Provide a brief guide to extracting the ZIP.",
+                    "עדכן את ההנחיות בלי לערוך קבצים. תן לי הסבר קצר על קובץ ZIP.",
+                ):
+                    with self.subTest(text=text):
+                        chat, result = await self.submit(api, text)
+                        self.assertEqual(result.status_code, 202, result.text)
+                        run, _ = await observe_run(api, f"{chat}/runs/{result.json()['id']}", timeout=10)
+                        self.assertTrue(run["result"]["answer"])
+                        self.assertFalse(run["result"].get("delivery"))
+
     async def test_unavailable_broker_blocks_builds_while_discussion_completes_in_chat(self):
         classifications = {prompt: target for prompt, target, _ in BUILDS if target}
         seen = []
