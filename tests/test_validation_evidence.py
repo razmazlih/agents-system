@@ -162,6 +162,18 @@ class ValidationEvidenceTests(unittest.TestCase):
         foreign = prefix.replace(b"chat-shell", b"chat-history") + marker
         self.assertNotIn("checkpoint", evidence.browser_failure_metadata(foreign)["browser_failure"])
 
+    def test_streaming_failure_exposes_only_one_fixed_checkpoint(self):
+        prefix = b"RELAY_BROWSER_FAILURE scenario chat-streaming.js\n"
+        marker = b"Error: RELAY_CHAT_STREAMING_FAILURE stop_receipt timeout\n"
+        result = evidence.browser_failure_metadata(prefix + marker + b"PRIVATE_TEXT")
+        self.assertEqual(result, {"browser_failure": {"stage": "scenario", "scenario": "chat-streaming.js",
+                                                     "checkpoint": "stop_receipt", "kind": "timeout"}})
+        for invalid in (marker * 2, marker.replace(b"stop_receipt", b"private_text"),
+                        marker.replace(b"timeout", b"timeout private_text"), b"secret " + marker):
+            self.assertNotIn("checkpoint", evidence.browser_failure_metadata(prefix + invalid)["browser_failure"])
+        other = prefix.replace(b"chat-streaming", b"chat-history") + marker
+        self.assertNotIn("checkpoint", evidence.browser_failure_metadata(other)["browser_failure"])
+
     def test_chat_markdown_receipt_contains_only_fixed_failure_checkpoint(self):
         prefix = (b"Error: RELAY_CHAT_MARKDOWN_FAILURE "
                   b"visual_replies timeout TOKEN_CANARY\n")

@@ -1,4 +1,6 @@
 async (page) => {
+  let checkpoint = "startup";
+  try {
   const shell = (BROWSER_SHELL)(page);
   const button = name => page.getByRole("button", {name, exact:true});
   const composer = page.getByRole("textbox", {name:"הודעה ל־Relay", exact:true});
@@ -27,6 +29,7 @@ async (page) => {
       ? route.fulfill({status:503, contentType:"text/plain", body:"private startup issue"})
       : route.fulfill({contentType:"text/event-stream", body:"data: private broken event\n\n"});
   }, {times:3});
+  checkpoint = "initial_submit";
   await composer.fill(prompt);
   const submitted = page.waitForResponse(response =>
     response.request().method() === "POST" && response.url().endsWith("/messages"));
@@ -35,12 +38,14 @@ async (page) => {
   const conversationUrl = first.url().replace(/\/messages$/, "");
   const previousRun = conversationUrl + "/runs/" + (await first.json()).id;
   const dialog = page.getByRole("dialog", {name:"דוח שגיאה לקודקס"});
+  checkpoint = "report";
   await dialog.waitFor();
   await page.waitForFunction(() => document.querySelector(".error-report textarea")?.value.includes("Consecutive failures: 3"));
   const diagnostic = await dialog.getByRole("textbox").inputValue();
   const session = await page.request.get(new URL("/api/session", page.url()).href,
     {headers:{Authorization:"Bearer " + FIXTURE_ROLE_KEY}});
   const {report_build:build} = await session.json();
+  checkpoint = "report_context";
   if (!diagnostic.includes("https://github.com/razmazlih/agents-system") ||
       !diagnostic.includes("backend/conversations.py") || !diagnostic.includes("TESTING.md") ||
       !diagnostic.includes("tests/browser/run.py --flow chat-streaming") ||
@@ -49,6 +54,7 @@ async (page) => {
       diagnostic.includes(prompt) || diagnostic.includes(FIXTURE_ROLE_KEY) ||
       diagnostic.includes(new URL(page.url()).origin))
     throw Error("The copied report is missing its standalone source and reproduction context or exposed local data");
+  checkpoint = "report_privacy";
   if (streamFailures !== 3 || !diagnostic.includes("GET /api/projects/{id}/conversations/{id}/runs/{id}/stream") ||
       !diagnostic.includes("HTTP 503") || !diagnostic.includes("SyntaxError · HTTP 200") ||
       !diagnostic.includes("Decoding an event as JSON") || !diagnostic.includes("text/event-stream") ||
@@ -58,9 +64,11 @@ async (page) => {
       !diagnostic.includes("HTTP 202") || !diagnostic.includes("Relay: application") ||
       !diagnostic.includes("Last observed run status:"))
     throw Error("The event stream report lost the failure stage, retry outcome, or privacy boundary");
+  checkpoint = "reconnect";
   await dialog.getByRole("button", {name:"סגירה"}).click();
   await button("חיבור מחדש לעדכונים").click();
   await verifyPreview();
+  checkpoint = "live";
   const activity = page.locator(".chat-live-row .live-models");
   await activity.waitFor();
   if (await activity.evaluate(node => node.open)) throw Error("Model details should be collapsed on entry");
@@ -79,6 +87,7 @@ async (page) => {
   await process.getByRole("region", {name:"פרטי ההרצה"}).waitFor();
   if (await process.locator("[data-used-models]").count())
     throw Error("The model call was presented as received before the streaming transport completed");
+  checkpoint = "bubble";
   await preview.evaluate(node => { window.firstAnswerBubble = node.parentElement; });
   const finishAnswer = async () => {
     const released = await page.request.post(new URL("/fixture/release", page.url()).href,
@@ -98,6 +107,7 @@ async (page) => {
       !await final.evaluate(node => node.parentElement === window.firstAnswerBubble))
     throw Error("Completed answer must replace its partial content in the same bubble");
 
+  checkpoint = "prior_watcher";
   // Reopen the finished turn. Let its final status read trigger a transcript refresh
   // only after the next submission has already requested its own transcript.
   let allowPreviousStatus, allowSubmitTranscript;
@@ -129,6 +139,7 @@ async (page) => {
     else await page.waitForFunction(() => document.querySelector(".chat-sending")?.textContent === "");
     await route.fulfill({response});
   });
+  checkpoint = "overlap";
   await shell.mode("direct");
   await composer.fill("כתוב שוב");
   await composer.press("Enter");
@@ -137,6 +148,7 @@ async (page) => {
   await page.unroute(conversationUrl);
   await page.unroute(previousRun);
   await preview.evaluate(node => { window.retryAnswerBubble = node.parentElement; });
+  checkpoint = "correct_stream";
   await finishAnswer();
   const retryStarted = await page.request.get(new URL("/fixture/retry-started", page.url()).href,
     {headers:{Authorization:"Bearer " + FIXTURE_ROLE_KEY}});
@@ -145,27 +157,35 @@ async (page) => {
   await verifyPreview();
   if (!await preview.evaluate(node => node.parentElement === window.retryAnswerBubble))
     throw Error("The in-place preview must survive an automatic correction");
+  checkpoint = "correct_done";
   await finishAnswer();
   await final.nth(1).locator("strong").filter({hasText:/^עולם$/}).waitFor();
   await final.nth(1).getByRole("heading", {name:"תיקון", level:4}).waitFor();
   if (!await final.nth(1).evaluate(node => node.parentElement === window.retryAnswerBubble) ||
       await page.locator(".assistant-message").count() !== 2)
     throw Error("The verified correction must appear once in the original answer bubble");
+  checkpoint = "cancel";
   await composer.fill("כתוב פעם נוספת");
   await composer.press("Enter");
   await verifyPreview();
   await page.locator(".chat-compose-controls .danger").click();
   await page.getByText("התשובה נקטעה", {exact:true}).waitFor();
   await verifyPreview();
+  checkpoint = "continue_turn";
   await composer.fill("המשך אחרי ביטול");
   const send = button("שליחת הודעה");
   const followup = page.waitForResponse(response =>
     response.request().method() === "POST" && response.url().endsWith("/messages"));
   await send.click();
-  if ((await followup).status() !== 202) throw Error("The cancelled run should release the composer");
-  await page.locator("[data-streaming-answer] .message-text").last().getByRole("heading", { name:"שלום" }).waitFor();
+  const acceptedFollowup = await followup;
+  if (acceptedFollowup.status() !== 202) throw Error("The cancelled run should release the composer");
+  // A cancelled bubble can keep the same heading. Only this run can release its own provider.
+  const {id:followupRun} = await acceptedFollowup.json();
+  await page.locator(`[data-streaming-answer="${followupRun}"] .message-text`)
+    .getByRole("heading", { name:"שלום" }).waitFor();
   await finishAnswer();
   await final.nth(2).locator("strong").filter({hasText:/^עולם$/}).waitFor();
+  checkpoint = "exact";
   await shell.mode("auto");
   await composer.fill("חשב 17 ÷ 4?");
   await composer.press("Enter");
@@ -174,6 +194,7 @@ async (page) => {
   await exactPlan.locator(":scope > summary").click();
   await shell.details(/^מידע על ההרצה$/, exactPlan);
   await exactPlan.getByText(/חישוב מדויק.*קריאות למודל 0.*טוקנים 0/).waitFor();
+  checkpoint = "stop_receipt";
   // Hold the accepted POST response so the UI must stop by request receipt.
   await shell.mode("direct");
   let releasePost;
@@ -200,11 +221,13 @@ async (page) => {
   } finally {
     releasePost();
   }
+  checkpoint = "after_stop";
   await send.waitFor();
   await shell.mode("auto");
   await composer.fill("13 + 18");
   await send.click();
   await final.last().getByText("31", {exact:true}).waitFor();
+  checkpoint = "format";
   await composer.fill("מה המספר ברשומה? ענה במספר בלבד.");
   await composer.press("Enter");
   await final.last().getByText("42", {exact:true}).waitFor();
@@ -212,6 +235,7 @@ async (page) => {
     throw Error("The unchecked draft was rendered instead of the verified response format");
   // Reopen a completed run and pause its watcher. Then let its final read observe
   // the next turn while that submission's own transcript response is still in flight.
+  checkpoint = "watch_again";
   const priorId = await page.locator(".chat-run").last().getAttribute("data-run-id");
   const priorEvents = conversationUrl + "/runs/" + priorId + "/stream?*";
   let resumePrior, releaseOwnRead;
@@ -230,6 +254,7 @@ async (page) => {
     await ownReadHeld;
     await route.fulfill({response});
   }, {times:1});
+  checkpoint = "watch_late";
   const earlyTranscript = page.waitForResponse(conversationUrl);
   await composer.fill("תיקון: שם הקובץ הוא גפן. מהו השם העדכני? ענה בשם בלבד.");
   await composer.press("Enter");
@@ -247,9 +272,11 @@ async (page) => {
     await (await resumed).finished();
     await page.unroute(priorEvents);
   }
+  checkpoint = "correct_name";
   await final.last().getByText("גפן", {exact:true}).waitFor();
   // This draft fails semantic review. It must never appear, even briefly,
   // and restoring the conversation must show just the corrected reply.
+  checkpoint = "semantic";
   const repaired = "הבקשה הוגשה וטרם אושרה.";
   const rejected = "המימון אושר.";
   const before = await final.count();
@@ -268,12 +295,14 @@ async (page) => {
   await final.last().getByText(repaired, {exact:true}).waitFor();
   if (await page.evaluate(() => window.sawRejected) || await final.count() !== before + 1)
     throw Error("A rejected candidate reached the conversation or created an extra reply");
+  checkpoint = "reopen";
   await page.reload();
   await login();
   await shell.conversation(prompt);
   await final.last().getByText(repaired, {exact:true}).waitFor();
   if (await final.count() !== before + 1 || await page.getByText(rejected, {exact:true}).count())
     throw Error("The saved conversation restored an invalid candidate");
+  checkpoint = "bundle";
   // This disposable page ends here. Keep Compose file digests distinct from Git metadata.
   for (const [role, state, allowed] of [["operator", "matched", true], ["viewer", "matched", false],
                                       ["admin", "mismatch", false]]) {
@@ -290,4 +319,8 @@ async (page) => {
     await dialog.getByRole("button", {name:"סגירה"}).click();
   }
   return "RELAY_CHAT_STREAMING_PASS";
+  } catch (error) {
+    const kind = error?.name === "TimeoutError" ? "timeout" : "assert_or_runtime";
+    throw new Error("RELAY_CHAT_STREAMING_FAILURE " + checkpoint + " " + kind);
+  }
 }
