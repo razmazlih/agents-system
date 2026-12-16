@@ -4722,7 +4722,10 @@ class EngineeringRun:
             inputs["project_evidence"] = memory_items
             system += "\n" + _PROJECT_CONTEXT
         saved = workspace.get("verification") or {}
-        fresh_page = (scope.get("fresh") is True and contract is None and _wants_browser(goal)
+        # A technology-neutral request can become a page once the author
+        # chooses an implementation. The draft must still pass the asset and
+        # component checks before a repeat can move it to check design.
+        fresh_page = (scope.get("fresh") is True and contract is None and not _CLI_REQUEST.search(goal)
                       and not (known or previous or web or manifest or failure or saved or scope.get("revision")
                                or _BACKEND_SERVICE.search(goal) or _BUILD_STACK.search(goal)
                                or self._requires_service_state(goal, saved)))

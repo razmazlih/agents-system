@@ -1451,7 +1451,7 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                  "browser": {"server": "static", "entry": ".", "actions": [opening,
                      ["expect_text_exact", "#next", "Advance"], ["click_expect_change", "#next", "#month", "October"]]}}
         incomplete = dict(check, browser=dict(check["browser"], actions=[opening]))
-        for mode in ("paged", "sibling", "full"):
+        for mode in ("paged", "sibling", "full", "observed", "overlap"):
             with self.subTest(mode=mode), TemporaryDirectory() as root:
                 sandbox = SimpleNamespace(image="sha256:" + "e" * 64, run=Mock())
                 broker = Broker(Path(root), sandbox, None)
@@ -1466,7 +1466,10 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 runner = EngineeringRun(SimpleNamespace(call=call), SimpleNamespace(), AgentRegistry.load())
                 runner._fits = lambda *args, **kwargs: True
                 runner._advice = AsyncMock(return_value=[])
+                narrow = dict(inspect, limit=14)
                 review = {"paged": [inspect] * 3, "sibling": [read, read],
+                          "observed": [dict(inspect, limit=7), inspect, inspect, inspect],
+                          "overlap": [narrow, inspect, narrow, narrow],
                           "full": [dict(inspect, limit=1000)] * 2}[mode]
                 designs = iter([incomplete, check])
                 decisions = iter([show, read, theme, read, *review, review[-1]])
@@ -1477,6 +1480,8 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
 
                 runner._generate = AsyncMock(side_effect=reply)
                 goal = "Build an interactive calendar website with an Advance button. Show October when I click it."
+                if mode in ("observed", "overlap"):
+                    goal = "Make a calendar for our club. The Advance button should take us from September to October."
                 args = dict(plan=plan, goal=goal,
                             context=[], budget=RunBudget(30000), project="home", run_id="run",
                             emit=lambda _, detail: events.append(detail), conversation=SCOPE["conversation"], intent="build")
@@ -1485,12 +1490,13 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("browser_effect_missing", [e.get("category") for e in events])
                 result = await runner.execute_step(plan.nodes[1], prior={"design": first}, **args)
                 # The first read belongs to an older draft and cannot cover this revision.
+                extra = {"paged": [18], "observed": [0, 18], "overlap": [0, 18]}.get(mode, [])
                 self.assertEqual(reads, [("index.html", 0), ("index.html", 0), ("sea.css", 0)]
-                                 + ([("sea.css", 18)] if mode == "paged" else []))
+                                 + [("sea.css", offset) for offset in extra])
                 reasons = [e.get("reason") for e in events]
                 self.assertEqual(reasons.count("verify_inspected_draft"), 1)
                 self.assertEqual(reasons.count("inspect_next_source"), int(mode == "sibling"))
-                self.assertEqual(reasons.count("continue_observed_read"), int(mode == "paged"))
+                self.assertEqual(reasons.count("continue_observed_read"), int(18 in extra))
                 self.assertEqual(runner._generate.await_count, 6 + len(review))
                 self.assertEqual(set(result), {"edits", "contract"})
                 self.assertEqual(result["contract"]["browser"]["actions"][-1]["type"], "click_expect_change")
@@ -1500,7 +1506,7 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_fresh_page_repeat_cannot_submit_incomplete_or_unbound_source(self):
         for mode in ("continue", "missing_asset", "missing_module", "component", "named", "mismatch",
-                     "revision", "digest", "gap", "cli", "existing"):
+                     "revision", "digest", "gap", "rewind", "cli", "service", "other", "existing"):
             with self.subTest(mode=mode):
                 self.calls.clear()
                 page = "<h1>Spring</h1>"
@@ -1512,17 +1518,20 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                     "component": "Build a website. Put components in separate files.",
                     "named": "Build a website. Use sea.css.",
                     "cli": "Write a CLI to export a website.",
+                    "service": "Make a booking service with a backend.",
+                    "other": "Make a calendar for our club.",
                 }.get(mode, "Build a website.")
-                put = {"action": "write", "path": "index.html", "content": page, "continue": mode == "continue"}
-                read = {"action": "read", "path": "index.html", "offset": int(mode == "gap")}
-                if mode == "cli":
+                path = "notes.md" if mode == "other" else "index.html"
+                put = {"action": "write", "path": path, "content": page, "continue": mode == "continue"}
+                read = {"action": "read", "path": path, "offset": int(mode == "gap")}
+                if mode in ("cli", "service", "other"):
                     read["limit"] = 8
 
                 async def observe(project, op, args):
                     row = await self.probe(project, op, args)
                     if row["action"] == "read":
                         cmd = args["action"]
-                        row.update(source_excerpt("index.html", page, cmd["offset"], cmd["limit"]))
+                        row.update(source_excerpt(path, page, cmd["offset"], cmd["limit"]))
                         if mode == "mismatch":
                             row["content"] = page.replace("Spring", "Autumn")
                         if mode == "revision":
@@ -1536,15 +1545,19 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 runner._fits = lambda *args, **kwargs: True
                 runner._advice = AsyncMock(return_value=[])
                 runner._model = AsyncMock(return_value={"steps": []})
+                # After a shorter prefix, the earlier full read is no
+                # longer an exact repeat of a request in current coverage.
+                rewind = [dict(read, limit=5)] if mode == "rewind" else []
                 runner._generate = AsyncMock(side_effect=[
-                    SimpleNamespace(text=json.dumps(row), model="fixture") for row in (put, read, read, read)])
+                    SimpleNamespace(text=json.dumps(row), model="fixture") for row in (put, read, *rewind, read, read)])
                 scope = {} if mode == "existing" else SCOPE
                 with self.assertRaises(ExecutionError) as stalled:
                     await runner._work(EngineeringPlan().nodes[1], goal, {"base": BASE, "files": []},
                                        scope, "home", "run", RunBudget(24000), lambda *_: None,
                                        context=[], replies=None, memory=None, state=None, persist=None)
                 self.assertEqual(stalled.exception.code, "stalled")
-                self.assertEqual([row["action"]["name"] for row in self.calls], ["inspect", "read"])
+                self.assertEqual([row["action"]["name"] for row in self.calls],
+                                 ["inspect", "read"] + ["read"] * len(rewind))
                 runner._model.assert_not_awaited()
 
     async def test_duplicate_framework_read_can_inspect_another_authored_file_before_design(self):

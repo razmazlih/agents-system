@@ -537,16 +537,20 @@ def _track_draft_read(state, action, observation, revision):
         state.pop("draft_inspections", None)
         return
     rows = state.setdefault("draft_inspections", {})
-    record = rows.get(path) if action["offset"] else None
-    if not isinstance(record, dict):
-        record = {"through": 0, "requests": []}
     source, text, offset = state["files"][path], observation["content"], action["offset"]
     end = offset + len(text)
-    if (offset != record["through"] or len(text) > action["limit"] or source[offset:end] != text
+    record = rows.get(path)
+    if not isinstance(record, dict):
+        record = {"through": 0, "requests": []}
+    if (offset not in (0, record["through"]) or len(text) > action["limit"] or source[offset:end] != text
             or "sha256" in observation and observation["sha256"] != digest(source.encode())
             or observation.get("next_offset") != (end if end < len(source) else None)):
         state.pop("draft_inspections", None)
         return
+    # A wider verified prefix covers the earlier requests too. A rewind
+    # drops the old coverage and can never skip the unread suffix.
+    if end < record["through"]:
+        record["requests"] = []
     record["requests"].append(action_key(state["files"], action))
     record["through"] = end
     rows[path] = record
@@ -735,7 +739,8 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
             observation = {"action": name, "ok": result["ok"], "truncated": True,
                            "excerpt": json.dumps(observation, ensure_ascii=False)[:3000]}
         current["observation"] = observation
-        if failure or fresh_page or (not existing and contract is None and workspace.get("selected_web_build")):
+        if (failure or fresh_page and "index.html" in current["files"]
+                or not existing and contract is None and workspace.get("selected_web_build")):
             _track_draft_read(current, action, observation, result.get("candidate_revision"))
         current.pop("failed_patch", None)
         current.pop("needs_read", None)
