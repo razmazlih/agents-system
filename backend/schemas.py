@@ -81,6 +81,8 @@ class ConversationMessage(Input):
     request_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")] | None = None
     # Existing receipts hash the serialized request, including field defaults.
     quick_start: StrictBool = Field(default=False, exclude_if=lambda enabled: not enabled)
+    creation_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$",
+                                    exclude_if=lambda value: value is None)
     project_revision: str | None = Field(default=None, pattern=r"^(empty|[a-f0-9]{32})$",
                                          exclude_if=lambda value: value is None)
     strength: Strength = "medium"

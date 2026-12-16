@@ -325,6 +325,56 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             loaded = (await client.get(f"{base}/conversations/{chat}", headers=headers)).raise_for_status().json()
             self.assertEqual([row["content"] for row in loaded["messages"]], [message["prompt"]])
 
+    async def test_stopped_quick_start_allows_a_fresh_attempt_in_the_same_draft(self):
+        headers = self.auth()
+        chats = "/api/projects/default/conversations"
+        key, attempt = secrets.token_hex(16), secrets.token_hex(16)
+        async with self.server() as client:
+            state = self.app.state
+            broker = state.execution_broker = AsyncMock()
+            broker.strategies.return_value = {"engineering"}
+            broker.call.return_value = {"files": []}
+            state.conversation_runs.engineering = object()
+            created = await client.post(chats, headers=headers, json={"title": "Draft", "request_id": key})
+            chat = created.raise_for_status().json()["id"]
+            path = f"{chats}/{chat}/messages"
+            message = {"prompt": "Build an orchard website.", "request_id": key, "quick_start": True}
+            started = asyncio.Event()
+
+            async def pending(*args, **kwargs):
+                started.set()
+                await asyncio.Event().wait()
+
+            with patch("backend.conversations.select_strategy", side_effect=pending):
+                first = asyncio.create_task(client.post(path, headers=headers, json=message))
+                await asyncio.wait_for(started.wait(), 3)
+                cancelled = await client.post(f"{path}/receipts/{key}/cancel", headers=headers)
+                self.assertEqual(cancelled.json(), {"status": "cancelled", "run_id": None})
+                self.assertEqual((await first).json()["code"], "submission_cancelled")
+            replay = await client.post(path, headers=headers, json=message)
+            self.assertEqual(replay.json()["code"], "submission_cancelled")
+            retry = dict(message, request_id=attempt, creation_id=key, prompt="Build a website for a bookstore.")
+            for invalid in (dict(retry, creation_id=attempt), dict(retry, request_id=None),
+                            dict(retry, quick_start=False)):
+                self.assertEqual((await client.post(path, headers=headers, json=invalid)).status_code, 422)
+            self.assertEqual((await client.post(path, headers=self.auth("admin"), json=retry)).status_code, 422)
+            broker.strategies.assert_not_awaited()
+            with patch.object(state.conversation_runs, "_drive", side_effect=pending) as worker:
+                result = (await client.post(path, headers=headers, json=retry)).raise_for_status().json()
+                self.assertEqual(result["project"], "quick-" + chat)
+                self.assertEqual((await client.post(path, headers=headers, json=retry)).json(), result)
+                worker.assert_awaited_once()
+            receipt = f"{path}/receipts/{attempt}"
+            self.assertEqual((await client.get(receipt, headers=headers)).json(), {"run_id": None})
+            recovered = await client.get(receipt, headers=headers, params={"creation_id": key})
+            self.assertEqual(recovered.json(), {"run_id": result["id"], "project": result["project"]})
+            self.assertEqual((await client.get(chats, headers=headers)).json(), [])
+            # A delayed stop for the old attempt must not cancel the new writer.
+            old = await client.post(f"{path}/receipts/{key}/cancel", headers=headers)
+            self.assertIsNone(old.json()["run_id"])
+            stop = await client.post(receipt + "/cancel", headers=headers, params={"creation_id": key})
+            self.assertEqual(stop.json(), {"run_id": result["id"], "status": "cancelled", "project": result["project"]})
+
     async def test_quick_start_does_not_promote_questions_or_claim_existing_work(self):
         headers = self.auth()
         chats = "/api/projects/default/conversations"
@@ -411,6 +461,7 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 "On index.html, press #go.",
                 "From an earlier step. Click #go on the imported page.",
                 "The preview is ready. On index.html, press the green control.",
+                "The worksheet is ready. Open index.html. Press #go.",
                 "My request follows. Please click #add in index.html.",
                 "Enter the value. Set #rate to 5 in index.html and click #run.",
                 "Click a button. The target is index.html.",
@@ -507,6 +558,20 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(store.delivery_context(project, legacy_chat)["project_build"])
                 complete(private.json(), "5" * 32)
                 self.assertEqual(store.delivery_context(project, legacy_chat)["artifact"]["revision"], "5" * 32)
+                preview = ("On the preview page, set #quantity to 7, leave #rate unchanged, "
+                           "click #apply once, and report the number shown in #total.")
+                stale = await submit(first, "1" * 32, prompt=preview)
+                self.assertEqual((stale.status_code, stale.json().get("code")), (409, "project_changed"))
+                for path, prompt, version, revision, target_scope in (
+                    (first, preview, "2", "2" * 32, scope),
+                    (third, preview.replace("preview", "imported"), "1", None, None),
+                    (base + "/conversations/" + legacy_chat, preview, "1", "5" * 32, None),
+                ):
+                    response = await submit(path, version * 32, prompt=prompt)
+                    inspected = response.raise_for_status().json()
+                    target = inspected["plan"]["target"]
+                    self.assertEqual((target["revision"], target.get("project_scope")), (revision, target_scope))
+                    store.finish(inspected["id"], "interrupted", error={"code": "interrupted"})
             self.assertEqual(store.conversation(project, chats[0])["project_revision"], "2" * 32)
             store.delete_conversation(project, chats[1], actor="operator")
             history = (await client.get(base + "/engineering/builds", headers=headers)).raise_for_status().json()

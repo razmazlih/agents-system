@@ -91,7 +91,8 @@ def ambiguous_source_brief(prompt):
                 or not likely_delivery_request(before, current_artifact=False)):
             return False
     for clause in clauses[1:]:
-        if (_SCOPE_PREFIX.match(clause) or
+        # Splitting consumed the delimiter after a standalone page target.
+        if (_SCOPE_PREFIX.match(clause + " ") or
                 _PAGE.search(clause) and _CLICK_REQUEST.match(_directive(clause)[0])):
             return False
     pages = [match[0].casefold() for match in _PAGE.finditer(text)]

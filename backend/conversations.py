@@ -96,25 +96,26 @@ def _message_run_id(conversation, role, request_id):
     return sha256(f"{conversation}:{role}:{request_id}".encode()).hexdigest()[:32]
 
 
-def _start_key(project, conversation, role, request_id):
-    # A role-bound first write reuses the creation key. A later message
-    # or a request from another project cannot redirect a transcript.
-    return (project == "default" and request_id is not None
-            and conversation == _conversation_id(project, role, request_id))
+def _start_key(project, conversation, role, creation_id):
+    # The creator proves ownership of the draft even if a cancelled POST
+    # forced a new message key. Existing clients reuse the creation key.
+    return (project == "default" and creation_id is not None
+            and conversation == _conversation_id(project, role, creation_id))
 
 
-def _submitted(store, project, conversation, actor, request_id, submission):
+def _submitted(store, project, conversation, actor, creation_id, submission):
     saved = store.submitted_run(project, conversation, submission)
-    if saved is None and _start_key(project, conversation, actor, request_id):
+    if saved is None and _start_key(project, conversation, actor, creation_id):
         saved = store.submitted_run(build_project(conversation), conversation, submission)
     return saved
 
 
 @router.get(_MESSAGE_RECEIPT)
-def message_receipt(request: Request, project: Project, conversation: RunID, request_id: RunID):
+def message_receipt(request: Request, project: Project, conversation: RunID, request_id: RunID,
+                    creation_id: RunID | None = None):
     run_id = _message_run_id(conversation, request.state.role, request_id)
     saved = _submitted(request.app.state.store.conversations, project, conversation, request.state.role,
-                       request_id, (run_id, None))
+                       creation_id or request_id, (run_id, None))
     if saved and saved["project"] != project:
         return {"run_id": saved["id"], "project": saved["project"]}
     return {"run_id": saved["id"] if saved else None}
@@ -123,8 +124,11 @@ def message_receipt(request: Request, project: Project, conversation: RunID, req
 @router.post("/{project}/conversations/{conversation}/messages", status_code=202)
 async def send_message(request: Request, project: Project, conversation: RunID, message: ConversationMessage):
     store = request.app.state.store.conversations
+    creation_id = message.creation_id or message.request_id
+    if message.creation_id and not message.quick_start:
+        raise HTTPException(422, "A draft creation key is only valid for Quick Start")
     if message.quick_start and (
-            not _start_key(project, conversation, request.state.role, message.request_id)
+            not message.request_id or not _start_key(project, conversation, request.state.role, creation_id)
             or message.mode != "auto" or message.replies or message.editable_paths):
         raise HTTPException(422, "Quick Start requires the creation key of a new default Auto chat")
     submission_diagnostic = {
@@ -140,7 +144,7 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         run_id = _message_run_id(conversation, request.state.role, message.request_id)
         digest = sha256(message.model_dump_json().encode()).hexdigest()
         submission = (run_id, digest)
-        saved = _submitted(store, project, conversation, request.state.role, message.request_id, submission)
+        saved = _submitted(store, project, conversation, request.state.role, creation_id, submission)
         if saved is not None:
             return saved
         supervisor = request.app.state.conversation_runs
@@ -170,11 +174,12 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
 
 
 @router.post(_MESSAGE_RECEIPT + "/cancel")
-async def cancel_submission(request: Request, project: Project, conversation: RunID, request_id: RunID):
+async def cancel_submission(request: Request, project: Project, conversation: RunID, request_id: RunID,
+                            creation_id: RunID | None = None):
     supervisor = request.app.state.conversation_runs
     actor = request.state.role
     run_id = _message_run_id(conversation, actor, request_id)
-    saved = _submitted(supervisor.store, project, conversation, actor, request_id, (run_id, None))
+    saved = _submitted(supervisor.store, project, conversation, actor, creation_id or request_id, (run_id, None))
     if saved is None:
         key = project, conversation, run_id
         _, task = supervisor.submissions.get(key, (None, None))
@@ -187,7 +192,7 @@ async def cancel_submission(request: Request, project: Project, conversation: Ru
             task.cancel()
         await asyncio.wait((task,))
         # A provider may have completed at the cancellation boundary.
-        saved = _submitted(supervisor.store, project, conversation, actor, request_id, (run_id, None))
+        saved = _submitted(supervisor.store, project, conversation, actor, creation_id or request_id, (run_id, None))
         if saved is None:
             return {"status": "cancelled", "run_id": None}
     if saved["status"] in _ACTIVE:
@@ -228,6 +233,9 @@ async def _route_message(request, project, conversation, message, submission, su
         artifact = context["artifact"] or {}
         revision = (artifact.get("revision") if source != "import" and artifact.get("mode") == "engineering"
                     else None)
+        if (revision and context.get("project_build") and message.project_revision
+                and message.project_revision != revision):
+            raise ProjectConflict("project_changed")
         return await supervisor.submit(
             project, conversation, message.prompt, actor=request.state.role, strength=message.strength,
             local_page={"action": page_action, "revision": revision, "source": source,

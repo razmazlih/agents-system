@@ -825,9 +825,13 @@ export function conversationsPage(
     );
     deliveryChoices.hidden = true;
     const sendError = el("div", {class:"chat-send-error", hidden:true}, errorRoute, errorText, retrySend, deliveryChoices);
+    function receiptPath(receipt, action = "") {
+      const proof = receipt.creationId ? "?creation_id=" + route(receipt.creationId) : "";
+      return url + "/messages/receipts/" + route(receipt.requestId) + action + proof;
+    }
     async function checkReceipt(receipt) {
       const saved = session.features?.conversation_receipts
-        ? await read(`${url}/messages/receipts/${route(receipt.requestId)}`, request.signal) : null;
+        ? await read(receiptPath(receipt), request.signal) : null;
       if (!visible() || draftState.receipt !== receipt) return true;
       if (saved?.run_id) {
         failedSubmission = null;
@@ -975,7 +979,7 @@ export function conversationsPage(
       // scoped receipt before attempting to read its old project URL.
       const uncertain = draftState.receipt;
       if (uncertain?.quickStart && !watchedRunId) {
-        const received = await read(`${url}/messages/receipts/${route(uncertain.requestId)}`, signal);
+        const received = await read(receiptPath(uncertain), signal);
         if (received?.project && followStart(uncertain, received)) return false;
       }
       const updated = await read(url, signal, origin);
@@ -1026,7 +1030,7 @@ export function conversationsPage(
       try {
         if (!receipt) return await action("cancel");
         // The browser may deliver the stop request before the message POST.
-        const endpoint = `${url}/messages/receipts/${route(receipt.requestId)}/cancel`;
+        const endpoint = receiptPath(receipt, "/cancel");
         for (let attempt = 0; isSessionCurrent(); attempt++) {
           try {
             const result = await api(endpoint, "POST", undefined, undefined, {localErrors:true});
@@ -1110,6 +1114,7 @@ export function conversationsPage(
         if (project === "default" && session.features?.quick_start && draftState.creationReceipt &&
             payload.mode === "auto" && !payload.replies && !payload.editable_paths) {
           draftState.startKey = draftState.creationReceipt.requestId;
+          receipt.requestId = payload.request_id = draftState.startKey;
         }
         delete draftState.creationReceipt;
         id = created.id;
@@ -1129,8 +1134,11 @@ export function conversationsPage(
         if (!isSessionCurrent()) return null;
       }
       if (draftState.startKey && payload.mode === "auto" && !payload.replies && !payload.editable_paths) {
-        // Only this draft's creation key can authorize its first build.
-        receipt.requestId = payload.request_id = draftState.startKey;
+        // A deliberate retry gets a fresh message ID. A lost response reuses
+        // the pending ID. Both must still prove ownership of the same draft.
+        if (receipt.requestId !== draftState.startKey) {
+          receipt.creationId = payload.creation_id = draftState.startKey;
+        }
         receipt.quickStart = payload.quick_start = true;
       }
       draftState.receipt = receipt;
@@ -1148,7 +1156,7 @@ export function conversationsPage(
         if (!receipt.quickStart || !isSessionCurrent() || error.status < 500) throw error;
         // A successful admission moves the chat. Recover the authoritative
         // receipt before reporting an outage or refreshing the old URL.
-        const proof = await api(`${url}/messages/receipts/${route(receipt.requestId)}`,
+        const proof = await api(receiptPath(receipt),
           "GET", undefined, undefined, {localErrors:true, diagnosticOrigin:receipt.diagnostic});
         if (!proof?.run_id) throw error;
         return {id:proof.run_id, project:proof.project ?? project};

@@ -24,6 +24,47 @@ async (page) => {
   await shell.account("English");
   await field("Access key").fill(FIXTURE_OPERATOR_KEY);
   await button("Open workbench").click();
+  // Stop the first Auto submission before admission. The API lane covers
+  // actual cancellation. Here delay the transport, then lose the retry's
+  // accepted response so recovery must keep both draft and attempt IDs.
+  const inbox = field("Message Relay");
+  const messages = "**/api/projects/default/conversations/*/messages";
+  let releaseStop;
+  const held = page.waitForRequest(messages);
+  const cancelled = new Promise(resolve => { releaseStop = resolve; });
+  await page.route(messages, async route => {
+    await cancelled;
+    await route.fulfill({status:409, json:{code:"submission_cancelled"}});
+  }, {times:1});
+  await inbox.fill("Build a website for a library.");
+  await inbox.press("Enter");
+  const stopped = await held;
+  const original = stopped.postDataJSON();
+  ensure(original.quick_start && original.request_id, "First Auto message lost its draft key");
+  await page.route(stopped.url() + "/receipts/" + original.request_id + "/cancel", async route => {
+    await route.fulfill({json:{status:"cancelled", run_id:null}});
+    releaseStop();
+  }, {times:1});
+  await button("Stop run").click();
+  await page.locator('button[aria-label="Send message"]:enabled:visible').waitFor();
+  ensure(await inbox.inputValue() === original.prompt, "Stop discarded the draft");
+  await page.route(messages, async route => {
+    const accepted = await route.fetch();
+    await route.fulfill(accepted.status() === 202 ? {status:503, json:{code:"lost_response"}} : {response:accepted});
+  }, {times:1});
+  const retried = page.waitForRequest(messages);
+  const recovered = page.waitForResponse(r => r.url().startsWith(stopped.url() + "/receipts/") &&
+    r.request().method() === "GET");
+  await inbox.fill("17 + 26");
+  await inbox.press("Enter");
+  const retry = await retried, body = retry.postDataJSON();
+  ensure(retry.url() === stopped.url() && body.quick_start && body.creation_id === original.request_id &&
+    body.request_id !== original.request_id, "Retry reused the stopped key or created another chat");
+  const proof = await recovered;
+  ensure(new URL(proof.url()).searchParams.get("creation_id") === original.request_id &&
+    (await proof.json()).run_id, "Lost retry receipt");
+  await page.locator(".assistant-message").first().waitFor();
+  ensure(await page.locator(".user-message").count() === 1 && !(await inbox.inputValue()), "Duplicate retry");
   await shell.navigate("Workspace");
   const skip = page.getByRole("link", { name: "Skip to content" });
   await skip.focus();
