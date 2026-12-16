@@ -819,6 +819,22 @@ class BrowserProtocolTests(TestCase):
         self.assertTrue(all(item["passed"] for item in run_actions(chrome, actions)))
         self.assertEqual(chrome.action.call_count, 3)
 
+        label = {"type": "expect_text_exact", "selector": "#status", "text": "Ready"}
+        style = {"type": "expect_font_size", "selector": "#status", "pixels": 16}
+        for next_step, measured in (
+                (style, True), (dict(style, selector="#other"), False),
+                ({"type": "expect_value_exact", "selector": "#status", "text": "x"}, False),
+                ({"type": "click", "selector": "#status"}, False)):
+            with self.subTest(next_step=next_step):
+                chrome = Mock()
+                chrome.action.side_effect = ["control_hidden", True]
+                rows = run_actions(chrome, [label, next_step, style, {"type": "click"}])
+                self.assertEqual(rows[0]["failure_reason"], "control_hidden")
+                self.assertIs(rows[1]["passed"], measured)
+                self.assertTrue(all(row["skipped"] for row in rows[1 + int(measured):]))
+                self.assertEqual(chrome.action.call_count, 1 + int(measured))
+                chrome.observed_text.assert_not_called()
+
     def test_readonly_control_value_is_diagnostic_only_for_an_unchanged_result(self):
         namespace = {"__name__": "browser_driver_fixture"}
         exec(BROWSER_DRIVER, namespace)

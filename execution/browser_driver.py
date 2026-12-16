@@ -653,7 +653,19 @@ def wait_for_server(process, deadline):
 
 def run_actions(chrome, actions, *, ready=True):
     checks = []
+    hidden_target = None
     for step in actions:
+        # Appearance can be checked independently on the same node. Never
+        # resume the sequence, read field values or infer a CSS result.
+        if (hidden_target is not None and step.get("selector") == hidden_target
+                and step["type"] in {"expect_background_color", "expect_font_size"}):
+            outcome = chrome.action(step)
+            check = {"type": step["type"], "passed": outcome is True}
+            if outcome is not True:
+                check["failure_reason"] = outcome
+            checks.append(check)
+            hidden_target = None
+            continue
         if ready:
             outcome = chrome.action(step)
             if step["type"] == "fill_click_read_number" and isinstance(outcome, dict):
@@ -664,6 +676,8 @@ def run_actions(chrome, actions, *, ready=True):
             check = {"type": step["type"], "passed": ready}
             if not ready:
                 check["failure_reason"] = outcome
+                if outcome == "control_hidden" and step["type"] in {"expect_text", "expect_text_exact"}:
+                    hidden_target = step.get("selector")
                 if step["type"] not in PRIVATE_INPUT_CHECKS and outcome in {"text_mismatch", "text_unchanged"}:
                     observed = chrome.observed_text(step.get("result_selector", step["selector"]))
                     if isinstance(observed, str):
@@ -672,6 +686,7 @@ def run_actions(chrome, actions, *, ready=True):
                         check["expected_in_control_value"] = True
             checks.append(check)
         else:
+            hidden_target = None
             checks.append({"type": step["type"], "passed": False, "skipped": True})
     return checks
 
