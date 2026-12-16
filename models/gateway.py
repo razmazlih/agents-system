@@ -725,7 +725,7 @@ class Gateway:
 
     async def _dispatch_route(self, route, agent, system, prompt, input_bytes, output, budget, requirements,
                               json_object, on_delta, reasons, on_status, minimum, tools, tool_bytes,
-                              on_route, attempted, response_schema=None, flexible=False):
+                              on_route, attempted, response_schema=None, flexible=False, recovered=None):
         profile = route.profile
         policy = self.settings.hardware_policy
         native = self.uses_ollama and profile is not None
@@ -740,6 +740,8 @@ class Gateway:
                          domain=requirements.domain, complexity=requirements.complexity)
         if len(reasons) > 1:
             trace["fallback_reason"] = reasons[-2]
+        if recovered:
+            trace["thermal_wait_ms"] = recovered.elapsed_ms
 
         def stage(phase, **changes):
             if on_route is not None:
@@ -865,6 +867,11 @@ class Gateway:
                 kwargs["ollama_context"] = self._context_window(profile)
                 if self.settings.inference_scope == "desktop_host":
                     kwargs["ollama_context"] = min(kwargs["ollama_context"], lease.context_limit)
+                    if recovered and (not recovered.has_room() or kwargs["ollama_context"] != recovered.context
+                                      or budget.deadline - time.monotonic() < 65
+                                      or self.resources.thermal_observation(
+                                          profile, recovered.context, lease=lease) != "normal"):
+                        reject("The recovered model no longer fits the request.", "local_resources")
                     if resize and kwargs["ollama_context"] < context:
                         if (kwargs["ollama_context"] < required
                                 or self.resources.describe().get("desktop_telemetry") != "measured"):
@@ -906,7 +913,8 @@ class Gateway:
             try:
                 return await attempt(output, reasons, disable_thinking=disable_thinking, fallback_reason=fallback_reason)
             except ProviderUnavailable as error:
-                if (not native or tool_output or applied in {None, "none"} or False not in profile.thinking_controls
+                if (recovered or not native or tool_output or applied in {None, "none"}
+                        or False not in profile.thinking_controls
                         or error.reason != "thinking_exhausted"):
                     raise
                 retry_output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
@@ -965,11 +973,28 @@ class Gateway:
         budget.check(Usage(input_estimate, floor, Decimal(0)))
         routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
                                        min_output, tool_bytes, schema=response_schema is not None)
+        recovery = (getattr(budget, "thermal_recovery", None) if isinstance(budget, RunBudget)
+                    and requirements and requirements.action == "implementation" and self.uses_ollama
+                    and not strengthen_after and not tools and _runtime_pin.get() is None else None)
+        recovered = None
+        can_wait = recovery and not recovery.used
+        if not routes and can_wait:
+            blocked = self._no_route(agent, requirements, required_bytes,
+                                     floor if min_output is not None else max_output, budget.deadline)
+            if blocked.reason == "local_resources" and await recovery.wait(self, budget, on_route):
+                budget.check(Usage(input_estimate, floor, Decimal(0)))
+                fresh = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
+                                              min_output, tool_bytes, schema=response_schema is not None)
+                if (fresh and fresh[0].profile == recovery.previous
+                        and self._context_window(recovery.previous) == recovery.context):
+                    routes = fresh[:1]
+                    recovered = recovery
         if not routes:
             error = self._no_route(agent, requirements, required_bytes,
                                    floor if min_output is not None else max_output, budget.deadline)
             if self.uses_ollama and on_route is not None:
                 on_route({"provider": "local", "phase": "failed", "failure_reason": error.reason,
+                          **({"thermal_wait_ms": recovery.elapsed_ms} if can_wait and recovery.used else {}),
                           "dispatched": False, "action": requirements.action if requirements else None,
                           "simulated": self.uses_injected_transport})
             raise error
@@ -987,12 +1012,16 @@ class Gateway:
             if output < floor:
                 raise BudgetExceeded("Task model token limit reached")
             try:
-                return await self._dispatch_route(
+                result = await self._dispatch_route(
                     route, agent, system, prompt, input_bytes, output, budget, requirements, json_object, on_delta,
                     (*reasons, route.reason), on_status, floor,
                     tools if index == 0 or requirements and requirements.requires_tools else (), tool_bytes, on_route,
                     attempted, response_schema=response_schema, flexible=min_output is not None and not attempts,
+                    recovered=recovered,
                 )
+                if recovery:
+                    recovery.observed(route.profile, result)
+                return result
             except ResourceUnavailable as error:
                 reasons.append("local_resources")
                 if index or not alternates or time.monotonic() >= budget.deadline:

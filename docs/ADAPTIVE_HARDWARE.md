@@ -19,6 +19,12 @@ An unavailable sensor cannot increase the last measured incremental headroom. If
 
 After lengthy generation or tool use, the workbench refreshes expiring observations before sizing source excerpts, repairs and answer history. The minimum response must fit on every route. For quality-sensitive work, an optional allowance below three quarters of the best eligible window counts as a substantial shortfall. Smaller differences break ties after skill, effort, applicable validation history and profile quality. This is a routing heuristic. Only trusted deterministic outcomes count as verified quality. Schema acceptance and timing remain separate signals.
 
+### Foreground recovery on a warm Mac
+
+During the first dispatch of an engineering chat, a confirmed implementation can wait once if the next request has no admissible route. This is limited to a single resident MLX runner that exceeds the temporary thermal cap, with matching installed and loaded digests, unchanged context, sufficient headroom and a spare scheduler slot. The Mac must have fresh AC telemetry, normal pressure and zero recent swap-outs. Short budgets, uncertain calls, additional foreground demand, changed identities and missing readings cannot qualify.
+
+Relay holds no inference lease while waiting. Every five seconds it refreshes the inventory and sensors, up to 75 seconds, preserving at least 65 seconds for the remaining work. The normal recovery interval still applies. The recovered request must independently pass routing and atomic reservation using the same model and context. One dispatch is allowed for that request. A new thinking attempt cannot follow it. The model trace distinguishes cooling time from the inference queue. No deadline or call limit is extended. Tests simulate the transition and cancellation through an injected transport. They do not establish recovery on a naturally warming Mac.
+
 ## Native macOS setup
 
 The inspected MacBook Pro (Mac15,9) has an M3 Max, 16 CPU cores, 40 GPU cores, 64 GiB of unified memory and Metal support. The power source was AC, free storage was about 97 GiB, and the native thermal sensor reported nominal. Native Ollama 0.40.19 listed `qwen2.5:7b` (Q4_K_M, `845dbda0ea48`), `qwen3.6:27b` (NVFP4, `fb512b7f3368`) and `gemma4:31b-it-qat` (Q4_0, `e0812a55773b`), with an empty loaded-model list at the time of inspection. This is a T3 host. Resource availability is sampled again when Relay runs.

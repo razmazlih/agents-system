@@ -294,6 +294,16 @@ class ResourceManager:
             return pool, gpu.total_mib, gpu.available_mib
         return "host", _minimum_known((hardware.ram_total_mib, hardware.memory_limit_mib)), hardware.ram_available_mib
 
+    def _configured_cap(self, total, reserve):
+        ratio = {"auto": 85, "eco": 65, "balanced": 85, "performance": 90,
+                 "maximum-intelligence": 90}[self.mode]
+        cap = min(total - reserve, total * ratio // 100, self.memory_limit_mib)
+        if self.profile_override and self.profile_override < self.detected_profile:
+            # An override can only constrain the automatic result.
+            next_tier = f"T{int(self.profile_override[1]) + 1}"
+            cap = min(cap, PROFILES[next_tier].reference_mib * ratio // 100)
+        return cap
+
     def _limits(self, execution):
         if self._hardware is None or self.parallelism <= 0:
             return None, 0, 0
@@ -305,13 +315,7 @@ class ResourceManager:
             reserve = min(2 * GIB_MIB, max(512, total // 20))
         else:
             reserve = max(GIB_MIB, total // 8)
-        ratio = {"auto": 85, "eco": 65, "balanced": 85, "performance": 90,
-                 "maximum-intelligence": 90}[self.mode]
-        cap = min(total - reserve, total * ratio // 100, self.memory_limit_mib)
-        if self.profile_override and self.profile_override < self.detected_profile:
-            # An override can only constrain the automatic result.
-            next_tier = f"T{int(self.profile_override[1]) + 1}"
-            cap = min(cap, PROFILES[next_tier].reference_mib * ratio // 100)
+        cap = self._configured_cap(total, reserve)
         if self._health == "constrained":
             cap = min(cap, total // 2)
         headroom = max(0, available - reserve)
@@ -324,6 +328,34 @@ class ResourceManager:
             # host workspace even if the card is mostly empty.
             headroom = min(headroom, max(0, self._hardware.ram_available_mib - 1024) * 4)
         return pool, max(0, cap), headroom
+
+    def thermal_observation(self, profile, context, *, lease=None):
+        """A hint to wait, never a lease. Only a confirmed, single warm desktop runner qualifies."""
+        hw, desk = self._hardware, self._desktop
+        if (not desk or not hw or desk.state != "measured" or desk.stale or not desk.no_recent_swap
+                or hw.power != "ac" or hw.pressure != "normal" or hw.thermal not in {"nominal", "fair"}
+                or self._health == "critical" or any(active is not lease for active in self._leases)
+                or self._queued or self.engine_parallel != 1
+                or self.engine != "ollama" or not hw.unified_memory or not profile.digest
+                or self._models.loaded_digests != ((profile.name, profile.digest),)
+                or len(self._models.loaded or ()) != 1):
+            return None
+        runner = self._resident(profile.name)
+        if (not runner or runner.runner != "mlx" or runner.context_tokens != context
+                or runner.vram_mib != runner.size_mib or not dict(self._models.weights).get(profile.name)):
+            return None
+        pool, total, _ = self._pool(profile.execution)
+        if pool != "host" or not total or runner.size_mib <= total // 2:
+            return None
+        # Only wait for a cap that can recover. Account for a full unchanged
+        # wire window and the fresh workspace even when residency earns credit.
+        weight = max(runner.size_mib, profile.memory_mib, dict(self._models.weights)[profile.name])
+        required = 256 + (context * profile.kv_mib_per_ktoken + 1023) // 1024
+        _, _, headroom = self._limits(profile.execution)
+        if (weight + required > self._configured_cap(total, max(GIB_MIB, total // 8))
+                or weight - runner.size_mib + required > headroom):
+            return None
+        return self._health
 
     def _reservation(self, model, weight_mib, context_tokens, kv_mib_per_1k, execution, context_limit=None):
         if (type(weight_mib) is not int or weight_mib <= 0 or type(context_tokens) is not int

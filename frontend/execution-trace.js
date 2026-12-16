@@ -32,6 +32,7 @@ function routingReason(t, reason) {
     pinned_model: ["Pinned for evaluation", "מקובע לצורך ניסוי"],
     measured_fit: ["Measured performance", "ביצועים שנמדדו"],
     local_resources: ["Limited inference resources", "משאבי הסקה מוגבלים"],
+    thermal_recovery: ["Waiting for the Mac to cool down", "ממתין להתקררות המק"],
     local_context: ["Context limit", "מגבלת חלון הקשר"],
     local_capability: ["Requested capability unavailable", "היכולת המבוקשת אינה זמינה"],
     local_deadline: ["Declared model latency exceeds time remaining", "זמן הריצה המוצהר של המודל חורג מהזמן שנותר"],
@@ -296,6 +297,7 @@ function describe(event, t) {
         inspect_existing: ["Inspecting existing files", "בודק את הקבצים הקיימים"],
         plan_rejected: ["Revising the draft before planning checks", "ממשיך בטיוטה לפני תכנון הבדיקות"],
         truncated_design: ["Splitting the work into smaller actions", "מחלק את העבודה לפעולות קטנות יותר"],
+        verify_inspected_draft: ["Checking the draft after inspection", "עובר לבדיקת הטיוטה אחרי קריאת הקבצים"],
         local_context: ["Working with shorter file excerpts", "עובר לקריאת קטעי קבצים קצרים יותר"],
       };
       return {label:Object.hasOwn(decisions, d.reason) ? t(...decisions[d.reason])

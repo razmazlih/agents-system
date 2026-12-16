@@ -78,6 +78,7 @@ class Inventory:
     capabilities: tuple[tuple[str, tuple[str, ...]], ...] = ()
     contexts: tuple[tuple[str, int], ...] = ()
     digests: tuple[tuple[str, str], ...] = ()
+    loaded_digests: tuple[tuple[str, str], ...] = ()
 
     def chat_models(self):
         """Installed text-model candidates sorted from smallest to largest."""
@@ -529,4 +530,5 @@ class OllamaInventory:
                   if isinstance(row.get("details"), dict)
                   and (length := _context_tokens(row["details"].get("context_length"))) is not None),
             tuple((name, digest) for name, row in installed or () if (digest := _manifest_digest(row))),
+            tuple((name, digest) for name, row in loaded or () if (digest := _manifest_digest(row))),
         )

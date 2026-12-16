@@ -53,6 +53,10 @@ class JobCapacity:
         return (self.ready and not self._population and not self._independent_foreground
                 and monotonic() - self.last_foreground >= quiet_seconds)
 
+    def spare_foreground_slot(self):
+        return (self.ready and self._population == 1 and not self._independent_foreground
+                and not self.slots.locked())
+
     @asynccontextmanager
     async def background_slot(self, quiet_seconds):
         """Drain one bounded unit before queued foreground jobs enter. Never queue background work."""

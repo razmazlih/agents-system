@@ -24,6 +24,7 @@ from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, Attempt
 from memory.continuity import compact
 from memory.store import packed
 from models import BudgetExceeded, ModelError, ProviderIdentityError, ProviderUnavailable, RunBudget
+from models.thermal_recovery import ThermalRecovery
 from orchestration.capacity import EngineUnavailable, JobCapacity
 from orchestration.adaptive import DYNAMIC_MODEL_CALLS, TruncatedAnswer, auto_graph_requested
 from orchestration.candidate_loop import CandidateRecoveryExhausted
@@ -448,6 +449,8 @@ class ConversationRuns:
                         budget.limit_calls(self.model_call_limit)
                     if record["mode"] == "dynamic":
                         budget.limit_calls(DYNAMIC_MODEL_CALLS)
+                    if strategy == "engineering" and record["dispatches"] == 1 and job.token_ceiling is None:
+                        budget.thermal_recovery = ThermalRecovery(self.capacity.spare_foreground_slot)
                     result = await self._execute(record, budget, retrieve_memory=job.token_ceiling is None)
                 if job.stop_status is not None:
                     raise asyncio.CancelledError
