@@ -30,7 +30,7 @@ _FACETS = {key: (re.compile(ask, re.I), re.compile(support, re.I), en, he)
            for key, (ask, support, en, he) in _FACETS.items()}
 _HOURS = re.compile(r"\b(?:(?:opening|operating|business|visiting|office) hours|"
                     r"(?:when|what time) (?:does|do|will) [^?.!]{1,72} (?:open|close)|"
-                    r"שעות (?:ה?פתיחה|ה?פעילות|ה?ביקור)|מתי [^?.!]{1,64} (?:נפתח\w*|נסגר\w*))\b", re.I)
+                    r"ו?שעות (?:ה?פתיחה|ה?פעילות|ה?ביקור)|מתי [^?.!]{1,64} (?:נפתח\w*|נסגר\w*))\b", re.I)
 _TRANSIENT = re.compile(r"\b(?:available|availability|inventory|stock|today|right now|prices?|pricing|costs?|fees?|charges?|bookable)\b|היום|כרגע|מלאי|מחיר|עלות|תעריף|זמינות|להזמין", re.I)
 _LATEST = re.compile(r"\b(?:latest|currently|current|now)\b|עדכני|כיום|הנוכח", re.I)
 _DOCUMENT = re.compile(r"\b(?:manual|documentation|architecture|specification|historical|annual report)\b|תיעוד|מפרט|היסטורי|דוח שנתי", re.I)
@@ -677,7 +677,7 @@ def _price_peer(question, finding, origin, sources, day):
     return None
 
 
-_BUSINESS_TIME = re.compile(r"\b(?:opens?|opening|closes?|closing|hours|נפתח\w*|נסגר\w*|פתוח\w*|שעות)\b", re.I)
+_BUSINESS_TIME = re.compile(r"\b(?:opens?|opening|closes?|closing|hours|נפתח\w*|נסגר\w*|פתוח\w*|ו?שעות)\b", re.I)
 _EXTRA_CURRENCY = re.compile(r"""\b(?:CAD|AUD|CHF|JPY)\s*\d|\d\s*(?:CAD|AUD|CHF|JPY|ש[״"]ח)\b""", re.I)
 _EXCERPT = re.compile(r"(?:\[(?:Columns|First record): [^\n]{1,200}\]\n)?" + _SENTENCE.pattern)
 _WEEKDAYS = dict(zip("שני שלישי רביעי חמישי שישי שבת ראשון".split(), (d.casefold() for d in day_name)))
@@ -791,6 +791,43 @@ def _excerpt_matches(question, checks, *, proposed=None):
     return match
 
 
+_OPERATING_STATE = re.compile(
+    r"\b(?:(?P<closed>closed|סגור\w*)|(?P<continuous>24(?:/7|\s*(?:hours?|שעות)))|"
+    r"(?P<opens>opens?|פתוח\w*|נפתח\w*)|(?P<closes>closes?|נסגר\w*))\b", re.I)
+
+
+def _states_hours(row, days):
+    text, quote = row["text"], row["quote"]
+    answer = _AMOUNT.sub(" ", _TIMESTAMP.sub(" ", text))
+    if _CLOCK.search(answer):  # _interpretation checks the dated clause on current lookups.
+        return True
+    # Compact times and closure notices need an actual operating statement.
+    # A bare price, timestamp or mention of hours is not a schedule.
+    states = {match.lastgroup for match in _OPERATING_STATE.finditer(answer)}
+    return (bool(states) and (not days or bool(days & _weekdays(quote)))
+            and states <= {match.lastgroup for match in _OPERATING_STATE.finditer(quote)}
+            and bool(_NEGATION.search(quote)) == bool(_NEGATION.search(text))
+            and ("closed" in states or bool(_FIGURE.search(answer))))
+
+
+def _detail_gaps(question, *, findings=(), hours=False, measurement=False):
+    """Measure coverage of the answer, including details outside the field ledger."""
+    required = _PREFERENCE.sub(" ", _SCOPE.sub(" ", _prose(question)))
+    time = _HOURS.search(required)
+    if time and not hours and not any(_states_hours(row, _weekdays(required)) for row in findings):
+        yield _gap("opening_hours_missing", literal=time[0])
+    stat = _STATISTIC.search(required)
+    if not stat or measurement:
+        return
+    # A request for a name or a definition can be answered without a number.
+    # Require a quantity only for an explicit unit, period or directly requested statistic.
+    numeric = (_REQUESTED_UNIT.search(required) or _PERIOD.search(required)
+               or (stat.lastgroup in {"average", "median"} and not subject_words(required[:stat.start()])
+                   and subject_words(required[stat.end():])))
+    if not findings or numeric and not any(_FIGURE.search(row["text"]) for row in findings):
+        yield _gap("measurement_missing", literal=stat[0])
+
+
 def _partial_quotes(question, sources, checks, duplicates, volatile, day, gaps):
     """Preserve whole qualifying sentences and exact offsets, with no arbitrary filler."""
     match = _excerpt_matches(question, checks)
@@ -852,10 +889,7 @@ def _partial_quotes(question, sources, checks, duplicates, volatile, day, gaps):
             check["mentions"] = sorted(scoped.get(field, ()))
             if not check["mentions"] and not any(g.get("field") == field for g in gaps):
                 gaps.append(_gap("unconfirmed", field=field))
-    if _HOURS.search(question) and "hours" not in scoped:
-        gaps.append(_gap("opening_hours_missing"))
-    if not selections and stat:
-        gaps.append(_gap("measurement_missing", literal=stat[0]))
+    gaps.extend(_detail_gaps(question, hours="hours" in scoped, measurement=bool(selections)))
     if volatile and not current and not any(g["reason"] == "current_observation_missing" for g in gaps):
         gaps.append(_gap("current_observation_missing", date=day.isoformat()))
     return [row for _, row in sorted(selections, key=lambda entry: entry[0], reverse=True)]
@@ -885,6 +919,7 @@ def assess(question, sources, claims, *, as_of=None, score_summary=None, require
     if claims and (len(findings) < len(claims) or any(row.get("partial") for row in claims)):
         gaps.append(_gap("incomplete_support"))
     if findings:
+        gaps.extend(_detail_gaps(question, findings=findings))
         mentioned = {label for finding in findings for label in finding["mentions"]}
         for check in checks:
             label = check.get("field", check.get("literal"))

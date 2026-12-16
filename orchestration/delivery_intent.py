@@ -136,7 +136,7 @@ _BASELINE = re.compile(
 )
 _CHECK_THEN_EDIT = re.compile(
     rf"^{_RUN_TESTS}(?P<workspace> (?:(?:in|inside|on) (?!a ){_REPO_EN}|{_REPO_HE}))?"
-    r"(?: first| תחילה)?(?:[.,;] +(?:then |and |ואז )?| (?:and |then |ו))", re.I,
+    rf"(?: (?:first|תחילה|{_TIMING}))?(?:[.,;] +(?:then |and |ואז )?| (?:and |then |ואז |ו))", re.I,
 )
 _NEGATIVE = (r"(?:(?:do not|don't|never) (?:modify|edit|change)|without (?:changing|editing|modifying)"
              r"|ו?אל (?:תשנה|תשני|תערוך|תערכי)|(?:בלי|ללא) (?:לשנות|לערוך))")

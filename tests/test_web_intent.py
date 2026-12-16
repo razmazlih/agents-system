@@ -8,12 +8,54 @@ from integrations.net import NetworkDenied, public_resource_host
 from orchestration.capacity import JobCapacity
 
 from orchestration.web_intent import (
+    conversation_web_exclusion, network_excluded, redirects_allowed,
     answer_request, explicit_web_lookup, followup_query, individual_query_review, needs_topic_context, needs_web_research,
     public_question_private, public_search_text, public_source_urls,
 )
 
 
 class ChatWebIntentTests(unittest.TestCase):
+    def test_separate_offline_scope_from_single_turn_and_destination_constraints(self):
+        for prompt in ("Keep the whole chat offline.", "Keep this entire conversation offline.",
+                       "From this point onward do not use the web.",
+                       "Across this chat please don't search online.",
+                       "עד סוף השיחה לא לבדוק שום דבר ברשת", "מהיום ועד סוף השיחה לא לחפש מידע באינטרנט",
+                       "לאורך השיחה אין להשתמש ברשת"):
+            self.assertTrue(conversation_web_exclusion(prompt))
+        for prompt in ("מה אפשר להסיק בלי לבצע חיפוש באינטרנט?", "בלי להיכנס לרשת, מה התוצאה?"):
+            self.assertTrue(network_excluded(prompt))
+            self.assertFalse(conversation_web_exclusion(prompt))
+        self.assertFalse(conversation_web_exclusion("Translate: Please keep the whole conversation offline."))
+        self.assertFalse(redirects_allowed("Read the index but reject all redirects"))
+        self.assertTrue(redirects_allowed("Which browsers support redirects?"))
+        self.assertFalse(needs_web_research("בדוק ברשת מחירי מנויים בבינג בלבד"))
+        self.assertFalse(needs_web_research("Look up local rules solely through CityArchive"))
+
+    def test_supplementary_fields_are_checked_before_aggregation_in_all_languages(self):
+        for field in ("custom[datos][uno]=dato", "company.people.member=var",
+                      "with número de cliente TDAQZ", "לפי מס׳ לקוח דגימה",
+                      "for a guest named Fictitious Person", "(מסמך סודי מהמרפאה מאת פלוני)",
+                      "/mnt/share/contacts/list.csv", "<info>סינתטי</info>"):
+            with self.subTest(field=field):
+                self.assertTrue(public_question_private("Search online for exhibition hours " + field))
+                self.assertIsNone(followup_query("What are the current exhibition hours?", "What about " + field))
+        for resource in ("/pass?memberPassport=EXAMPLE", "/list?homeAddress=fictitious",
+                         "/view/x.info%253Dfiction", "/filter?meta%5Bperson%5D%5Bn%5D=value"):
+            with self.subTest(resource=resource), self.assertRaises(NetworkDenied):
+                public_resource_host("https://events.example" + resource)
+        self.assertTrue(public_resource_host("https://events.example/view?page=3&lang=fr"))
+        self.assertTrue(needs_web_research("Search online for public transport terms for visitors"))
+
+    def test_private_supporting_material_is_not_a_grant_for_search(self):
+        for prompt in ("Search online for train fares using the attached reservation zgx",
+                       "What are the opening hours today based on this letter from Elm?",
+                       "חפש ברשת מחירי מנוי על פי פרטי הזמנה דמיונית",
+                       "Check online for guest hours on behalf of a visitor after treatment",
+                       "חפש את שעות הקבלה ברשת למשפחה שמייצגת את פלוני"):
+            with self.subTest(prompt=prompt):
+                self.assertFalse(needs_web_research(prompt))
+        self.assertTrue(needs_web_research("Search online for statistics using the published report on rainfall"))
+
     def test_time_words_in_supplied_givens_are_not_a_request_for_current_events(self):
         for prompt in (
             "Today a shuttle carried 18 people in the morning and 23 later. How many passengers altogether?",
@@ -229,6 +271,8 @@ class ChatWebIntentTests(unittest.TestCase):
             "articles/" + "spring-festival-lineup-" * 6, "2026/12/report?region=west&id=8342231",
             "publications/books", "entry/member-discounts", "visit/ticket-prices", "staff/appointments",
             "about/booking-reference", "guides/otp", "forms?field=firstName", "archive/signed-editions",
+            "docs/name.first", "forms?sort=name.last", "forms?itemName=Example", "guide/PNR",
+            "articles/booking-reference-policies/2025", "docs/first-name-format/index",
             "artists/9876543/calendar", "account/settings", "cookie-policy", "patient/visiting-hours",
             "docs/credentials", "news/key-plans", "docs/authentication/format=html",
             "catalog/author=Orchid", "articles;edition=2026", "history%3Flang%3Dhe",
@@ -252,6 +296,11 @@ class ChatWebIntentTests(unittest.TestCase):
             "תאריך לידה 12.12.2001", "מזהה חשבון: קשת", "personal+note%3A+deposit",
             "patient name: Cedarwell", "שם המטופל: תלתן", "booking reference CD-302",
             "booking reference QRXAHW", "using a booking reference 7FGHT", "לפי קוד הזמנה QRXAHW",
+            "with booking reference qz", "record locator HQ", "לפי קוד הזמנה כח",
+            "profile.name.given: Sample", "name[first]=Sample", "passengerLastName=Example",
+            "form['name']['first']=Example", "form[dateOfBirth][year]=2002",
+            "visitor.birthDate=2003-03-12", "profile.name.last%253Dsample",
+            '"name.family": "Sample"',
             "with reservation number ANONPR", "using flight record locator QRXAHW",
             "card ending in 2345", "כרטיס המסתיים ב־2345", "payment.passcode=sample",
             "patientName=Sample", "first_name: Sample", "dateOfBirth=2001-08-15",

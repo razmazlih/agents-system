@@ -1046,6 +1046,12 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         for request in (
             "Provide a ZIP containing only index.html, paint.css and draw.js, all non-empty.",
+            "Provide only the following source files:\nindex.html, paint.css and draw.js.",
+            "Create exactly 3 files: index.html, paint.css and draw.js.",
+            "Write exactly three source files:\n  index.html, paint.css, and draw.js.",
+            "בנה אתר נגיש ובדיוק ב־3 קבצים: index.html, paint.css ו־draw.js.",
+            "צור בדיוק שלושה קובצי מקור:\n  index.html, paint.css ו־draw.js.",
+            "ספק דף סטטי רק בשלושה קבצים: index.html, paint.css ו־draw.js.",
             "Deliver an archive with exactly three files: index.html, paint.css and draw.js.",
             "ספק ארכיון עם 3 קבצים בלבד, index.html, paint.css ו־draw.js.",
             "מסור תצוגה מקומית ו־ZIP עם שלושה קבצים בלבד בשם index.html, paint.css ו־draw.js, עם תוכן בכל אחד.",
@@ -1055,6 +1061,14 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(standalone_manifest(request), (("index.html", "paint.css", "draw.js"), "."))
         for unbound in (
             "Provide a ZIP with only index.html, paint.css, all nonempty, and anything else.",
+            "Create a guide explaining how to deliver exactly two files: index.html and draw.js.",
+            "Create exactly two files: index.html and paint.css, plus any required scripts.",
+            "Explain this example.\n> Write exactly two source files: index.html and draw.js.",
+            'Translate “Provide only the following files: index.html and draw.js.”',
+            "צור מדריך לבניית אתר בדיוק בשני קבצים: index.html ו־draw.js.",
+            "מסור תיאור של דף בדיוק בשני קבצים: index.html ו־draw.js.",
+            "בנה דף בדיוק בשני קבצים: index.html ו־draw.js או קבצים אחרים.",
+            "Provide only index.html and any other file.",
             "Provide a ZIP with only index.html, paint.css, plus other files.",
             "Deliver a description of a ZIP with exactly two files: index.html and paint.css.",
             "מסור תיאור של ZIP עם שני קבצים בלבד בשם index.html ו־paint.css.",
@@ -1064,6 +1078,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(standalone_manifest(unbound), ((), None))
         for inconsistent in (
             "Deliver a ZIP containing exactly four files: index.html and paint.css.",
+            "Deliver exactly four source files:\nindex.html and paint.css.",
+            "ספק עמוד בדיוק בשלושה קבצים: index.html ו־draw.js.",
             "ספק ארכיון עם שלושה קבצים בלבד: index.html ו־paint.css.",
         ):
             with self.assertRaises(InvalidReport):
@@ -1176,9 +1192,34 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             {"type": "expect_text_exact", "selector": "#publish", "text": "Publish"},
             {"type": "click_expect_change", "selector": "#publish", "result_selector": "#status", "text": "Published"},
         ])
+
         selector = "#other"
         with self.assertRaises(InvalidReport):
             await design()
+
+    def test_literal_flow_and_named_control_must_both_be_verified(self):
+        from orchestration.engineering import Design, _has_operator_sequence, _operator_browser_actions
+
+        def check(label, flow):
+            goal = "Build a page with a " + label + " button #archive. " + flow
+            proposed = Design.model_validate({"design": "Archive an item", "browser": {"actions": [
+                ["fill", "#title", "River"], ["expect_value_exact", "#title", "River"],
+                ["click", "#archive"], ["expect_text", "#result", "River"],
+            ]}}).model_dump()
+            actions = EngineeringRun._check_design(proposed, goal)["browser"]["actions"]
+            self.assertTrue(_has_operator_sequence(actions, _operator_browser_actions(goal)))
+            return actions
+
+        flow = 'Fill #title with "River", click #archive, and expect "River" in #result.'
+        self.assertEqual(check("Archive", flow), [
+            {"type": "fill", "selector": "#title", "text": "River"},
+            {"type": "expect_text_exact", "selector": "#archive", "text": "Archive"},
+            {"type": "click_expect_change", "selector": "#archive", "result_selector": "#result", "text": "River"},
+        ])
+        for label, request in (("Publish", flow), ("Archive", flow.replace("#result", "#archive")),
+                               ("Archive", flow.replace("#archive", "#upload"))):
+            with self.subTest(label=label, flow=request), self.assertRaises(InvalidReport):
+                check(label, request)
 
     async def test_named_control_in_a_new_static_plan_keeps_the_authored_selector_and_change(self):
         workspace = {"base": "e" * 64, "files": [], "wheels": []}

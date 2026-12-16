@@ -76,7 +76,7 @@ from orchestration.source_actions import construct_source, separate_component_fi
 from execution import web_builds
 from orchestration.engineering_actions import (
     MAX_READ_CHARS, Correction, InspectedEdit, confirmed_draft, develop, fit_work_sources, inspected_sources,
-    inspection_followup, reconsider_starter,
+    inspection_followup, reconsider_probe,
 )
 from orchestration.action_engine import action_key
 from orchestration.strength import DEPTH_GUIDANCE, STRENGTH_CAPS
@@ -977,6 +977,23 @@ def _check_result_clicks(actions, controls, numeric_result):
         else:
             checked.append(click)
             index += 1
+    return checked
+
+
+def _check_named_flow(goal, actions):
+    """Keep the user's interactions and require a live label and result on the same click."""
+    captions = _captions_by_id(_literal_control_labels(goal))
+    controls = {a["selector"] for a in actions if a["type"] == "click" and a["selector"].casefold() in captions}
+    checked = []
+    for action in _check_result_clicks(actions, controls, None):
+        if action["type"] == "click_expect_change" and (label := captions.get(action["selector"].casefold())):
+            assertion = {"type": "expect_text_exact", "selector": action["selector"], "text": label}
+            if not checked or checked[-1] != assertion:
+                checked.append(assertion)
+        checked.append(action)
+    if len(checked) > MAX_BROWSER_ACTIONS:
+        raise _BrowserBehavior("Keep the literal flow and caption checks within the browser action limit.",
+                               category="browser_contract")
     return checked
 
 
@@ -3072,7 +3089,9 @@ class EngineeringRun:
             if not browser or error.category != "browser_effect_missing":
                 raise
             data = browser.model_dump()
-            if (not result and not operator_actions and browser.server == "static"
+            if operator_actions and browser.server == "static" and _requested_control_labels(goal):
+                data["actions"] = _check_named_flow(goal, data["actions"])
+            elif (not result and not operator_actions and browser.server == "static"
                     and error.missing_controls and not _requested_control_labels(goal)):
                 strengthened = _sample_contrasting_submissions(data["actions"], error.missing_controls)
                 if strengthened == data["actions"]:
@@ -4567,7 +4586,8 @@ class EngineeringRun:
                 data["next"] = ('The last proposal changed no bytes. Check the requirements against the draft. '
                                 'If complete return {"action":"submit"} now. Otherwise choose a new probe or '
                                 'read the missing source before editing. Do not repeat the same patch.')
-            elif starter and journal["feedback"] == "repeated_action" and not failure and not contract:
+            elif (not failure and not contract and (journal["feedback"] == "repeated_action"
+                    or not journal["feedback"] and last.get("ok") is False)):
                 # A repeat may involve a locked file or a partial read. It is
                 # never by itself evidence that the draft is ready to submit.
                 def within_reserve(trial):
@@ -4575,8 +4595,9 @@ class EngineeringRun:
                     return fits(trial) and Gateway.local_request_fits(
                         budget, instructions, prompt, _VERIFICATION_RESERVE + 256)
 
-                data = reconsider_starter(data, current, starter, web, gaps=unresolved_imports(current["files"], web),
-                                          incomplete=missing or need_component, fits=within_reserve)
+                data = reconsider_probe(data, current, starter, web,
+                                        gaps=unresolved_imports(current["files"], web) if starter else {},
+                                        incomplete=missing or need_component, fits=within_reserve)
             # A failed patch may already have selected a single exact source
             # and a matching schema. Never attach competing bodies to it.
             elif not focused_source:

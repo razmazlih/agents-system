@@ -952,6 +952,9 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 ("תריץ את הבדיקות בריפו ותתקן את מה שנכשל, בלי לשנות את הבדיקות. תראה לי את הדיף.", ()),
                 ("Run the original tests in this repository first, then repair lib/items.py. Never edit tests.",
                  ("lib/items.py",)),
+                ("Run tests in the repository before editing, then fix the parser. Do not modify the tests.", ()),
+                ("הרץ את הבדיקות המקוריות במאגר לפני השינוי ואז תקן את שגיאת העיגול. אל תשנה בדיקות.", ()),
+                ("תריצי את הבדיקות בריפו לפני העריכה. תקני את הטעות בדוח. אל תשני את הבדיקות.", ()),
                 ("הרץ את הבדיקות במאגר הזה. תקן את החישוב בקובץ amounts.py. אל תשנה את הבדיקות.",
                  ("amounts.py",)),
             ):
@@ -968,6 +971,9 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
             for prompt in (
                 "Run tests in this repo without modifying the tests.",
+                "Run the tests in this repo before editing. Do not change anything.",
+                "Run tests in this repo before editing, then review the report. Never edit the tests.",
+                "הרץ את הבדיקות במאגר לפני התיקון ואז תקן את החישוב. אל תשנה את הקוד.",
                 "Run tests on the current repo and fix any failures. Do not change anything.",
                 "Run tests in this repo and fix the issue. Tests only.",
                 "Run the tests in this repo and fix the bug. Only run tests. Do not modify tests.",

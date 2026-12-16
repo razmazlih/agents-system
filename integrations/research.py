@@ -23,7 +23,7 @@ from security.integration_vault import redact
 from . import artist_directory, event_evidence, public_discovery, secondary_discovery, sports, weather, web_index, wiki_articles
 from .public_sources import WebProvider, excerpt_location
 from .research_destinations import DEDICATED_FIRST, CITATION_READ_SCOPE, LINKED_SOURCE_SCOPE, REDIRECT_SCOPE, MAX_LINK_DEPTH, MAX_LINK_READS, adaptive_scope, recovery_scope, fallback_routes, wiki_endpoint
-from .research_traversal import LinkFrontier, terms
+from .research_traversal import LinkFrontier, discovery_terms, terms
 from .research_destinations import LINKED_SITE_SCOPE
 from .research_evidence import (
     _NEGATION, assess, cache_age, claim_context_supported, edition_years, figures,
@@ -35,7 +35,7 @@ from .research_plan import (
 from .source_routes import fallback_query
 from .net import MAX_RESPONSE_BYTES, NetworkDenied, PublicHTTP, host_of, public_resource_host
 from .research_links import linked_url
-from .research_relevance import discovery_match, explanatory_excerpt, live_passage, live_topic
+from .research_relevance import discovery_match, explanatory_excerpt, live_passage, live_topic, subject_words
 from .sdk import IntegrationError, validate_value
 
 INPUT = {"type": "object", "properties": {
@@ -777,6 +777,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
     frontier = LinkFrontier(query)
     publisher_home = None
     navigation = {}
+    menu_topics = {}
     navigation_checked = False
     alternate_page = None
     wiki_results = []
@@ -960,6 +961,14 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
         urls.sort(key=lambda url: -frontier.pending[url].score)
         if len(urls) < 2:
             return urls[0] if urls else None
+        if publisher_home:
+            # At the last hop, prioritize distinct subject terms over repeated
+            # navigation or query scaffolding. Keep the frontier score for ties.
+            topic = discovery_terms(" ".join(sorted(subject_words(query)))) & frontier.words
+            for url in urls:
+                menu_topics[url] = topic & discovery_terms(navigation[url] + " " + urlsplit(url).path)
+            if len(menu_topics[urls[0]]) < 2:
+                urls.sort(key=lambda url: len(menu_topics[url]) < 2)
         if (strength in {"instant", "weak"} or gateway is None or gateway.settings.provider != "local"
                 or limits.model_calls < 3 or model_budget().calls >= limits.model_calls - 2):
             return urls[0]
@@ -1047,8 +1056,9 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
     def unresolved():
         if not evidence:
             return ()
-        return tuple(check for check in current_assessment()["constraints"]
-                     if check["required"] and not check["mentions"])
+        # Required details may be absent from an otherwise substantiated answer.
+        # Rank only admitted leads. No observation changes a bound outgoing query.
+        return tuple(gap for gap in current_assessment()["gaps"] if "field" in gap or "literal" in gap)
 
     def sufficient():
         if performer:
@@ -1375,6 +1385,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
                         unavailable += 1
                 while not answered():
                     allowed = None
+                    first_menu_read = False
                     replacement = trace.page_reads >= limits.pages
                     if replacement:
                         if (len(evidence) >= limit or trace.page_reads >= limits.pages +
@@ -1394,6 +1405,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
                         if publisher_home and publisher_home not in attempted:
                             preferred = publisher_home
                         elif navigation and not navigation_checked:
+                            first_menu_read = True
                             navigation_checked = True
                             preferred = await next_page()
                         elif alternate_page is not None:
@@ -1413,6 +1425,12 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
                         await read_page(candidate.url, search_result=index_lead, candidate=None if index_lead else candidate)
                     finally:
                         trace.recovering = False
+                    if (first_menu_read and candidate.url == preferred and not alternate_page
+                            and len(menu_topics.get(preferred, ())) >= 2 and (len(evidence) == before or unresolved())):
+                        # A missing fact may still be on a sibling covering
+                        # the same topic. Never introduce a new link or retry.
+                        alternate_page = next((url for url in menu_topics if url not in attempted
+                                               and menu_topics[url] == menu_topics[preferred]), None)
                     if len(evidence) > before:
                         selected = shortlist(evidence[-1])
                         if (not defer_synthesis or budget is None or

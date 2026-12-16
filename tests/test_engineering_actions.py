@@ -972,6 +972,38 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["edits"][0]["content"], revised)
                 runner._model.assert_awaited_once()
 
+    async def test_failed_and_repeated_probe_return_the_last_draft_for_a_different_action(self):
+        async def probe(project, op, args):
+            observation = await self.probe(project, op, args)
+            if observation["action"] == "test":
+                raise ExecutionError("checks_unavailable", "No test command")
+            return observation
+
+        self.broker.call.side_effect = probe
+        runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+        runner._advice = AsyncMock(return_value=[])
+        runner._fits = lambda *_: True
+        runner._model = AsyncMock(return_value={"steps": []})
+        source = "def length(value): return len(value)"
+        choices = [{"action": "write", "path": "sizes.py", "content": source}, {"action": "test"},
+                   {"action": "test"}, {"action": "inspect"}, {"action": "submit"}]
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(row), model="fixture")
+                                                  for row in choices])
+        goal = "Create a helper that returns the length. Preserve the input."
+        result = await runner._work(EngineeringPlan().nodes[1], goal, {"base": BASE, "files": []},
+                                    SCOPE, "home", "run", RunBudget(24000), lambda *_: None,
+                                    context=[], replies=None, memory=None, state=None, persist=None)
+        steps = [json.loads(c.args[2]) for c in runner._generate.await_args_list]
+        for decision in steps[2:4]:
+            self.assertEqual(decision["requirements"], goal)
+            self.assertEqual(decision["observation"]["error"], "checks_unavailable")
+            self.assertEqual(decision["current_source"], {"sizes.py": source})
+            self.assertIn("different", decision["next"])
+        self.assertEqual(steps[3]["feedback"], "repeated_action")
+        self.assertEqual([r["action"]["name"] for r in self.calls], ["inspect", "test", "inspect"])
+        self.assertEqual(result["edits"][0]["content"], source)
+        runner._model.assert_awaited_once()
+
     async def test_unchanged_proposal_asks_for_a_decision_without_repeating_the_file(self):
         initial = "export const subtotal = count => count"
         updated = initial + " * 2"

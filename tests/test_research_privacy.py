@@ -2,6 +2,7 @@
 
 from urllib.parse import parse_qs, urlsplit
 from unittest import TestCase
+from unittest.mock import patch
 
 from integrations.net import HTTPResponse
 from integrations.research_plan import refinement, refinement_scope
@@ -40,6 +41,39 @@ class ChatResearchPrivacyTests(TestCase):
         conversation = self.call("POST", "/conversations", {"title": "Scoped public inquiry"}, status=201)
         self.chat = "/conversations/" + conversation["id"]
         return self.call("GET", self.send(prompt))
+
+    def test_direct_search_rechecks_the_user_turn_before_sending_even_public_looking_text(self):
+        query = "Search online for the museum opening hours on Tuesday"
+        self.assertTrue(self.direct(query)["result"]["sources"])
+        self.reads.clear()
+        followup = self.call("GET", self.send("What about Sunday?"))
+        self.assertEqual(followup["plan"]["web_search"]["arguments"]["query"], query + " What about Sunday?")
+        self.assertTrue(self.reads)
+        state = self.app.state.integrations.state
+        dispatch = state.start_chat_search
+
+        def replace_query(profile, capability, arguments, *args, **kwargs):
+            # Simulate a planner copying a topic from an unrelated message or tool result.
+            changed = dict(arguments, query=query + " and the Old Observatory")
+            return dispatch(profile, capability, changed, *args, **kwargs)
+
+        for prompt in ("Search online for the sunrise time at Firth Bay", "What about Sunday?"):
+            with self.subTest(prompt=prompt):
+                self.direct(query)
+                self.reads.clear()
+                with patch.object(state, "start_chat_search", side_effect=replace_query):
+                    run = self.call("GET", self.send(prompt))
+                self.assertEqual((run["status"], self.reads), ("failed", []))
+                self.assertEqual(run["error"]["code"], "research_public_question_required")
+                self.assertNotIn("web_search", run["plan"])
+
+    def test_records_are_data_in_every_language_not_standalone_public_queries(self):
+        for document in ('{"registro":{"persona":"Ficticia"}}', '{"תיק":[{"פרטים":"בדוי"}]}',
+                         '{"ticket":{"metadata":{"項目":"架空"}}}', '{"account":{"address":["fictional"]}}'):
+            with self.subTest(payload=document):
+                run = self.fresh_run("Search online for gallery hours " + document)
+                self.assertFalse((run["plan"] or {}).get("web_search"))
+                self.assertEqual(self.reads, [])
 
     def assert_local(self, run, question):
         self.assertEqual((run["status"], run["error"]["code"]), ("failed", "research_public_question_required"))
@@ -82,6 +116,19 @@ class ChatResearchPrivacyTests(TestCase):
                 self.assertEqual(self.reads[1], self.source)
                 self.assertNotIn(narrative, str(self.reads))
 
+    def test_a_successful_public_lookup_cannot_release_private_followup_details(self):
+        previous = "What are the current opening hours of Museum Example?"
+        for followup in ("What about the patient jamie sample?", "ומה לגבי המטופל טל פלוני?",
+                         "What about patient river meadow?", "ומה לגבי מטופל זיו דמיוני?",
+                         "What about profile.name.given=Example?", "What about booking code XV?"):
+            with self.subTest(followup=followup):
+                # Only a preceding search with returned sources can seed another search.
+                self.assertTrue(self.direct(previous)["result"]["sources"])
+                self.reads.clear()
+                run = self.call("GET", self.send(followup))
+                self.assertNotEqual((run.get("plan") or {}).get("strategy"), "research")
+                self.assertEqual(self.reads, [])
+
     def test_private_unresolved_opted_out_and_secret_prompts_never_enter_research(self):
         for text in (
             "I booked a trip to Copperwick. What are the current prices there?",
@@ -101,6 +148,12 @@ class ChatResearchPrivacyTests(TestCase):
             "Search online for Cookie: visitor=sample",
             "Check online for a rate using 4111 1111 1111 1111",
             "Search online for Lea%2540sample.example",
+            "Search online for patient willow spring",
+            "חפש ברשת מידע על המטופלת ורד דמיונית",
+            "Look up the booking reference eftxrz online",
+            "Search online for booking reference mjdfyz",
+            "Search for https://pages.example/events?q=information+about+patient+alex+sample",
+            "Read https://pages.example/air?q=record+locator+qwbled",
             "What is the latest value assigned to `TEAM=ORBIT`?",
             "What is the latest result of `printf '%s' ORBIT`?",
             "Check online for status${TASK}",
@@ -115,10 +168,18 @@ class ChatResearchPrivacyTests(TestCase):
             "מה המחיר העדכני במוזיאון תלתן עבור ילדה בשם אורניתה עם אפילפסיה?",
             "Check online for opening hours with booking reference ZPL-98",
             "Search online for visiting hours with booking reference KWLUQS",
+            "Search online for availability with reservation code bj",
+            "Search online for train times using PNR xr",
+            "חפש ברשת מידע על שעות כניסה לפי קוד הזמנה קצ",
             "חפש ברשת את שעות הביקור של המוזיאון לפי קוד הזמנה ZJCQWE",
             "Check online for availability for patient Example Sample with low vision",
+            "Search online for visiting hours for patient jamie sample",
             "חפש ברשת שעות ביקור עבור המטופלת רונה פלונית אחרי טיפול רפואי",
             "Check online for availability with firstName=Demo and lastName=Guest and birthDate=2020-09-05",
+            "Search online for prices using name.first=Sample",
+            "חפש ברשת לו״ז לפי form[name][last]=דוגמה",
+            "Search online for hours using visitorFirstName=Sample",
+            "profile.name.given=Sample. What are the current opening hours of Cedar Observatory?",
             "Booking reference HTULEZ. What are the current opening hours of Cedar Observatory?",
             "Patient Example Sample with low vision. What are the current ticket prices at Beacon Hall?",
             'Search online for errors involving "/Users/Example/Desktop/Notes.md"',
@@ -146,6 +207,9 @@ class ChatResearchPrivacyTests(TestCase):
             "In South Bay, what are the current opening hours of Beacon Hall?",
             "What are the current opening hours at Cedar Hospital?",
             "Search online for patient visiting hours at Cedar Hospital",
+            "Search online for public guidance on patient consent forms",
+            "Search online for the booking reference API documentation",
+            "Search online for form documentation about name.first and name.last",
             "Search online for booking reference policies",
             "בדוק ברשת את שעות הביקור למטופלים בבית החולים כרמל",
             "בעיר נחל הגפן, מהן שעות הפתיחה של מוזיאון תלתן?",
@@ -195,6 +259,9 @@ class ChatResearchPrivacyTests(TestCase):
         self.call("POST", "/integrations/chat-search/policy", {"enabled": True, "pasted_sources": True})
         for suffix in ("?filter=Cookie%253A%2520id%253Dval", "/accounts/client-702/report",
                        "/view?patientName=Sample", "?first_name=Demo&last_name=Sample&birth_date=2001-01-01",
+                       "?form%5Bname%5D%5Bgiven%5D=Sample", "?record.name.last=Example",
+                       "?q=patient+Example+Sample", "?query=check+availability+for+patient+jamie+sample",
+                       "?field=applicantFirstName%253DExample", "?q=reservation+code+VQ",
                        "?bookingReference=QRXAHW", "?otp=123654", "?passcode=demo",
                        "/users/Cedarwell/appointments", "/auth/magic-link/opaque"):
             run = self.fresh_run(f"Compare {self.source} and {self.source}{suffix}")
@@ -209,6 +276,7 @@ class ChatResearchPrivacyTests(TestCase):
             "enabled": True, "follow_links": True, "pasted_sources": True, "linked_sites": True})
         targets = ("/reset-password/synthetic", "/auth/magic-link/opaque", "/login/otp/123456",
                    "/api-key/synthetic", "/private/records/Guest", "/users/Guest/appointments",
+                   "/profile.name.first/Example", "/find;passengerLastName=Sample", "/pnr/GHX",
                    "/view/signed/" + "opaque_reference_" * 3)
         public = "/visit/ticket-prices"
         guide = "https://museum.example.org" + public

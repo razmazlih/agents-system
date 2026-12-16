@@ -2,6 +2,10 @@
 
 ## Adaptive conversation intelligence
 
+- [x] Bind automatic search to the originating turn. Replay nested records, follow-ups, user exclusions, redirects and public controls through a synthetic transport.
+- [x] Return uncovered research details to the approved search loop and failed development probes to the current draft.
+- [ ] Complete the frozen 48-task comparison, the Relay side of the software trials and the controlled learning study. Recheck false positives and independent privacy cases before broader live research.
+
 - [x] Trace the evidence reaching the writer and reviewer. Exercise repair failure, invalidated streaming, restart, stale observations, source conflicts and context corrections. [Experiment record](docs/validation/adaptive-conversation-2026-12-16.md)
 - [ ] Establish generalization with a separate evaluator in control of the original ledger, unseen inputs and rubric. Retain all failed and interrupted outcomes.
 - [ ] Show transfer of a qualified learning candidate to ordinary Auto after scoped operator review. Keep model training, policy activation and deployment outside this experiment.

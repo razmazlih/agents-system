@@ -2,6 +2,8 @@
 
 ## Adaptive conversation candidate · 2026-12-16
 
+The follow-up binds automatic research to its user turn, ranks permitted sources against missing evidence and returns failed probes to the draft. Three synthetic traffic sets found privacy failures on first use. The fixes passed the sensitive-marker replays with some public requests withheld. The real browser, local chat and repository runs described in the record used the earlier feature checkpoint. Both website development cases stalled on that revision. Full candidate model evaluation, autonomous learning transfer and comparative product claims remain open.
+
 The feature branch adds selective evidence review, rejection-aware streaming, speaker-aware context retrieval and stricter research evidence checks to the existing Auto path. [Validation record](docs/validation/adaptive-conversation-2026-12-16.md) distinguishes controlled failures, browser evidence and local inference. The running workbench is unchanged. Protected generalization, deployment and adoption of a learned policy remain open.
 
 ## Direct public search in Auto · 2026-12-16

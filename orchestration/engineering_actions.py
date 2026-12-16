@@ -142,13 +142,18 @@ def fit_work_sources(data, sources, *, preferred, fits):
     return data
 
 
-def reconsider_starter(data, current, starter, web, *, gaps, incomplete, fits):
-    """Offer new evidence after a duplicate without dispatching it or advancing coverage."""
-    authored = {p: text for p, text in current["files"].items() if starter.get(p) != text and web.editable(p)}
-    if not authored:
-        return data
-    hint = ("That duplicate was not dispatched. Use the draft and last observation. "
-            "Choose a different action. For a partial read continue at next_offset. ")
+def reconsider_probe(data, current, starter, web, *, gaps, incomplete, fits):
+    """Refocus on the same confirmed revision without turning a diagnostic into proof."""
+    authored = {p: text for p, text in current["files"].items()
+                if starter.get(p) != text and (web is None or web.editable(p))}
+    observation = current.get("observation") or {}
+    failed = observation.get("ok") is False
+    hint = "That duplicate was not dispatched. " if data.get("feedback") == "repeated_action" else ""
+    if failed:
+        hint += "The last probe failed. "
+    hint += "Choose a different action using the draft and last observation. "
+    if observation.get("next_offset") is not None:
+        hint += "For a partial read continue at next_offset. "
     trial = dict(data)
     if incomplete:
         hint += "Finish missing files and separate components first."
@@ -157,12 +162,19 @@ def reconsider_starter(data, current, starter, web, *, gaps, incomplete, fits):
         hint += "Check the unresolved imports and complete the missing work."
     elif current.get("continue_editing"):
         hint += "Continue your unfinished edits."
+    elif failed:
+        if observation.get("error") in {"checks_unavailable", "unsupported_environment", "sandbox_timeout"}:
+            hint += "Inspect the available checks or select another supported probe. Keep the existing requirements."
+        else:
+            hint += "Inspect the failing source or correct the probe arguments. Preserve unrelated work."
     else:
         hint += 'If complete, return {"action":"submit"} to run checks. Otherwise edit or try a new probe.'
     trial["next"] = hint
     if not fits(trial):
         return data
-    return fit_work_sources(trial, authored, preferred=set(gaps), fits=fits)
+    visible = authored if starter else {**current["read"], **authored}
+    preferred = set(gaps) | {observation.get("path")}
+    return fit_work_sources(trial, visible, preferred=preferred, fits=fits)
 
 
 def confirmed_draft(state, observation):

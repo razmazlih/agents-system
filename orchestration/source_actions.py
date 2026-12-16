@@ -13,10 +13,13 @@ _FILE_COUNTS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
 _COUNT = r"(?:[0-9]{1,2}|" + "|".join(_FILE_COUNTS) + ")"
 _MANIFEST_REQUEST = re.compile(
     r"(?:^|(?<=[.!?;\n]))\s*(?:(?:please\s+)?(?:use (?:exactly|only)|"
+    r"(?P<direct>(?:deliver|provide|create|write)\s+(?:exactly|only))|"
     r"(?:deliver|serve|provide)\s+[^.!?;\n]{0,80}\bpreview\s+(?:from|(?P<preview>using|with))|"
     r"(?:deliver|provide)\s+(?:[^.!?;\n]{1,80}\band )?(?:(?:a|an|the) )?(?:downloadable )?"
     r"(?P<archive>archive|zip|bundle)\s+(?:containing|with) (?:exactly|only))\s+|"
     r"(?:השתמש|השתמשי|תשתמש|תשתמשי) (?:בדיוק|רק) ב[-־]?|"
+    r"(?:מסור|ספק|צור|בנה|כתוב) (?:(?:יישום|אפליקציה|אתר|עמוד|דף|מערכת)\b[^.!?;:\n]{0,72}? ו?)?"
+    rf"(?:בדיוק|רק) (?:ב[-־]?)?(?P<direct_count>{_COUNT}) (?:קבצים|קו?בצי מקור)\s*:\s*|"
     r"(?:מסור|ספק|צור) (?:תצוגה [^.!?;\n]{0,72}ו[-־]?)?(?:קובץ )?(?P<archive_he>ארכיון|zip) "
     r"(?:(?:שכולל|שמכיל) (?:בדיוק|רק) (?:את )?|"
     rf"עם (?P<count>{_COUNT}) קבצים בלבד(?: בשם |[ \t]*[:,][ \t]*)))\s*", re.I,
@@ -28,8 +31,8 @@ _WEB_FILENAME = re.compile(
 )
 _FILES_JOIN = re.compile(r"\s*(?:,\s*(?:and\s+|ו[-־]\s*)?|and\s+|ו[-־]\s*)", re.I)
 _LIST_LABEL = re.compile(
-    rf"(?:(?:(?:the following|these|the) )?(?:(?P<count>{_COUNT}) )?files?|קבצים(?: הבאים)?|קובץ)"
-    r"(?:[ \t]*:[ \t]*|\s+)", re.I,
+    rf"(?:(?:(?:the following|these|the) )?(?:(?P<count>{_COUNT}) )?(?:source )?files?|קבצים(?: הבאים)?|קובץ)"
+    r"(?:[ \t]*:\s*|\s+)", re.I,
 )
 _LIST_END = re.compile(r"[ \t]*(?:$|\n|[.!?;](?:\s|$)|,\s*(?:without|with no|בלי|ללא)\b)", re.I)
 _ARCHIVE_END = re.compile(
@@ -61,6 +64,8 @@ def standalone_manifest(goal):
     for request in _MANIFEST_REQUEST.finditer(goal):
         start = request.end()
         label = _LIST_LABEL.match(goal, start)
+        if request["direct"] and not label:
+            continue
         if label:
             start = label.end()
         paths = []
@@ -75,10 +80,10 @@ def standalone_manifest(goal):
         if request["archive"] or request["archive_he"] or request["preview"]:
             if not _ARCHIVE_END.match(goal, last):
                 continue
-        elif label and not _LIST_END.match(goal, last):
+        elif (label or request["direct_count"]) and not _LIST_END.match(goal, last):
             continue
         if any(path.rsplit("/", 1)[-1] == "index.html" for path in paths):
-            count = request["count"] or (label and label["count"])
+            count = request["count"] or request["direct_count"] or (label and label["count"])
             if count and len(paths) != (int(count) if count.isdigit() else _FILE_COUNTS.get(count.casefold())):
                 raise InvalidReport("The declared source count must match the listed files")
             if len(paths) > 24 or len({path.casefold() for path in paths}) != len(paths):

@@ -5,20 +5,21 @@ import unicodedata
 from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 
-from integrations.net import NetworkDenied, carries_private_data, decoded_public_text, public_resource_host
+from integrations.net import NetworkDenied, decoded_public_text, public_resource_host
+from integrations.public_data import VISITOR_INFO as _VISITOR_INFO, carries_private_data
 
 
 _OPT_OUT = re.compile(
     r"\b(?:offline|from memory only|without going online|"
     r"without (?:(?:using|accessing|connecting to) )?(?:the )?(?:web|internet|network|browsing|searching)|"
     r"(?:do not|don't|never|no) (?:(?:use|access) (?:the )?(?:web|internet|network)|go online|look online|look .*?up|browse|browsing|search|check online|web search|internet|network))\b|"
-    r"(?:בלי|ללא) (?:גישה ל|שימוש ב|בדיקה ב)?(?:חיפוש|גלישה|ה?אינטרנט|ה?רשת|מקורות חיצוניים)|"
-    r"\b(?:בלי|ללא|לא) (?:להשתמש ב|(?:לצאת|להתחבר|לגשת|יציאה) ל)(?:ה?אינטרנט|ה?רשת)\b|"
-    r"\bלא (?:לחפש|לגלוש|לבדוק) ב(?:אינטרנט|רשת|גוגל)\b|"
+    r"(?:בלי|ללא) (?:גישה ל|שימוש ב|בדיקה ב|לבצע |לעשות )?(?:חיפוש|גלישה|ה?אינטרנט|ה?רשת|מקורות חיצוניים)|"
+    r"\b(?:בלי|ללא|לא|אין|אסור) (?:להשתמש ב|(?:לצאת|להתחבר|להיכנס|לגשת|יציאה) ל)(?:ה?אינטרנט|ה?רשת)\b|"
+    r"\b(?:לא|אין|אסור) (?:לחפש|לגלוש|לבדוק)(?: \w+){0,4} ב(?:אינטרנט|רשת|גוגל)\b|"
     r"(?:בלי|ללא|אין צורך|אין) (?:לבדוק|לחפש|לגלוש)\b|אל (?:תבדוק|תבדקי|תחפש|תגלוש|תשתמש|תשלח|תעשה חיפוש)(?:י)?\b|מהידע שלך בלבד"
 )
 _PRIVATE_CONTEXT = re.compile(
-    r"@|```|(?<![\w./-])(?:~/|/(?:users|home|private|etc|tmp)/|[a-z]:[\\/]users[\\/])|"
+    r"@|```|(?<![\w./-])(?:~/|/(?:users|home|private|etc|tmp|volumes|mnt|media)/|[a-z]:[\\/]|/(?:[\w.-]+/){2,})|"
     r"\b(?:localhost|127\.0\.0\.1|password|bearer|api[_ -]?key|access[_ -]?token|secret|"
     r"(?:sk-|ghp_|github_pat_)\w+|private|internal|confidential|this (?:chat|file|repo(?:sitory)?|project)|"
     r"(?:my|our) (?:app(?:lication)?|project|repo(?:sitory)?|files?|documents?|code|account|calendar|server|branch|messages?))\b|"
@@ -150,6 +151,18 @@ _BACKGROUND_BOUNDARY = re.compile(_SENTENCES.pattern + r"|(?<=[:;])\s+|\s+[—�
 # A clause can make a request unsafe to send without making it safe to cut
 # out the rest. In particular, never extract a new search at a comma.
 _CLAUSE_BREAK = re.compile(r"[,،;]|:(?=\s)|(?<=\s)[—–-](?=\s)")
+_ATTACHMENT = re.compile(
+    r"\b(?:with|using|via|under|based on|according to|עם|לפי|באמצעות|על פי|בהתבסס על|בצירוף|לגבי)\s+")
+_RECORD = re.compile(
+    r"\b(?:(?:an?|the|this)\s+)?(?:[\w'-]+\s+){0,2}"
+    r"(?:documents?|details?|form|letter|report|receipt|statement|records?|confirmation|locator|"
+    r"reservation|booking|itinerary|voucher|certificate|[הב]?(?:מסמ[ךכ]י?|אישור|אסמכת[את]|הזמנ[הת]|מכתב|"
+    r"פרטי|רשומ[הת]|טופס|קבלה|תעוד[הת]))\b")
+_PUBLISHED = re.compile(
+    r"\b(?:official|public|published|government|[הב]?(?:רשמי|ציבורי|ממשלתי)(?:ת|ים|ות)?)\b")
+_THIRD_PARTY = re.compile(
+    r"\b(?:whose|on behalf of|accompanying|in the name of|registered to|issued to|"
+    r"[והש]?(?:מלווה|מלווים|מלוות|מייצג(?:ת|ים|ות)?) את|[וה]?(?:בשמו של|בשמה של|מטעמו של|מטעמה של))\s+\w+")
 _SCOPE_PREFIX = re.compile(
     r"(?:please|hello|hi|hey|בבקשה|היי?|שלום)|"
     r"(?:(?:in|at|near|on|during|for|regarding|about|לגבי)\s+|ב(?=[א-ת]))"
@@ -159,14 +172,6 @@ _SCOPE_PREFIX = re.compile(
     r"(?:לפי|על פי|באתר|בעמוד)\s+.{1,90})")
 _SCOPE_DETAIL = re.compile(r"(?:include|including|also|with|give|provide|כולל|כלול|הוסף|ציין|גם)\b")
 _COORDINATED = re.compile(r"\b(?:and|or|ו[א-ת]{2,})\b")
-_NAMED_RECIPIENT = re.compile(
-    r"\b(?:patient|visitor|child|student|guest|customer|client)\s+(?:named|called)\s+[\w'-]+|"
-    r"\b(?:patient|[לבה]?ה?מטופל(?:ת)?)\s+(?:[\w׳'-]+\s+){1,2}(?:with|who|whose|after|before|עם|אחרי|לאחר|לפני)\b|"
-    r"\b(?:(?:עבור|למען|של) ה?מטופל(?:ת)?|למטופל(?:ת)?)\s+(?!(?:עם|בלי|ללא)\b)[א-ת׳'-]+\s+[א-ת׳'-]+\b|"
-    r"\b(?:named|called)\s+[\w'-]+(?:\s+[\w'-]+){0,3}\s+(?:who|whose|with)\b|"
-    r"\b(?:(?:עבור|למען)\s+[א-ת]+|ל[א-ת]+)\s+בשם\s+[\w׳'-]+(?:\s+[\w׳'-]+){0,3}\s+(?:עם|ש[א-ת]+)\b|"
-    r"\b(?:for|to|עבור|למען)\s+[\w׳'-]+(?:\s+[\w׳'-]+){0,2},\s*(?:who|whose|ש[א-ת]{3,})\b")
-_PATIENT_NAME = re.compile(r"\b(?i:patient)\s+(?:[A-Z][a-z'’-]+\s+)[A-Z][a-z'’-]+\b")
 _BACKGROUND_CONSTRAINT = re.compile(
     r"\b(?:only|except|excluding|exclude|without|unless|must|required|instead of|subject to|"
     r"רק|למעט|מלבד|בתנאי|חובה|בלי|ללא|פרט ל)\b", re.I)
@@ -285,6 +290,17 @@ def _quoted_question(text: str) -> str | None:
 
 def _mixed_search_scope(text: str) -> bool:
     """Check for a separate narrative around an otherwise standalone public question."""
+    # A request to use a supporting record is not permission to disclose it.
+    # Check the relation before stripping quotations, shortening or rewriting
+    # the question. Public reports still have to pass the full payload checks.
+    normalized = unicodedata.normalize("NFKC", text).casefold()
+    if _THIRD_PARTY.search(normalized):
+        return True
+    for match in _ATTACHMENT.finditer(normalized):
+        fragment = normalized[match.end():].strip()
+        record = _RECORD.match(fragment)
+        if record and fragment[record.end():].strip(" .,?!") and not _PUBLISHED.search(fragment[:record.end()]):
+            return True
     # Multiple sentences already require individual review. Don't recast
     # subordinate clauses in a long question as a new public request.
     if not _CLAUSE_BREAK.search(text) or _SENTENCES.search(text):
@@ -320,8 +336,15 @@ def _private_payload(prose: str, *, source_read=False) -> bool:
         decoded = original.casefold().replace("’", "'")
     except NetworkDenied:
         return True
-    if (_NAMED_RECIPIENT.search(decoded) or _PATIENT_NAME.search(original)
-            or re.search(r"\$(?:\{[a-z_]\w*\}|\()", decoded)):
+    if re.search(r"\$(?:\{[a-z_]\w*\}|\()", decoded):
+        return True
+    # Data attached to an otherwise public question is not a search term. A
+    # separate personal aside, annotated record or labeled value can be in a
+    # different language. Withhold the whole search, never rewrite its scope.
+    if not source_read and (
+            re.search(r"[\[(](?:[^\s\])]+\s+){2,}[^\s\])]+[\])]", original)
+            or re.search(r"(?:^|\s)[\w-]+\s*=\s*[A-Z][\w'’-]{2,}", original)
+            or re.search(r"<[\w:.-]+(?:\s+[^>]*)?>[^<]+</[\w:.-]+>", original)):
         return True
     # A direct page read never transmits the prose. A search would send it,
     # including code. Permit inline formatting of a single name such as an API.
@@ -391,7 +414,8 @@ _ADDRESS_QUERY = re.compile(
     r"|(?:מה|מהו|מהי|איזה|איזו)\s+(?:שם\s+)?ה?(?:דומיין|מתחם|פרוטוקול|מארח|נתיב|פורט)\b"
     r"|האם\s+(?:ה?(?:קישור|כתובת|לינק)\s+)?(?:משתמשת?\s+ב[-־]?)?(?:https?|תקינ[ה]?)\b)")
 _NO_REDIRECT = re.compile(
-    r"\b(?:no|not|never|don't|without|disable|prevent|avoid|skip|[ו]?(?:אל|לא|בלי|ללא|מנע|אסור))\s+"
+    r"\b(?:no|not|never|don't|without|disable|prevent|avoid|skip|decline|deny|reject|block|"
+    r"[ו]?(?:אל|לא|בלי|ללא|מנע|אסור|חסום|דחה))\s+"
     r"(?:[\w'-]+\s+){0,5}(?:redirect(?:s|ion|ions|ing)?|ה?הפני(?:ה|ות))\b")
 
 
@@ -402,10 +426,13 @@ _QUERY_RESTRICTION = re.compile(
     r"(?:send(?:ing)?|shar(?:e|ing)|forward(?:ing)?|submit(?:ting)?|transmit(?:ting)?|disclos(?:e|ing))"
     r"|[ו]?(?:בלי|ללא|אל|לא|אין)\s+(?:\w+\s+){0,2}(?:[לת]?(?:שלוח|שלח|שתף|העביר|עביר|מסור|מסר)[וי]?|שיתוף|שליחת?)"
     r"|(?:using|via|through|search|consult|use)\s+(?:only|exclusively|solely)\s+(?:the\s+)?[\w.-]+"
+    r"|(?:only|exclusively|solely)\s+(?:via|through|using|on)\s+[\w.-]+"
     r"|(?:רק|בלבד)\s+(?:דרך|באמצעות|בעזרת|באתר)\s+[\w.-]+"
     r"|(?:only|exclusively|solely|just|never|except|without|רק|בלבד|מלבד|בלי)\s+"
     r"(?:(?:use|using|search|via|through|on|with|the|consult|[במ]?דרך|באמצעות|[במ]מנוע|חיפוש)\s+){0,3}"
     r"[במ]?(?:duckduckgo|bing|google|mwmbl|brave search|yahoo|גוגל|בינג)"
+    r"|(?:[במ](?:מנוע|אתר)\s+[\w.-]+|[במ]?(?:duckduckgo|bing|google|mwmbl|brave search|yahoo|גוגל|בינג))"
+    r"\s+(?:only|exclusively|בלבד)"
     r"|(?:using|via|through|on|דרך|באמצעות)\s+[^\s,.;!?]+\s+(?:only|exclusively|בלבד))\b")
 
 
@@ -475,6 +502,21 @@ def followup_query(previous: str, prompt: str) -> str | None:
     return None
 
 
+def matches_public_turn(prompt: str, previous: str | None, query: str, sources: list[str]) -> bool:
+    """A planning result cannot introduce terms from documents, model output or unrelated turns."""
+    if not prompt or public_question_private(query) or sources != public_source_urls(query):
+        return False
+    intent = web_intent(prompt)
+    if sources:
+        return intent == "current" and query == prompt
+    if individual_query_review(prompt) or len(query) > SEARCH_QUERY_LIMIT:
+        return False
+    if intent == "followup":
+        return bool(previous and not individual_query_review(previous) and web_intent(previous) != "local"
+                    and followup_query(previous, prompt) == query)
+    return intent == "current" and query == prompt
+
+
 def reviewed_public_subquestion(message: str) -> str | None:
     """Pick one intact, separately reviewable public question from a mixed personal turn."""
     text = message.strip()
@@ -534,8 +576,9 @@ def conversation_web_exclusion(message: str) -> bool:
     command = text.removeprefix("please ").rstrip(".!")
     standing = command.startswith("never ") and _OPT_OUT.fullmatch(command)
     return network_excluded(text) and not translation_payload(message) and bool(standing or re.search(
-            r"\b(?:from now on|for the rest of (?:this|the) (?:chat|conversation)|"
-            r"(?:in|throughout) this (?:chat|conversation)|מעכשיו|מעתה|בכל השיחה|בשיחה (?:זו|הזאת))\b", text))
+            r"\b(?:from (?:now|this point) (?:on|onward[s]?|forward)|for the rest of (?:this|the) (?:chat|conversation)|"
+            r"(?:this|the)(?: (?:current|entire|whole))? (?:chat|conversation)|"
+            r"מעכשיו|מעתה|ו?עד סוף השיחה|(?:בכל|לאורך(?: כל)?) השיחה|בשיחה (?:זו|הזאת))\b", text))
 
 
 def explicit_web_lookup(message: str) -> bool:
@@ -591,11 +634,6 @@ _SITE_INQUIRY = re.compile(
     r"^(?:(?:please )?(?:check|verify|look up|find) (?:.{0,68} )?(?:website|official site|official page)\b|"
     r"(?:בבקשה )?(?:ת?בדוק|בדקי|ברר|בררי|חפש|חפשי|תמצא|מצא)(?: לי)? (?:באתר|בעמוד)(?: הרשמי)? (?:של )?)",
     re.I,
-)
-_VISITOR_INFO = re.compile(
-    r"\b(?:opens?|closes?|hours|times?|schedule|admission|prices?|costs?|tickets?|fee|availability|"
-    r"ימים|בימי|שעות|שעה|שעת|תאריך|כרטיסים|לוח|זמני|[הבמ]?(?:כניסה|פתיחה|סגירה|מחיר|קבלה)|"
-    r"נפתח(?:ת|ים|ות)?|נסגר(?:ת|ים|ות)?|פתוח(?:ה|ים|ות)?|סגור(?:ה|ים|ות)?)\b", re.I,
 )
 _SITE_WORK = re.compile(
     r"\b(?:app|code|this|our|my|your|test|build|fix|edit|change|add|book|order|buy|log ?in|sign ?in|"

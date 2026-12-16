@@ -72,6 +72,8 @@ The arithmetic route evaluates a fully matched expression using a closed grammar
 
 The public research classifier treats declarative corrections as local data. A freshness cue after a supplied value cannot send that correction into the web search flow.
 
+Before an automatic chat search starts, the existing write transaction checks the project, user message, literal source list and any immediately preceding eligible public search. A plan, classifier response or document alone cannot substitute new outbound text. Existing narrower grants and individual approval paths still apply. The [decoded data checks](integrations/public_data.py) cover query fields, document addresses and linked destinations. Free text can be ambiguous in any language. Passing these checks provides no guarantee of anonymity. Keep personal records out of public searches and retain the operator's controls.
+
 Response-format checks parse bounded text and JSON locally. They never evaluate code or translate a model's field names into requested keys. The bounded model-side check stays out of streamed output and saved answer text. User instructions, matched format and checked presentation cannot expand tool permissions or certify unsupported facts.
 
 Scoped extraction uses the current user turn or notes already returned under the run's project and tool grant. It checks the named field and complete declaration against the requested scalar shape. It abstains on conflicting records, truncated claims and unit-bearing values it cannot interpret safely. An extracted note value shows what the retrieved record says.

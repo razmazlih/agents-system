@@ -461,6 +461,48 @@ class ResearchEvidenceTests(unittest.TestCase):
         self.assertNotEqual(ledger["status"], "supported")
         self.assertIn({"reason": "unconfirmed", "field": "price"}, ledger["gaps"])
 
+    def test_an_accepted_claim_does_not_erase_a_missing_detail(self):
+        price = "Copper Theater tickets cost €17."
+        schedule = "Copper Theater opens at 10:00."
+        address = "Copper Theater is in Denver."
+        hebrew = "מה מחיר הכרטיס ושעות הפתיחה של Copper Theater?"
+        he_price = "מחיר הכרטיס של Copper Theater הוא €17"
+        hours = "What are the opening hours at Copper Theater?"
+        for question, text, missing in (
+            (hebrew, he_price + ".", "opening_hours_missing"),
+            (hebrew, he_price + " ושעות הפתיחה הן 10:00 עד 17:00.", None),
+            (hours, address, "opening_hours_missing"),
+            (hours, "Copper Theater publishes opening hours on page 13.", "opening_hours_missing"),
+            (hours, "Copper Theater opens at 9 am.", None),
+            (hours, "Copper Theater is closed.", None),
+            (hours, "Copper Theater is open 24/7.", None),
+            ("What are the opening hours on Sunday?", "Copper Theater is closed Saturday.", "opening_hours_missing"),
+            ("What is the current ticket price, preferably including opening hours?", price, None),
+        ):
+            with self.subTest(question=question, text=text):
+                page = source(1, "As of 2025-02-14, " + text)
+                verdict = assess(question, [page], [model_claim(page, text, page["excerpt"])], as_of=DAY)
+                self.assertEqual(verdict["status"], "partial" if missing else "supported")
+                if missing:
+                    self.assertIn(missing, {gap["reason"] for gap in verdict["gaps"]})
+
+        question = "What are the ticket price and opening hours at Copper Theater?"
+        pages = [source(i, "As of 2025-02-14, " + text) for i, text in enumerate((price, schedule), 1)]
+        answers = [model_claim(page, text, page["excerpt"]) for page, text in zip(pages, (price, schedule))]
+        self.assertEqual(assess(question, pages, answers[:1], as_of=DAY)["status"], "partial")
+        self.assertEqual(assess(question, pages, answers, as_of=DAY)["status"], "supported")
+
+        for question, text, expected in (
+            ("What is the median waiting time at Copper Theater?", address, "partial"),
+            ("What is the average wait in minutes?", address, "partial"),
+            ("Which mountain is highest in Norway?", "Galdhøpiggen is Norway's tallest mountain.", "supported"),
+            ("What does bandwidth mean in computing?", "Bandwidth is channel capacity.", "supported"),
+        ):
+            with self.subTest(question=question):
+                page = source(1, text)
+                result = assess(question, [page], [model_claim(page, text, text)], as_of=DAY)
+                self.assertEqual(result["status"], expected)
+
     def test_old_schedule_does_not_establish_present_hours(self):
         first = source(1, "As of 2021-01-05, Redwood opens at 09:00.", url="https://redwood.example/visit")
         second = source(2, "Redwood opens weekdays at 09:00 as of 2020-04-07.", url="https://local.example/calendar")

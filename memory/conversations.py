@@ -365,7 +365,7 @@ class ConversationStore:
             """, (conversation, before, before)).fetchall()
         return [dict(row) for row in reversed(rows)]
 
-    def previous_public_search(self, project, conversation):
+    def previous_public_search(self, project, conversation, *, before_sequence=None):
         """Reuse only the immediately preceding successfully dispatched public search."""
         with self._store._lock:
             self._conversation(project, conversation)
@@ -374,15 +374,32 @@ class ConversationStore:
                                 json_extract(a.arguments,'$.query')) AS query
                 FROM conversation_runs r
                 LEFT JOIN integration_approvals a ON a.id=r.id AND a.project=? AND a.capability='research.run'
-                WHERE r.id=(SELECT id FROM conversation_runs WHERE conversation=? ORDER BY sequence DESC LIMIT 1)
+                WHERE r.id=(SELECT id FROM conversation_runs WHERE conversation=?
+                            AND (? IS NULL OR sequence<?) ORDER BY sequence DESC LIMIT 1)
                 AND r.status='completed' AND json_extract(r.plan,'$.strategy')='research'
                 AND COALESCE(json_extract(r.plan,'$.individual_query_review'), 0)=0
                 AND json_array_length(r.result,'$.sources')>0
                 AND ((json_extract(r.plan,'$.web_search.status')='completed'
                       AND json_array_length(r.plan,'$.web_search.arguments.sources')=0)
                      OR (a.status='completed' AND json_array_length(a.arguments,'$.sources')=0))
-                """, (project, conversation)).fetchone()
+                """, (project, conversation, before_sequence, before_sequence)).fetchone()
             return row["query"] if row else None
+
+    def public_search_origin(self, project, run_id, query):
+        """Read the immutable user turn and, only for a derived query, its last public search."""
+        with self._store._lock:
+            row = self._db.execute("""
+                SELECT m.content, r.conversation, r.sequence FROM conversation_runs r
+                JOIN conversation_messages m ON m.run_id=r.id AND m.conversation=r.conversation
+                JOIN conversations c ON c.id=r.conversation
+                WHERE c.project=? AND r.id=? AND r.status='running' AND m.role='user' AND m.replies IS NULL
+                """, (project, run_id)).fetchone()
+            if not row:
+                return "", None
+            prompt = row["content"].strip()
+            previous = None if query == prompt else self.previous_public_search(
+                project, row["conversation"], before_sequence=row["sequence"])
+            return prompt, previous
 
     def context(self, conversation, run_id, *, max_chars=6000, max_messages=12, user_only=False):
         """Return bounded, query-relevant passages preceding the target user turn."""

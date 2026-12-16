@@ -127,6 +127,50 @@ class ApprovedResearchTests(TestCase):
             self.assertNotIn("72 hours", str(result))
             self.assertNotIn("private-member-list", str(observed))
 
+    def test_uncovered_detail_guides_only_the_already_approved_search(self):
+        question = "Search online for the opening hours of Copper Theater"
+        homepage = "https://park.example/front"
+        details = "https://visit.example/hall"
+        observed = []
+        self.app.state.integrations.research_limits = ResearchLimits(pages=2)
+
+        async def read(method, url, *, allowed_hosts, headers, body, **options):
+            host = urlsplit(url).hostname
+            self.assertEqual((method, tuple(allowed_hosts), set(headers), body), ("GET", (host,), {"Accept"}, None))
+            observed.append(url)
+            if host == "html.duckduckgo.com":
+                page = f'<a class="result__a" href="{homepage}">Copper Theater</a>'
+            elif url == homepage:
+                page = "<title>Copper Theater</title><p>Events are listed under guest-only-directory.</p>"
+                if already_found:
+                    page += "<p>Copper Theater opens at 11:00.</p>"
+            elif host == "www.bing.com":
+                self.assertEqual(parse_qs(urlsplit(url).query), {"q": ["the opening hours of Copper Theater"]})
+                page = ('<li class="b_algo"><h2><a href="https://press.example/archive">Copper Theater</a></h2></li>'
+                        f'<li class="b_algo"><h2><a href="{details}">Copper Theater opening hours</a></h2>'
+                        '<p>Opens at 03:00.</p></li>')
+            elif url == details:
+                page = "<p>Copper Theater opens at 11:00.</p>"
+            else:
+                self.fail(f"Unexpected destination {url}")
+            return HTTPResponse(200, {"content-type": "text/html"}, page.encode(), url)
+
+        self.transport.request = read
+        for granted, already_found in ((False, False), (True, False), (True, True)):
+            observed.clear()
+            self.call("POST", "/integrations/chat-search/policy",
+                      {"enabled": True, "expanded_discovery": True, "adaptive_research": True, "public_index": granted})
+            result = self.direct(question)["result"]
+            report = result["research"]
+            trace = report["trace"]
+            followed = granted and not already_found
+            self.assertEqual((trace["searches"], trace["page_reads"]), (3, 2) if followed else (2, 1))
+            self.assertEqual(details in observed, followed)
+            self.assertEqual(report["assessment"]["status"], "partial")
+            self.assertEqual("11:00" in str(report["assessment"]["findings"]), granted or already_found)
+            self.assertNotIn("03:00", str(result))
+            self.assertNotIn("guest-only-directory", str(observed))
+
     def test_unspent_fallback_pages_return_to_the_remaining_search_results(self):
         question = "Search for the published admission price at Amber Theater"
         urls = [f"https://press-{n}.example/amber" for n in range(3)]

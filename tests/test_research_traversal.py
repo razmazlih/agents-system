@@ -440,6 +440,55 @@ class ResearchTraversalTests(TestCase):
             self.assertIn(source["url"], note["content"])
             self.assertIn(source["sha256"], note["content"])
 
+    def test_unresolved_publisher_menu_uses_one_matching_sibling_inside_depth_limit(self):
+        subject = "Willow Gardens"
+        question = f"What is the current adult admission price for {subject}?"
+        home = "https://venue.example.org/gallery"
+        portal, details, deeper = (home + path for path in ("/portal", "/details", "/deeper"))
+        sentence = f"{subject} adult admission price €18."
+        papers = [f"https://press.example.org/record-{i}" for i in range(9)]
+        pages = {
+            home: (f"<title>{subject}</title>" + link(portal, "Quick adult admission")
+                   + link(details, "Detailed adult admission") + link(home + "/history", "History")
+                   + '<div hidden>' + link(home + "/private", question) + '</div>'),
+            portal: "<title>Portal</title><p>Sign in to continue.</p>",
+            details: f"<title>{subject}</title><p>{sentence}</p>" + link(deeper, question),
+        }
+
+        async def read(method, url, *, allowed_hosts, headers, body, **options):
+            self.transport.requests.append(url)
+            parts = urlsplit(url)
+            self.assertEqual((method, tuple(allowed_hosts), body), ("GET", (parts.hostname,), None))
+            if parts.hostname == "en.wikipedia.org":
+                self.assertEqual(headers, WIKIMEDIA_HEADERS)
+                if "list" in parse_qs(parts.query):
+                    payload = {"search": [{"title": subject, "snippet": "Public garden"}]}
+                else:
+                    markup = "{{Infobox\n| website = " + home + "\n}}\n" + " ".join(
+                        "<ref>{{cite web|url=" + paper + "|title=" + question + "}}</ref>" for paper in papers)
+                    payload = {"pages": [{"title": subject, "pageid": 432, "ns": 0,
+                                         "extract": "A public garden.",
+                                         "extlinks": [{"url": u} for u in [home, *papers]],
+                                         "revisions": [{"slots": {"main": {"content": markup}}}]}]}
+                return HTTPResponse(200, {"content-type": "application/json"},
+                                    json.dumps({"query": payload}).encode(), url)
+            self.assertEqual(set(headers), {"Accept"})
+            if parts.hostname in {"html.duckduckgo.com", "www.bing.com"}:
+                return HTTPResponse(503, {}, b"", url)
+            self.assertTrue(url in pages or url in papers, url)
+            return HTTPResponse(200, {"content-type": "text/html"},
+                                pages.get(url, "<p>Opening ceremony.</p>").encode(), url)
+
+        self.transport.request = read
+        chat = self.direct(question)["result"]
+        self.assertEqual([u for u in self.transport.requests if u.startswith(home)], [home, portal, details])
+        page = next(row for row in chat["sources"] if row["url"] == details)
+        self.assertEqual((page["discovered_from"], page["depth"]), (home, 2))
+        assessment = chat["research"]["assessment"]
+        self.assertEqual(assessment["status"], "partial")
+        finding, = assessment["findings"]
+        self.assertEqual((finding["source"], finding["quote"]), (page["id"], sentence))
+
     def wikipedia_fixture(self, *, full_text_available):
         titles = {"Citrus trees": 14, "Ambergrove census": 27}
         related = "Ambergrove census"
