@@ -210,6 +210,54 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(decision.discussion)
                 self.assertFalse(decision.artifact_scope_needed)
 
+    async def test_html_control_state_has_no_repository_edit_authority(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        complete = (
+            "Build a React train timetable app. Show a number in #minutes. "
+            "Button #next refreshes #platform without changing #minutes.",
+            "Create a Vite web app. #code shows a label. The #apply checkbox updates #status "
+            "without changing #code. Keep tsconfig.json intact.",
+            "בנה אתר. הצג את השם ב־#name. הכפתור #reset מוחק את התוצאה בלי לשנות את #name.",
+            "Create a website. On each tap, refresh the chart without changing the selected value.",
+        )
+        for prompt in complete:
+            with self.subTest(prompt=prompt):
+                self.assertTrue(repository_constraints(prompt).blocked)
+                choice = await select_strategy(ConversationMessage(prompt=prompt), {"artifact": None, "recent": []},
+                                               gateway=None, capacity=None, limits=None)
+                self.assertEqual((choice.mode, choice.intent, choice.blocker), ("engineering", "build", None))
+                self.assertTrue(delivery_intent(prompt, mode="repository").discussion)
+                for veto in (" Keep config.js unchanged.", " Do not write files.", " רק הסבר.",
+                             " Wait for my consent.", " Use my other project.", " Preserve tests."):
+                    self.assertTrue(delivery_intent(prompt + veto, check_workspace=True).discussion, veto)
+
+        same = "Update this same site. On click, show #size without changing #size."
+        self.assertTrue(delivery_intent(same).artifact_scope_needed)
+        for text in (
+            "Button #hide clears #list without changing #other.",
+            "Without changing #list, implement the buttons.",
+            "Button #hide sorts #list without changing #list and other files.",
+            "Button #hide sorts #list without changing #list.py.",
+            "Button #hide sorts #list without changing #list or tests.",
+            "Button #hide sorts #list without changing #List.",
+            "Button #hide sorts #list. Do this without changing #list.",
+            "Button #hide sorts #list without changing the code.",
+            "Read this quote 'Button #hide sorts #list' without changing #list.",
+            "לחצן #run מרענן את #list בלי לשנות את הקובץ.",
+        ):
+            with self.subTest(text=text):
+                prompt = "Build a React app. " + text
+                self.assertTrue(delivery_intent(prompt, check_workspace=True).discussion)
+        for lead in ("Fix the repository.", "Explain how to build this.", "Plan a React app.",
+                     "Build an app inside this repository.", "Translate the following.",
+                     "For future reference, build a website."):
+            with self.subTest(lead=lead):
+                p = lead + " On click, show #size without changing #size."
+                self.assertTrue(delivery_intent(p, check_workspace=True).discussion)
+
     async def test_explicit_continuations_bind_to_the_previous_deliverable_or_stop(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy

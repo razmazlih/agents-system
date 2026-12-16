@@ -94,7 +94,7 @@ _STABLE_VALUE = re.compile(
     r"record|entry|image|photo|tab|sort) )?(?:count|score|value|order|selection|position|total)"
     r"|(?:בלי|ללא) לשנות (?:את )?ה?(?:מיקום|בחירה|ערך|ניקוד|סכום|סדר|מספר)"
     r"(?: ה?(?:נוכחי|נבחר|מוצג|פריטים|רשומות|שורות|עמודות|תמונות|מקומות|אפשרויות))?)"
-    r"(?=[ \t]*(?:$|[.!;\n]|, and (?:keep|show|display|update) the \w+\b))", re.I,
+    r"(?=[ \t]*(?:$|\n|[.!;](?:\s|$)|, and (?:keep|show|display|update) the \w+\b))", re.I,
 )
 _WEB_PRODUCT = re.compile(
     _BUILD + _ARTICLE + _WEB_MODIFIERS +
@@ -581,12 +581,36 @@ def requested_source_inventory(text):
         return False
 
 
+_UI_ID = r"#[A-Za-z][A-Za-z0-9_-]{0,63}(?![\w-])"
+_NAMED_CONTROL = re.compile(
+    rf"(?:{_UI_ID} (?:button|switch|checkbox|input)\b|"
+    rf"\b(?:button|switch|checkbox|input|ה?(?:כפתור|לחצן|מתג|שדה)) {_UI_ID})", re.I,
+)
+_STABLE_SELECTOR = re.compile(
+    rf"\b(?:without changing |(?:בלי|ללא) לשנות (?:את )?)(?P<id>{_UI_ID}){_END}",
+    re.I,
+)
+
+
 def _page_requirements(text):
+    """Distinguish an interaction preserving a displayed value from a veto on editing."""
+    # The state selector must already appear in the unquoted requirements.
+    # A control alone cannot excuse a file, another selector or an open list.
+    positions = {}
+    for selector in re.finditer(_UI_ID, text):
+        positions.setdefault(selector[0], selector.start())
+
     def preserve_state(match):
         before = re.split(r"[.!?;\n]", text[max(0, match.start() - 160):match.start()])[-1]
-        return " " if _UI_TRIGGER.search(before) else match[0]
+        if match.re is _STABLE_SELECTOR:
+            if (positions.get(match["id"], match.start()) >= match.start()
+                    or not (_UI_TRIGGER.search(before) or _NAMED_CONTROL.search(before))):
+                return match[0]
+        elif not _UI_TRIGGER.search(before):
+            return match[0]
+        return " " * len(match[0])
 
-    return _STABLE_VALUE.sub(preserve_state, text)
+    return _STABLE_VALUE.sub(preserve_state, _STABLE_SELECTOR.sub(preserve_state, text))
 
 
 def _profile_already_protects(instruction, constraints, prompt):
@@ -631,7 +655,10 @@ def delivery_intent(prompt, *, mode="auto", check_workspace=False):
     prefaced = directive != _REQUEST.sub("", text)
     if prefaced and same_artifact:
         return DeliveryIntent(discussion=True)
-    constraints = repository_constraints(_page_requirements(_QUOTES.sub("…", text)) if same_artifact else text)
+    fresh_page = (mode in {"auto", "engineering"} and not prefaced and not _REPO.search(unquoted)
+                  and (_WEBSITE.match(instruction) or _WEB_PRODUCT.match(instruction) and web_builds.requested(instruction)))
+    constraints = repository_constraints(_page_requirements(_QUOTES.sub("…", text))
+                                         if same_artifact or fresh_page else text)
     if _illustrative(_REQUEST.sub("", _QUOTES.sub("…", text))):
         # A classifier can distinguish a question from an ambiguous example.
         # It cannot turn an example or future intent into authority to edit.
