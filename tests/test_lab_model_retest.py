@@ -222,6 +222,28 @@ class ModelRetestTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.calls), 2)
         self.assertEqual((report["verdict"], report["reason"]), ("blocked", "model_identity_changed"))
         self.assertIsNone(report["comparison"])
+        self.assert_unscored_usage(report)
+
+    def assert_unscored_usage(self, report):
+        self.assertEqual(report["arms"], [])
+        self.assertEqual(report["model_identities"], {})
+        self.assertIsNone(report["paired_outcomes"])
+        self.assertEqual(len(report["metrics"]), 2)
+        for metrics in report["metrics"]:
+            self.assertEqual((metrics["calls"], metrics["input_tokens"], metrics["output_tokens"]), (1, 15, 1))
+            self.assertEqual((metrics["errors"], metrics["uncertain_calls"]), ({}, 0))
+            self.assertIn("provider_usage", metrics)
+            self.assertGreaterEqual(metrics["median_ms"], 0)
+            self.assertTrue({"accuracy", "correct", "hallucination_flags", "cases"}.isdisjoint(metrics))
+        self.assertEqual(self.ledger.inspect(report["run_id"])["result"]["metrics"], report["metrics"])
+
+    async def test_last_inventory_timeout_preserves_completed_cost_without_scores(self):
+        self.inventory.side_effect = [self.pins, TimeoutError()]
+        report = await self.retest()
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual((report["verdict"], report["reason"]), ("blocked", "retest_deadline"))
+        self.assertIsNone(report["comparison"])
+        self.assert_unscored_usage(report)
 
     async def test_fixture_or_wrong_response_identity_cannot_qualify(self):
         report = await self.retest(transport=httpx.MockTransport(self.reply))

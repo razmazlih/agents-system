@@ -164,8 +164,15 @@ async def run_model_retest(ledger, *, source_run, kind, model, alternate, url, m
                             policies=[{"checklist": [], "routes": {}}, policy], native_ollama=native_ollama,
                             expected_pins=pins, expected_bindings=bindings,
                         )
+                        if live:
+                            # The last inventory read can fail or time out after both arms ran.
+                            # Preserve measured usage only until the identity check succeeds.
+                            fields = ("calls", "input_tokens", "output_tokens", "uncertain_calls",
+                                      "cost_usd", "provider_usage", "median_ms", "errors")
+                            report.update(evidence="unverified_local_model", metrics=[
+                                {k: arm["metrics"][k] for k in fields} for arm in observed["reports"]])
                         if live and await asyncio.to_thread(installed_identities, url, names) != pins:
-                            report.update(reason="model_identity_changed", evidence="unverified_local_model")
+                            report["reason"] = "model_identity_changed"
                         else:
                             result = _assess_candidate(kind, policy, observed, pins if live else None)
                             report.update(result, evidence=observed["reports"][0]["evidence"])
@@ -174,9 +181,9 @@ async def run_model_retest(ledger, *, source_run, kind, model, alternate, url, m
                                 if result["comparison"]["measured"]:
                                     report["paired_outcomes"] = _paired_outcomes(observed["reports"])
             except TimeoutError:
-                # The combined deadline can interrupt an arm after a dispatch.
-                # Its usage is unknown, even if no complete report made it back.
-                report.update(reason="retest_deadline", metrics=None)
+                # A deadline inside evaluation leaves usage unknown. A deadline
+                # during the final inventory read still has both usage records.
+                report.update(reason="retest_deadline", metrics=report["metrics"] or None)
             report_digest = _report(directory, report)
             ledger.checkpoint(run, "verification", {"verdict": report["verdict"], "report_sha256": report_digest})
             ledger.finish(run, dict(report, report_sha256=report_digest))
