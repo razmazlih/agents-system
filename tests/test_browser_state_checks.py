@@ -24,6 +24,29 @@ STRONG = [*START, DISABLE, observe("Third")]
 
 
 class ReverseChecks(unittest.TestCase):
+    def test_repeated_form_reuses_only_stable_control_ids_from_the_same_page(self):
+        from orchestration.browser_state_checks import form_locators, repeated_form
+
+        def row(value, button="#post"):
+            return [{"type": "fill", "selector": "#label", "text": value},
+                    {"type": "fill", "selector": "#weight", "text": "3"},
+                    {"type": "click_expect_change", "selector": button,
+                     "result_selector": "#summary", "text": "confidential"}]
+
+        first, second = row("private first"), row("private second")
+        self.assertEqual(repeated_form(first + second),
+                         {"fields": ["#label", "#weight"], "submit": "#post", "result": "#summary"})
+        self.assertIsNone(repeated_form(first))
+        self.assertIsNone(repeated_form(first + row("next", "#change")))
+        self.assertIsNone(repeated_form(first + [{"type": "navigate", "path": "/"}] + second))
+        self.assertIsNone(repeated_form(first + [{"type": "click", "selector": "#clear"}] + second))
+        self.assertIsNone(repeated_form([dict(a, selector="body .name") for a in first + second]))
+        setup = repeated_form(first + second)
+        self.assertEqual(form_locators("Inspect #shelf > li:first-child after a change", setup),
+                         {"prior_form": setup, "container_to_restricted_selector":
+                          {"#shelf": "#shelf > li:first-child"}})
+        self.assertEqual(form_locators("Keep #shelf unchanged.", setup), {"prior_form": setup})
+
     def test_unambiguous_one_named_checkbox(self):
         field = {"id": "local", "tag": "input", "type": "checkbox"}
         self.assertEqual(requested_checkbox({"a": [field]}, {"#local"}), "#local")
@@ -142,6 +165,14 @@ class NativeStateTests(unittest.IsolatedAsyncioTestCase):
                    "b": [{"tag": "div", "id": "mail"}, dict(box, id="")]}
         self.assertEqual(native_checkboxes(entries), {"#tag-2"})
         self.assertIsNone(with_checkbox_reads(None))
+        from orchestration.browser_state_checks import with_control_read
+        from orchestration.engineering import _static_plan_schema
+        initial = _static_plan_schema(4)
+        amended = with_control_read(with_checkbox_reads(initial), "expect_value_exact")
+        self.assertEqual(with_control_read(amended, "expect_value_exact"), amended)
+        self.assertNotIn("expect_value_exact", str(initial))
+        self.assertIn("expect_value_exact", str(amended))
+        self.assertIn("expect_checked", str(amended))
 
     def test_checkbox_read_does_not_hide_a_vacuous_reverse_check(self):
         actions = _design_actions([["expect_checked", "#filter", False], *WEAK[:-1],

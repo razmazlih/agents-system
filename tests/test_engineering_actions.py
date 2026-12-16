@@ -33,6 +33,111 @@ SCOPE = {"conversation": "f" * 32, "fresh": True}
 
 
 class WorkTests(unittest.IsolatedAsyncioTestCase):
+    def test_window_edits_are_exact_and_do_not_span_an_omitted_middle(self):
+        from orchestration.engineering_actions import (
+            Correction, _checked, patch_excerpt, referenced_position, visible_patch,
+        )
+        source = "a" * 1500 + "\nlet label = '#balance';\n" + "b" * 4400 + "\n// #balance\n"
+        position = referenced_position(source, "Update #balance without changing the header")
+        self.assertEqual(position, source.index("balance"))
+        self.assertIsNone(referenced_position(source, "Update #bal"))
+        parts = patch_excerpt(source, 1800, position)
+        self.assertEqual(len(parts), 2)
+        self.assertIn("let label", parts[0])
+        self.assertTrue(source.endswith(parts[1]))
+        windows = {"panel.js": parts}
+        edit = {"action": "patch", "path": "panel.js", "old": "let label", "new": "const label"}
+        self.assertTrue(visible_patch(edit, windows))
+        self.assertFalse(visible_patch(dict(edit, path="another.js"), windows))
+        self.assertFalse(visible_patch(dict(edit, old=parts[0] + parts[1]), windows))
+        self.assertFalse(visible_patch(dict(edit, old=""), windows))
+        self.assertFalse(visible_patch({"action": "write", "path": "panel.js", "content": "excerpt"}, windows))
+        self.assertTrue(visible_patch({"action": "inspect"}, windows))
+        state = {"read": {"panel.js": source}, "files": {}}
+        with self.assertRaisesRegex(Correction, "use_unique_existing_anchor"):
+            _checked(dict(edit, old="#balance"), state, {"panel.js": digest(source.encode())}, (), set())
+
+    def test_paging_counts_bytes_without_overrunning_read_budget_or_advancing_a_gap(self):
+        from orchestration.engineering_actions import next_read_page
+        read = {"action": "read", "path": "story.py", "ok": True}
+        state = {"partial": {"story.py": "עבר"}, "read": {}, "files": {},
+                 "action_engine": {"feedback": None, "decisions": 2},
+                 "observation": dict(read, next_offset=3), "history": [read]}
+        self.assertEqual(next_read_page(state, {"story.py": 10}),
+                         {"action": "read", "path": "story.py", "offset": 3, "limit": 4})
+        self.assertEqual(next_read_page(state, {"story.py": 9001})["limit"], 4000)
+        self.assertIsNone(next_read_page(state, {"story.py": 60001}))
+        self.assertIsNone(next_read_page(dict(state, history=[read] * 8), {"story.py": 10}))
+        low = dict(state, action_engine={"feedback": None, "decisions": 45})
+        self.assertIsNone(next_read_page(low, {"story.py": 10}))
+        self.assertIsNone(next_read_page(dict(state, observation=dict(read, next_offset=4)), {"story.py": 10}))
+        self.assertIsNone(next_read_page(dict(state, files={"story.py": "edited"}), {"story.py": 10}))
+
+    def test_budgeted_windows_never_displace_search_or_anchors_from_a_failed_patch(self):
+        from orchestration.engineering_actions import inspected_patch_plan
+        sizes = {"view.js": 5000, "index.html": 4}
+        source = "//" + "x" * 4998
+        state = {"read": {"view.js": source, "index.html": "form"}, "files": {},
+                 "action_engine": {"feedback": None}}
+        inputs = {"requirements": "Fix the calculation", "replies": ["Keep my UI"]}
+        def choose(observation, limit=2000):
+            return inspected_patch_plan(dict(state, observation=observation), inputs, sizes, typed=True,
+                                        fits=lambda _, data, schema: len(json.dumps(data)) < limit)
+        read = {"action": "read", "ok": True, "path": "view.js", "offset": 4000, "content": source[4000:]}
+        _, data, schema = choose(read)
+        self.assertEqual(data["source_windows"], {"index.html": "form", "view.js": source[-1800:]})
+        self.assertEqual(data["replies"], inputs["replies"])
+        self.assertNotIn("write", schema["properties"]["action"]["enum"])
+        self.assertIsNone(choose(read, limit=5))
+        self.assertIsNone(choose(dict(read, content="a mismatched tail")))
+        self.assertIsNone(choose({"action": "search", "ok": True, "matches": []}))
+        self.assertIsNone(choose(dict(read, next_offset=5000)))
+        state["action_engine"]["feedback"] = "use_unique_existing_anchor"
+        self.assertIsNone(choose(read))
+
+    def test_large_first_read_can_be_followed_by_a_different_file_without_mixing_actions(self):
+        from orchestration.engineering_actions import inspected_patch_plan
+        script = "x" * 6300
+        state = {"read": {"core.ts": script}, "files": {}, "action_engine": {"feedback": None},
+                 "observation": {"action": "read", "ok": True, "path": "core.ts", "offset": 4000,
+                                 "content": script[4000:]}}
+        _, data, schema = inspected_patch_plan(
+            state, {"requirements": "Adjust the rendering"}, {"core.ts": 6300, "page.htm": 900},
+            fits=lambda *args: True, typed=True)
+        self.assertEqual(data["unread"], ["page.htm"])
+        for variant in schema["anyOf"]:
+            fields = variant["properties"]
+            self.assertFalse(variant["additionalProperties"])
+            self.assertEqual(set(variant["required"]), set(fields))
+            if "query" in fields:
+                self.assertEqual(set(fields), {"action", "query"})
+            if "old" in fields or "offset" in fields:
+                self.assertEqual(fields["path"]["enum"], ["core.ts"])
+        self.assertTrue(any(v["properties"].get("path", {}).get("enum") == ["core.ts", "page.htm"]
+                            and v["properties"]["action"]["enum"] == ["read"] for v in schema["anyOf"]))
+
+    def test_revisiting_edits_shares_the_window_and_does_not_offer_clipped_change_logs_as_source(self):
+        from orchestration.engineering_actions import inspected_patch_plan, visible_patch
+        files = {path: "a" * 3000 + symbol + "value += 1" + "b" * 2900
+                 for path, symbol in (("first.js", "gross"), ("second.js", "net"))}
+        state = {"files": files, "read": {}, "action_engine": {"feedback": None},
+                 "observation": {"written": "second.js"}, "changes": {"first.js": "grossval", "second.js": "netval"}}
+        def plan():
+            return inspected_patch_plan(state, {"requirements": "Update both views"},
+                                        {p: len(body) for p, body in files.items()}, typed=False,
+                                        fits=lambda _, data, schema: len(json.dumps(data)) <= 2100)
+
+        _, data, schema = plan()
+        self.assertIsNone(schema)
+        self.assertEqual(set(data["changed_files"]), set(files))
+        for path in files:
+            self.assertTrue(visible_patch({"action": "patch", "path": path, "old": "value += 1"},
+                                          data["source_windows"]))
+        state["changes"]["first.js"] = "stale"
+        self.assertIsNone(plan())
+        state["changes"]["first.js"] = "aaa"
+        self.assertIsNone(plan())
+
     async def asyncSetUp(self):
         self.records, self.events, self.calls = [], [], []
 
@@ -104,6 +209,32 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             {"action": "submit"}, workspace=workspace, read_fits=lambda row, _: len(row["content"]) <= 500)
         self.assertEqual(revised[0]["content"], content[:-4] + "updated")
         self.assertEqual(len(self.calls), 5)
+
+        # A duplicate request still goes through the broker for the next page.
+        # It cannot authorize an overwrite from a clipped prefix.
+        self.calls.clear()
+        revised = await self.work(
+            read, read, {"action": "write", "path": "a.js", "content": "invalid"}, read, read,
+            {"action": "patch", "path": "a.js", "old": "tail", "new": "valid"},
+            {"action": "submit"}, workspace=workspace, read_fits=lambda row, _: len(row["content"]) <= 500)
+        self.assertEqual(revised[0]["content"], content[:-4] + "valid")
+        self.assertEqual([call["action"]["offset"] for call in self.calls if call["action"]["name"] == "read"],
+                         [0, 500, 1000, 1446])
+        self.assertEqual(sum(row.get("reason") == "continue_observed_read" for _, row in self.events), 3)
+
+        self.calls.clear()
+        repair = dict(failure="failed checks", contract={"browser": {}},
+                      previous=[{"path": "a.js", "content": content, "expected_sha256": None}])
+        with self.assertRaisesRegex(ExecutionError, "Repeated actions"):
+            await self.work(read, read, read, read, **repair)
+        self.assertEqual([call["action"]["offset"] for call in self.calls], [0, 1000])
+        self.assertFalse(self.records[-1]["submitted"])
+        self.calls.clear()
+        # A non-contiguous first window cannot be promoted to a complete read.
+        middle = dict(read, offset=100)
+        with self.assertRaisesRegex(ExecutionError, "Repeated actions"):
+            await self.work(middle, middle, middle, **repair)
+        self.assertEqual(len(self.calls), 1)
 
     async def test_new_read_evidence_allows_recovery_without_repeating_identical_dispatches(self):
         source = "export const label = 'start';"

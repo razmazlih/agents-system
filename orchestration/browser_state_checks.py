@@ -12,6 +12,63 @@ _MAX_CLICKS = (MAX_BROWSER_ACTIONS - 1) // 3  # opening, then caption, click and
 _ID = re.compile(r"#[a-zA-Z][a-zA-Z0-9_-]{0,63}")
 
 
+def repeated_form(actions):
+    """Recover the shape of a repeatable submission without its values or outputs."""
+    fields, seen = [], set()
+    for row in actions:
+        kind, target = row.get("type"), row.get("selector")
+        if kind == "fill" and _ID.fullmatch(target or "") and target not in fields:
+            fields.append(target)
+        elif kind in ("click", "click_expect_change") and fields and _ID.fullmatch(target or ""):
+            result = row.get("result_selector") if kind == "click_expect_change" else None
+            result = result if _ID.fullmatch(result or "") and result not in fields else None
+            key = tuple(fields), target, result
+            if key in seen and target not in fields:
+                return {"fields": list(fields), "submit": target, **({"result": result} if result else {})}
+            seen.add(key)
+            fields.clear()
+        elif kind not in ("expect_text", "expect_text_exact", "expect_value_exact"):
+            fields.clear()
+            seen.clear()
+    return None
+
+
+def form_locators(goal, setup):
+    """Pair a requested qualified descendant with its collection, without values."""
+    pairs = {}
+    for parent, sub in re.findall(r"(#[A-Za-z][\w-]{0,63})((?:[ \t]*>[ \t]*[A-Za-z.:#][\w.:#-]{0,63}){1,3})", goal):
+        if len(parent + sub) <= 160 and len(pairs) < 4:
+            pairs[parent] = parent + sub
+    return {"prior_form": setup, **({"container_to_restricted_selector": pairs} if pairs else {})}
+
+
+def bind_input_transitions(actions):
+    """Preserve a proposed change when restoring a submitted value into its own field.
+
+    The result of a submission still needs separate visible evidence. Never
+    reinterpret tabular text, infer a new value, or edit an operator sequence.
+    """
+    entered, submitted, bound = {}, set(), []
+    for step in actions:
+        kind = step["type"]
+        if kind == "navigate":
+            entered.clear()
+            submitted.clear()
+        elif kind in {"fill", "type_text"}:
+            entered[step["selector"]] = step["text"]
+        elif kind in {"click", "click_expect_change"}:
+            if (kind == "click_expect_change" and not entered and not step.get("text_parts")
+                    and step["selector"] != step["result_selector"]
+                    and (step["result_selector"], step["text"]) in submitted):
+                bound.append({"type": "click", "selector": step["selector"]})
+                step = {"type": "expect_value_exact", "selector": step["result_selector"],
+                        "text": step["text"], "require_change": True}
+            submitted.update(entered.items())
+            entered.clear()
+        bound.append(step)
+    return bound
+
+
 def requested_checkbox(interface, selectors):
     fields = [item for group in interface.values() for item in group]
     boxes = [item for item in fields if item.get("tag") == "input" and item.get("type") == "checkbox"]
@@ -89,13 +146,23 @@ def pending_checkbox_reads(actions, selectors, pending=frozenset()):
 
 
 def with_checkbox_reads(schema):
-    """Offer an extra read operation only to the new compact proposal."""
+    return with_control_read(schema, "expect_checked")
+
+
+def with_control_read(schema, kind):
+    """Only extend compact action lists. Leave all other constraints in place."""
     if schema is None:
         return None
     revised = deepcopy(schema)
-    options = revised["properties"]["browser"]["properties"]["actions"]["items"]["anyOf"]
+    try:
+        options = revised["properties"]["browser"]["properties"]["actions"]["items"]["anyOf"]
+    except KeyError:
+        return schema
+    if any(item.get("prefixItems", [{}])[0].get("const") == kind for item in options):
+        return schema
+    value = {"expect_checked": {"type": "boolean"}, "expect_value_exact": {"type": "string", "maxLength": 256}}[kind]
     options.append({"type": "array", "minItems": 3, "maxItems": 3, "prefixItems": [
-        {"const": "expect_checked"}, {"type": "string", "maxLength": 160}, {"type": "boolean"},
+        {"const": kind}, {"type": "string", "maxLength": 160}, value,
     ]})
     return revised
 

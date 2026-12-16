@@ -8,7 +8,12 @@ _REQUEST = re.compile(
     r"(?:(?!\b(?:but|until|unless|except)\b)[^.!?;]){1,125}?\b(?:after|across|through)\s+(?:(?:a|the)\s+)?"
     r"(?:refresh(?:ing)?|reload(?:ing)?)(?:\s+the\s+page)?\b"
     r"|(?:^|[.!?;]\s*)(?:שמור|שמרו|השאר|השאירו|שחזר)\s+[^.!?;]{1,120}?"
-    r"(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)",
+    r"(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)"
+    r"|(?:^|[.!?;]\s*)(?:(?!(?:no|not|never|without|\w+n['’]t)\b)[\w'’-]+\s+){1,7}"
+    r"(?:persists?|survives?|remains? (?:saved|available)|is (?:saved|retained)|are (?:saved|retained))\s+"
+    r"(?:(?:after|across|through)\s+)?(?:(?:a|the|page)\s+){0,2}(?:refresh|reload)(?:ing|es|s)?\b"
+    r"|(?:^|[.!?;]\s*)(?:(?!(?:לא|ללא|בלי|אין|אסור|אל|שלא|אינ[הוםן]?)\b)[א-ת׳'״-]+\s+){1,6}"
+    r"(?:נשמר|יישמר|ישמר|יישאר|ישאר)(?:ים|ות|ת|ו)?\s+(?:גם\s+)?(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)",
     re.I,
 )
 _DISPLAY_EACH_IN_LIST = re.compile(r"\b(?:show|display|render)\s+each\b[^.!?;]{1,85}\bin\s+(?:a|the)\s+list\b", re.I)
@@ -19,6 +24,15 @@ _CUSTOM_LIST_ORDER = re.compile(
 
 def asks_for_page_replay(goal):
     return bool(_REQUEST.search(goal))
+
+
+def requests_storage_fallback(goal):
+    """A contingency for denied storage is a separate behavior from restoring after refresh."""
+    return bool(re.search(
+        r"\b(?:(?:without|no|denied|disabled|blocked|unavailable) (?:access to )?(?:browser |local ?|web )?storage|"
+        r"(?:local ?|web |browser )?storage (?:is )?(?:denied|disabled|blocked|unavailable|fails)|"
+        r"(?:ללא|בלי|בהיעדר) (?:גישה ל)?אחסון|(?:ה)?אחסון (?:חסום|אינו זמין|לא זמין))\b",
+        goal, re.I))
 
 
 def lost_state_after_reload(actions, checks, number):
@@ -72,6 +86,18 @@ def add_page_replay(browser, *, limit):
     actions = browser["actions"]
     if checks_changed_state_after_reload(browser) or len(actions) > limit:
         return browser
+    # A generated plan can already contain both exact assertions, but no
+    # proof that the preceding click changed the page. Retain the asserted
+    # value, order and reload. Require a fresh pre-click sample as well.
+    for index in range(len(actions) - 3):
+        click, after, navigation, repeated = actions[index:index + 4]
+        if (click["type"] == "click" and after["type"] == "expect_text_exact"
+                and after["text"].strip() and after["selector"] != click["selector"]
+                and navigation == {"type": "navigate", "path": browser["path"]} and after == repeated):
+            changed = dict(click, type="click_expect_change", result_selector=after["selector"], text=after["text"])
+            candidate = dict(browser, actions=[*actions[:index], changed, *actions[index + 2:]])
+            if checks_changed_state_after_reload(candidate):
+                return candidate
     sample = ""
     for index, action in enumerate(actions):
         kind = action["type"]

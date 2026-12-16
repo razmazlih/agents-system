@@ -13,7 +13,7 @@ async function text(surface, selector, value, exact = false) {
   else assert.ok(actual.includes(value), selector);
 }
 
-async function shiftChecks(surface, page, isPreview, recordPreview) {
+async function shiftChecks(surface, page, target, recordPreview) {
   const fill = async (id, value) => surface.locator("#" + id).fill(value);
   const click = async selector => surface.locator(selector).click();
   const total = async value => text(surface, "#hours", value, true);
@@ -37,7 +37,13 @@ async function shiftChecks(surface, page, isPreview, recordPreview) {
     try { return localStorage.getItem("shifts"); }
     catch (error) { return error.name; }
   });
-  if (isPreview) {
+  if (target !== "export") {
+    assert.equal(await surface.locator("html").evaluate(() => {
+      try { void parent.document; return false; }
+      catch (error) { return error.name === "SecurityError"; }
+    }), true);
+  }
+  if (target === "opaque") {
     assert.equal(storage, "SecurityError");
   } else {
     assert.ok(storage.includes("לילה סינתטי"));
@@ -64,7 +70,7 @@ async function shiftChecks(surface, page, isPreview, recordPreview) {
   await click("#sample");
   await text(surface, "#shifts", "דוגמה");
   return ["rtl", "historical_month_filter", "overnight_8h", "edit_6h", "delete",
-    "equal_times_error", "sample", isPreview ? "opaque_origin_memory" : "export_reload_persistence"];
+    "equal_times_error", "sample", target === "opaque" ? "opaque_origin_memory" : target + "_reload_persistence"];
 }
 
 
@@ -151,26 +157,39 @@ async function main() {
       process.stdout.write(JSON.stringify(await submit(browser, job.submit)));
       return;
     }
-    for (const target of ["preview", "export"]) {
+    const targets = job.opaque ? ["preview", "export", "opaque"] : ["preview", "export"];
+    for (const target of targets) {
       const origin = new URL(job[target]).origin;
       assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+      const storage = target === "preview" && !!job.storageOrigin;
+      const preview = new URL(job.preview);
+      const prefix = "/" + preview.pathname.split("/")[2] + "/content/";
+      if (storage) {
+        assert.match(job.storageOrigin, /^http:\/\/[0-9a-f]{52}\.localhost:\d+$/);
+        assert.equal(new URL(job.storageOrigin).port, preview.port);
+        assert.match(preview.pathname, /^\/p\/[A-Za-z0-9_-]{43}\/$/);
+      }
       for (const width of [390, 1280]) {
         const context = await browser.newContext({
           viewport: {width, height: 800}, acceptDownloads: false, serviceWorkers: "block",
         });
         context.setDefaultTimeout(3500);
-        await context.route("**/*", route => new URL(route.request().url()).origin === origin
-          ? route.continue() : route.abort());
+        await context.route("**/*", route => {
+          const url = new URL(route.request().url());
+          const child = storage && url.origin === job.storageOrigin && url.pathname.startsWith(prefix);
+          return url.origin === origin || child ? route.continue() : route.abort();
+        });
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", error => errors.push(error.name));
         const response = await page.goto(job[target]);
         assert.equal(response.status(), 200);
         const isPreview = target === "preview";
-        const surface = isPreview ? page.frameLocator("iframe[sandbox='allow-scripts']") : page;
+        const sandbox = storage ? "allow-scripts allow-same-origin" : "allow-scripts";
+        const surface = target === "export" ? page : page.frameLocator("iframe[sandbox='" + sandbox + "']");
         let checks;
         if (job.case === "shifts") {
-          checks = await shiftChecks(surface, page, isPreview, async () => {
+          checks = await shiftChecks(surface, page, target, async () => {
             if (isPreview && width === 390) shiftPreview = (await page.screenshot()).toString("base64");
           });
         }

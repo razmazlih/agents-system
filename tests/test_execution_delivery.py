@@ -505,6 +505,11 @@ class BrowserProtocolTests(TestCase):
                 BrowserCheck(actions=[dict(action, **update)])
         with self.assertRaises(ValidationError):
             BrowserCheck(actions=[action] * (MAX_BROWSER_ACTIONS + 1))
+        changing = dict(action, require_change=True)
+        for prefix in ([], [{"type": "click", "selector": "#amount"}], [action]):
+            with self.assertRaises(ValidationError):
+                BrowserCheck(actions=[*prefix, changing])
+        BrowserCheck(actions=[{"type": "click", "selector": "#restore"}, changing])
         plan = {"server": "static", "actions": [
             {"type": "click_expect_change", "selector": "button", "result_selector": "#amount", "text": "0"},
             {"type": "navigate", "path": "/"}, action,
@@ -1001,6 +1006,24 @@ class PreviewBrowserOCITests(TestCase):
                 self.assertEqual(report["passed"], failure is None, report)
                 self.assertEqual(report["viewports"][0]["checks"][1].get("failure_reason"), failure)
 
+        # The browser can identify a throwing script even when syntax is valid.
+        # A thrown value, message or sourceURL must never enter the receipt.
+        for script_mode, annotation, found in (
+                (b' crossorigin="anonymous"', b"", True),
+                (b' crossorigin="anonymous"', b"\n//# sourceURL=https://example.org/decoy.js", False),
+                (b"", b"", False)):
+            # Chromium redacts cross-origin script errors in opaque documents.
+            files = {"nested/index.html": (b'<button id="pick">Go</button><p id="out"></p>'
+                                           b'<script src="ui.js"' + script_mode + b'></script>')}
+            files["nested/ui.js"] = (b'document.getElementById("pick").onclick = function() {\n'
+                                     b'  throw new TypeError("private-throw-value");\n};') + annotation
+            report, _ = check_browser(sandbox, files, BrowserCheck(entry="nested", viewports=[390], actions=[click]))
+            self.assertFalse(report["passed"])
+            diagnostic = report["viewports"][0].get("script_error")
+            self.assertEqual(diagnostic, {"kind": "TypeError", "path": "nested/ui.js", "line": 2} if found else None)
+            self.assertNotIn("private-throw-value", json.dumps(report))
+            self.assertNotIn("decoy", json.dumps(report))
+
     def test_expect_checked_reads_live_state_without_clicking_or_dispatching_events(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
                                    socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
@@ -1119,6 +1142,25 @@ class PreviewBrowserOCITests(TestCase):
                     steps = {v["width"]: v["checks"][1] for v in receipt["viewports"]}
                     self.assertEqual(steps[390]["failure_reason"], "value_mismatch")
                     self.assertTrue(steps[1280]["passed"])
+
+        change = BrowserCheck(viewports=[390], actions=[
+            {"type": "click", "selector": ".restore"},
+            {"type": "expect_value_exact", "selector": "#saved", "text": "ready", "require_change": True},
+            {"type": "expect_text_exact", "selector": "#count", "text": "1"},
+        ])
+        for initial, result, reason in (("other", "ready", None), ("ready", "ready", "value_unchanged"),
+                                        ("other", "private-decoy", "value_mismatch")):
+            page = (f'<input id="saved" value="{initial}"><div id="count">0</div>'
+                    f'<button class="restore" onclick="count.textContent++;saved.value=\'{result}\'">Load</button>'
+                    '<button class="restore" onclick="count.textContent=99">Other</button>')
+            receipt, png = check_browser(sandbox, {"index.html": page.encode()}, change)
+            self.assertIs(receipt["passed"], reason is None, receipt)
+            if reason:
+                steps = receipt["viewports"][0]["checks"]
+                self.assertIn(reason, [row.get("failure_reason") for row in steps])
+                self.assertEqual(steps[3], {"type": "expect_text_exact", "passed": False, "skipped": True})
+                self.assertIsNone(png)
+                self.assertNotIn("private-decoy", json.dumps(receipt))
 
     def test_input_preview_with_a_failed_backend_api_check_stays_private(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
@@ -1240,6 +1282,14 @@ HTTPServer(("127.0.0.1",4173), Server).serve_forever()
             draft.model_dump(), goal, require_state=False, manifest=(), entry=None, compact_browser=True,
         )
         check = BrowserCheck.model_validate({**plan["browser"], "viewports": [390]})
+        self.assertFalse(check.require_storage_fallback)
+        extended = EngineeringRun._check_delivery_design(
+            draft.model_dump(), goal + " Work in memory without access to localStorage.",
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        fallback = BrowserCheck.model_validate({**extended["browser"], "viewports": [390]})
+        self.assertTrue(fallback.require_storage_fallback)
+        self.assertTrue(fallback.transient_prefix)
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
                                    socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
         page = b"""<input id="name"><button id="add">Add</button><button id="clear">Clear</button>
@@ -1274,6 +1324,42 @@ HTTPServer(("127.0.0.1",4173), Server).serve_forever()
                 if expected is not None:
                     self.assertEqual(report["viewports"][0]["checks"][expected]["failure_reason"],
                                      "text_mismatch", report)
+
+        from execution.browser import needs_disposable_storage, observes_page_reload
+        first = {"type": "expect_text_exact", "selector": "#items", "text": "Lemon"}
+        second = dict(first, text="Lemon\nOrange")
+        sequence = [{"type": "fill", "selector": "#name", "text": "Lemon"},
+                    {"type": "click", "selector": "#add"}, first, {"type": "fill", "selector": "#name", "text": "Orange"},
+                    {"type": "click", "selector": "#add"}, second, {"type": "navigate", "path": "/"}, second]
+        plain = BrowserCheck(actions=sequence, viewports=[390])
+        self.assertFalse(observes_page_reload(plain.model_dump()))
+        self.assertTrue(needs_disposable_storage(plain.model_dump()))
+        for steps in (sequence[:3] + sequence[5:], sequence[:5] + [first, sequence[6], first],
+                      sequence[:6] + [dict(sequence[6], path="/elsewhere"), second],
+                      sequence[:6] + [first] + sequence[6:]):
+            self.assertFalse(needs_disposable_storage(BrowserCheck(actions=steps).model_dump()))
+        for suffix in ([first], [dict(second, type="expect_text")], [dict(second, selector="#different")],
+                       [{"type": "click", "selector": "#add"}, second]):
+            self.assertFalse(needs_disposable_storage(BrowserCheck(actions=sequence[:-1] + suffix).model_dump()))
+        for body, passed in ((script, True), (script.replace(b'localStorage.setItem("recipes", JSON.stringify(names));',
+                                                            b""), False)):
+            report, _ = check_browser(sandbox, {"index.html": page, "app.js": body}, plain)
+            self.assertIs(report["passed"], passed, report)
+
+        # Both versions support persistence. Only the guarded version can also
+        # interact when even the initial storage property access throws.
+        guarded = (script.replace(b"let names = JSON.parse", b"let names = []; try { names = JSON.parse")
+                   .replace(b'|| "[]");', b'|| "[]"); } catch {}')
+                   .replace(b"localStorage.setItem(", b"try { localStorage.setItem(")
+                   .replace(b"stringify(names));", b"stringify(names)); } catch {}"))
+        for source, passed in ((script, False), (guarded, True)):
+            report, png = check_browser(sandbox, {"index.html": page, "app.js": source}, fallback)
+            self.assertIs(report["passed"], passed, report)
+            if passed:
+                self.assertEqual(report.get("storage_fallback"), "verified")
+            else:
+                self.assertIsNone(png)
+                self.assertEqual(report["error"], "storage_fallback_failed")
 
     def test_sqlite_list_rejects_a_store_that_only_survives_page_reload(self):
         from orchestration.browser_server_form import parse_server_append_form

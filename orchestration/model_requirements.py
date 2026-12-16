@@ -37,7 +37,7 @@ _CREDENTIAL = re.compile(
 
 
 async def refresh_context(gateway, budget):
-    """Refresh a stale Desktop observation before choosing how much evidence to retain."""
+    """Refresh expired resource observations before choosing how much evidence to retain."""
     if isinstance(gateway, Gateway) and gateway.resources and gateway.resources.planning_refresh_due:
         try:
             async with asyncio.timeout(budget.deadline - time.monotonic()):

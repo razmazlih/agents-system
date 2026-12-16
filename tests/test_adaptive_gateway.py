@@ -245,6 +245,32 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
             result = await self.generate(gateway, requirements=retry)
             self.assertEqual((result.model, requests[-1]["keep_alive"]), (STRONG, expected))
 
+    async def test_context_planning_reobserves_expired_residency_before_dropping_evidence(self):
+        from orchestration.model_requirements import refresh_context
+
+        loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,
+                   "context_length": 4096}]
+        gateway = make_gateway(lambda _: self.fail("Sizing cannot dispatch inference"),
+                               available=19_000, loaded=loaded, pinned_model=STRONG)
+        budget = RunBudget()
+
+        def limit():
+            return gateway.request_output_limit("engineer", RouteRequest("coding"), 1700, 3600, budget, minimum=1024)
+
+        await gateway.refresh_local_models()
+        original = limit()
+        self.assertGreater(original, 0)
+        gateway.resources._refreshed_at -= 10
+        self.assertEqual(limit(), 0)
+        await refresh_context(gateway, budget)
+        self.assertEqual(limit(), original)
+        self.assertFalse(gateway.resources.planning_refresh_due)
+        loaded.clear()
+        gateway.resources._refreshed_at -= 10
+        await refresh_context(gateway, budget)
+        self.assertEqual(limit(), 0)
+        self.assertEqual(budget.calls, 0)
+
     async def test_warm_route_satisfies_routine_action_without_unnecessary_thinking(self):
         requests = []
         loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,

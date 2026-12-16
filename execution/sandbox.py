@@ -352,12 +352,12 @@ class ContainerSandbox:
             raise _fail("invalid_command", "Command is outside the configured execution profile")
         if program == "browser" and len(args) == 1:
             try:
-                from .browser import observes_page_reload
+                from .browser import needs_disposable_storage
                 from .browser_driver import BROWSER_DRIVER, STORAGE_BROWSER_DRIVER
             except ImportError:
                 raise _fail("sandbox_unavailable", "The browser runner is unavailable") from None
             check = self._browser_spec(args[0])
-            driver = STORAGE_BROWSER_DRIVER if observes_page_reload(check.model_dump()) else BROWSER_DRIVER
+            driver = STORAGE_BROWSER_DRIVER if needs_disposable_storage(check.model_dump()) else BROWSER_DRIVER
             return ("python3", "-I", "-S", "-B", "-c", driver, args[0])
         if program == "document-parser" and args in (["pdf"], ["docx"]):
             from .document_parser import DRIVER_NAME

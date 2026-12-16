@@ -165,7 +165,11 @@ class ResourceManager:
 
     @property
     def planning_refresh_due(self):
-        return self._desktop is not None and self._desktop.needs_sample
+        if self._desktop is not None:
+            return self._desktop.needs_sample
+        # After a long generation the native inventory may have expired.
+        # Reobserve it before sizing, never extend a stale residency credit.
+        return time.monotonic() - self._refreshed_at >= self._refresh_seconds
 
     @property
     def context_limit(self):

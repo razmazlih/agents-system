@@ -1468,6 +1468,10 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(asks_for_page_replay("שמור את הנתונים אחרי רענון."))
         self.assertTrue(asks_for_page_replay("Build a list. Retain the records across a reload."))
+        self.assertTrue(asks_for_page_replay("הבחירות יישמרו גם לאחר רענון הדף."))
+        self.assertTrue(asks_for_page_replay("The revised table must survive a page reload."))
+        self.assertFalse(asks_for_page_replay("הבחירות לא נשמרות לאחר רענון הדף."))
+        self.assertFalse(asks_for_page_replay("The revised table must not survive a reload."))
         self.assertFalse(asks_for_page_replay("Build a list. Do not keep records after a refresh."))
         self.assertFalse(asks_for_page_replay("Build a list. Keep records until the page resets after a reload."))
         self.assertFalse(asks_for_page_replay("Build an app. Show the welcome screen after a reload."))
@@ -1523,6 +1527,22 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(InvalidReport, "reload the same page"):
             check(setup + clear + [["navigate", "/"], ["expect_text_exact", "#items", "2"]])
         check(setup + [["navigate", "/"], ["expect_text_exact", "#items", "2"]] + clear)
+
+    def test_generated_reload_assertions_require_a_live_change_in_the_original_step(self):
+        from orchestration.browser_persistence import add_page_replay
+
+        click = {"type": "click", "selector": "#restore"}
+        assertion = {"type": "expect_text_exact", "selector": "#mode", "text": "Edited"}
+        page = {"type": "navigate", "path": "/work"}
+        plan = {"actions": [click, assertion, page, assertion], "path": "/work"}
+        result = add_page_replay(plan, limit=20)
+        self.assertEqual(result["actions"], [
+            dict(click, type="click_expect_change", result_selector="#mode", text="Edited"), page, assertion])
+        for steps in ([click, assertion, page, dict(assertion, text="Other")],
+                      [click, assertion, dict(page, path="/"), assertion],
+                      [assertion, *plan["actions"]]):
+            invalid = dict(plan, actions=steps)
+            self.assertEqual(add_page_replay(invalid, limit=20), invalid)
 
     def test_checked_text_submission_supplies_missing_page_replay(self):
         goal = ("Build an interactive browser app for a recipe box. Enter a recipe name and click Add. "
@@ -1806,6 +1826,20 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([e["path"] for e in edits], ["index.html", "style.css"])
         self.assertEqual(tools, [True, False, True, False])
 
+        async def closed_file(**kwargs):
+            payload = json.loads(kwargs["prompt"])
+            self.assertNotIn("workspace", payload)
+            self.assertCountEqual(payload["allowed_source_files"], design["source_files"])
+            if payload["target_file"] == "index.html":
+                self.assertEqual(payload["design"]["browser"]["actions"], [["expect_text", "h1", "Verified"]])
+            return await generate(**kwargs)
+
+        runner.gateway.generate = closed_file
+        await runner._implementation(EngineeringPlan().nodes[1],
+                                     "Deliver exactly two source files: index.html and style.css.",
+                                     design, {"files": [], "wheels": []}, RunBudget(), lambda *_: None)
+        self.assertEqual(tools[-2:], [False, False])
+
     async def test_incremental_source_resume_preserves_completed_files_and_design_binding(self):
         from copy import deepcopy
 
@@ -1919,6 +1953,19 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                          ["expect_value_exact", "fill", "click_expect_change", "expect_value_exact"])
         with self.assertRaises(InvalidReport):
             check(start + [["click", "#calculate"], ["expect_value_exact", "#units", "12"]])
+        with self.assertRaisesRegex(InvalidReport, "expect_value_exact"):
+            check(start + [click, ["click_expect_change", "#restore", "#units", "0"]])
+        reset = check(start + [click, ["click", "#restore"], ["expect_value_exact", "#units", "0"]])
+        self.assertEqual(reset["browser"]["actions"][-1]["type"], "expect_value_exact")
+        restore = ["click_expect_change", "#restore", "#units", "3"]
+        change = check(start + [click, restore])["browser"]["actions"]
+        self.assertEqual(change[-2:], [{"type": "click", "selector": "#restore"},
+                                       {"type": "expect_value_exact", "selector": "#units", "text": "3",
+                                        "require_change": True}])
+        with self.assertRaisesRegex(InvalidReport, "editable field"):
+            check(start + [click, ["fill", "#units", "8"], restore])
+        with self.assertRaisesRegex(InvalidReport, "editable field"):
+            check(start + [click, ["expect_text_exact", "#units", "3"]])
         for prompt, enabled in ((goal, True), ("בנה טופס עם שדה קלט", True), ("Build a timer.", False)):
             self.assertEqual("expect_value_exact" in json.dumps(_static_plan_schema(4, goal=prompt)), enabled)
 
@@ -2306,6 +2353,47 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(literal[1], ["click_expect_change", "#add", "#names", "Name recorded"])
         sorted_result = _scenario_browser_proposal(draft, goal + " Sort the names alphabetically.")
         self.assertEqual(sorted_result["browser"]["actions"], literal)
+
+    def test_accumulation_keeps_first_interaction_and_checks_distinct_retained_values(self):
+        from orchestration.browser_list import retained_submission
+        actions = [{"selector": "#title", "type": "fill", "text": "Orange"},
+                   {"selector": "#insert", "type": "click_expect_change", "result_selector": "#shelf",
+                    "text": "Orange"}]
+        goal = "Add each book to the list #shelf and show the counter in #size starting at zero."
+        proof = retained_submission(goal, actions, limit=12)
+        self.assertEqual(proof[:2], actions)
+        self.assertEqual([a["text"] for a in proof if a["selector"] == "#size"], ["1", "2"])
+        first, other = [a["text"] for a in proof if a["type"] == "fill"]
+        self.assertNotEqual(first, other)
+        self.assertEqual([a["text"] for a in proof if a["selector"] == "#shelf"], [first, other])
+        for brief in ("Show each book independently.", goal + " Click once.", "Do not append more titles.",
+                      goal + " No additional interactions.", goal + " Use only this sequence."):
+            self.assertIs(retained_submission(brief, actions, limit=12), actions)
+        self.assertIs(retained_submission(goal, actions, limit=6), actions)
+        self.assertIs(retained_submission(goal, proof, limit=24), proof)
+        echo = [actions[0], dict(actions[1], result_selector="#latest")]
+        self.assertIs(retained_submission(goal + " Mirror the newest addition in #latest.", echo, limit=12), echo)
+        leaf = [actions[0], dict(actions[1], result_selector="#shelf > :last-child")]
+        self.assertIs(retained_submission(goal, leaf, limit=12), leaf)
+
+    def test_corroboration_preserves_and_rechecks_the_original_operator_sequence(self):
+        from orchestration.browser_list import corroborate_append
+        from orchestration.engineering import _check_browser_behavior, _operator_browser_actions
+        goal = ('Append each entry to the list #notes and keep previous items. '
+                'Fill #entry with "Field trip", click #keep, and expect "Field trip" in #notes.')
+        expected = _operator_browser_actions(goal)
+        self.assertEqual(len(expected), 3)
+        plan = {"browser": {"server": "static", "actions": [expected[0],
+            {"type": "click_expect_change", "selector": "#keep", "result_selector": "#notes", "text": "Field trip"}]}}
+        _check_browser_behavior(goal, plan["browser"], expected)
+        probes = corroborate_append(goal, plan, limit=12)
+        self.assertEqual(probes["browser"]["actions"][:2], plan["browser"]["actions"])
+        self.assertGreater(len(probes["browser"]["actions"]), 2)
+        self.assertEqual(probes, corroborate_append(goal, plan, limit=12))
+        with self.assertRaises(InvalidReport):
+            _check_browser_behavior(goal, probes["browser"], expected)
+        service = {"browser": dict(plan["browser"], server="python")}
+        self.assertIs(corroborate_append(goal, service, limit=12), service)
 
     async def test_fresh_append_request_builds_its_checks_without_a_model_draft(self):
         async def unexpected(**_kwargs):
@@ -3902,6 +3990,41 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertIn("count * 2", result[1]["content"])
         self.assertEqual(len(calls), 1)
 
+    async def test_repair_localizes_the_observed_script_error_only_to_the_rejected_draft(self):
+        from orchestration.browser_submit_repair import script_fault, script_fault_excerpt
+        source = "var label = 3;\nfunction label(){return 2}\nconst x = label();"
+        fault = {"path": "ui.js", "kind": "TypeError", "line": 3}
+        row = {"failed_checks": ["click_expect_change"], "script_error": fault}
+
+        def evidence(*rows):
+            return json.dumps({"browser": {"error": "browser_assertion_failed", "viewports": rows}})
+
+        self.assertIsNone(script_fault(evidence(row), {"other.js": source}))
+        self.assertIsNone(script_fault(evidence(row, dict(row, script_error=dict(fault, line=2))), {"ui.js": source}))
+        self.assertIsNone(script_fault(evidence(row), {"ui.js": "short"}))
+        excerpt = script_fault_excerpt(source, script_fault(evidence(row), {"ui.js": source}))
+        self.assertIn("const x", excerpt["near_failed_line"])
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertEqual(data["script_error"]["possible_redeclarations"], {"label": [1, 2]})
+            self.assertEqual(data["script_error"]["statement"], "const x = label();")
+            self.assertEqual(data["current_source"], source)
+            return SimpleNamespace(text=json.dumps({"replacements": [{"old": "var label", "new": "var count"}]}),
+                                   provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await adapter.prepare("Repair the widget", [], "engineering", budget, emit)
+        design = {"browser": BROWSER, "source_files": ["index.html", "ui.js"], "single_file": False}
+        result = await adapter._implementation(plan.nodes[2], "Repair the widget", design,
+                                                {"files": [], "wheels": []}, budget, emit,
+                                                previous=[HTML, {"path": "ui.js", "content": source,
+                                                                 "expected_sha256": None}], failure=evidence(row))
+        self.assertEqual(result[0], HTML)
+        self.assertEqual(result[1]["content"], source.replace("var label", "var count"))
+
     async def test_rejected_focused_repair_switches_to_complete_source_edits(self):
         script = {"path": "app.js", "content": 'let status = "Pending";', "expected_sha256": None}
         failure = json.dumps({"browser": {"error": "browser_assertion_failed"}, "failed_actions": [
@@ -4180,6 +4303,20 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertEqual(rejected.exception.code, "checks_failed")
         broker.call.assert_not_awaited()
 
+    def test_storage_fallback_requires_matching_proof_on_current_and_retained_checks(self):
+        check = {"require_storage_fallback": True}
+        request = {"test_only": True, "browser": check}
+        result = {"ok": True, "source_sha256": "a" * 64,
+                  "verification_sha256": verification_digest("one", request, [check])}
+        verified = {"passed": True, "storage_fallback": "verified"}
+        for current, retained in ((verified, {"passed": True}), ({"passed": True}, verified)):
+            with self.assertRaises(ExecutionError) as error:
+                EngineeringRun._check_evidence("one", request, [check],
+                                               {**result, "browser": current, "browser_replays": [retained]})
+            self.assertEqual(error.exception.code, "invalid_evidence")
+        EngineeringRun._check_evidence("one", request, [check],
+                                       {**result, "browser": verified, "browser_replays": [verified]})
+
     async def test_durable_backend_contract_follows_the_request_and_requires_broker_proof(self):
         goal = "שמור את הרשומות במסד נתונים גם לאחר הפעלה מחדש של השרת"
         self.assertTrue(EngineeringRun._requires_service_state(goal, None))
@@ -4260,11 +4397,28 @@ function render() { output.textContent = price.value * quantity.value; }
         malformed = '{"files": [{"path": "index.html", "content": "<input>"},'
         with self.assertRaisesRegex(InvalidReport, "valid file envelope"):
             _one_source_proposal(malformed, "index.html")
+        single = json.dumps({"type": "file", "path": "ui.mjs", "content": "export const x = 1;"})
+        self.assertEqual(_one_source_proposal(single, "ui.mjs")["edits"][0]["content"], "export const x = 1;")
+        for malformed in (single + "\n" + single, single.replace("ui.mjs", "other.mjs")):
+            with self.assertRaises(InvalidReport):
+                _one_source_proposal(malformed, "ui.mjs")
 
     def test_source_proposal_selects_only_an_unambiguous_labeled_block(self):
         page = "```html\n<p>Example</p>\n```"
         script = "```javascript\nconst total = 0;\n```"
         styles = "```css\np { margin: 0 }\n```"
+        for extra in ("\n```\n```\n```", "\n```\n\n```  \n"):
+            self.assertEqual(_one_source_proposal(styles + extra, "theme.css")["edits"][0]["content"],
+                             "p { margin: 0 }\n")
+        with self.assertRaises(InvalidReport):
+            _one_source_proposal(styles + "\n```\n.hidden { display:none }\n```", "theme.css")
+        wrapped = {"file_path": "ui.js", "content": "let n = 1;"}
+        self.assertEqual(_one_source_proposal(json.dumps(wrapped), "ui.js")["edits"][0]["content"],
+                         wrapped["content"])
+        for bad in (dict(wrapped, file_path="else.js"), dict(wrapped, path="ui.js"),
+                    dict(wrapped, action="execute")):
+            with self.assertRaises(InvalidReport):
+                _one_source_proposal(json.dumps(bad), "ui.js")
         separated = "\n\n".join((page, script, styles))
         self.assertEqual(_one_source_proposal(separated, "app.js"),
                          {"edits": [{"path": "app.js", "content": "const total = 0;\n"}]})
@@ -4273,6 +4427,17 @@ function render() { output.textContent = price.value * quantity.value; }
                 _one_source_proposal(ambiguous, "app.js")
         with self.assertRaisesRegex(InvalidReport, "one complete source block"):
             _one_source_proposal(separated, "server.py")
+        code = "const stop = false;\n"
+        labeled = "ui/start.mjs\n" + code
+        for proposed, expected in (
+            ("```\n" + labeled + "```", code),
+            ("```js\n" + labeled + "```", labeled),
+            (labeled, labeled),
+            ("```\nstart.mjs\n" + code + "```", "start.mjs\n" + code),
+        ):
+            with self.subTest(proposed=proposed):
+                edit = _one_source_proposal(proposed, "ui/start.mjs")["edits"][0]
+                self.assertEqual(edit["content"], expected)
 
     def test_source_proposal_rejects_an_html_document_in_a_stylesheet(self):
         html = "<!DOCTYPE html>\n<html><body>Example</body></html>"
@@ -4282,6 +4447,11 @@ function render() { output.textContent = price.value * quantity.value; }
                 _one_source_proposal(proposal, "app.css")
         css = 'p::before { content: "<html>"; }'
         self.assertEqual(_one_source_proposal(css, "app.css")["edits"][0]["content"], css + "\n")
+        for value in ("<style>h1 {color:blue}</style>", "<script>void 0</script>"):
+            with self.assertRaises(InvalidReport):
+                _one_source_proposal(value, "panel.js")
+        script = 'const markup = "<style></style>";'
+        self.assertEqual(_one_source_proposal(script, "panel.js")["edits"][0]["content"], script + "\n")
 
     async def test_adaptive_followup_verifier_sees_unchanged_controls_without_answers(self):
         from execution.web_builds import REACT
@@ -4733,7 +4903,10 @@ function render() { output.textContent = price.value * quantity.value; }
             self.assertEqual(data["observed_failed_transition"], transition)
             self.assertEqual(data["siblings"][0]["path"], "index.html")
             self.assertFalse(kwargs["json_object"])
-            if transition["observed_text"] == action["text"]:
+            if transition["failure_reason"] == "text_mismatch":
+                self.assertEqual(data["current_source"], source)
+                self.assertIn("observed output", kwargs["system"])
+            elif transition["observed_text"] == action["text"]:
                 self.assertEqual(data["current_source"], source)
                 self.assertIn("already had the exact expected text before the click", kwargs["system"])
             else:
@@ -4744,7 +4917,8 @@ function render() { output.textContent = price.value * quantity.value; }
         adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
         adapter._fits = lambda *_args, **_kwargs: True
         plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
-        for observed in ("0", "1"):
+        for observed in ("0", "1", "Items 1"):
+            transition["failure_reason"] = "text_mismatch" if observed == "Items 1" else "text_unchanged"
             transition["observed_text"] = observed
             failure = json.dumps({"browser": {"error": "browser_assertion_failed"}, "failed_actions": [transition]})
             edits = await adapter._implementation(

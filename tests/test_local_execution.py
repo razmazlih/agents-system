@@ -1,6 +1,7 @@
 """Local acceptance preflight, attributed results and chat call limits."""
 
 import json
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,7 +10,11 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from backend.runtime import INSTANCE_LOCK, InstanceLock
+from execution.protocol import fingerprint
 from models import Gateway
+from scripts import accept_expenses, accept_website
+from scripts.accept_development import ObservedDelivery
+from scripts.static_preview import fetch_static_preview
 from scripts import accept_local_execution as gate
 from scripts.acceptance_profile import AcceptanceProfile
 
@@ -106,6 +111,87 @@ class LocalExecutionAcceptanceTests(unittest.TestCase):
         result["detail"]["transport"] = "injected"
         with self.assertRaisesRegex(gate.repository.CriterionFailed, "local_model_provenance"):
             gate.provenance(row, [result], "local:tag")
+
+
+class ExpensePreviewTests(unittest.IsolatedAsyncioTestCase):
+    def test_random_challenge_proves_a_real_update_and_changes_the_filter_match(self):
+        with patch("scripts.accept_expenses.secrets.randbelow", side_effect=[45, 0, 0]):
+            persistent, search = accept_expenses.challenge(search=True)
+        amounts = [a.text for a in persistent.actions if getattr(a, "selector", None) == "#amount"]
+        self.assertNotEqual(amounts[0], amounts[-1])
+        matches = [a.text for a in search.actions if getattr(a, "selector", None) == "#expenses > :only-child"]
+        self.assertEqual(len(matches), 3)
+        self.assertEqual(matches[0], matches[2])
+        self.assertNotEqual(matches[0], matches[1])
+        terms = [a.text for a in search.actions if getattr(a, "selector", None) == "#search"]
+        for term, match in zip(terms[1:3], matches[1:3]):
+            self.assertNotIn(term, match)
+            self.assertIn(term.lower(), match.lower())
+
+    def setUp(self):
+        self.service = ObservedDelivery()
+        self.addCleanup(self.service.close)
+        self.files = {"index.html": b"<p>Calendar</p>", "app.js": b"void 0", "styles.css": b"p {color: red}"}
+
+    def issue(self, storage):
+        revision = "3" * 32
+        binding = json.dumps(["one", "chat", revision], separators=(",", ":"))
+        scope = sha256(binding.encode()).hexdigest() if storage else None
+        delivery = self.service.publish("one", self.files, isolated_storage=storage, storage_scope=scope)
+        delivery.update(revision=revision, source_sha256=fingerprint(self.files))
+        return delivery, self.service.last_preview
+
+    async def test_bound_storage_and_opaque_policies_cannot_substitute_for_each_other(self):
+        delivery, observed = self.issue(True)
+        files, policies = await fetch_static_preview(delivery, observed, "one", "chat")
+        self.assertEqual(files, self.files)
+        self.assertEqual(set(policies), set(files))
+        with self.assertRaisesRegex(accept_website.Failed, "preview_isolation"):
+            await accept_website.fetch_delivery(delivery, observed[0])
+        for change, project, chat, code in (
+                ({}, "two", "chat", "expense_publication_binding"),
+                ({}, "one", "next", "expense_publication_binding"),
+                ({"revision": "4" * 32}, "one", "chat", "expense_publication_binding"),
+                ({"parent_revision": delivery["revision"]}, "one", "chat", "expense_revision_identity"),
+                ({"preview_url": "http://wrong.invalid/"}, "one", "chat", "preview_origin"),
+                ({"sha256": "0" * 64}, "one", "chat", "archive_digest"),
+                ({"source_sha256": "0" * 64}, "one", "chat", "project_fingerprint")):
+            with self.subTest(change=change, project=project, chat=chat), self.assertRaisesRegex(accept_website.Failed, code):
+                await fetch_static_preview({**delivery, **change}, observed, project, chat)
+        opaque, other = self.issue(False)
+        self.assertEqual(await fetch_static_preview(opaque, other, "one", "chat"), (self.files, None))
+        with self.assertRaisesRegex(accept_website.Failed, "expense_publication_binding"):
+            await fetch_static_preview(opaque, observed, "one", "chat")
+        with self.assertRaisesRegex(accept_website.Failed, "issued_local_delivery"):
+            await fetch_static_preview(delivery, other, "one", "chat")
+
+    async def test_expense_preview_checks_the_actual_wrapper_assets_and_denials(self):
+        delivery, observed = self.issue(True)
+        real = self.service.response
+
+        def altered(headers, target, **kwargs):
+            status, content, policy = real(headers, target, **kwargs)
+            if code == "preview_isolation" and target.startswith("/p/") and status == 200:
+                content = content.replace(b"<iframe ", b"<iframe hidden ")
+            host = headers.get("Host", "").partition(".")[0]
+            dest = headers.get("Sec-Fetch-Dest")
+            if status == 404 and ((case == "navigation" and dest == "document")
+                                  or (case == "host" and dest == "iframe" and len(host) == 52
+                                      and target.endswith("/index.html") and target.split("/")[1] in observed[0])
+                                  or (case == "zip" and target.endswith(".zip") and len(host) == 52)):
+                return 200, b"unexpected", policy
+            if status == 200 and dest == "script" and code == "preview_archive_divergence":
+                content += b"\n"
+            if status == 200 and dest == "style" and code == "delivered_document_policy":
+                policy = {**policy, "Access-Control-Allow-Origin": "*"}
+            return status, content, policy
+
+        with patch.object(self.service, "response", side_effect=altered):
+            for case in ("preview_isolation", "navigation", "host", "zip", "preview_archive_divergence",
+                         "delivered_document_policy"):
+                code = "expense_origin_escape" if case in {"navigation", "host", "zip"} else case
+                with self.subTest(case=case), self.assertRaisesRegex(accept_website.Failed, code):
+                    await fetch_static_preview(delivery, observed, "one", "chat")
 
 
 class ChatCallLimitTests(unittest.IsolatedAsyncioTestCase):

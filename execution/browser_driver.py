@@ -10,6 +10,7 @@ BROWSER_DRIVER = f"STATIC_PREVIEW_POLICY = {_STATIC_POLICY!r}\n" + r'''
 import base64
 import ctypes
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -27,6 +28,24 @@ import time
 ORIGIN = "http://127.0.0.1:4173"
 HEIGHT = 800
 PRIVATE_INPUT_CHECKS = ("expect_value_exact", "expect_checked")
+
+
+def script_diagnostic(details):
+    # Never copy an exception message, URL, stack, argument or field into
+    # the receipt. The host can match the path digest only to staged source.
+    kind = (details.get("exception") or {}).get("className")
+    if kind not in ("Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError"):
+        return None
+    frame = ((details.get("stackTrace") or {}).get("callFrames") or [{}])[0]
+    url = frame.get("url") or details.get("url") or ""
+    line = frame.get("lineNumber", details.get("lineNumber"))
+    if not url.startswith(ORIGIN + "/") or type(line) is not int or not 0 <= line < 60000:
+        return None
+    path = url[len(ORIGIN) + 1:] or "index.html"
+    if (not re.fullmatch(r"[a-zA-Z0-9_./-]{1,160}", path)
+            or any(part in {"", ".", ".."} for part in path.split("/"))):
+        return None
+    return {"kind": kind, "line": line + 1, "path_id": hashlib.sha256(path.encode()).hexdigest()}
 EVIDENCE = Path("/tmp/relay-controller/browser-evidence")
 EXACT_TEXT = r"""
 var visible = element => element && element.checkVisibility({
@@ -135,6 +154,7 @@ class Chrome:
         self.buffer = b""
         self.sequence = 0
         self.documents = {}
+        self.script_error = None
         self.page = None
         self.frame = None
         self.context = None
@@ -214,6 +234,9 @@ class Chrome:
                         return {}
                     raise BrowserError("browser_command_failed")
                 return reply.get("result", {})
+            if (reply.get("method") == "Runtime.exceptionThrown" and reply.get("sessionId") == self.page
+                    and self.script_error is None):
+                self.script_error = script_diagnostic(reply.get("params", {}).get("exceptionDetails", {}))
             if reply.get("method") == "Network.responseReceived":
                 item = reply.get("params", {})
                 if item.get("type") == "Document" and len(self.documents) < 128:
@@ -265,7 +288,7 @@ class Chrome:
             time.sleep(.05)
         raise BrowserError("navigation_failed")
 
-    def action(self, step):
+    def action(self, step, *, before_click=None):
         if step["type"] == "navigate":
             return True if 200 <= self.navigate(step["path"]) < 400 else "http_status"
         if step["type"] == "click_expect_change":
@@ -306,6 +329,21 @@ class Chrome:
                         const read = key => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, key).get.call(target);
                         if (checkbox) {
                             return (!read('indeterminate') && read('checked') === ACTION.checked) || 'checked_mismatch';
+                        }
+                        if (BEFORE_CLICK !== null) {
+                            // Preserve the original click's first-match semantics
+                            // for repeated row controls. The field stays unique.
+                            const control = document.querySelector(BEFORE_CLICK);
+                            if (!control) return 'selector_missing';
+                            if (control === target) return 'control_not_clickable';
+                            if (control.matches(':disabled') || control.closest('[aria-disabled="true" i]'))
+                                return 'control_disabled';
+                            if (!reachable(control)) return 'control_hidden';
+                            // Sample and dispatch in one isolated evaluation. Only the
+                            // boolean result or a reason code crosses the boundary.
+                            if (read('value') === ACTION.text) return 'value_unchanged';
+                            control.click();
+                            return true;
                         }
                         return read('value') === ACTION.text || 'value_mismatch';
                     }
@@ -367,12 +405,15 @@ class Chrome:
             return true;
         })()"""
         prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; "
+        prefix += "var BEFORE_CLICK = " + json.dumps(before_click) + "; "
         end = min(self.deadline, time.monotonic() + 1.5)
         observed = None
         while time.monotonic() < end:
             observed = self.evaluate(prefix + EXACT_TEXT + script)
             if observed is True:
                 return True
+            if before_click is not None and observed not in ("selector_missing", "control_hidden", "control_disabled"):
+                return observed if isinstance(observed, str) else "page_unavailable"
             if step["type"] in PRIVATE_INPUT_CHECKS and observed in (
                     "control_disabled", "control_hidden", "control_not_fillable", "selector_ambiguous",
                     "selector_invalid", "wrong_document"):
@@ -654,7 +695,7 @@ def wait_for_server(process, deadline):
 def run_actions(chrome, actions, *, ready=True):
     checks = []
     hidden_target = None
-    for step in actions:
+    for index, step in enumerate(actions):
         # Appearance can be checked independently on the same node. Never
         # resume the sequence, read field values or infer a CSS result.
         if (hidden_target is not None and step.get("selector") == hidden_target
@@ -667,7 +708,12 @@ def run_actions(chrome, actions, *, ready=True):
             hidden_target = None
             continue
         if ready:
-            outcome = chrome.action(step)
+            after = actions[index + 1] if index + 1 < len(actions) else {}
+            if (step["type"] == "click" and after.get("type") == "expect_value_exact"
+                    and after.get("require_change")):
+                outcome = chrome.action(after, before_click=step["selector"])
+            else:
+                outcome = chrome.action(step)
             if step["type"] == "fill_click_read_number" and isinstance(outcome, dict):
                 ready = "failure_reason" not in outcome
                 checks.append({"type": step["type"], "passed": ready, **outcome})
@@ -697,6 +743,8 @@ def run_viewport(executable, width, spec, deadline, *, screenshot, save=save_pre
         try:
             chrome.attach()
             chrome.viewport(width)
+            if spec.get("server") == "static":
+                chrome.call("Runtime.enable")
             status = chrome.navigate(spec["path"])
             checks = [{"type": "http_status", "passed": 200 <= status < 400}]
             checks.extend(run_actions(chrome, spec["actions"], ready=checks[0]["passed"]))
@@ -707,6 +755,8 @@ def run_viewport(executable, width, spec, deadline, *, screenshot, save=save_pre
                                or not any(step["type"] in PRIVATE_INPUT_CHECKS for step in spec["actions"])):
                 chrome.screenshot(save)
             row = {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}
+            if not all(item["passed"] for item in checks) and isinstance(chrome.script_error, dict):
+                row["script_error"] = chrome.script_error
             if "observe_selector" in spec and all(check["passed"] for check in checks):
                 text = chrome.probe_text(spec["observe_selector"])
                 if isinstance(text, str):

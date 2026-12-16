@@ -46,6 +46,34 @@ class JobFixture:
 
 
 class DevelopmentEnvironmentTests(unittest.TestCase):
+    def test_acceptance_selects_physical_temp_parent_without_trusting_a_cache_symlink(self):
+        from execution.development import inspect
+        from execution.development_cache import DevelopmentCache
+        from scripts import accept_development as gate
+
+        sources = {name: text.encode() for name, text in FILES.items()}
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve(strict=True)
+            physical = root / "storage"
+            physical.mkdir(mode=0o700)
+            alias = root / "alias"
+            alias.symlink_to(physical, target_is_directory=True)
+            blocked = inspect(sources, DevelopmentCache(alias / "cache"), None)
+            self.assertIn("cache_unsafe", blocked["diagnostics"])
+
+            async def observe(directory, *args, **kwargs):
+                self.assertEqual(directory.parent, physical)
+                plan = inspect(sources, DevelopmentCache(directory / "cache"), None)
+                self.assertFalse(plan["approved"])
+                self.assertIn("authorization_required", plan["diagnostics"])
+                self.assertEqual(plan["status"], "supported")
+
+            with patch.object(gate, "_TEMP_ROOT", alias), patch.object(gate, "exercise", side_effect=observe) as run, \
+                    patch.object(gate, "revision", return_value=("a" * 40, False)):
+                result = gate.measure("acquisition", True, None)
+            run.assert_awaited_once()
+            self.assertEqual(result["status"], "VERIFIED", result.get("reason"))
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
