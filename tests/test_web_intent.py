@@ -19,6 +19,8 @@ class ChatWebIntentTests(unittest.TestCase):
         for prompt in ("Keep the whole chat offline.", "Keep this entire conversation offline.",
                        "From this point onward do not use the web.",
                        "Across this chat please don't search online.",
+                       "From here onwards do not browse.", "אל תצא לרשת בשיחה הנוכחית",
+                       "בשיחה הזאת לא להשתמש בחיפוש באינטרנט",
                        "עד סוף השיחה לא לבדוק שום דבר ברשת", "מהיום ועד סוף השיחה לא לחפש מידע באינטרנט",
                        "לאורך השיחה אין להשתמש ברשת"):
             self.assertTrue(conversation_web_exclusion(prompt))
@@ -28,6 +30,7 @@ class ChatWebIntentTests(unittest.TestCase):
         self.assertFalse(conversation_web_exclusion("Translate: Please keep the whole conversation offline."))
         self.assertFalse(redirects_allowed("Read the index but reject all redirects"))
         self.assertTrue(redirects_allowed("Which browsers support redirects?"))
+        self.assertFalse(redirects_allowed("Check the site but refuse redirects."))
         self.assertFalse(needs_web_research("בדוק ברשת מחירי מנויים בבינג בלבד"))
         self.assertFalse(needs_web_research("Look up local rules solely through CityArchive"))
 
@@ -44,6 +47,7 @@ class ChatWebIntentTests(unittest.TestCase):
             with self.subTest(resource=resource), self.assertRaises(NetworkDenied):
                 public_resource_host("https://events.example" + resource)
         self.assertTrue(public_resource_host("https://events.example/view?page=3&lang=fr"))
+        self.assertTrue(public_resource_host("https://events.example/articles/medical-record-standards"))
         self.assertTrue(needs_web_research("Search online for public transport terms for visitors"))
 
     def test_private_supporting_material_is_not_a_grant_for_search(self):
@@ -94,6 +98,10 @@ class ChatWebIntentTests(unittest.TestCase):
         self.assertIsNone(followup_query("מהן שעות הפתיחה ביום שני?", prompt))
         self.assertIsNone(followup_query("האם יום ראשון נקרא ראשון?", prompt))
         self.assertIsNone(followup_query("מהן שעות הפתיחה ביום ראשון?", "ומה לגבי שם במקום ראשון?"))
+        previous = "מהן שעות הפתיחה ביום ראשון?"
+        self.assertIsNone(followup_query(previous, "ומה לגבי התעודה של גיל דוגמה במוזיאון תלתן?"))
+        for public in ("ומה לגבי שעות הפתיחה של מוזיאון תלתן?", "ומה עם ההנחות של המוזיאון בחיפה?"):
+            self.assertEqual(followup_query(previous, public), f"{previous} {public}")
 
     def test_long_question_and_dated_constraints_keep_a_public_route(self):
         query = ("Which Atlas night trains can a passenger book as of 2031-06-10 in Northport? "

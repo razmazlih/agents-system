@@ -6,7 +6,9 @@ from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 
 from integrations.net import NetworkDenied, decoded_public_text, public_resource_host
-from integrations.public_data import VISITOR_INFO as _VISITOR_INFO, carries_private_data
+from integrations.public_data import (
+    GROUP_DETAIL, THIRD_PARTY as _THIRD_PARTY, VISITOR_INFO as _VISITOR_INFO, ambiguous_recipient, carries_private_data,
+)
 
 
 _OPT_OUT = re.compile(
@@ -14,6 +16,7 @@ _OPT_OUT = re.compile(
     r"without (?:(?:using|accessing|connecting to) )?(?:the )?(?:web|internet|network|browsing|searching)|"
     r"(?:do not|don't|never|no) (?:(?:use|access) (?:the )?(?:web|internet|network)|go online|look online|look .*?up|browse|browsing|search|check online|web search|internet|network))\b|"
     r"(?:בלי|ללא) (?:גישה ל|שימוש ב|בדיקה ב|לבצע |לעשות )?(?:חיפוש|גלישה|ה?אינטרנט|ה?רשת|מקורות חיצוניים)|"
+    r"\b(?:בלי|ללא|לא|אל|אין|אסור)\s+(?:[א-ת]+\s+){1,3}(?:[למב]ה?(?:אינטרנט|רשת)|[ב]?חיפוש)\b|"
     r"\b(?:בלי|ללא|לא|אין|אסור) (?:להשתמש ב|(?:לצאת|להתחבר|להיכנס|לגשת|יציאה) ל)(?:ה?אינטרנט|ה?רשת)\b|"
     r"\b(?:לא|אין|אסור) (?:לחפש|לגלוש|לבדוק)(?: \w+){0,4} ב(?:אינטרנט|רשת|גוגל)\b|"
     r"(?:בלי|ללא|אין צורך|אין) (?:לבדוק|לחפש|לגלוש)\b|אל (?:תבדוק|תבדקי|תחפש|תגלוש|תשתמש|תשלח|תעשה חיפוש)(?:י)?\b|מהידע שלך בלבד"
@@ -160,9 +163,6 @@ _RECORD = re.compile(
     r"פרטי|רשומ[הת]|טופס|קבלה|תעוד[הת]))\b")
 _PUBLISHED = re.compile(
     r"\b(?:official|public|published|government|[הב]?(?:רשמי|ציבורי|ממשלתי)(?:ת|ים|ות)?)\b")
-_THIRD_PARTY = re.compile(
-    r"\b(?:whose|on behalf of|accompanying|in the name of|registered to|issued to|"
-    r"[והש]?(?:מלווה|מלווים|מלוות|מייצג(?:ת|ים|ות)?) את|[וה]?(?:בשמו של|בשמה של|מטעמו של|מטעמה של))\s+\w+")
 _SCOPE_PREFIX = re.compile(
     r"(?:please|hello|hi|hey|בבקשה|היי?|שלום)|"
     r"(?:(?:in|at|near|on|during|for|regarding|about|לגבי)\s+|ב(?=[א-ת]))"
@@ -180,7 +180,7 @@ _NARRATIVE = re.compile(
     r"(?:^|[,;.!?]\s*|\b(?:because|since|as)\s+)(?:i|we)\b|\b(?:i['’]m|we['’]re|אני|אנחנו|אנו)\b|"
     r"\b(?:i|we)\s+(?:\w+ed|have|had|own|lost|took|bought|hold|paid)\b|"
     r"\b(?:[וכבמל]?[כש][א-ת]{2,}תי|[ובכלמ]?(?:חשבוני|דרכוני|כתובתי|כרטיסי|הזמנתי))\b|"
-    r"\b[וכש]*(?:הזמנתי|שילמתי|רכשתי|נסעתי|קיבלתי|הגשתי|הגעתי|שילמנו|רכשנו|הזמנו)\b", re.I)
+    r"\b[וכש]*(?:הזמנתי|הזמנו|(?:שילמ|רכש|נסע|קיבל|הגש|הגע)(?:תי|נו))\b", re.I)
 _DEPENDENT = re.compile(r"\b(?:this|that|those|these|there|here|it|they|them|above|nearby|"
                         r"שם|לשם|משם|כאן|מכאן|הזה|הזאת|האלה|שלה|שלו|עבורו|אותה|אותו|אצלם|הנ[״\"]ל)\b", re.I)
 _PUBLIC_HE_NAME = re.compile(r"\b(?:מוזיאון|ספריית|אוניברסיטת|עיריית|תחנת|רכבת|נמל|משרד)\s+[א-ת]{2,}")
@@ -299,8 +299,15 @@ def _mixed_search_scope(text: str) -> bool:
     for match in _ATTACHMENT.finditer(normalized):
         fragment = normalized[match.end():].strip()
         record = _RECORD.match(fragment)
-        if record and fragment[record.end():].strip(" .,?!") and not _PUBLISHED.search(fragment[:record.end()]):
-            return True
+        if record and not _PUBLISHED.search(fragment[:record.end()]):
+            tail = fragment[record.end():].strip(" .,?!")
+            # A generic booking option qualified by location is different from
+            # a specific attached record. Never exempt owners or identifiers.
+            option = (match[0].strip() == "with" and
+                      re.fullmatch(r"an? (?:[a-z-]+ ){1,2}(?:reservation|booking)", record[0]) and
+                      re.fullmatch(r"(?:in|at|near) [^\W\d_]+(?: [^\W\d_]+){0,2}", tail))
+            if tail and not option:
+                return True
     # Multiple sentences already require individual review. Don't recast
     # subordinate clauses in a long question as a new public request.
     if not _CLAUSE_BREAK.search(text) or _SENTENCES.search(text):
@@ -323,7 +330,7 @@ def _mixed_search_scope(text: str) -> bool:
         # A detached label and value can be as short as two words. Preserve
         # coordinated lists, explicit constraints and ordinary query modifiers.
         elif request(lead) and (marker[0] in ";—–-" or " " in tail and not _COORDINATED.search(tail)):
-            if not (_SCOPE_DETAIL.match(tail) or _BACKGROUND_CONSTRAINT.match(tail)
+            if not (_SCOPE_DETAIL.match(tail) or GROUP_DETAIL.fullmatch(tail) or _BACKGROUND_CONSTRAINT.match(tail)
                     or _SCOPE_PREFIX.fullmatch(tail) or _PUBLIC_TERMS.match(tail) or _VISITOR_INFO.match(tail)):
                 return True
     return False
@@ -414,9 +421,10 @@ _ADDRESS_QUERY = re.compile(
     r"|(?:מה|מהו|מהי|איזה|איזו)\s+(?:שם\s+)?ה?(?:דומיין|מתחם|פרוטוקול|מארח|נתיב|פורט)\b"
     r"|האם\s+(?:ה?(?:קישור|כתובת|לינק)\s+)?(?:משתמשת?\s+ב[-־]?)?(?:https?|תקינ[ה]?)\b)")
 _NO_REDIRECT = re.compile(
-    r"\b(?:no|not|never|don't|without|disable|prevent|avoid|skip|decline|deny|reject|block|"
+    r"\b(?:stay|remain|keep|stick) (?:on|at|within|to) (?:this|the|that) (?:exact |same )?(?:page|url|address)\b|"
+    r"\b(?:no|not|never|don't|without|disable|prevent|avoid|skip|decline|deny|reject|block|refuse|"
     r"[ו]?(?:אל|לא|בלי|ללא|מנע|אסור|חסום|דחה))\s+"
-    r"(?:[\w'-]+\s+){0,5}(?:redirect(?:s|ion|ions|ing)?|ה?הפני(?:ה|ות))\b")
+    r"(?:[\w'-]+\s+){0,5}(?:redirect(?:s|ion|ions|ing)?|ה?הפני(?:ה|ות)|[לב]?(?:עמוד|כתובת|דף) אחר[ת]?)\b")
 
 
 # The automatic path can change engines, reformulate a query and read other
@@ -428,7 +436,7 @@ _QUERY_RESTRICTION = re.compile(
     r"|(?:using|via|through|search|consult|use)\s+(?:only|exclusively|solely)\s+(?:the\s+)?[\w.-]+"
     r"|(?:only|exclusively|solely)\s+(?:via|through|using|on)\s+[\w.-]+"
     r"|(?:רק|בלבד)\s+(?:דרך|באמצעות|בעזרת|באתר)\s+[\w.-]+"
-    r"|(?:only|exclusively|solely|just|never|except|without|רק|בלבד|מלבד|בלי)\s+"
+    r"|(?:only|exclusively|solely|just|never|except|without|ו?רק|בלבד|מלבד|בלי)\s+"
     r"(?:(?:use|using|search|via|through|on|with|the|consult|[במ]?דרך|באמצעות|[במ]מנוע|חיפוש)\s+){0,3}"
     r"[במ]?(?:duckduckgo|bing|google|mwmbl|brave search|yahoo|גוגל|בינג)"
     r"|(?:[במ](?:מנוע|אתר)\s+[\w.-]+|[במ]?(?:duckduckgo|bing|google|mwmbl|brave search|yahoo|גוגל|בינג))"
@@ -479,6 +487,7 @@ def individual_query_review(message: str) -> bool:
     """A standing grant covers a short, impersonal request, not arbitrary surrounding prose."""
     normalized = unicodedata.normalize("NFKC", message)
     return bool(_FIRST_PERSON.search(message) or _NARRATIVE.search(message) or _REPLACEMENT.fullmatch(message.strip())
+                or ambiguous_recipient(normalized)
                 or _SENTENCES.search(message) or len(message.strip()) > SEARCH_QUERY_LIMIT
                 or _SENTENCES.search(normalized) or _mixed_search_scope(normalized) or _quoted_question(message.strip()))
 
@@ -486,6 +495,11 @@ def individual_query_review(message: str) -> bool:
 def followup_query(previous: str, prompt: str) -> str | None:
     """Resolve a literal correction only against the immediately preceding public search."""
     if _mixed_search_scope(prompt):
+        return None
+    # A new owner or beneficiary in a dependent question isn't covered by
+    # the preceding lookup. Keep explicit public place references intact.
+    if any(not _PUBLIC_HE_NAME.fullmatch(m[1].removeprefix("ה"))
+           for m in re.finditer(r"\bשל\s+([א-ת׳'-]+\s+[א-ת׳'-]+)\b", prompt)):
         return None
     correction = _REPLACEMENT.fullmatch(prompt)
     if correction:
@@ -576,9 +590,9 @@ def conversation_web_exclusion(message: str) -> bool:
     command = text.removeprefix("please ").rstrip(".!")
     standing = command.startswith("never ") and _OPT_OUT.fullmatch(command)
     return network_excluded(text) and not translation_payload(message) and bool(standing or re.search(
-            r"\b(?:from (?:now|this point) (?:on|onward[s]?|forward)|for the rest of (?:this|the) (?:chat|conversation)|"
+            r"\b(?:from (?:now|this point|here) (?:on|onward[s]?|forward)|for the rest of (?:this|the) (?:chat|conversation)|"
             r"(?:this|the)(?: (?:current|entire|whole))? (?:chat|conversation)|"
-            r"מעכשיו|מעתה|ו?עד סוף השיחה|(?:בכל|לאורך(?: כל)?) השיחה|בשיחה (?:זו|הזאת))\b", text))
+            r"מעכשיו|מעתה|ו?עד סוף השיחה|(?:בכל|לאורך(?: כל)?) השיחה|בשיחה (?:זו|הזו|הזאת|הנוכחית))\b", text))
 
 
 def explicit_web_lookup(message: str) -> bool:

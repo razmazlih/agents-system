@@ -28,7 +28,8 @@ _PERSON_FIELD = (
     r"name[ ._-](?:first|last|given|family|full|sur)|"
     r"date[ ._-]?of[ ._-]?birth|birth[ ._-]?date|שם (?:פרטי|משפחה))"
 )
-_IDENTITY_FIELD = re.compile(rf"\b(?:{_PERSON_FIELD}|{_REFERENCE_FIELD})(?=\.|\Z)", re.I)
+_PERSONAL_RECORD = r"(?:personal|medical|private)[ _-]?(?:notes?|address|details|records?)"
+_IDENTITY_FIELD = re.compile(rf"\b(?:{_PERSON_FIELD}|{_REFERENCE_FIELD}|{_PERSONAL_RECORD})(?=\.|\Z)", re.I)
 _ASSIGNED_DATA = re.compile(
     rf"(?:^|[\W_])(?:{_PERSON_FIELD}|{_REFERENCE_FIELD}|(?:pass[ _-]?code|otp)(?=\s*[:=])|"
     r"(?:set[-_ ])?cookies?|authorization|(?:access[-_ ])?token|access[-_ ]?key(?=\s*[:=])|session(?:id)?|sid|"
@@ -60,17 +61,60 @@ VISITOR_INFO = re.compile(
     r"ימים|בימי|שעות|שעה|שעת|תאריך|כרטיסים|לוח|זמני|[הבמ]?(?:כניסה|פתיחה|סגירה|מחיר|קבלה)|"
     r"נפתח(?:ת|ים|ות)?|נסגר(?:ת|ים|ות)?|פתוח(?:ה|ים|ות)?|סגור(?:ה|ים|ות)?)\b", re.I,
 )
+# Prose can also arrive in a decoded URL, including navigation and search
+# results. An attributed recipient is not itself a public search term.
+THIRD_PARTY = re.compile(
+    r"\b(?:whose|on behalf of|accompanying|in the name of|belonging to|in favou?r of|"
+    r"(?:registered|issued|assigned|given) (?:to|for)|"
+    r"[והש]?(?:מלווה|מלווים|מלוות|מייצג(?:ת|ים|ות)?) את|[וה]?(?:בשמו של|בשמה של|מטעמו של|מטעמה של)|"
+    r"[לבהש]?(?:מלווה|מייצג(?:ת)?) של|[א-ת]*רש(?:ומ[הת]?|ם|מ[וה]) על שם)\s+\w+|"
+    r"\b[והש]?שייך(?:ת|ים|ות)? ל\w+|"
+    r"\bש[א-ת]{2,}[הו] (?:לו|לה|להם|להן)\b|"
+    r"\b[לבה]?[א-ת]{2,}\s+בשם\s+[א-ת׳'-]+\s+[א-ת׳'-]+\b")
+_RECIPIENT_ROLE = r"(?:patient|visitor|child|student|pupil|guest|customer|client|passenger|travell?er|applicant)"
+# A request for a service with a separate beneficiary can name either a
+# public entity or a person. The original turn and decoded URL values must
+# agree about whether an unattended lookup is safe.
+_UNQUALIFIED_PARTY = re.compile(
+    rf"\bfor\s+(?!(?:a|an|the|all|each|any|{_RECIPIENT_ROLE}s?)\b)([^\W\d_][\w'’-]*\s+"
+    rf"(?!(?:and|or|of|in|on|with|without|for|{_RECIPIENT_ROLE}s?)\b)[^\W\d_][\w'’-]*)"
+    r"\s+(?:in|on|at|after|before|who|when|with)\s+\w+|"
+    r"\b(?:עם|עבור|לטובת|למען)\s+([א-ת׳'-]+\s+[א-ת׳'-]+)"
+    r"(?=\s+(?:אחרי|לאחר|לפני|עם|בעת|כאשר)\s+|\s*[?!.]?$)", re.I)
+GROUP_DETAIL = re.compile(r"עם [א-ת]+(?:ים|ות) ל[א-ת]+(?:ים|ות)[.?!]?$")
 _NAMED_RECIPIENT = re.compile(
-    r"\b(?:patient|visitor|child|student|guest|customer|client)\s+(?:named|called)\s+[\w'-]+|"
+    rf"\b{_RECIPIENT_ROLE}\s+(?:named|called)\s+[\w'-]+|"
     r"\b(?:patient|[לבה]?ה?מטופל(?:ת)?)\s+(?:[\w׳'-]+\s+){1,2}(?:with|who|whose|after|before|עם|אחרי|לאחר|לפני)\b|"
     r"\b(?:(?:עבור|למען|של) ה?מטופל(?:ת)?|למטופל(?:ת)?)\s+(?!(?:עם|בלי|ללא)\b)[א-ת׳'-]+\s+[א-ת׳'-]+\b|"
     r"\b(?:named|called)\s+[\w'-]+(?:\s+[\w'-]+){0,3}\s+(?:who|whose|with)\b|"
     r"\b(?:(?:עבור|למען)\s+[א-ת]+|ל[א-ת]+)\s+בשם\s+[\w׳'-]+(?:\s+[\w׳'-]+){0,3}\s+(?:עם|ש[א-ת]+)\b|"
     r"\b(?:for|to|עבור|למען)\s+[\w׳'-]+(?:\s+[\w׳'-]+){0,2},\s*(?:who|whose|ש[א-ת]{3,})\b")
-_PATIENT_NAME = re.compile(r"\b(?i:patient)\s+(?:[A-Z][a-z'’-]+\s+)[A-Z][a-z'’-]+\b")
+# Preserve the case distinction in running text. Title-cased public program
+# names are ambiguous, while a person named after a role is private context.
+_TITLE_WORD = r"[A-ZÀ-ÖØ-Þ](?:[^\W\d_]|['’-])+"
+_NAME_PAIR = rf"{_TITLE_WORD}\s+{_TITLE_WORD}\b"
+_ROLE_NAME = re.compile(
+    rf"\b(?:(?i:patient)|{_RECIPIENT_ROLE})\s+(?:(?:[\w'-]+\s+){{0,5}}(?:with|of|by|for|to)\s+)?{_NAME_PAIR}")
+# The personal association matters even when the document has no labelled
+# field and the rest of the question only asks for public information.
+_PERSONAL_ITEM = r"(?:documents?|tickets?|vouchers?|records?|referrals?|appointments?|permits?|certificates?|receipts?|bookings?|reports?)"
+_ATTRIBUTED_ITEM = re.compile(
+    rf"\b(?i:{_PERSONAL_ITEM})\s+(?:(?:[a-z]+ed\s+)?(?:of|from|for|to)|bearing the name)\s+{_NAME_PAIR}|"
+    rf"\b(?i:with|via|using)\s+(?:(?:the|an?)\s+)?{_PERSONAL_ITEM}\s+of\s+\w+\s+\w+|"
+    rf"\b{_NAME_PAIR}['’]s\s+(?:[\w'-]+\s+){{0,2}}{_PERSONAL_ITEM}\b|"
+    r"\b[לבוה]?ה?(?:כרטיס|מסמך|אישור|תעודה|קוד|הזמנה|הפניה|רשומה|חסות[וה]?)\s+"
+    r"(?:של|ש[א-ת]{3,})\s+[א-ת׳'-]+\s+[א-ת׳'-]+\b")
+# A role can introduce a recipient even when the name is lowercase, in
+# another script or surrounded by explanatory prose. Look for adjacent
+# words rather than treating a prepositional phrase as an identity.
+_PARTICIPANT = r"(?:מטופל|נוסע|תלמיד|לקוח|אורח|מועמד|סטודנט|מבקר|ילד)(?:ה|ת)?"
+_RECIPIENT_WORD = (r"(?!(?:with|without|at|on|in|for|to|of|by|from|and|or|under|over|the|a|an|"
+                   r"עם|ללא|בלי|או|אחרי|לפני|על|של|ליד)\b)[^\W\d_][\w׳'’-]*")
 _BENEFICIARY = re.compile(
-    r"\b(?:(?:for|of|to|about)\s+(?:the\s+)?patient|(?:עבור|של|על|לגבי)\s+ה?מטופל(?:ת)?)\s+"
-    r"(?!(?:with|without|עם|ללא|בלי)\b)[^\W\d_][\w׳'’-]*\s+[^\W\d_][\w׳'’-]*\b", re.I)
+    rf"\b(?:(?:for|of|to|about)\s+(?:(?:the\s+)?patient|(?:an?\s+)?{_RECIPIENT_ROLE})"
+    rf"(?P<association>\s+(?:[\w'’-]+\s+){{1,4}}(?:with|by))?|"
+    rf"(?:(?:עבור|לטובת|למען|של|על|לגבי)\s+ה?|ל){_PARTICIPANT})"
+    rf"\s+{_RECIPIENT_WORD}\s+{_RECIPIENT_WORD}\b", re.I)
 _PERSONAL_DETAIL = re.compile(
     r"\b(?:for|about|with|of)\s+(?:(?:a|the)\s+)?(?:[\w'-]+\s+){1,2}"
     r"[A-Z][a-z'’-]+\s+[A-Z][a-z'’-]+\s+(?:with|who|whose|after|before)\b|"
@@ -78,8 +122,9 @@ _PERSONAL_DETAIL = re.compile(
     r"\b(?i:surname|forename|last name|first name|שם משפחה|שם פרטי)\s+[^\W\d_]+(?=\s*(?:$|[?.!,;&/]))")
 _ATTACHED_VALUE = re.compile(
     r"\b(?i:using|under|via|with|according to|לפי|על פי|באמצעות|עם)\s+"
+    r"(?:(?:the\s+)?[a-z]+\s+of\s+[A-Z][a-z'’-]+\s+[A-Z][a-z'’-]+\b|"
     r"(?:[\w'׳-]+\s+){0,5}(?:[^\W\d_]+\s*:\s*\w+|[A-Z\d]{4,}|"
-    r"(?i:מס[׳']|מזהה|מספר|קוד|שם|כתובת|رقم)\s+(?:[\w'׳-]+\s+){0,2}[\w-]+)(?=\s*(?:$|[?.!,;&/]))")
+    r"(?i:מס[׳']|מזהה|מספר|קוד|שם|כתובת|رقم)\s+(?:[\w'׳-]+\s+){0,2}[\w-]+)(?=\s*(?:$|[?.!,;&/])))")
 _CONTACT_OR_PAYMENT = re.compile(
     r"(?<!\w)(?:(?:card ending(?: in)? |[להב]?כרטיס (?:ה|ש)?מסתיים ב[־ -]?)\d{4}|"
     r"\+\d{1,3}(?:[ .()-]?\d){7,14}|0(?:5\d|[23489])[-_. ]?\d{3}[-_. ]?\d{4}|"
@@ -89,6 +134,7 @@ _CONTACT_OR_PAYMENT = re.compile(
 # A credential-bearing operation followed by a value, or an identified
 # person's records. Public landing pages and ordinary article slugs stay valid.
 _PRIVATE_PATH = re.compile(
+    rf"/[^/]+/[^/]+/{_PERSONAL_RECORD}(?:/|$)|"
     r"(?:^|/)(?:(?:reset[-_/]?password|password[-_/]?reset|magic[-_]?link|api[-_]?key|access[-_]?token|"
     r"signed|passcode|otp)/[^/]+|private/[^/]+/[^/]+|"
     r"(?:users?|patients?|customers?|members?)/[^/]+/(?:appointments?|bookings?|payments?|records?|messages?|"
@@ -99,6 +145,8 @@ def _private_assignment(text: str) -> bool:
     """Inspect just the assigned field, including nested and matrix parameters."""
     if "=" not in text and ":" not in text and "/" not in text:
         return False
+    if re.search(r"[\[(]\s*[\w.-]+\s*[:=]\s*\S+", text):
+        return True
     if "[" in text:
         text = _FIELD_INDEX.sub(r".\1", text)
     for field in _ASSIGNMENT.finditer(text):
@@ -121,22 +169,31 @@ def _private_assignment(text: str) -> bool:
 def carries_private_data(value: str) -> bool:
     """Check decoded public data without returning the matching values to callers."""
     fields = value.replace("+", " ")
+    folded = fields.casefold().replace("’", "'")
     service = " " in fields and VISITOR_INFO.search(fields)
     recipient = " " in fields and any(
-        not fields[item.end():].strip(" \t.?!,;") and not VISITOR_INFO.search(item[0])
+        item["association"] or not fields[item.end():].strip(" \t.?!,;") and not VISITOR_INFO.search(item[0])
         for item in _BENEFICIARY.finditer(fields))
     # Pasted records (including encoded ones in URLs) are data. An unknown key or
     # writing system must not make a nested object safe to forward as free text.
     return bool("{" in fields and (":" in fields or "=" in fields)
                 or "@" in value and _EMAIL_ADDRESS.search(value)
                 or _KEY_VALUE.search(value) or _CONTACT_OR_PAYMENT.search(value)
-                or _PERSONAL_DETAIL.search(fields) or _ATTACHED_VALUE.search(fields)
-                or _NAMED_RECIPIENT.search(fields.casefold().replace("’", "'")) or _PATIENT_NAME.search(fields)
+                or _PERSONAL_DETAIL.search(fields) or _ATTACHED_VALUE.search(fields) or _ATTRIBUTED_ITEM.search(fields)
+                or THIRD_PARTY.search(folded) or _NAMED_RECIPIENT.search(folded) or _ROLE_NAME.search(fields)
                 or recipient or service and _BENEFICIARY.search(fields, service.end())
                 or _ASSIGNED_DATA.search(fields) or _LABELED_ID.search(fields)
                 or _REFERENCE_VALUE.search(fields) or _private_assignment(fields)
                 or "/" in fields and _PRIVATE_PATH.search(fields))
 
 
+def ambiguous_recipient(value: str) -> bool:
+    text = value.replace("+", " ")
+    service = VISITOR_INFO.search(text)
+    return bool(service and any(not (VISITOR_INFO.search(party[0]) or GROUP_DETAIL.fullmatch(party[0]))
+                                for party in _UNQUALIFIED_PARTY.finditer(text, service.end())))
+
+
 def private_parameter(name: str, value: str) -> bool:
-    return bool(_PRIVATE_PARAMETER.search(name) or _OPAQUE_PARAMETER.search(value) or carries_private_data(value))
+    return bool(_PRIVATE_PARAMETER.search(name) or _OPAQUE_PARAMETER.search(value)
+                or carries_private_data(value) or ambiguous_recipient(value))
