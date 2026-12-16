@@ -73,6 +73,20 @@ class RepositoryChecks(unittest.TestCase):
         self.assertTrue(self.call("verify", **scope)["ok"])
         self.assertEqual(len(self.calls), 1)
 
+    def test_import_restriction_needs_a_body_and_is_checked_before_execution(self):
+        scope = dict(self.args, editable_paths=["arithmetic.py"], body_only="midpoint", no_imports=True)
+        with self.assertRaises(ExecutionError):
+            self.call("verify", **dict(scope, body_only=None))
+        files = {"arithmetic.py": "import math\n" + SOURCE, "test_arithmetic.py": TEST}
+        self.broker.dispatch("using-math", "files.import", {"files": files})
+        base = self.broker.dispatch("using-math", "repository.inspect", {})["base"]
+        for op, additions in (("explore", {"kind": "diff"}), ("verify", {})):
+            with self.subTest(op=op), self.assertRaises(ExecutionError) as stopped:
+                self.broker.dispatch("using-math", "repository." + op, dict(scope, base=base, **additions))
+            self.assertEqual(stopped.exception.code, "policy_denied")
+        self.assertFalse(self.calls)
+        self.assertTrue(self.call("verify", **scope)["ok"])
+
     def test_single_pure_conversion_is_only_a_repair_anchor(self):
         src = "def midpoint(left, right):\n    a, b = map(int, left.split(','))\n    return a + b\n"
         test = TEST.replace("midpoint(2, 4)", "midpoint('2,4', 0)")

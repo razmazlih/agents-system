@@ -169,6 +169,105 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(prompt=prompt):
                 self.assertTrue(delivery_intent(prompt, check_workspace=True).discussion)
 
+    async def test_locked_web_sources_require_implementation_evidence_and_exact_starter_paths(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import delivery_intent
+
+        implementation = " Put button #advance and the tide chart in src/Harbor.tsx. Keep tsconfig.json intact."
+        for prompt in (
+            "Build a coastal tide clock for volunteers using Vite." + implementation,
+            "Create a seed exchange register with React. Place the input #variety in src/Seed.tsx. "
+            "Leave package.json and index.html unchanged.",
+            "Build a soil moisture gauge using React. Put input #soil in src/Plot.tsx. "
+            "Button #units changes #legend without changing #soil. Preserve package-lock.json.",
+            "בני אתר לחישוב שטחים ב־React. השאירי את tsconfig.json ו־package.json ללא שינוי.",
+            "צור יישום לקביעת תורים ב־Vite. אל תשנה את index.html ו-package-lock.json.",
+        ):
+            with self.subTest(prompt=prompt), patch("backend.strategy_routing._classify",
+                                                    side_effect=AssertionError("ambiguous build")):
+                choice = await select_strategy(ConversationMessage(prompt=prompt), {"artifact": None, "recent": []},
+                                               gateway=None, capacity=None, limits=None)
+                self.assertEqual((choice.mode, choice.intent, choice.blocker), ("engineering", "build", None))
+                self.assertTrue(delivery_intent(prompt, mode="repository").discussion)
+                for veto in (" Wait for my permission.", " Do not write any files.", " Preserve src/App.tsx.",
+                             " Keep both tests unchanged.", " Change only colors.css.", " בקש ממני אישור."):
+                    self.assertTrue(delivery_intent(prompt + veto, check_workspace=True).discussion, veto)
+
+        for prompt in (
+            "Build a tutorial using Vite." + implementation,
+            "Create a guide to working with React." + implementation,
+            "Build a color mixer, not using React." + implementation,
+            "Create an offline transit map. Avoid using Vite." + implementation,
+            "Build a budget clock for later using Vite." + implementation,
+            "Build a calendar in this repository using React." + implementation,
+            "Build a garden planner. Mention React." + implementation,
+            "Build a field register using Vite. Keep tsconfig.json intact.",
+            'Create a field register using Vite. Quote "input #day in src/Time.tsx". Preserve package.json.',
+            "Create a field register using React. Put button #day in notes.md. Preserve index.html.",
+            "Build a calendar using Vite. Explain how to put input #day in src/Date.tsx. Preserve package.json.",
+            "Create a calendar using React. Put input #day in src/../Time.tsx. Preserve tsconfig.json.",
+            "Create a calendar using Vite. Put button #day in src/Time.tsx. Put notes in docs.md. Preserve index.html.",
+            "בנה אתר ב־React. השאר את index.html ו־src/main.tsx ללא שינוי.",
+            "בנה אתר ב־React. השאר את package.json ו־Tsconfig.json ללא שינוי.",
+            "בנה אתר ב־React. השאר את package.json ו־data.json ללא שינוי.",
+            "בנה אתר ב־React. השאר את package.json ו־index.html ואת הבדיקות ללא שינוי.",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertTrue(delivery_intent(prompt, check_workspace=True).discussion)
+
+    async def test_interaction_between_two_widgets_cannot_infer_a_repository_target(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for prompt in (
+            "Update the website with a second panel. Clicking button #ring copies #dial "
+            "without changing the input or the display.",
+            "עדכני את העמוד כדי להציג היסטוריה. לחיצה על הכפתור החדש #compare מציגה גם את #price "
+            "בלי לשנות את הטיוטה או התוצאה.",
+        ):
+            self.assertTrue(repository_constraints(prompt).blocked)
+            self.assertTrue(delivery_intent(prompt, mode="repository").discussion)
+            for previous in (None, "repository", "engineering"):
+                with self.subTest(prompt=prompt, previous=previous), patch(
+                        "backend.strategy_routing._classify", side_effect=AssertionError("inferred edit")):
+                    context = {"artifact": {"mode": previous} if previous else None, "recent": []}
+                    choice = await select_strategy(ConversationMessage(prompt=prompt), context,
+                                                   gateway=None, capacity=None, limits=None)
+                    if previous == "engineering":
+                        self.assertEqual((choice.mode, choice.intent, choice.blocker), ("engineering", "edit", None))
+                    else:
+                        self.assertEqual(choice.blocker, "prior_delivery_unavailable")
+            for veto in (" Wait for my confirmation.", " Preserve tests.", " Keep tool.py intact.", " רק הסבר.",
+                         " Change only docs.md.", " Don't add anything.", " Do not use execution tools."):
+                self.assertTrue(delivery_intent(prompt + veto, check_workspace=True).discussion, veto)
+
+        for instruction in (
+            "Clicking button #run refreshes #out without changing the input or the files.",
+            "Clicking button #run refreshes #out without changing the input or the display or anything else.",
+            "Clicking button #run refreshes #run without changing the input or the output.",
+            "Clicking button #copy updates #view. Continue without changing the input or the result.",
+            "Read 'Clicking button #copy updates #view' without changing the input or the output.",
+            "לחיצה על #add מעדכנת את #list בלי לשנות את הטיוטה או הפרויקט.",
+        ):
+            self.assertTrue(delivery_intent("Update the website. " + instruction, check_workspace=True).discussion)
+
+    def test_web_interpretation_cannot_waive_an_independent_hold(self):
+        from orchestration.delivery_intent import delivery_intent
+
+        for request in (
+            "Build a color wheel using Vite. Put button #rotate in src/Wheel.tsx. Keep package.json unchanged.",
+            "בני אתר למעקב אחרי תרומות ב־React. השאירי את tsconfig.json ו־package.json ללא שינוי.",
+            "Update the website. Clicking #day copies #month without changing the input or the display.",
+        ):
+            for hold in ("No new files.", "No additional files.", "No files.", "Later.", "Tomorrow.",
+                         "Keep all other files unchanged.", "Discuss it first.", "Describe first.",
+                         "Preserve only api.js.", "No writing any code.", "את היישום השאר למחר.",
+                         "Be ready to execute later.", "No creating files.", "Hold off on changes."):
+                with self.subTest(request=request, hold=hold):
+                    self.assertTrue(delivery_intent(f"{request} {hold}", check_workspace=True).discussion)
+
     async def test_same_page_interaction_can_preserve_a_live_value_but_not_waive_a_veto(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy
@@ -367,6 +466,119 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(decision.confirm_scoped_edit)
                 self.assertTrue(delivery_intent(text, mode="repository").discussion)
 
+    async def test_compound_preservation_reaches_one_body_and_keeps_unrelated_vetoes(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for prompt in (
+            "Fix the checksum in frame.py. Leave the function signature and all original tests intact.",
+            "Please repair the parser in frame.py. Keep the tests and signature unchanged.",
+            "Repair the tokenizer in frame.py. Preserve all whitespace including repeated spaces. "
+            "Use plain loops without imports and leave the signature and existing tests intact.",
+            "Repair the tokenizer in frame.py. Preserve all delimiters and repeated tabs. Keep the signature intact.",
+            "Update the cost in frame.py. Preserve the current API and do not modify existing tests.",
+            "תקן את ההמרה בקובץ frame.py. הטווח הוא עד n לא כולל. שמור על החתימה ואל תערוך את הבדיקות.",
+            "תקן בקובץ frame.py את החישוב. השאר את החתימה ואת הבדיקות ללא שינוי.",
+        ):
+            with self.subTest(prompt=prompt):
+                limits = repository_constraints(prompt)
+                self.assertFalse(limits.blocked)
+                self.assertTrue(limits.fixed_signature)
+                self.assertEqual(limits.only, ("frame.py",))
+                self.assertEqual(limits.no_imports, "without imports" in prompt)
+                route = await select_strategy(ConversationMessage(prompt=prompt), {"artifact": None, "recent": []},
+                                              gateway=None, capacity=None, limits=None)
+                self.assertEqual(route.mode, "repository")
+                for hold in (" Wait until I approve.", " Without editing the file.", " Keep frame.py intact.",
+                             " Do not change anything.", " No changes.", " Ask me before editing.",
+                             " אל תערוך את הקוד.", " אין לערוך את הקובץ.", " רק הסבר.", " אל תשנה דבר."):
+                    self.assertTrue(delivery_intent(prompt + hold, check_workspace=True).discussion, hold)
+
+    async def test_leading_file_requires_an_unambiguous_action_and_semantic_confirmation(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for prompt in (
+            "In file scores.py, please repair rank. Keep the tests and signature unchanged.",
+            "In scores.py in the current repository, adjust rank. Preserve the signature.",
+            "בקובץ scores.py במאגר צריך לתקן את rank. אין לשנות את החתימה.",
+            "במודול scores.py, תקן את המיון. השאר את החתימה ללא שינוי.",
+        ):
+            with self.subTest(prompt=prompt):
+                self.assertEqual(repository_constraints(prompt).only, ("scores.py",))
+                self.assertTrue(delivery_intent(prompt, check_workspace=True).confirm_scoped_edit)
+                for intent, target, accepted in (("repair", "current", True), ("edit", "repository", True),
+                                                  ("explain", "none", False), ("build", "website", False)):
+                    with patch("backend.strategy_routing._classify", return_value=((intent, target), None, None)):
+                        route = await select_strategy(ConversationMessage(prompt=prompt),
+                                                      {"artifact": None, "recent": []},
+                                                      gateway=None, capacity=None, limits=None)
+                        self.assertEqual(route.mode, "repository" if accepted else "auto")
+                        if accepted:
+                            self.assertEqual(route.blocker, "workspace_required")
+                for extra in (" Wait until I confirm.", " Preserve scores.py.", " No edits.", " Do not run tests.",
+                              " Only explain.", " Use another repository.", " אל תתחיל לפני אישור."):
+                    veto = delivery_intent(prompt + extra, check_workspace=True)
+                    self.assertTrue(veto.discussion and not veto.confirm_scoped_edit, extra)
+        for lead in (
+            "In scores.py, explain why we must fix rank.", "In scores.py, if needed fix rank.",
+            "In scores.py, fix rank only if asked.", "In scores.py, fix rank?", "In scores.py and stats.py, fix rank.",
+            "In the other repo, in scores.py, fix rank.", "בקובץ scores.py צריך להסביר איך לתקן את המיון.",
+            "בקובץ scores.py במאגר צריך לתקן רק אם אבקש.", "בקובץ scores.py, האם צריך לתקן את המיון?",
+        ):
+            intent = delivery_intent(lead + " Preserve the signature.", check_workspace=True)
+            self.assertTrue(intent.discussion and not intent.confirm_scoped_edit, lead)
+
+    def test_control_name_and_time_in_an_algorithm_do_not_defer_work(self):
+        from orchestration.delivery_intent import delivery_intent
+
+        for name in ("defer", "delay", "skip", "pause"):
+            prompt = f"Build a website. Clicking #{name} changes the status to Waiting."
+            self.assertEqual(delivery_intent(prompt, check_workspace=True).mode, "engineering")
+        prompt = "Fix the calendar in report.py. Stop when the date is later than today. Preserve the signature."
+        self.assertEqual(delivery_intent(prompt, check_workspace=True).mode, "repository")
+
+    def test_later_scope_veto_precedes_direct_and_semantically_confirmed_edits(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        prompts = ("Fix the bounds in report.py. Keep the signature and tests unchanged.",
+                   "In file report.py, fix the bounds. Preserve the signature.",
+                   "תקן את הגבולות בקובץ report.py. שמור על החתימה והבדיקות.")
+        for prompt in prompts:
+            for hold in (
+                "Skip edits for now.", "Only write the plan.", "Only if I ask.", "Defer this change.",
+                "I only want advice.", "No commits, edits or tests.", "No new files.", "Later.",
+                "Keep all other files unchanged.", "Discuss it first.", "Postpone editing.",
+                "Leave it for later.", "Save that for tomorrow.", "Edit test files exclusively.",
+                "Modify only tests.", "Edit the tests only.", "Work exclusively on tests.", "ערוך את הבדיקות בלבד.",
+                "רק אם אבקש.", "דחה את השינוי.", "עצור כרגע.", "בשלב הבא בלבד.", "בלי קבצים חדשים.",
+            ):
+                with self.subTest(prompt=prompt, hold=hold):
+                    text = prompt + " " + hold
+                    self.assertTrue(repository_constraints(text).blocked)
+                    for mode in ("auto", "repository"):
+                        intent = delivery_intent(text, mode=mode, check_workspace=True)
+                        self.assertTrue(intent.discussion and not intent.confirm_scoped_edit)
+
+    def test_interface_composition_cannot_hide_other_protected_objects(self):
+        from orchestration.delivery_intent import delivery_intent
+
+        for suffix in (
+            "Leave tests and the body unchanged.", "Keep the signature and all code intact.",
+            "Keep the signature and tests and module unchanged.", "Keep signature and tests unchanged tomorrow.",
+            "Preserve the signature. Use builtins without imports and edits.",
+            "Preserve the signature. Preserve every character in the file.",
+            "Preserve the signature. Preserve every character including the entire module.",
+            "Preserve the public API.", "Preserve the current API and all code.",
+            "השאר את החתימה ואת הקוד ללא שינוי.", "שמור על החתימה. לא כולל שינוי בקובץ.",
+        ):
+            with self.subTest(guard=suffix):
+                prompt = "Fix the formatter in frame.py. " + suffix
+                self.assertTrue(delivery_intent(prompt, check_workspace=True).discussion)
+                self.assertTrue(delivery_intent(prompt, mode="repository").discussion)
+
     async def test_interface_limits_preserve_only_one_python_body_through_auto(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy
@@ -427,7 +639,9 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             ("Fix conversion in heat.py.", "Preserve the signature.",
              ("Wait until I send the data.", "Wait for my notes.", "Only once I authorize it.",
               "Not yet.", "Hold on.", "Do it later.", "Do this tomorrow.", "Wait until we agree.",
-              "Only after you get my approval.", "Only after I approve the patch.")),
+              "Only after you get my approval.", "Only after I approve the patch.",
+              "No writing new code.", "Plan to apply the change later.", "No touching files.",
+              "Please leave the actual edits for tomorrow.")),
             ("תקן את הסכום בקובץ heat.py.", "אין לשנות את החתימה.",
              ("רק אחרי קבלת אישור.", "רק לאחר קבלת ההרשאה.", "עדיין לא.", "לא עכשיו.",
               "אחרי שאתן רשות.", "חכה עד שאשלח נתונים.", "המתן להודעה ממני.")),

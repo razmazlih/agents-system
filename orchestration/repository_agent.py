@@ -635,6 +635,7 @@ class _Iteration:
             raise ExecutionError("denied", "Broker returned an unexpected editable scope")
         constraints = repository_constraints(self.goal)
         self.body_only = None
+        self.no_imports = False
         existing = {f["path"] for f in receipt["files"]}
         if not self.scope.get("test_only"):
             if constraints.blocked:
@@ -647,6 +648,7 @@ class _Iteration:
                     raise ExecutionError("scope_denied", "Choose between one and 24 permitted edit paths")
                 self.scope = dict(self.scope, editable_paths=paths)
             self.body_only = constraints.body_only
+            self.no_imports = constraints.no_imports
             if constraints.fixed_signature and not self.body_only:
                 # The inspection index may be truncated. Only an unambiguous,
                 # parsed symbol may narrow the path. The broker re-parses both
@@ -775,6 +777,8 @@ class _Iteration:
             args["editable_paths"] = self.s["editable_paths"]
         if self.body_only:
             args["body_only"] = self.body_only
+        if self.no_imports:
+            args["no_imports"] = True
         return args
 
     def charge_model(self):

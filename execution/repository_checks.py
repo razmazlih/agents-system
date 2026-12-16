@@ -31,6 +31,7 @@ class RepositoryCandidate(RepositoryScope):
     base: Revision
     edits: list[dict] = Field(max_length=24)
     body_only: Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z_0-9]{0,63}$")] | None = None
+    no_imports: bool = False
 
 
 class RepositoryQuery(RepositoryCandidate):
@@ -387,6 +388,8 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
         raise ExecutionError("conflict", "Source or approved dependencies changed after inspection")
     repairable = set()
     allowed = scope_for(original, value.editable_paths, framework, repairable=repairable)
+    if value.no_imports and not value.body_only:
+        raise ExecutionError("scope_denied", "An import restriction requires a single Python function")
     if value.body_only and (value.editable_paths is None or len(allowed) != 1
                             or not next(iter(allowed)).endswith(".py") or not allowed <= original.keys()):
         raise ExecutionError("scope_denied", "A function restriction requires one existing Python file")
@@ -396,10 +399,12 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
         if error.code == "conflict":
             raise ExecutionError("invalid_edit", "An exact edit does not match the current candidate") from None
         raise
-    if value.body_only and value.edits:
+    if value.body_only and (value.edits or value.no_imports):
         path, = allowed
         try:
-            changed_body(original[path], candidate[path], value.body_only, max_bytes=MAX_MODULE_BYTES)
+            tree, _ = changed_body(original[path], candidate[path], value.body_only, max_bytes=MAX_MODULE_BYTES)
+            if value.no_imports and any(isinstance(node, (ast.Import, ast.ImportFrom)) for node in ast.walk(tree)):
+                raise ExecutionError("policy_denied", "The module must be free of imports", category="edit_scope")
         except (ValueError, SyntaxError, RecursionError, OverflowError):
             raise ExecutionError("policy_denied", "Only the requested function body can change",
                                  category="edit_scope") from None

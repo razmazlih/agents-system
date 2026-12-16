@@ -241,10 +241,12 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
                 return dict(await original(project, op, args), symbols=rows)
             self.assertEqual((op, args.get("body_only"), args["editable_paths"]),
                              ("repository.explore", "value", ["a.py"]))
+            self.assertEqual(args.get("no_imports", False), "without imports" in goal)
             raise asyncio.CancelledError()
 
         goals = ("תקן את הפעולה בקובץ a.py. אין לשנות את החתימה או את הבדיקות.",
-                 "Our function is broken. Repair the calculation in a.py. Preserve the input, the API and tests.")
+                 "Our function is broken. Repair the calculation in a.py. Preserve the input, the API and tests.",
+                 "Fix the parser in a.py without imports and keep the tests and function signature intact.")
         for goal in goals:
             with self.subTest(goal=goal), patch.object(self.broker, "call", guarded):
                 model = Decisions(['{"action":"read","path":"a.py"}'])
