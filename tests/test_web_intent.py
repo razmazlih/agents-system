@@ -16,7 +16,9 @@ from orchestration.web_intent import (
 
 class ChatWebIntentTests(unittest.TestCase):
     def test_separate_offline_scope_from_single_turn_and_destination_constraints(self):
-        for prompt in ("Keep the whole chat offline.", "Keep this entire conversation offline.",
+        for prompt in ("Throughout this conversation avoid using the internet",
+                       "למשך השיחה אל תיעזרי במקורות חיצוניים", "בהמשך הצ׳אט אין לגלוש לאתרים",
+                       "Keep the whole chat offline.", "Keep this entire conversation offline.",
                        "From this point onward do not use the web.",
                        "Across this chat please don't search online.",
                        "From here onwards do not browse.", "אל תצא לרשת בשיחה הנוכחית",
@@ -24,10 +26,12 @@ class ChatWebIntentTests(unittest.TestCase):
                        "עד סוף השיחה לא לבדוק שום דבר ברשת", "מהיום ועד סוף השיחה לא לחפש מידע באינטרנט",
                        "לאורך השיחה אין להשתמש ברשת"):
             self.assertTrue(conversation_web_exclusion(prompt))
-        for prompt in ("מה אפשר להסיק בלי לבצע חיפוש באינטרנט?", "בלי להיכנס לרשת, מה התוצאה?"):
+        for prompt in ("Without any online research, what are current events?",
+                       "אַל תְּחַפֵּשׂ בָּרֶשֶׁת", "מה אפשר להסיק בלי לבצע חיפוש באינטרנט?", "בלי להיכנס לרשת, מה התוצאה?"):
             self.assertTrue(network_excluded(prompt))
             self.assertFalse(conversation_web_exclusion(prompt))
         self.assertFalse(conversation_web_exclusion("Translate: Please keep the whole conversation offline."))
+        self.assertFalse(network_excluded("Please use the first site and no other websites"))
         self.assertFalse(redirects_allowed("Read the index but reject all redirects"))
         self.assertTrue(redirects_allowed("Which browsers support redirects?"))
         self.assertFalse(redirects_allowed("Check the site but refuse redirects."))
@@ -35,7 +39,10 @@ class ChatWebIntentTests(unittest.TestCase):
         self.assertFalse(needs_web_research("Look up local rules solely through CityArchive"))
 
     def test_supplementary_fields_are_checked_before_aggregation_in_all_languages(self):
-        for field in ("custom[datos][uno]=dato", "company.people.member=var",
+        for field in ("if Arden Fixture has a special permit", "when Jordan Specimen needs assistance",
+                      "for her brother", "with a declaration signed by Mira Imaginary",
+                      "כשיואב המצאה זקוק להסעה", "לנועה דוגמה בת תשע", "על סמך מסמך של דניאל בדיקה",
+                      "custom[datos][uno]=dato", "company.people.member=var",
                       "with número de cliente TDAQZ", "לפי מס׳ לקוח דגימה",
                       "for a guest named Fictitious Person", "(מסמך סודי מהמרפאה מאת פלוני)",
                       "/mnt/share/contacts/list.csv", "<info>סינתטי</info>"):

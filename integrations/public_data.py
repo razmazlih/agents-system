@@ -1,6 +1,7 @@
 """Screen decoded public search terms and link components before any provider sees them."""
 
 import re
+import unicodedata
 
 
 _PRIVATE_PARAMETER = re.compile(r"auth|token|secret|passw(?:or)?d|signature|credential|session|"
@@ -93,6 +94,42 @@ _NAMED_RECIPIENT = re.compile(
 # names are ambiguous, while a person named after a role is private context.
 _TITLE_WORD = r"[A-ZÀ-ÖØ-Þ](?:[^\W\d_]|['’-])+"
 _NAME_PAIR = rf"{_TITLE_WORD}\s+{_TITLE_WORD}\b"
+# An identifiable person can be the *condition* on a public question,
+# independently of its subject. Check relationships in the original clause
+# before extracting terms. Preserve questions about unnamed groups and places.
+_WORD = r"[^\W\d_][\w'’׳-]*"
+_PAIR = rf"{_WORD}\s+{_WORD}\b"
+_RELATIVE = (r"(?:parent|father|mother|siblings?|sister|brother|daughter|son|wife|husband|friend|"
+             r"relative|partner|guardian|carer|colleague|neighbor|neighbour|spouse|dependent)")
+_PERSONAL_RELATION = re.compile(
+    rf"\b(?:his|her|my|our)\s+{_WORD}\b|\btheir\s+{_RELATIVE}\b|"
+    rf"\b(?:{_RELATIVE}\s+(?:named|called)|in the (?:care|custody|charge) of|living with|staying with|"
+    rf"under the [\w-]+ of|on behalf of)\s+(?!after\b|a\b|the\b){_PAIR}|"
+    rf"\b(?:for|with|about|to|of|if|when|while|given|because)\s+"
+    rf"(?!(?:a|an|the|any|all|each|some|people|whoever|someone)\b){_PAIR}\s+"
+    r"(?:who|has|had|was|needs?|aged?|under age|born|lives?|moved|suffers?|recently)\b|"
+    r"\b(?:ש?שמו|ש?שמה|על שמ[וה] של|על שמם של|על שמן של|בידי|ע[״\"]י)\s+\w+|"
+    r"\b[ולבשמ]{0,2}(?:אח(?:ות)?|אב|אמ|אימ|חבר|זוג|אשת)(?:י|יו|יה|תו|תה|נו|כם|כן|ה)\b|"
+    rf"\b[לו]ב(?:נ|ת)[וה]\s+{_PAIR}|"
+    r"\b[הש]?(?:גר|גרה|מתגורר[ת]?|שוהה|נמצא[ת]?) עם\s+\w+|"
+    r"\b[ולבמ]?(?:הוא|היא|שלו|שלה|שלכם|שלכן|שלהם|שלהן|בשבילו|בשבילה)\s+\w+",
+    re.I,
+)
+_SUPPORTING_RECORD = re.compile(
+    rf"\b(?:with|using|from|under|via|on|per|according to)\s+(?:(?:[\w'-]+)\s+){{0,4}}"
+    rf"(?:of|signed by|written by|prepared by|provided by|sent by|received by|belonging to)\s+{_NAME_PAIR}|"
+    rf"\b[בלמהו]?(?:ה)?(?:מכתב|אבחון|טופס|תעודת [א-ת]+|חשבון|תיק|פנייה|פניה|בקשה|אישור)\s+"
+    rf"(?:של|ש[א-ת]{{3,}}|מאת)\s+{_PAIR}",
+)
+_HE_ACTOR = rf"(?!(?:ה|מי\b)|[א-ת]+(?:ים|ות)\b){_WORD}\s+(?!(?:עם|או|את|ללא|של|בלי|לפי|על)\b){_WORD}\b"
+_CONDITION = re.compile(
+    rf"\b(?i:if|when|while|given|because|in case|assuming|as)\s+{_NAME_PAIR}\s+{_WORD}|"
+    rf"\b(?i:for|with|about|regarding|concerning|alongside|after|before)\s+{_NAME_PAIR}"
+    r"(?=\s+(?:with|before|after|when|whose|[a-z]+(?:ing|ed) (?:from|in|under|with|on|at|by|to))\b|\s*\()|"
+    rf"\b(?:אם |כי |כאשר |כש|כל עוד |במקרה ש|בכך ש|לאחר ש){_HE_ACTOR}\s+{_WORD}|"
+    rf"\b(?:עבור |לטובת |למען |לגבי |ל){_HE_ACTOR}\s+"
+    r"(?:ש[א-ת]{2,}|אשר|[למ]?(?:בן|בת|בגיל|בגילאי)|לפני|לאחר|אחרי|ה[א-ת]{3,} עם|\()\b"
+)
 _ROLE_NAME = re.compile(
     rf"\b(?:(?i:patient)|{_RECIPIENT_ROLE})\s+(?:(?:[\w'-]+\s+){{0,5}}(?:with|of|by|for|to)\s+)?{_NAME_PAIR}")
 # The personal association matters even when the document has no labelled
@@ -168,7 +205,9 @@ def _private_assignment(text: str) -> bool:
 
 def carries_private_data(value: str) -> bool:
     """Check decoded public data without returning the matching values to callers."""
-    fields = value.replace("+", " ")
+    fields = unicodedata.normalize("NFKC", value).replace("+", " ")
+    fields = re.sub("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]", "", fields)
+    fields = " ".join(fields.split())
     folded = fields.casefold().replace("’", "'")
     service = " " in fields and VISITOR_INFO.search(fields)
     recipient = " " in fields and any(
@@ -179,6 +218,8 @@ def carries_private_data(value: str) -> bool:
     return bool("{" in fields and (":" in fields or "=" in fields)
                 or "@" in value and _EMAIL_ADDRESS.search(value)
                 or _KEY_VALUE.search(value) or _CONTACT_OR_PAYMENT.search(value)
+                or _PERSONAL_RELATION.search(fields) or _CONDITION.search(fields)
+                or _SUPPORTING_RECORD.search(fields)
                 or _PERSONAL_DETAIL.search(fields) or _ATTACHED_VALUE.search(fields) or _ATTRIBUTED_ITEM.search(fields)
                 or THIRD_PARTY.search(folded) or _NAMED_RECIPIENT.search(folded) or _ROLE_NAME.search(fields)
                 or recipient or service and _BENEFICIARY.search(fields, service.end())

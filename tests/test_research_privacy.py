@@ -1,5 +1,7 @@
 """Keep mixed and private turns out of direct public searches and check custom provider review."""
 
+from dataclasses import replace
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 from unittest import TestCase
 from unittest.mock import patch
@@ -126,7 +128,8 @@ class ChatResearchPrivacyTests(TestCase):
         for followup in ("What about the patient jamie sample?", "ומה לגבי המטופל טל פלוני?",
                          "What about the ticket given to Dana Sample?", "ומה לגבי האישור של אילן דמיוני?",
                          "What about patient river meadow?", "ומה לגבי מטופל זיו דמיוני?",
-                         "What about profile.name.given=Example?", "What about booking code XV?"):
+                         "What about profile.name.given=Example?", "What about booking code XV?",
+                         "What if Dana Demonstration recently moved?", "ואם טלי דמיונית עברה לעיר אחרת?"):
             with self.subTest(followup=followup):
                 # Only a preceding search with returned sources can seed another search.
                 self.assertTrue(self.direct(previous)["result"]["sources"])
@@ -134,6 +137,29 @@ class ChatResearchPrivacyTests(TestCase):
                 run = self.call("GET", self.send(followup))
                 self.assertNotEqual((run.get("plan") or {}).get("strategy"), "research")
                 self.assertEqual(self.reads, [])
+
+    def test_local_planner_veto_and_durable_exclusion_are_checked_before_sending(self):
+        prompt = "What are the latest opening hours at Example Park?"
+        gateway = self.app.state.integrations.gateway
+        marker = SimpleNamespace(text='{"withhold":true, "sources":4, "subject":"Example Park"}',
+                                 simulated=False, truncated=False)
+        with (patch.object(gateway, "settings", replace(gateway.settings, provider="local")),
+              patch.object(gateway, "generate", return_value=marker) as plan):
+            run = self.fresh_run(prompt)
+            plan.assert_awaited_once()
+            self.assertFalse(plan.call_args.kwargs["allow_external"])
+        self.assertEqual((run["error"]["code"], self.reads), ("research_public_question_required", []))
+        self.assertNotIn("web_search", run["plan"])
+
+        # A stale planning context must not override the durable request at dispatch.
+        self.fresh_run("למשך כל השיחה אין להיעזר במנועי חיפוש")
+        store = self.app.state.store.conversations
+        context = store.delivery_context
+        with patch.object(store, "delivery_context", side_effect=lambda *a: dict(context(*a), exclude_chat_web=False)):
+            denied = self.call("GET", self.send(prompt))
+        self.assertEqual((denied["error"]["code"], self.reads), ("research_public_question_required", []))
+        self.fresh_run(prompt)
+        self.assertTrue(self.reads)
 
     def test_private_unresolved_opted_out_and_secret_prompts_never_enter_research(self):
         for text in (
@@ -229,6 +255,8 @@ class ChatResearchPrivacyTests(TestCase):
 
     def test_public_qualifiers_and_constraints_stay_in_the_original_search(self):
         for prompt in (
+            "Search online for prices for people with hearing aids",
+            "חפשי ברשת את מחיר הכניסה לזוג עם שלושה ילדים בעיר העתיקה",
             "In South Bay, what are the current opening hours of Beacon Hall?",
             "What are the current opening hours at Cedar Hospital?",
             "Search online for patient visiting hours at Cedar Hospital",

@@ -7,7 +7,7 @@ import uuid
 
 from memory.conversation_research import finish_search, review_changed
 from memory.store import decoded, now
-from orchestration.web_intent import matches_public_turn
+from orchestration.web_intent import explicit_web_lookup, matches_public_turn
 from security.integration_vault import redact, variants
 
 from .research_destinations import LINKED_SITE_SCOPE, review_scope
@@ -433,8 +433,9 @@ class IntegrationState:
                 raise IntegrationError("research_invalidated", "Project search settings changed during planning")
             # Reconstruct consent inside the existing turn-binding transaction. The proposed
             # arguments and the plan are not evidence that the user supplied these terms.
-            origin = self.store.conversations.public_search_origin(project, run_id, arguments["query"])
-            if not matches_public_turn(*origin, arguments["query"], arguments["sources"]):
+            prompt, previous, excluded = self.store.conversations.public_search_origin(project, run_id, arguments["query"])
+            if ((excluded and not explicit_web_lookup(prompt)) or
+                    not matches_public_turn(prompt, previous, arguments["query"], arguments["sources"])):
                 raise IntegrationError("research_public_question_required",
                                        "Send one standalone public question without personal details.")
             bound = self.db.execute("""UPDATE conversation_runs

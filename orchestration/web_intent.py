@@ -21,6 +21,23 @@ _OPT_OUT = re.compile(
     r"\b(?:לא|אין|אסור) (?:לחפש|לגלוש|לבדוק)(?: \w+){0,4} ב(?:אינטרנט|רשת|גוגל)\b|"
     r"(?:בלי|ללא|אין צורך|אין) (?:לבדוק|לחפש|לגלוש)\b|אל (?:תבדוק|תבדקי|תחפש|תגלוש|תשתמש|תשלח|תעשה חיפוש)(?:י)?\b|מהידע שלך בלבד"
 )
+# Match the scope of a prohibition before interpreting a search command. An
+# intervening verb, quantifier or possessive can separate the two in either
+# language. Do not infer a ban from a topic that happens to mention the web.
+_RESTRICTED_ACCESS = re.compile(
+    r"\b(?:avoid|without|no|never|do not|don['’]t|must not|refrain from)\s+"
+    r"(?:(?!but\b|except\b|and\b|other\b)[\w'-]+\s+){0,7}"
+    r"(?:web(?:sites?)?|internet|network|brows\w+|search\w*|external sources?|lookups?|"
+    r"online (?:research|sources?|lookup))\b|"
+    r"\b(?:(?:from|using) (?:your )?(?:own |existing |prior )?knowledge only|"
+    r"only (?:from|using) (?:your )?(?:own |existing |prior )?knowledge|"
+    r"(?:respond|answer|work) (?:only locally|locally only))\b|"
+    r"\b[ול]?(?:אל|לא|בלי|ללא|אין|אסור|הימנע[וי]?|להימנע|תימנע[וי]?|אוסר(?:ת)?)\s+"
+    r"(?:(?!אבל\b|למעט\b|אלא\b)[א-ת]+\s+){0,5}"
+    r"(?:[מלב]?ה?(?:רשת|אינטרנט|גוגל|ווב|אונליין|חיפוש(?:ים)?|גלישה|מנועי? חיפוש|אתרים|אתרי אינטרנט|"
+    r"שאילתות|מקורות (?:חיצוניים|מבחוץ|מהרשת|באינטרנט))|[תל]חפש[וי]?|[תל]גלו?ש[וי]?)\b|"
+    r"\b(?:רק (?:לפי ה|על סמך ה|מה?)ידע (?:שלך|קיים|הקיים|פנימי|הפנימי)|"
+    r"מה?ידע (?:הקיים|שלך|הפנימי) בלבד|במצב לא מקוון)\b")
 _PRIVATE_CONTEXT = re.compile(
     r"@|```|(?<![\w./-])(?:~/|/(?:users|home|private|etc|tmp|volumes|mnt|media)/|[a-z]:[\\/]|/(?:[\w.-]+/){2,})|"
     r"\b(?:localhost|127\.0\.0\.1|password|bearer|api[_ -]?key|access[_ -]?token|secret|"
@@ -362,7 +379,7 @@ def _private_payload(prose: str, *, source_read=False) -> bool:
     # Valid literal links were removed separately. Encoded or malformed links
     # must never become a search-provider query when URL validation fails.
     return bool(carries_private_data(original) or _LINK_LIKE.search(decoded)
-                or original != prose and (_PRIVATE_CONTEXT.search(decoded) or _OPT_OUT.search(decoded)
+                or original != prose and (_PRIVATE_CONTEXT.search(decoded) or network_excluded(decoded)
                                          or _PERSONAL_CONTEXT.search(decoded) or _NARRATIVE.search(decoded)))
 
 
@@ -477,7 +494,7 @@ def public_question_private(question: str) -> bool:
     if "://" in text and (not public_source_urls(question) or _source_excluded(text) or _code_url(text) or _quoted_question(text)
             or any("://" in m[0] and not _URL.fullmatch(m[0][1:-1]) for m in _QUOTED_CLAUSE.finditer(text))):
         return True
-    return bool(not question.isprintable() or _supplied_correction(text) or _OPT_OUT.search(text) or _PRIVATE_CONTEXT.search(text)
+    return bool(not question.isprintable() or _supplied_correction(text) or network_excluded(text) or _PRIVATE_CONTEXT.search(text)
                 or "://" not in text and _mixed_search_scope(text)
                 or _PERSONAL_CONTEXT.search(prose) or _NARRATIVE.search(prose) or _OPAQUE.search(raw_prose)
                 or _private_payload(raw_prose, source_read="://" in text))
@@ -536,7 +553,7 @@ def reviewed_public_subquestion(message: str) -> str | None:
     text = message.strip()
     folded = unicodedata.normalize("NFKC", text).casefold().replace("’", "'")
     if (len(text) > MAX_RESEARCH_QUESTION or not text.isprintable() or "://" in text or _QUERY_RESTRICTION.search(folded)
-            or _supplied_correction(folded) or _OPT_OUT.search(folded) or _PRIVATE_CONTEXT.search(folded) or _OPAQUE.search(text)
+            or _supplied_correction(folded) or network_excluded(folded) or _PRIVATE_CONTEXT.search(folded) or _OPAQUE.search(text)
             or _private_payload(text)
             or any(any(ch.isdigit() for ch in m[0]) for m in _PERSONAL_CONTEXT.finditer(folded))):
         return None
@@ -579,20 +596,32 @@ def standalone_network_exclusion(clause: str) -> bool:
     return bool(match and text[match.end():] in ("", " ברשת", " באינטרנט", " online", " access"))
 
 
-def network_excluded(message: str) -> bool:
+def _policy_text(message: str) -> str:
+    # Normalize only the local inspection copy. Retain the actual wire text.
     text = unicodedata.normalize("NFKC", message).casefold().replace("’", "'")
-    return bool(_OPT_OUT.search(" ".join(text.split())))
+    text = re.sub("[\u0591-\u05bd\u05bf\u05c1\u05c2\u05c4\u05c5\u05c7]", "", text)
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(re.sub("[־‐‑–—-]", " ", text).split())
+
+
+def network_excluded(message: str) -> bool:
+    text = _policy_text(message)
+    return bool(_OPT_OUT.search(text) or _RESTRICTED_ACCESS.search(text))
 
 
 def conversation_web_exclusion(message: str) -> bool:
     """Carry only explicitly ongoing restrictions. Never grant web authority here."""
-    text = " ".join(unicodedata.normalize("NFKC", message).casefold().replace("’", "'").split())
+    text = _policy_text(message)
     command = text.removeprefix("please ").rstrip(".!")
-    standing = command.startswith("never ") and _OPT_OUT.fullmatch(command)
+    standing = command.startswith("never ") and (_OPT_OUT.fullmatch(command) or _RESTRICTED_ACCESS.fullmatch(command))
     return network_excluded(text) and not translation_payload(message) and bool(standing or re.search(
             r"\b(?:from (?:now|this point|here) (?:on|onward[s]?|forward)|for the rest of (?:this|the) (?:chat|conversation)|"
             r"(?:this|the)(?: (?:current|entire|whole))? (?:chat|conversation)|"
-            r"מעכשיו|מעתה|ו?עד סוף השיחה|(?:בכל|לאורך(?: כל)?) השיחה|בשיחה (?:זו|הזו|הזאת|הנוכחית))\b", text))
+            r"until (?:i|we) (?:say|ask|request) otherwise|all (?:future|subsequent|further) (?:messages|turns|replies)|"
+            r"מעכשיו|מעתה|מכאן והלאה|מהרגע הזה|עד (?:שאגיד|שאומר|שאציין|להודעה) אחרת|"
+            r"ו?עד (?:סוף|תום) (?:הדיון|השיחה|הצ['׳]?אט)|"
+            r"(?:בכל|במשך|למשך|לאורך|בהמשך|לכל אורך)(?: כל)? (?:השיחה|הדיון|הצ['׳]?אט|ההתכתבות)|"
+            r"ב(?:שיחה|דיון|צ['׳]?אט|התכתבות) (?:זה|הזה|זו|הזו|הזאת|הנוכחי[ת]?))\b", text))
 
 
 def explicit_web_lookup(message: str) -> bool:

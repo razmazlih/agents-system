@@ -74,6 +74,8 @@ The arithmetic route evaluates a fully matched expression using a closed grammar
 
 The public research classifier treats declarative corrections as local data. A freshness cue after a supplied value cannot send that correction into the web search flow.
 
+The built-in search screens the whole question for private circumstances and attributed material. It checks explicit exclusions again against the stored request before dispatch. A local research plan can additionally veto a request. The planner may be absent or miss a disclosure. Language checks can both miss personal information in free text and prevent a legitimate public search. Keep sensitive details in offline turns and use a separate, self-contained question for public research.
+
 Before an automatic chat search starts, the existing write transaction checks the project, user message, literal source list and any immediately preceding eligible public search. A plan, classifier response or document alone cannot substitute new outbound text. Existing narrower grants and individual approval paths still apply. The [decoded data checks](integrations/public_data.py) cover query fields, document addresses and linked destinations. Free text can be ambiguous in any language. Passing these checks provides no guarantee of anonymity. Keep personal records out of public searches and retain the operator's controls.
 
 Response-format checks parse bounded text and JSON locally. They never evaluate code or translate a model's field names into requested keys. The bounded model-side check stays out of streamed output and saved answer text. User instructions, matched format and checked presentation cannot expand tool permissions or certify unsupported facts.

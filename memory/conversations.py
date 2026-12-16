@@ -318,6 +318,14 @@ class ConversationStore:
                 data["runs"].append(info)
             return data
 
+    def _web_excluded(self, conversation):
+        """Read the durable request events under the same lock as the validated origin."""
+        return self._db.execute("""
+            SELECT 1 FROM conversation_runs r
+            JOIN conversation_run_events e ON e.run_id=r.id AND e.kind='run.request'
+            WHERE r.conversation=? AND json_extract(e.detail,'$.exclude_chat_web')=1 LIMIT 1
+        """, (conversation,)).fetchone() is not None
+
     def delivery_context(self, project, conversation):
         """Read the last verified deliverable and bounded user context from this thread."""
         expire_review(self, project, conversation)
@@ -327,11 +335,7 @@ class ConversationStore:
                 SELECT id,status FROM conversation_runs WHERE conversation=? ORDER BY sequence DESC LIMIT 1
             """, (conversation,)).fetchone()
             recent = self.routing_turns(conversation)
-            policy = self._db.execute("""
-                SELECT 1 FROM conversation_runs r
-                JOIN conversation_run_events e ON e.run_id=r.id AND e.kind='run.request'
-                WHERE r.conversation=? AND json_extract(e.detail,'$.exclude_chat_web')=1 LIMIT 1
-            """, (conversation,)).fetchone()
+            exclude_web = self._web_excluded(conversation)
             row = self._db.execute("""
                 SELECT id AS run_id, CASE WHEN json_type(result,'$.delivery')='object' THEN 'engineering'
                             ELSE json_extract(plan,'$.strategy') END AS mode,
@@ -351,7 +355,7 @@ class ConversationStore:
             return {"head": head["id"] if head else None, "active": bool(head and head["status"] in ACTIVE),
                     "artifact": artifact, "artifact_is_latest": artifact_is_latest,
                     "recent": [item["content"] for item in recent if item["role"] == "user"],
-                    "turns": recent, "exclude_chat_web": policy is not None}
+                    "turns": recent, "exclude_chat_web": exclude_web}
 
     def routing_turns(self, conversation, before=None):
         """Only completed exchanges can bind values. Keep chronological role boundaries."""
@@ -395,11 +399,11 @@ class ConversationStore:
                 WHERE c.project=? AND r.id=? AND r.status='running' AND m.role='user' AND m.replies IS NULL
                 """, (project, run_id)).fetchone()
             if not row:
-                return "", None
+                return "", None, True
             prompt = row["content"].strip()
             previous = None if query == prompt else self.previous_public_search(
                 project, row["conversation"], before_sequence=row["sequence"])
-            return prompt, previous
+            return prompt, previous, self._web_excluded(row["conversation"])
 
     def context(self, conversation, run_id, *, max_chars=6000, max_messages=12, user_only=False):
         """Return bounded, query-relevant passages preceding the target user turn."""
