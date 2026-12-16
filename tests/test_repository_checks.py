@@ -55,6 +55,43 @@ class RepositoryChecks(unittest.TestCase):
     def call(self, name, **args):
         return self.broker.dispatch("sample", "repository." + name, args)
 
+    def test_execution_honors_a_narrower_function_body_even_if_another_edit_is_safe_python(self):
+        scope = dict(self.args, editable_paths=["arithmetic.py"], body_only="midpoint")
+        for other in (
+            {"body_only": "other"}, {"editable_paths": None}, {"editable_paths": ["arithmetic.py", "helpers.py"]},
+            {"edits": [dict(EDIT, search="midpoint", replacement="average")]},
+            {"edits": [dict(EDIT, search="left, right", replacement="right, left")]},
+            {"edits": [dict(EDIT, replacement="return 3\n\ndef alias(): return 2")]},
+            {"edits": [dict(EDIT, search="def midpoint", replacement="# שינוי\n\ndef midpoint")]},
+        ):
+            args = dict(scope, **other)
+            for op in ("explore", "verify"):
+                extra = {"kind": "diff"} if op == "explore" else {}
+                with self.subTest(other=other, op=op), self.assertRaises(ExecutionError):
+                    self.call(op, **args, **extra)
+        self.assertFalse(self.calls)
+        self.assertTrue(self.call("verify", **scope)["ok"])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_single_pure_conversion_is_only_a_repair_anchor(self):
+        src = "def midpoint(left, right):\n    a, b = map(int, left.split(','))\n    return a + b\n"
+        test = TEST.replace("midpoint(2, 4)", "midpoint('2,4', 0)")
+        self.broker.dispatch("scalar", "files.import", {"files": {
+            "arithmetic.py": src, "test_arithmetic.py": test}})
+        receipt = self.broker.dispatch("scalar", "repository.inspect", {})
+        self.assertEqual(receipt["repair_only"], ["arithmetic.py"])
+        args = {"base": receipt["base"], "editable_paths": ["arithmetic.py"], "body_only": "midpoint"}
+        partial = dict(EDIT, search="a + b", replacement="(a + b) / 2")
+        for invalid in ([], [partial]):
+            with self.assertRaises(ExecutionError):
+                self.broker.dispatch("scalar", "repository.verify", dict(args, edits=invalid))
+        self.assertFalse(self.calls)
+        fixed = dict(EDIT, search="map(int, left.split(','))", replacement="[int(x) for x in left.split(',')]")
+        result = self.broker.dispatch("scalar", "repository.verify", dict(args, edits=[fixed, partial]))
+        self.assertTrue(result["ok"])
+        self.assertNotIn(b"map(", self.calls[0][0]["arithmetic.py"])
+        self.assertEqual(self.calls[0][0]["test_arithmetic.py"], test.encode())
+
     def test_repair_only_source_cannot_claim_a_baseline_or_run_until_replaced(self):
         original = "def midpoint(left, right):\n    return sum(i for i in range(len(left)))\n"
         self.broker.dispatch("repair", "files.import", {"files": {

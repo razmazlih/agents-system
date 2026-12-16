@@ -8,9 +8,10 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
+from .function_scope import changed_body
 from .protocol import ExecutionError, Strict, digest, fingerprint, source_revision
 from .repository_edits import (
-    eligible_source_path, is_public_test_path, prepare_repository_edits, readable_sources, visible_sources,
+    MAX_MODULE_BYTES, eligible_source_path, is_public_test_path, prepare_repository_edits, readable_sources, visible_sources,
 )
 from . import repository_node
 from .repository_edits import NODE_SUFFIXES, new_test_allowed, node_test_path
@@ -29,6 +30,7 @@ class RepositoryScope(Strict):
 class RepositoryCandidate(RepositoryScope):
     base: Revision
     edits: list[dict] = Field(max_length=24)
+    body_only: Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z_0-9]{0,63}$")] | None = None
 
 
 class RepositoryQuery(RepositoryCandidate):
@@ -385,12 +387,22 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
         raise ExecutionError("conflict", "Source or approved dependencies changed after inspection")
     repairable = set()
     allowed = scope_for(original, value.editable_paths, framework, repairable=repairable)
+    if value.body_only and (value.editable_paths is None or len(allowed) != 1
+                            or not next(iter(allowed)).endswith(".py") or not allowed <= original.keys()):
+        raise ExecutionError("scope_denied", "A function restriction requires one existing Python file")
     try:
         candidate = prepare_repository_edits(original, value.edits, allowed, framework=framework) if value.edits else original
     except ExecutionError as error:
         if error.code == "conflict":
             raise ExecutionError("invalid_edit", "An exact edit does not match the current candidate") from None
         raise
+    if value.body_only and value.edits:
+        path, = allowed
+        try:
+            changed_body(original[path], candidate[path], value.body_only, max_bytes=MAX_MODULE_BYTES)
+        except (ValueError, SyntaxError, RecursionError, OverflowError):
+            raise ExecutionError("policy_denied", "Only the requested function body can change",
+                                 category="edit_scope") from None
     candidate_revision = source_revision(candidate, wheels)
     if operation == "repository.explore":
         return dict(explore(original, candidate, value, framework=framework), candidate_revision=candidate_revision)

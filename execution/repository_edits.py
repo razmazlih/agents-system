@@ -46,6 +46,10 @@ METHODS = frozenset("""
     replace rfind rpartition rsplit rstrip split splitlines startswith strip swapcase
     title upper values
 """.split())
+MUTATING_METHODS = frozenset("""
+    add append clear difference_update discard extend insert intersection_update pop popitem
+    remove reverse setdefault sort symmetric_difference_update update
+""".split())
 ANNOTATIONS = {"bool", "dict", "float", "int", "list", "set", "str", "tuple"}
 NODES = (
     ast.Return, ast.Assign, ast.AugAssign, ast.If, ast.For, ast.Break, ast.Continue, ast.Pass, ast.Raise,
@@ -71,6 +75,7 @@ SOURCE_PROFILE_DIAGNOSTICS = {
     "python_import": "A proposed Python import is outside the approved local dependency profile.",
     "python_call": "A proposed Python function call is outside the approved builtins and local helpers.",
     "python_range": "Use direct iteration, zip or enumerate instead of a variable range bound.",
+    "python_mutation": "Container writes and mutating methods are forbidden, including on a new local collection.",
     "python_format": "Use a literal integer f-string format with a bounded width, without conversions.",
     "no_change": "At least one edited file has the same bytes as the base after applying the ordered changes.",
 }
@@ -187,36 +192,64 @@ def new_test_allowed(path, original):
 
 def validate_added_python_test(data, candidate, *, enrolled=None):
     """Supplemental source may only call public functions with data and assert literal outputs."""
+    _static_assertions(data, candidate, enrolled=enrolled)
+
+
+def _literal_arguments(args, *, frozen):
+    # Only existing checks may supply positional data as one small literal tuple.
+    if frozen and len(args) == 1 and isinstance(args[0], ast.Starred):
+        values = args[0].value
+        return isinstance(values, ast.Tuple) and len(values.elts) <= 8 and _literal(values)
+    return all(_literal(item) for item in args)
+
+
+def _static_assertions(data, candidate, *, enrolled=None, checked=None):
+    """A frozen original may also call its one source through a qualified name."""
+    checked_path, checked_functions = checked or (None, ())
     try:
         tree = ast.parse(data.decode("utf-8"))
         if len(list(ast.walk(tree))) > 512:
             _reject()
         imported = set()
         test_module = False
+        qualified = None
         seen_class = False
         for node in tree.body:
             if isinstance(node, ast.Import) and not seen_class:
-                if len(node.names) != 1 or node.names[0].name != "unittest" or node.names[0].asname or test_module:
+                if len(node.names) != 1 or node.names[0].asname:
                     _reject()
-                test_module = True
+                name = node.names[0].name
+                if name == "unittest" and not test_module:
+                    test_module = True
+                elif name + ".py" == checked_path and not qualified and name not in imported | {"self"}:
+                    qualified = name
+                else:
+                    _reject()
             elif isinstance(node, ast.ImportFrom) and not seen_class:
                 mod = (node.module or "").replace(".", "/") + ".py"
                 if node.level:
                     _reject()
-                if enrolled and mod == enrolled.path:
+                if checked:
+                    if mod != checked_path:
+                        _reject()
+                    funcs = checked_functions
+                elif enrolled and mod == enrolled.path:
                     funcs = {enrolled.symbol}
                 elif mod in visible_sources(candidate):
                     funcs = {fn.name for fn in ast.parse(candidate[mod]).body if isinstance(fn, ast.FunctionDef)}
                 else:
                     _reject()
                 for alias in node.names:
-                    if alias.name not in funcs or alias.asname or alias.name in imported | {"unittest", "self"}:
+                    if alias.name not in funcs or alias.asname or alias.name in imported | {"unittest", "self", qualified}:
                         _reject()
                     imported.add(alias.name)
             elif isinstance(node, ast.ClassDef):
                 if (not test_module or seen_class or not _name(node.name) or node.name in imported | {"unittest"}
                         or node.decorator_list or node.keywords or node.type_params or len(node.bases) != 1
                         or ast.unparse(node.bases[0]) != "unittest.TestCase"):
+                    _reject()
+                if checked and (node.name in {qualified, "load_tests"} or "load_tests" in imported
+                                or len({getattr(fn, "name", None) for fn in node.body}) != len(node.body)):
                     _reject()
                 seen_class = True
                 for fn in node.body:
@@ -231,9 +264,14 @@ def validate_added_python_test(data, candidate, *, enrolled=None):
                                 or assertion.keywords or len(assertion.args) != 2):
                             _reject()
                         actual, expected = assertion.args
-                        if (not isinstance(actual, ast.Call) or not isinstance(actual.func, ast.Name)
-                                or actual.func.id not in imported or actual.keywords
-                                or not all(_literal(item) for item in [expected, *actual.args])):
+                        if (not isinstance(actual, ast.Call) or actual.keywords or not _literal(expected)
+                                or not _literal_arguments(actual.args, frozen=checked is not None)):
+                            _reject()
+                        target = actual.func
+                        if isinstance(target, ast.Name) and target.id in imported:
+                            continue
+                        if not (qualified and isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name)
+                                and target.value.id == qualified and target.attr in checked_functions):
                             _reject()
             else:
                 _reject()
@@ -285,6 +323,8 @@ class Module:
     imports: dict[str, tuple[str, str]]
     constants: set[str]
     repair_only: bool = False
+    unused_import: str | None = None
+    conversion: bool = False
 
 
 def _index_loop(node, nodes):
@@ -301,7 +341,22 @@ def _index_loop(node, nodes):
             and any(isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node for parent in nodes))
 
 
-def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=False):
+def _parameter_conversion(node, params):
+    """Recognize a conversion over an input parameter, only for inert source inspection."""
+    if node.keywords or len(node.args) != 2:
+        return False
+    cast, values = node.args
+    if not isinstance(cast, ast.Name) or cast.id not in {"int", "float", "str"}:
+        return False
+    if isinstance(values, ast.Call):
+        if (not isinstance(values.func, ast.Attribute) or values.func.attr not in {"split", "rsplit", "splitlines"}
+                or values.keywords or not all(_constant(arg) for arg in values.args)):
+            return False
+        values = values.func.value
+    return isinstance(values, ast.Name) and any(arg.arg == values.id for arg in params)
+
+
+def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=False, allow_conversion=False):
     args = fn.args
     params = [*args.posonlyargs, *args.args, *args.kwonlyargs]
     if (fn.decorator_list or getattr(fn, "type_params", ()) or args.vararg or args.kwarg
@@ -342,7 +397,9 @@ def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=F
                           and isinstance(node.value, ast.Name) and node.value.id == "self" and node.attr in instance_fields)
             if not field_read and (node not in direct or node.attr not in allowed_methods):
                 _reject()
-        if isinstance(node, (ast.Subscript, ast.Attribute)) and isinstance(node.ctx, ast.Store):
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            _reject("python_mutation")
+        if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
             _reject()
         if ((isinstance(node, ast.comprehension) and node.is_async)
                 or (isinstance(node, ast.keyword) and node.arg is None)):
@@ -352,6 +409,13 @@ def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=F
                 continue
             if isinstance(node.func, ast.Name):
                 target = node.func.id
+                if (allow_conversion and target == "map" and target not in locals_ | globals_
+                        and _parameter_conversion(node, params)):
+                    # This one callback may appear as a value in the old text.
+                    # Ordinary source, framework and class validation never opt in.
+                    direct.add(node.args[0])
+                    module.conversion = True
+                    continue
                 if target not in BUILTINS | module.functions.keys() | module.imports.keys():
                     _reject("python_call")
                 if target == "range" and (not 1 <= len(node.args) <= 3 or node.keywords or not all(
@@ -361,6 +425,8 @@ def _inspect_function(fn, module, instance_fields=frozenset(), *, utf8_methods=F
                         _reject("python_range")
                     module.repair_only = True
                 calls.add(target)
+            elif isinstance(node.func, ast.Attribute) and node.func.attr in MUTATING_METHODS:
+                _reject("python_mutation")
             elif not isinstance(node.func, ast.Attribute) or node.func.attr not in allowed_methods:
                 _reject()
             elif node.func.attr in {"encode", "decode"}:
@@ -442,7 +508,13 @@ def _inspect(path, data, *, allow_repair=False):
             names = [node.name]
             classes.append(node)
         elif isinstance(node, ast.Import):
-            _reject("python_import")
+            # Permit identification only, never execution, of one redundant
+            # numerical standard-library import in a self-contained module.
+            if (not allow_repair or module.unused_import or len(node.names) != 1
+                    or node.names[0].asname or node.names[0].name not in {"math", "statistics"}):
+                _reject("python_import")
+            module.unused_import = node.names[0].name
+            continue
         elif isinstance(node, ast.ImportFrom):
             destination = _import_path(path, node)
             names = [alias.asname or alias.name for alias in node.names]
@@ -466,14 +538,49 @@ def _inspect(path, data, *, allow_repair=False):
         else:
             module.constants.update(names)
     for fn in functions:
-        module.functions[fn.name] = _inspect_function(fn, module)
+        module.functions[fn.name] = _inspect_function(
+            fn, module, allow_conversion=allow_repair and len(tree.body) == 1 and fn.name != "map")
     for definition in classes:
         module.functions[definition.name] = _inspect_class(definition, module)
+    if module.conversion:
+        if module.repair_only:
+            _reject("python_range")
+        module.repair_only = True
+    if module.unused_import:
+        name = module.unused_import
+        if (module.repair_only or module.imports or classes or not functions or name in module.functions
+                or re.search(r"#\s*type\s*:", text)
+                or any((isinstance(node, ast.Name) and node.id == name)
+                       or (isinstance(node, ast.arg) and node.arg == name) for node in ast.walk(tree))):
+            _reject("python_import")
+        module.repair_only = True
     if module.repair_only and not allow_repair:
         _reject("python_range")
     graph = {name: calls & module.functions.keys() for name, calls in module.functions.items()}
     tuple(TopologicalSorter(graph).static_order())
     return module
+
+
+def _directly_checked(files, path, module):
+    """Restrict fallback edits to a sole root source with directly related frozen checks."""
+    if "/" in path:
+        return False
+    tests = {p: data for p, data in files.items() if p.endswith(".py") and p != path
+             and not (p in {"test/__init__.py", "tests/__init__.py"} and not data.strip())}
+    if (not tests or any(not is_public_test_path(p) or len(PurePosixPath(p).parts) > 2 for p in tests)
+            or len({PurePosixPath(p).parent for p in tests}) != 1):
+        return False
+    # Accept only the bounded static assertion grammar. No test imports, content
+    # or expected values enter the model context. Verification remains mandatory.
+    try:
+        for data in tests.values():
+            if (len(data) > MAX_MODULE_BYTES
+                    or re.search(br"coding[:=]\s*[-\w.]+", b"\n".join(data.split(b"\n", 2)[:2]))):
+                return False
+            _static_assertions(data, {}, checked=(path, module.functions))
+    except ExecutionError:
+        return False
+    return True
 
 
 def visible_sources(files: dict[str, bytes], *, diagnostics=None, repairable=None) -> dict[str, bytes]:
@@ -505,12 +612,19 @@ def visible_sources(files: dict[str, bytes], *, diagnostics=None, repairable=Non
             target in approved and name in modules[target].functions for target, name in module.imports.values()
         )}
         if not ready:
+            node_paths = node_source_paths(files)
             if repairable is not None:
                 # A repair target must not make any other module eligible via imports.
-                repairable.update(path for path, module in modules.items() if module.repair_only and all(
-                    target in approved and name in modules[target].functions for target, name in module.imports.values()
-                ))
-            return {path: files[path] for path in sorted(approved | node_source_paths(files))}
+                repairable.update(path for path, module in modules.items()
+                                  if module.repair_only and not (module.unused_import or module.conversion) and all(
+                                      target in approved and name in modules[target].functions
+                                      for target, name in module.imports.values()))
+                # Do not widen an existing scope or turn a runnable baseline into a blocked one.
+                if not approved and not repairable and len(modules) == 1 and not node_paths:
+                    path, module = next(iter(modules.items()))
+                    if (module.unused_import or module.conversion) and _directly_checked(files, path, module):
+                        repairable.add(path)
+            return {path: files[path] for path in sorted(approved | node_paths)}
         approved.update(ready)
 
 
