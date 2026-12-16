@@ -16,6 +16,7 @@ from .protocol import ExecutionError, Strict, digest, source_path
 
 
 _PNG = b"\x89PNG\r\n\x1a\n"
+_INPUT_MISMATCH = {"expect_value_exact": "value_mismatch", "expect_checked": "checked_mismatch"}
 MAX_BROWSER_ACTIONS = 20
 MAX_API_CHECKS = 6
 MAX_API_JSON_BYTES = 4096
@@ -64,6 +65,11 @@ class _ExpectHidden(_SelectorAction):
 
 class _SetChecked(_SelectorAction):
     type: Literal["set_checked"]
+    checked: bool
+
+
+class _ExpectChecked(_SelectorAction):
+    type: Literal["expect_checked"]
     checked: bool
 
 
@@ -159,7 +165,8 @@ class _Navigate(Strict):
 
 
 Action = Annotated[
-    _Click | _SetChecked | _ExpectHidden | _Text | _ClickExpectChange | _FillClickReadNumber | _BackgroundColor | _FontSize | _TextDirection | _Navigate,
+    _Click | _SetChecked | _ExpectChecked | _ExpectHidden | _Text | _ClickExpectChange | _FillClickReadNumber |
+    _BackgroundColor | _FontSize | _TextDirection | _Navigate,
     Field(discriminator="type"),
 ]
 
@@ -268,7 +275,7 @@ class _InteractionObservation(Strict):
 class _BrowserAssertion(Strict):
     type: Literal["http_status", "click", "set_checked", "expect_hidden", "click_expect_change", "fill", "type_text", "expect_text", "expect_text_exact",
                   "expect_background_color", "expect_font_size", "expect_direction", "navigate", "responsive",
-                  "fill_click_read_number", "expect_value_exact"]
+                  "fill_click_read_number", "expect_value_exact", "expect_checked"]
     passed: bool
     skipped: bool = Field(default=False, exclude_if=lambda value: not value)
     observed_text: Annotated[str | None, Field(max_length=160, exclude_if=lambda value: value is None)] = None
@@ -281,7 +288,7 @@ class _BrowserAssertion(Strict):
                 "control_disabled", "control_hidden", "control_visible", "control_not_fillable", "value_rejected",
                 "page_unavailable", "text_unchanged", "selector_ambiguous", "control_not_clickable",
                 "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch",
-                "font_size_mismatch", "direction_mismatch", "value_mismatch"] | None,
+                "font_size_mismatch", "direction_mismatch", "value_mismatch", "checked_mismatch"] | None,
         Field(exclude_if=lambda value: value is None),
     ] = None
 
@@ -291,12 +298,13 @@ class _BrowserAssertion(Strict):
             raise ValueError("A skipped action cannot pass")
         if self.failure_reason is not None and (self.passed or self.skipped):
             raise ValueError("A failure reason requires a failed action that ran")
-        if self.failure_reason == "value_mismatch" and self.type != "expect_value_exact":
-            raise ValueError("A value mismatch requires an input assertion")
-        if self.type == "expect_value_exact":
+        mismatch = _INPUT_MISMATCH.get(self.type)
+        if self.failure_reason in _INPUT_MISMATCH.values() and self.failure_reason != mismatch:
+            raise ValueError("An input mismatch requires the corresponding assertion")
+        if mismatch:
             if self.observed_text is not None or not (self.passed or self.skipped) and self.failure_reason not in {
                 "page_unavailable", "wrong_document", "selector_invalid", "selector_missing", "selector_ambiguous",
-                "control_hidden", "control_disabled", "control_not_fillable", "value_mismatch",
+                "control_hidden", "control_disabled", "control_not_fillable", mismatch,
             }:
                 raise ValueError("An input assertion reports only a pass or a sanitized reason")
         if self.failure_reason == "color_mismatch" and self.type != "expect_background_color":
@@ -429,7 +437,7 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
                 "restore_failed": "service_state_restore_failed",
             }.get(proof, "invalid_browser_receipt")
             receipt.update(passed=False, error=reason)
-    if not receipt["passed"] and any(step.type == "expect_value_exact" for step in check.actions):
+    if not receipt["passed"] and any(step.type in _INPUT_MISMATCH for step in check.actions):
         # A failed input assertion must not expose the live value via pixels or backend diagnostics.
         receipt["screenshot_sha256"] = None
         return receipt, None

@@ -26,6 +26,7 @@ import time
 
 ORIGIN = "http://127.0.0.1:4173"
 HEIGHT = 800
+PRIVATE_INPUT_CHECKS = ("expect_value_exact", "expect_checked")
 EVIDENCE = Path("/tmp/relay-controller/browser-evidence")
 EXACT_TEXT = r"""
 var exactText = (element, expected) => {
@@ -235,7 +236,7 @@ class Chrome:
             if (location.origin !== ORIGIN) return 'wrong_document';
             let element;
             try {
-                if (['expect_background_color', 'expect_font_size', 'expect_value_exact'].includes(ACTION.type)) {
+                if (['expect_background_color', 'expect_font_size', 'expect_value_exact', 'expect_checked'].includes(ACTION.type)) {
                     const elements = document.querySelectorAll(ACTION.selector);
                     if (!elements.length) return 'selector_missing';
                     if (elements.length !== 1) return 'selector_ambiguous';
@@ -245,12 +246,15 @@ class Chrome:
                         opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
                     })) return 'control_hidden';
                     const style = getComputedStyle(target);
-                    if (ACTION.type === 'expect_value_exact') {
+                    if (ACTION.type === 'expect_value_exact' || ACTION.type === 'expect_checked') {
                         // Unknown HTML input types fall back to text. Check the declaration too.
+                        const checkbox = ACTION.type === 'expect_checked';
+                        const allowedTypes = checkbox ? ['checkbox'] : ['text', 'number', 'search'];
                         const declared = target.getAttribute('type');
-                        if (!(target instanceof HTMLInputElement) || !['text', 'number', 'search'].includes(target.type)
+                        if (!(target instanceof HTMLInputElement) || !allowedTypes.includes(target.type)
                             || (declared !== null && declared.toLowerCase() !== target.type)
-                            || target.matches('[autocomplete]:not([autocomplete="off" i])')) return 'control_not_fillable';
+                            || (!checkbox && target.matches('[autocomplete]:not([autocomplete="off" i])')))
+                            return 'control_not_fillable';
                         if (target.readOnly || target.matches(':disabled')
                             || target.closest('[inert], [aria-disabled="true" i], [aria-readonly="true" i]'))
                             return 'control_disabled';
@@ -258,8 +262,12 @@ class Chrome:
                             || style.getPropertyValue('-webkit-text-security') !== 'none'
                             || document.elementFromPoint(x + width / 2, y + height / 2) !== target)
                             return 'control_hidden';
-                        const read = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').get;
-                        return read.call(target) === ACTION.text || 'value_mismatch';
+                        // Read native live state in the isolated world. Do not click or dispatch events.
+                        const read = key => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, key).get.call(target);
+                        if (checkbox) {
+                            return (!read('indeterminate') && read('checked') === ACTION.checked) || 'checked_mismatch';
+                        }
+                        return read('value') === ACTION.text || 'value_mismatch';
                     }
                     if (ACTION.type === 'expect_font_size') {
                         return style.fontSize === ACTION.pixels + 'px' || 'font_size_mismatch';
@@ -326,7 +334,7 @@ class Chrome:
             observed = self.evaluate(prefix + EXACT_TEXT + script)
             if observed is True:
                 return True
-            if step["type"] == "expect_value_exact" and observed in (
+            if step["type"] in PRIVATE_INPUT_CHECKS and observed in (
                     "control_disabled", "control_hidden", "control_not_fillable", "selector_ambiguous",
                     "selector_invalid", "wrong_document"):
                 return observed
@@ -615,7 +623,7 @@ def run_actions(chrome, actions, *, ready=True):
             check = {"type": step["type"], "passed": ready}
             if not ready:
                 check["failure_reason"] = outcome
-                if step["type"] != "expect_value_exact" and outcome in {"text_mismatch", "text_unchanged"}:
+                if step["type"] not in PRIVATE_INPUT_CHECKS and outcome in {"text_mismatch", "text_unchanged"}:
                     observed = chrome.observed_text(step.get("result_selector", step["selector"]))
                     if isinstance(observed, str):
                         check["observed_text"] = observed
@@ -640,7 +648,7 @@ def run_viewport(executable, width, spec, deadline, *, screenshot, save=save_pre
             if spec["require_responsive"]:
                 checks.append({"type": "responsive", "passed": isinstance(width_css, int) and width_css <= width + 1})
             if screenshot and (all(check["passed"] for check in checks)
-                               or not any(step["type"] == "expect_value_exact" for step in spec["actions"])):
+                               or not any(step["type"] in PRIVATE_INPUT_CHECKS for step in spec["actions"])):
                 chrome.screenshot(save)
             row = {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}
             if "observe_selector" in spec and all(check["passed"] for check in checks):
@@ -734,7 +742,7 @@ def run(spec, isolated_backend):
         wait_for_server(server, deadline)
         # Capture at most one bounded bitmap. A later successful viewport
         # cannot make a failed input sequence safe to export.
-        private = any(step["type"] == "expect_value_exact" for step in spec["actions"])
+        private = any(step["type"] in PRIVATE_INPUT_CHECKS for step in spec["actions"])
         pending = []
         views_passed = True
         for index, width in enumerate(spec["viewports"]):

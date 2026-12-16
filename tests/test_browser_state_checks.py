@@ -67,6 +67,149 @@ class ReverseChecks(unittest.TestCase):
             self.assertIsNone(weak_reverse_check(_design_actions(steps), "#filter"))
 
 
+class NativeStateTests(unittest.IsolatedAsyncioTestCase):
+    def test_checkbox_obligations_cannot_be_dropped_moved_or_replaced_by_a_write(self):
+        from orchestration.browser_state_checks import pending_checkbox_reads
+
+        prefix = [ENABLE, observe("Third"), ["click", "#home"]]
+        wrong = ["expect_text_exact", "#filter", "false"]
+        state = ["expect_checked", "#filter", False]
+        required = pending_checkbox_reads(_design_actions([*prefix, wrong]), {"#filter"})
+        self.assertTrue(required)
+        self.assertFalse(pending_checkbox_reads(_design_actions([*prefix, wrong]), {"#other"}))
+        self.assertFalse(pending_checkbox_reads(_design_actions([*prefix, state]), {"#filter"}, required))
+        for actions in (prefix, [state, *prefix], [*prefix, DISABLE], [*prefix, ["expect_checked", "#other", False]],
+                        [*prefix, ["expect_checked", "#filter", True]], [ENABLE, ["click", "#other"], state],
+                        [*prefix, wrong, state], [*prefix, ["navigate", "/"], state]):
+            with self.subTest(actions=actions):
+                self.assertTrue(pending_checkbox_reads(_design_actions(actions), {"#filter"}, required))
+
+    def test_observing_the_control_cannot_replace_a_visible_effect(self):
+        from orchestration.engineering import _check_browser_behavior
+
+        actions = _design_actions([ENABLE, ["expect_checked", "#filter", True]])
+        with self.assertRaises(InvalidReport):
+            _check_browser_behavior("Revise the page.", {"actions": actions}, [])
+
+    async def test_replan_cannot_omit_the_effect_even_if_an_unrelated_button_passes(self):
+        setup = [observe("Open"), ["click", "#next"], observe("Other"), ENABLE]
+        prior = [*setup, ["expect_text_exact", "#filter", "true"], observe("2")]
+        correction = [*setup, ["expect_checked", "#filter", True]]
+        with self.assertRaises(InvalidReport):
+            await self.check(correction, first=prior)
+        # A successful unrelated click must not be the only remaining effect.
+        with self.assertRaises(InvalidReport):
+            await self.check([*correction, observe("Other")], first=prior)
+        rederived = [*correction, observe("3")]
+        contract, _ = await self.check(rederived, first=prior)
+        self.assertEqual(contract["browser"]["actions"], _design_actions(rederived))
+
+    def test_recalculation_preserves_each_exact_output_transition_at_the_checkbox(self):
+        from orchestration.browser_state_checks import pending_checkbox_reads
+
+        def plan(typed, *, current, total, label, switch=ENABLE):
+            def value(n):
+                return ["expect_value_exact", "#total", str(n)]
+
+            def tag(text):
+                return ["expect_text_exact", "#tag", text]
+
+            control = ["expect_checked", "#filter", True] if typed else ["expect_text", "#filter", "true"]
+            return _design_actions([observe("Low"), value(1), tag("Ready"), switch, control,
+                                    observe(current), value(total), tag(label)])
+
+        for switch in (ENABLE, ["click", "#filter"]):
+            def required(typed, **values):
+                return plan(typed, switch=switch, **values)
+
+            selectors = {"#filter"}
+            original = required(False, current="High", total=3, label="Ready")
+            pending = pending_checkbox_reads(original, selectors)
+            self.assertTrue(pending)
+            corrected = dict(current="Higher", total=4, label="Ready")
+            self.assertFalse(pending_checkbox_reads(required(True, **corrected), selectors, pending))
+            for change in ({"current": "Low"}, {"total": 1}, {"label": "Unexpected"}):
+                with self.subTest(switch=switch, weakened=change):
+                    updated = required(True, **{**corrected, **change})
+                    self.assertTrue(pending_checkbox_reads(updated, selectors, pending))
+
+    def test_only_unique_native_locators_can_trigger_a_replan(self):
+        from orchestration.browser_state_checks import native_checkboxes, with_checkbox_reads
+
+        box = {"tag": "input", "type": "checkbox", "id": "mail"}
+        entries = {"a": [box, dict(box, id="tag-2"), dict(box, type="radio", id="other"),
+                         dict(box, id="invalid id"), dict(box, id="ab" * 40)],
+                   "b": [{"tag": "div", "id": "mail"}, dict(box, id="")]}
+        self.assertEqual(native_checkboxes(entries), {"#tag-2"})
+        self.assertIsNone(with_checkbox_reads(None))
+
+    def test_checkbox_read_does_not_hide_a_vacuous_reverse_check(self):
+        actions = _design_actions([["expect_checked", "#filter", False], *WEAK[:-1],
+                                   ["expect_checked", "#filter", False], WEAK[-1]])
+        self.assertEqual(weak_reverse_check(actions, "#filter"), "#item")
+
+    async def check(self, replacement, *, first=None, compiled=False):
+        self.runner = runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        self.first = first or [observe("Open"), ENABLE, observe("Restricted"),
+                               ["expect_text_exact", "#filter", "true"]]
+        runner._generate = AsyncMock(side_effect=[
+            SimpleNamespace(text=json.dumps({"design": "Review the display", "browser": {"actions": steps}}),
+                            model="local", output_tokens=50) for steps in (self.first, replacement)])
+        workspace = {"base": "a" * 64, "files": [{"path": "index.html", "sha256": "b" * 64}],
+                     "verification": {"browser": {"server": "static", "entry": ".", "actions": [
+                         {"type": "expect_text_exact", "selector": "#item", "text": "Open"}]}}}
+        if compiled:
+            from execution.web_builds import REACT
+            workspace["selected_web_build"] = REACT.profile
+            workspace["verification"]["browser"]["entry"] = REACT.entry
+            workspace["files"] = [{"path": path, "sha256": "b" * 64} for path in (*REACT.starter(), "src/App.tsx")]
+        goal = "Add a #filter checkbox that restricts #item when checked. Keep the existing initial state."
+        source = '<input type="checkbox" id="filter" /><div id="item">private draft</div>'
+        edit = {"path": "src/App.tsx" if compiled else "index.html", "content": source}
+        if compiled:
+            edit["content"] = "export default function App() {return <>" + source + "</>}"
+        events = []
+        with patch("orchestration.engineering.develop", AsyncMock(return_value=[edit])):
+            result = await runner._work(EngineeringPlan(adaptive=True).nodes[1], goal, workspace,
+                                        {"conversation": "d" * 32, "revision": "e" * 32},
+                                        "home", "run", RunBudget(24000), lambda k, d: events.append((k, d)),
+                                        context=[], replies=None, memory=None, state=None, persist=None)
+        return result["contract"], events
+
+    async def test_text_on_checkbox_requests_a_new_typed_plan_before_execution(self):
+        valid = [observe("Open"), ENABLE, observe("Restricted"), ["expect_checked", "#filter", True]]
+        contract, events = await self.check(valid)
+        self.assertEqual(contract["browser"]["actions"], _design_actions(valid))
+        self.assertTrue(contract["replay_previous_browser"])
+        initial, revised = self.runner._generate.await_args_list
+        self.assertNotIn("expect_checked", initial.args[1])
+        self.assertIn("expect_checked", revised.args[1])
+        self.assertNotIn("private draft", revised.args[2])
+        self.assertEqual(json.loads(revised.args[2])["rejected_actions"], self.first)
+        self.assertIn("expect_checked", json.dumps(revised.kwargs["response_schema"]))
+        self.assertEqual([d["category"] for k, d in events if k == "engineering.proposal_rejected"],
+                         ["browser_state_conflict"])
+
+    async def test_compiled_draft_keeps_the_previous_replay_and_uses_the_typed_read(self):
+        steps = [observe("Open"), ENABLE, observe("Restricted"), ["expect_checked", "#filter", True]]
+        contract, _ = await self.check(steps, compiled=True)
+        self.assertTrue(contract["replay_previous_browser"])
+        self.assertEqual(contract["browser"]["actions"], _design_actions(steps))
+        self.assertEqual(self.runner._generate.await_count, 2)
+
+    async def test_unproved_checkbox_state_stops_after_existing_retry(self):
+        with self.assertRaises(InvalidReport):
+            await self.check([observe("Open"), ENABLE, observe("Restricted")])
+        self.assertEqual(self.runner._generate.await_count, 2)
+
+    async def test_regular_checkbox_effect_needs_no_new_prompt(self):
+        valid = [observe("Open"), ENABLE, observe("Restricted")]
+        contract, _ = await self.check([], first=valid)
+        self.assertEqual(contract["browser"]["actions"], _design_actions(valid))
+        self.assertEqual(self.runner._generate.await_count, 1)
+        self.assertNotIn("expect_checked", self.runner._generate.await_args.args[1])
+
+
 class RevisionCheckTests(unittest.IsolatedAsyncioTestCase):
     async def verify(self, second, *, explicit=False, no_revision=False, replies=None):
         self.runner = runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())

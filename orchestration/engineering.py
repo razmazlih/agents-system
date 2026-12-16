@@ -30,7 +30,8 @@ from orchestration.browser_revision_edits import (
 )
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.browser_state_checks import (
-    button_retry, button_sequence_schema, expand_button_sequence, requested_checkbox, weak_reverse_check,
+    button_retry, button_sequence_schema, expand_button_sequence, native_checkboxes, pending_checkbox_reads,
+    requested_checkbox, weak_reverse_check, with_checkbox_reads,
 )
 from orchestration.browser_control_binding import (
     input_targets, named_button_selector, normalize_generated_button_ids, offer_control_ids, retained_button_ids,
@@ -779,7 +780,8 @@ def _operator_browser_actions(goal):
 
 _COMPACT_ACTION_FIELDS = {
     "click": ("selector",), "navigate": ("path",), "fill": ("selector", "text"),
-    "set_checked": ("selector", "checked"), "expect_hidden": ("selector",),
+    "set_checked": ("selector", "checked"), "expect_checked": ("selector", "checked"),
+    "expect_hidden": ("selector",),
     "type_text": ("selector", "text"),
     "expect_text": ("selector", "text"), "expect_text_exact": ("selector", "text"),
     "expect_value_exact": ("selector", "text"),
@@ -1166,7 +1168,7 @@ def _check_static_assertion_consistency(actions, goal):
     operator_repeats = _OPERATOR_REPEAT.search(goal)
     for index, action in enumerate(actions):
         number = index + 1
-        if action.type in {"expect_background_color", "expect_font_size"}:
+        if action.type in {"expect_background_color", "expect_font_size", "expect_checked"}:
             continue
         if (action.type == "fill" and fixed_step and not input_requested
                 and explicit_selectors and action.selector not in explicit_selectors):
@@ -1370,6 +1372,18 @@ class _BrowserBehavior(InvalidReport):
         self.category = category
         self.initial = initial
         self.missing_controls = frozenset(missing_controls)
+
+
+class _CheckboxReadConflict(_BrowserBehavior):
+    def __init__(self):
+        super().__init__(
+            'Checkbox state is a boolean property. Use ["expect_checked",selector,true_or_false] as a read '
+            'after the same actions, never as a write. Preserve the required state and exact output checks. '
+            'Preserve which results change and which stay fixed across each switch. '
+            'Recompute visible results from the requirements for each combination of active choices, '
+            'including their interactions. Do not read checkbox state as text.',
+            category="browser_state_conflict",
+        )
 
 
 def _requested_control_selectors(goal):
@@ -1597,7 +1611,7 @@ def _check_browser_behavior(goal, browser, operator_actions):
             category="browser_sort_toggle_missing",
         )
     if not named and not labels and not _INTERACTIVE_REQUEST.search(goal) and not any(
-            action["type"] in {"click", "click_expect_change", "type_text", "fill"} for action in actions):
+            action["type"] in {"click", "click_expect_change", "type_text", "fill", "set_checked"} for action in actions):
         return
 
     # Operator-authored literal tests are authoritative for those controls.
@@ -2912,9 +2926,10 @@ class EngineeringRun:
                     if schema is Design:
                         category = (error.category if isinstance(error, _BrowserBehavior)
                                     else "proposal_schema" if isinstance(error, ValidationError) else "invalid_design")
-                        if (scenario_retry and not using_scenarios
-                                and category in {"browser_state_conflict", "browser_reverse_coverage"}
-                                and "previous_browser_entry" in data and attempt < attempts):
+                        checkbox_retry = isinstance(error, _CheckboxReadConflict)
+                        if (not using_scenarios and attempt < attempts
+                                and (checkbox_retry or scenario_retry and "previous_browser_entry" in data
+                                     and category in {"browser_state_conflict", "browser_reverse_coverage"})):
                             # A scenario always demands a change. Revisions can also
                             # require a no-op after the first real effect. Validate
                             # the replacement against the entire original request.
@@ -2922,7 +2937,12 @@ class EngineeringRun:
                             actions = (raw.get("browser") or {}).get("actions")
                             # A contradictory change check can hide a legitimate no-op.
                             # Ask for new predictions alone, never rewrite the rejected values.
-                            if (category == "browser_state_conflict" and response_schema and attempt == attempts - 1
+                            if checkbox_retry:
+                                response_schema = with_checkbox_reads(response_schema)
+                                retry = {**data, "rejected_actions": actions}
+                                if self._fits(step, system + reason, retry, maximum, minimum, budget):
+                                    payload = json.dumps(retry, ensure_ascii=False, separators=(",", ":"))
+                            elif (category == "browser_state_conflict" and response_schema and attempt == attempts - 1
                                     and (scope := button_retry(data, actions))):
                                 sequence_scope = scope
                                 system = (
@@ -4691,9 +4711,10 @@ class EngineeringRun:
                         retained = {}
 
             pending_reverse = None
+            pending_reads = frozenset()
 
             def check(value):
-                nonlocal pending_reverse
+                nonlocal pending_reverse, pending_reads
                 if static_page:
                     value = _ground_button_checks(value, goal, retained=retained)
                 browser = value.get("browser") or {}
@@ -4728,6 +4749,13 @@ class EngineeringRun:
                                 "text immediately before and after each switch. Derive the outcome from the request.",
                                 category="browser_reverse_coverage",
                             )
+                if pending_reads and not static:
+                    raise _CheckboxReadConflict()
+                if static_page and static and not literal and not replies:
+                    pending_reads = pending_checkbox_reads(
+                        checked["browser"]["actions"], native_checkboxes(data["interface"]), pending_reads)
+                    if pending_reads:
+                        raise _CheckboxReadConflict()
                 if self._required_files(checked, goal, known, manifest, entry) - selector_map.keys():
                     raise InvalidReport("Use the actual source inventory for the verification entry and build inputs")
                 return checked

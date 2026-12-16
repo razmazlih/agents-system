@@ -1,5 +1,7 @@
 """Discriminating transition checks for revisions to existing static pages."""
 
+from collections import Counter
+from copy import deepcopy
 import re
 
 from execution.browser import MAX_BROWSER_ACTIONS
@@ -21,12 +23,91 @@ def requested_checkbox(interface, selectors):
     return None
 
 
+def native_checkboxes(interface):
+    """Only unique literal checkbox IDs qualify as locators, never as evidence of state."""
+    fields = [item for group in interface.values() for item in group if item.get("id")]
+    counts = Counter(item["id"] for item in fields)
+    return {"#" + field["id"] for field in fields
+            if field.get("tag") == "input" and field.get("type") == "checkbox"
+            and counts[field["id"]] == 1 and _ID.fullmatch("#" + field["id"])}
+
+
+def _output_relation(step, prefix, selectors, readings):
+    """Preserve exact change or stability across one switch, without fixing the answer."""
+    kind = step["type"]
+    if kind not in {"expect_text_exact", "expect_value_exact", "click_expect_change"} or step.get("text_parts"):
+        return None
+    target = step["result_selector"] if kind == "click_expect_change" else step["selector"]
+    if target in selectors:
+        return None
+    channel = "value" if kind == "expect_value_exact" else "text"
+    sample = step["text"] if channel == "value" else step["text"].strip()
+    readings[prefix, target, channel] = sample
+    if prefix:
+        operation, control, _ = prefix[-1]
+        if operation in {"click", "set_checked"} and control in selectors:
+            before = readings.get((prefix[:-1], target, channel))
+            if before is not None:
+                return prefix, "checkbox_effect", target, channel, before != sample
+    return None
+
+
+def pending_checkbox_reads(actions, selectors, pending=frozenset()):
+    """A new plan must observe the same switch state after the same interactions.
+
+    A text value cannot establish the checked property. Never turn the bad
+    assertion into a click, a read of initial state or an implicit pass.
+    """
+    invalid, claims = set(), set()
+    history, readings = [], {}
+    for step in actions:
+        kind, target = step["type"], step.get("selector")
+        if kind in {"click", "click_expect_change", "set_checked", "fill", "type_text", "navigate"}:
+            operation = "click" if kind == "click_expect_change" else kind
+            argument = step.get("text") if kind in {"fill", "type_text"} else step.get("checked")
+            history.append((operation, target or step.get("path"), argument))
+        # Recalculate visible values independently. The selector, strength
+        # and interaction prefix of each required assertion must survive.
+        prefix = tuple(history)
+        if relation := _output_relation(step, prefix, selectors, readings):
+            claims.add(relation)
+        if kind == "expect_checked":
+            claims.add((prefix, kind, target, step["checked"]))
+        elif kind in {"expect_text", "expect_text_exact", "expect_value_exact"}:
+            text = step["text"].strip().casefold()
+            if target in selectors and text in {"true", "false"}:
+                invalid.add((prefix, "expect_checked", target, text == "true"))
+            else:
+                claims.add((prefix, kind, target))
+        elif kind == "click_expect_change":
+            claims.add((prefix, kind, step["result_selector"]))
+        elif kind.startswith("expect_"):
+            claims.add((prefix, kind, target))
+    if invalid:
+        return frozenset(pending | invalid | claims)
+    return pending.difference(claims)
+
+
+def with_checkbox_reads(schema):
+    """Offer an extra read operation only to the new compact proposal."""
+    if schema is None:
+        return None
+    revised = deepcopy(schema)
+    options = revised["properties"]["browser"]["properties"]["actions"]["items"]["anyOf"]
+    options.append({"type": "array", "minItems": 3, "maxItems": 3, "prefixItems": [
+        {"const": "expect_checked"}, {"type": "string", "maxLength": 160}, {"type": "boolean"},
+    ]})
+    return revised
+
+
 def weak_reverse_check(actions, checkbox, *, pending=None):
     """Find a weak reverse transition. A retry must actually cover the same interaction.
 
     Derive no answer from the page. Compare adjacent exact observations in the
     proposed plan, excluding forms, reloads and interactions with other options.
     """
+    # Observing a checkbox neither mutates the page nor proves its effect.
+    actions = [step for step in actions if step["type"] != "expect_checked"]
     if not checkbox or not actions or actions[0]["type"] != "expect_text_exact":
         return pending
     opening = actions[0]
