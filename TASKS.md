@@ -18,6 +18,14 @@
 
 ## Software execution
 
+- [x] Compare scoped edits through ordinary Auto with a fixed local model, retain read-only controls and verify the delivered versions. [Mac report](docs/validation/relay-adaptive-mac-2026-12-16.md)
+- [x] Exercise real React builds with two separate missing imports and strict partial progress on the way to a passing typecheck, build and browser run.
+- [x] Compare opt-in project evidence on three new two-turn Auto projects and eight paired check-design decisions. Keep the experimental hint out of the product after the observed regression.
+- [x] Compare a conditional retry after a scripted contradiction against no hint and a generic reminder on twelve new plans. Reject the hint when the only gain occurred without retrieval.
+- [ ] Establish a future-task gain on matched projects with identical initial artifacts. Keep reviewer selection, model exposure and successful delivery as distinct outcomes.
+- [x] Keep explicit Auto/Deep strategy selection separate from Dynamic/Medium approval and cover cumulative time, fallback and withdrawal in tests.
+- [ ] Collect independently registered, complete paired results for the exact Auto scope before any administrator approval. Keep the release cohort separate.
+
 - [x] Isolate [Desktop resource admission, model selection and context limits](docs/validation/isolated-routing-2026-12-14.md) and check both real model identities.
 - [x] Compare the [Auto execution candidate](docs/validation/general-execution-2026-12-14.md) with refreshed main using an isolated local engine, frozen assessment and independent delivery checks.
 - [ ] Qualify new builds, repository repairs and continuations under the existing sandbox and resource policy on a new cohort. Keep operator adoption and release qualification separate.

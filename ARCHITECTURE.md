@@ -1,6 +1,18 @@
 # Architecture
 
+## Retained projects and feedback
+
+A delivery binds an immutable revision to the project and conversation. The [engineering run](orchestration/engineering.py) separates editable drafts from the verification contract. A local [import hint](orchestration/draft_imports.py) is optional context. An exact repeat on a new, unchanged framework draft can lead to inspection of another authored file or to verification once all such files have been inspected. The [candidate loop](orchestration/candidate_loop.py) recognizes a strict reduction of complete compiler diagnostics as a reason to continue working from an intermediate revision. A passing build, the prior behavior and fresh assertions still gate delivery.
+
+[Browser checks](orchestration/browser_state_checks.py) can return insufficient or inconsistent plans for correction within the existing budget. A retained site must still pass the checks for its previous revision. The independent design step receives the interface and user requirements. It cannot use draft output as an answer key. The [project memory experiment](docs/validation/relay-adaptive-mac-2026-12-16.md) did not justify adding a hint to this step.
+
+[Desktop recovery](models/thermal_recovery.py) may briefly wait for admission before dispatching another foreground implementation request. It rechecks the same model, telemetry and remaining time. An interrupted or unconfirmed inference is never replayed by this wait.
+
 ## Auto routing and cancellation
+
+For a scoped edit, [delivery intent](orchestration/delivery_intent.py) separates an unquoted imperative from preservation clauses and explicit limits. A single direct source object can supply a narrow target. Other named targets prevent an implicit one-file limit. A later approval hold vetoes the edit. [Routing](backend/strategy_routing.py) still requires a workspace. [The repository agent](orchestration/repository_agent.py) intersects the requested paths with the broker inventory before exposing an editable set.
+
+The [conversation API](backend/conversations.py) validates the optional operator labels before routing. Dedicated software executors ignore a valid Auto graph label. For an eligible workflow the [runtime resolver](backend/runtime_policy.py) matches the scope again, including the entry path. [The scheduler](backend/conversation_runs.py) stores the labels before planning, records selection separately from application and charges earlier dispatch time after interruption. The [graph planner](orchestration/adaptive.py) controls whether a graph can be built. A fixed Auto fallback retains the configured limits. [Policy lifecycle](docs/RUNTIME_POLICY.md)
 
 The conversation handler supplies the current artifact and up to twelve role-tagged messages from completed runs. The delivery classifier drops older pairs first to fit its local budget. A recognized local answer suppresses both research selection and automatic skill matching. The submission receipt records the answer policy. [Arithmetic resolution](orchestration/conversation_math.py) replays up to six bounded user turns before the current run. The [expression parser](orchestration/arithmetic.py) builds a precedence tree and records exact intermediate equations. A request for steps resolves the preceding user expression, including consecutive explanation turns, and stops at topic changes. The verifier matches the rendered answer against the recomputed expression and checks each operation before streaming. A complete calculation uses the existing direct plan, exact rational verifier and streamed checkpoint. The original message stays in the transcript.
 
@@ -9,6 +21,8 @@ Explicit temporal transitions group the running value before the next operation.
 Clients that supplied a request ID may POST to the message receipt URL with `/cancel` appended. This returns `status` and a nullable `run_id`. Identical concurrent sends share an in-flight task. Shutdown drains pending submissions. Before admission the server remembers the last 1,024 cancelled scoped keys in process memory only. After admission the same receipt resolves to the ordinary run cancellation path. The integration service owns a cancellable child for research planning or execution. Late approval receipts may update the saved approval status without reopening a cancelled chat.
 
 [Full verification](docs/validation/full-validation.md) uses the existing unittest catalog. `scripts/regression/schedule.py` assigns fixture groups, `verification.py` checks receipts and records history, `hosted_timings.py` updates bounded duration estimates from verified main pushes, `oci.py` groups OCI fixtures and `parallel.py` supervises Integration and OCI workers. Browser continuity groups live in `tests/browser/run.py`.
+
+[Task observations](memory/task_observations.py) recognize recurring rejected browser designs in the bounded conversation event window. [Lab triage](lab/observations.py) turns the typed symptom into a hypothesis and a counterexample. This administrative handoff cannot authorize a tool or activate a strategy.
 
 ## Adaptive development validation
 

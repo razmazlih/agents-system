@@ -1,5 +1,9 @@
 # Status
 
+## Scoped Auto repairs and local learning · 2026-12-16
+
+The [Mac development runs](docs/validation/relay-adaptive-mac-2026-12-16.md) verified more scoped repairs on a fixed model. A separate unseen internal set improved from three to four verified deliveries out of five. The first transfer attempt on another set lost a delivery. A new paired replay recovered it. Multiple-turn edits, model selection and transfer of learned strategies still need independent evidence. No runtime policy was promoted.
+
 ## Verified arithmetic in Auto · 2026-12-15
 
 Sequential arithmetic and short follow-ups now use the same checked expression. Model interpretations remain subject to review.

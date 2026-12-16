@@ -1,6 +1,20 @@
 # Security model
 
+## Reusing verification evidence
+
+Project knowledge and evaluation results supply evidence only. The [policy service](docs/RUNTIME_POLICY.md) checks the project, explicit scope, entry point, current model and approved evidence again before use. An exploratory comparison cannot authorize a runtime change. A later instruction that defers work on one of several files can stop editing before an unresolved reference expands the scope.
+
+Draft import hints and compiler diagnostic fingerprints can inform another proposal within the active sandbox. Neither supplies an installation, path or execution grant. Old or truncated compiler results cannot establish successful verification. The [inference admission checks](docs/ADAPTIVE_HARDWARE.md) still apply after waiting for recovery.
+
+The [browser verifier](docs/ENGINEERING.md) can compare one eligible, visible and editable input against an expected literal inside an isolated synthetic site. This adds no permission to inspect a live user page. Masked controls, autocomplete fields and inaccessible inputs are ineligible. A failed sequence containing an input assertion omits the screenshot, server output and observed input value. The verifier never treats this comparison alone as evidence that the requested interaction worked.
+
 ## Conversation decisions
+
+An inferred edit target can only narrow an existing broker scope. The target must match the actual workspace path. A quoted example, a preservation rule or an approval hold cannot grant edit authority. The operator still reviews repository candidates.
+
+A single unused, unaliased `math` or `statistics` import may identify an otherwise restricted Python repair target only in a self-contained root module with direct, frozen, statically checked tests. The original stays out of the executable snapshot. The replacement must pass the normal import and source profile before tests run. Frozen positional tuple expansion is limited to eight literal items. Added tests keep the stricter grammar. Active imports, references, aliases, alternate source modules and executable package initializers stay outside this admission rule.
+
+Runtime labels are both required for a [scoped strategy](docs/RUNTIME_POLICY.md). A Dynamic approval cannot authorize an Auto graph. Auto checks for the existing model pin or the sole confirmed chat model. Memory, model choices and documents cannot supply policy authority. Truncated responses fail evaluation even when their prefix parses as a correct answer. Incomplete visible repetitions cannot produce a proposal.
 
 A model label or a previous reply cannot grant a workspace, remote access or a new tool capability. Auto checks the current turn’s network exclusion before staging research. Explicit conversation-wide exclusions persist in scoped request events beyond the model context window. A new explicit lookup remains subject to ordinary review and does not lift the restriction on later implicit lookups. The pending research card derives its display fields from the recorded request and destinations. Authorization still uses the original approval, project policy, role, expiry and integration revision.
 
@@ -21,6 +35,10 @@ The [React/Vite profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-ty
 User file restrictions can narrow repository work. Relay asks the broker for the original scope first. Named targets must already be visible and editable. A missing file, protected test or target outside the operator's list cannot be enrolled through prose. On resume, the same source, scope and request checks apply. Conflict with a wider prohibition keeps the operation out of execution.
 
 A Python module whose only unsupported construct is sequence traversal with a variable length bound can be marked `repair_only`. It can supply an exact edit anchor. It cannot enter the executable source graph, satisfy imports, authorize an unrelated file, or claim baseline verification. Every touched module must pass the original bounded profile before verification, and the operator still controls adoption. A requested baseline on such a target is blocked.
+
+An input conversion using `map` can also be a repair anchor in a single top-level function in the sole root source module with directly related, sealed static assertions. It must apply the unshadowed built-in int, float or str to a parameter or its direct split, rsplit or splitlines result with literal arguments. The function cannot depend on other fallback exceptions. The broker excludes the old module from the executable snapshot and requires an ordinary replacement. Neither callbacks as values nor map calls are added to the executable builtins.
+
+A function-only instruction limits edits to the body of one top-level function in a single eligible Python file. Only the application supplies that limit to the broker. A matching name or a successful byte comparison cannot authorize execution. The same code checks the surrounding bytes of explicitly enrolled Python functions, which must also pass their own profile and sealed behavioral checks.
 
 ### Independent qualification
 

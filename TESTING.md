@@ -16,6 +16,37 @@ Set `RELAY_VERIFICATION_SERIAL=1` for Integration or OCI as well. The serial con
 
 ## Adaptive development checks
 
+For a quick check of the retained browser path, run the targeted suites from the repository root in the development environment.
+
+```sh
+python -m unittest tests.test_browser_state_checks tests.test_browser_control_binding tests.test_draft_imports tests.test_candidate_loop
+python -m unittest tests.test_engineering_actions.WorkTests tests.test_thermal_recovery tests.test_repository_agent
+```
+
+The focused draft checks use scripted decisions and fixtures. The [Mac report](docs/validation/relay-adaptive-mac-2026-12-16.md) identifies the separate model, browser and isolated compiler runs. The optional `WebOCITests` class requires the registered private service image and local Docker socket.
+
+For the [Mac Auto and learning changes](docs/validation/relay-adaptive-mac-2026-12-16.md), the fast local checks include the following suites.
+
+```sh
+python -m unittest tests.test_auto_delivery_acceptance tests.test_repository_agent tests.test_repository_checks tests.test_repository_edits tests.test_engineering
+python -m unittest tests.test_runtime_policy tests.test_lab_model_policy tests.test_lab_model_retest tests.test_adaptive_gateway tests.test_automations_api
+python -m unittest tests.test_execution_strength tests.test_engineering_actions tests.test_native_acceptance
+python -m unittest tests.test_exact_checks tests.test_adaptive tests.test_lab_observations
+```
+
+For supplemental native runs, choose an installed tag, its canonical `sha256:` manifest digest, a literal loopback API URL ending in `/v1`, a private fresh output directory and the existing execution image ID. The first command also needs the execution broker prerequisites. The automation check uses a disposable server and synthetic events.
+
+```sh
+.venv/bin/python -m scripts.accept_memory --image "$image" --output "$out/memory" --auto-recall \
+  --native-ollama --model "$model" --model-digest "$manifest" --model-url "$loopback_url" --context-tokens 16384
+.venv/bin/python -m scripts.accept_automations --output "$out/automations" \
+  --native-ollama --model "$model" --model-digest "$manifest" --model-url "$loopback_url" --context-tokens 16384
+```
+
+The native option checks inventory before dispatch and again before issuing the final native receipt. `--auto-recall` adds a fresh Auto conversation after restart and resume. The original direct check still runs. A cancelled provider call can leave an uncertain charge on the interrupted run. Require a confirmed, read-only answer in the new conversation. Raw acceptance files can contain private project details and temporary URLs. Keep them out of Git.
+
+These suites exercise synthetic requests, denied edits, caller scope across restart, strategy withdrawal and incomplete model output. Use the laboratory and chat browser flows for the project strategy selector. Reserve fresh projects, explicit budgets and pinned model identities for real inference. Transport fixtures cannot supply a release score.
+
 Use the ordinary Linux validation setup with PostgreSQL as described in [offline regression](#offline-regression). Run from a trusted development checkout. Discovery imports repository tests in a separate local process. Review untrusted changes in a disposable environment without credentials. No command here starts inference.
 
 ```sh
