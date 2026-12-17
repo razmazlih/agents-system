@@ -815,13 +815,22 @@ _GUARDED_VALUE = re.compile(
 )
 _COMPARISON = re.compile(r"[<>]|\b(?:(?:less|more|greater) than|above|below)\b"
                          r"|\b(?:פחות|יותר|קטנה|קטן|גדולה?) מ", re.I)
+# Only a positive comparison with the remaining quantity supports deriving
+# a boundary test. A comparison alone says nothing about the units or limit.
+_EXCEEDS_AVAILABLE = re.compile(
+    r"(?:the )?(?:requested )?(?:demand|amount|quantity|request) *(?:>|(?:is )?(?:more|greater) than ) *"
+    r"(?:the )?(?:availability|(?:available|remaining)(?: amount| quantity| balance)?|what is available)"
+    r"|(?:מבקשים|הכמות(?: המבוקשת)?) *(?:>|(?:יותר|גדולה) מ) *(?:מה שיש|היתרה|המלאי|מה שנותר)", re.I,
+)
 
 
-def guarded_page_edit(prompt):
+def guarded_page_edit(prompt, *, relative_upper=False):
     """Retain the condition itself and every other restriction, even inside the condition."""
     text = _QUOTES.sub("…", prompt.lstrip().replace("’", "'"))
     guard = _GUARDED_VALUE.search(text)
     if not guard or "?" in text or not _COMPARISON.search(guard["condition"]):
+        return False
+    if relative_upper and not _EXCEEDS_AVAILABLE.fullmatch(guard["condition"]):
         return False
     before = text[:guard.start()]
     if not (_UI_TRIGGER.search(before) or re.search(r"\bכשלוחצים על ה?(?:כפתור|לחצן)\b", before)):

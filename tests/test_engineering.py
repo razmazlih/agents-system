@@ -1527,6 +1527,37 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                         [*steps[:-2], ["navigate", "/"], enter, submit]):
             self.assertEqual(design(control), design(control, "Extend the reservation form."))
         self.assertEqual(design(steps, 'Extend the form. Only a quote. "' + goal + '"'), original)
+        # An identical input can still fit. Never certify a button which
+        # simply stops working after its first success.
+        for amount, expected in (("3", "6"), ("5", "5"), ("6", "1"), ("3", "unknown")):
+            enter_again = ["fill", "#group", amount]
+            reserve = ["click_expect_change", "#book", "#free", expected]
+            start = ["expect_text_exact", "#free", "10" if amount == "5" else "9"]
+            sequence = [start, enter_again, reserve, enter_again, reserve]
+            self.assertEqual(design(sequence), design(sequence, "Extend the reservation form."))
+        for other in ("demand < availability", "demand > 80", "demand >= availability",
+                      "demand > temperature", "demand > availability and confirmed"):
+            self.assertEqual(design(steps, goal.replace("demand > availability", other)), original)
+        larger = ["fill", "#group", "12"]
+        trailing = ["expect_text_exact", "#status", "Full"]
+        self.assertEqual(design([before, enter, submit, larger, submit, trailing]),
+                         [*actual[:3], {"type": "fill", "selector": "#group", "text": "12"},
+                          *actual[4:], {"type": "expect_text_exact", "selector": "#status", "text": "Full"}])
+
+        # Two independent exact subtractions and one oversize input leave
+        # the equality boundary untested. Exercise the very same controls.
+        first = [["expect_text_exact", "#free", "13"], ["fill", "#group", "4"],
+                 ["click_expect_change", "#book", "#free", "9"]]
+        extended = [*first, *steps[1:]]
+        for ending in ([submit], [["click", "#book"], ["expect_text_exact", "#free", "3"]]):
+            tested = design([*extended[:-1], *ending])
+            self.assertEqual(tested[-2:], [{"type": "fill", "selector": "#group", "text": "3"},
+                                          {"type": "click_expect_change", "selector": "#book",
+                                           "result_selector": "#free", "text": "0"}])
+            self.assertEqual(design(tested), tested)
+        self.assertEqual(design([*extended, trailing])[-1]["selector"], "#status")
+        for unchanged in (["fill", "#other", "4"], ["fill", "#group", "2"]):
+            self.assertEqual(design([first[0], unchanged, *extended[2:]])[-1], exact)
 
     def test_contrasting_submission_separates_equal_results_without_dropping_invalid_inputs(self):
         def submit(x, y, result):

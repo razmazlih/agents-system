@@ -129,6 +129,74 @@ def _requested_sample(goal, bound, step):
     return step
 
 
+def _bind_single_result(actions, index, matched):
+    """Keep a repeated sample consistent only in a proven single-child view.
+
+    Require the same field to be cleared and both label assertions to
+    survive in the restored view. Never change an exact or unrelated check.
+    """
+    child = actions[index]
+    root, _, selector = child["selector"].partition(">")
+    if not re.fullmatch(r"(?:[a-zA-Z]+)?:only-child", selector.strip()):
+        return
+    root = root.strip()
+    repeat = {"type": "expect_text", "selector": root, "text": child["text"]}
+    if index + 2 >= len(actions) or actions[index + 1] != repeat or actions[index + 2] != dict(
+            actions[index - 1], text=""):
+        return
+    restored = set()
+    for row in actions[index + 3:]:
+        if row["type"] != "expect_text" or row["selector"] != root:
+            break
+        restored.add(row["text"])
+    if {child["text"], matched["text"]} <= restored:
+        actions[index + 1] = dict(repeat, text=matched["text"])
+
+
+def _integer(step):
+    text = step.get("text", "")
+    if re.fullmatch(r"(?:0|[1-9][0-9]{0,11})", text):
+        return int(text)
+    return None
+
+
+def _decrement(start, first, changed, again, step):
+    """Check the planned arithmetic and identities without consulting the implementation."""
+    target = step["result_selector"]
+    if (step.get("text_parts") or first["type"] != "fill" or again["type"] != "fill"
+            or first["selector"] != again["selector"]
+            or len({target, step["selector"], first["selector"]}) != 3
+            or start["type"] not in {"expect_text_exact", "click_expect_change"} or start.get("text_parts")
+            or start.get("result_selector", start["selector"]) != target or changed != step):
+        return False
+    opening, amount, remaining = map(_integer, (start, first, changed))
+    return None not in (opening, amount, remaining) and amount > 0 and opening - amount == remaining
+
+
+def _crosses_remaining_limit(bound, step, goal):
+    return (len(bound) >= 4 and _decrement(*bound[-4:], step)
+            and (submitted := _integer(bound[-1])) is not None and submitted > _integer(step)
+            and guarded_page_edit(goal, relative_upper=True))
+
+
+def _exercise_boundary(bound, goal):
+    """After two distinct subtractions and a rejected excess, test the inclusive end as well."""
+    if not 8 <= len(bound) <= MAX_BROWSER_ACTIONS - 2:
+        return
+    click, exact = bound[-2:]
+    if click["type"] != "click" or exact["type"] != "expect_text_exact" or exact["text"] == "0":
+        return
+    prefix = bound[:-3] if bound[-3] == exact else bound[:-2]
+    step = dict(click, type="click_expect_change", result_selector=exact["selector"], text=exact["text"])
+    if len(prefix) < 6 or not _crosses_remaining_limit(prefix, step, goal):
+        return
+    prior = dict(step, text=prefix[-4]["text"])
+    if prefix[-5] == prefix[-3] or not _decrement(*prefix[-6:-2], prior):
+        return
+    # Submitting the entire remaining amount must exhaust it.
+    bound.extend([dict(prefix[-1], text=exact["text"]), dict(step, text="0")])
+
+
 def bind_input_transitions(actions, *, goal=""):
     """Preserve a proposed change when restoring a submitted value into its own field.
 
@@ -136,7 +204,8 @@ def bind_input_transitions(actions, *, goal=""):
     to explicit requested labels before execution, never to a page's output.
     """
     entered, submitted, bound = {}, set(), []
-    for step in actions:
+    actions = list(actions)
+    for index, step in enumerate(actions):
         kind = step["type"]
         if kind == "navigate":
             entered.clear()
@@ -144,13 +213,10 @@ def bind_input_transitions(actions, *, goal=""):
         elif kind in {"fill", "type_text"}:
             entered[step["selector"]] = step["text"]
         elif kind in {"click", "click_expect_change"}:
-            if (kind == "click_expect_change" and not step.get("text_parts")
-                    and len(entered) == 1 and len(bound) >= 3 and bound[-2] == step
-                    and bound[-3] == bound[-1] and bound[-1]["type"] == "fill"
-                    and step["result_selector"] not in entered and step["selector"] != step["result_selector"]
-                    and guarded_page_edit(goal)):
-                # Before execution, reconcile a generated contradiction. The
-                # same submission already has to change the same output. At
+            if (kind == "click_expect_change" and len(entered) == 1
+                    and _crosses_remaining_limit(bound, step, goal)):
+                # Before execution, reconcile a generated contradiction. A
+                # smaller input already has to change the same output. At
                 # the requested limit prove its exact value on BOTH sides of
                 # the repeated click. No observed value is used as an oracle.
                 exact = {"type": "expect_text_exact", "selector": step["result_selector"], "text": step["text"]}
@@ -164,7 +230,11 @@ def bind_input_transitions(actions, *, goal=""):
                         "text": step["text"], "require_change": True}
             submitted.update(entered.items())
             entered.clear()
-        bound.append(_requested_sample(goal, bound, step))
+        sample = _requested_sample(goal, bound, step)
+        if sample != step:
+            _bind_single_result(actions, index, sample)
+        bound.append(sample)
+    _exercise_boundary(bound, goal)
     return bound
 
 

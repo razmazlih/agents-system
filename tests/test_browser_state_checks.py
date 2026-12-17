@@ -49,6 +49,28 @@ class ReverseChecks(unittest.TestCase):
                      [dict(actions[0], text="Ice cream"), *actions], [*actions[:-1], {"type": "navigate"}, actions[-1]]):
             self.assertEqual(bind_input_transitions(plan, goal=goal), plan)
 
+    def test_a_single_visible_match_and_its_container_share_the_same_sample_until_reset(self):
+        from orchestration.browser_state_checks import bind_input_transitions
+
+        goal = 'Add #query. Type "ap", verify Maple in #trees > :only-child. Clearing restores the list.'
+        full = [["expect_text", "#trees", name] for name in ("Ash", "Maple")]
+        plan = _design_actions([*full, ["fill", "#query", "ap"],
+                                ["expect_text", "#trees > :only-child", "Ash"], full[0],
+                                ["fill", "#query", ""], *full])
+        actual = bind_input_transitions(plan, goal=goal)
+        self.assertEqual(actual, [*plan[:3], dict(plan[3], text="Maple"), plan[1], *plan[5:]])
+        self.assertEqual(bind_input_transitions(actual, goal=goal), actual)
+        self.assertEqual(plan[4]["text"], "Ash")
+        for idx, fields in ((4, {"type": "expect_text_exact"}), (4, {"selector": "#snapshot"}),
+                            (5, {"text": "ash"}), (5, {"selector": "#different"}), (7, {"text": "Cedar"})):
+            control = [*plan[:idx], dict(plan[idx], **fields), *plan[idx + 1:]]
+            self.assertEqual(bind_input_transitions(control, goal=goal)[4:], control[4:])
+        alternate = "#trees > :first-child"
+        shared = [*plan[:3], dict(plan[3], selector=alternate), *plan[4:]]
+        free = goal.replace(plan[3]["selector"], alternate)
+        self.assertEqual(bind_input_transitions(shared, goal=free)[4:], shared[4:])
+        self.assertEqual(bind_input_transitions(plan, goal=goal.replace("Maple", "Ash")), plan)
+
     def test_operator_flow_is_never_rebound_to_a_generated_sample(self):
         from orchestration.engineering import Design
         explicit = 'Fill #who with "ed", click #go, and expect "Cedar" in #list.'
