@@ -4960,18 +4960,23 @@ class EngineeringRun:
                     persist(current)
             await refresh_context(self.gateway, budget)
             observation = current["observation"]
+            confirmation = observation
             if last.get("action") == "read" and last.get("ok") and last.get("offset"):
                 # Once the digest matches, show one complete source instead of
                 # a trailing fragment and a second, competing copy.
-                full = current["read"].get(last["path"])
                 draft = current["files"].get(last["path"])
+                full = current["read"].get(last["path"]) if draft is None else None
                 inspected = current.get("draft_inspections", {}).get(last["path"], {})
-                if (draft and last.get("next_offset") is None and inspected.get("through") == len(draft)
+                if (draft and last.get("next_offset") is None and last.get("end_offset") == len(draft)
+                        and inspected.get("through") == len(draft)
                         and last.get("sha256") == digest(draft.encode())):
                     full = draft
-                if full and len(full.encode()) <= MAX_READ_CHARS:
+                if full:
                     merged = dict(last, content=full, offset=0, end_offset=len(full), next_offset=None)
-                    if read_fits(merged, current):
+                    # A verified contiguous read can reserve calls for checks even
+                    # when the complete file cannot fit in the next model prompt.
+                    confirmation = merged
+                    if len(full.encode()) <= MAX_READ_CHARS and read_fits(merged, current):
                         observation = merged
             data = {**inputs, "existing": known[:48], "draft": list(current["files"]),
                     "history": current["history"], "observation": observation, "feedback": journal["feedback"]}
@@ -4992,7 +4997,7 @@ class EngineeringRun:
                 data["next"] = ("The checked page does not yet link two distinct script bodies. "
                                 "Complete or connect missing modules to the page. " + _STATIC_COMPONENTS)
             complete = contract is None and not missing and not need_component and not journal["feedback"]
-            ready = complete and confirmed_draft(current, observation)
+            ready = complete and confirmed_draft(current, confirmation)
             if (ready and scope.get("fresh") and not (known or web or previous or failure)
                     and untested_rewrites(current)):
                 # This advances to independent check design only. No test,

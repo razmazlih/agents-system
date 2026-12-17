@@ -531,6 +531,31 @@ class BrowserProtocolTests(TestCase):
             broker.sandbox.run.assert_not_called()
             self.assertFalse(broker._tickets)
 
+    def test_repeated_click_requires_reconfirmation_before_disposable_reload(self):
+        from execution.browser import needs_disposable_storage, observes_page_reload
+
+        def sample(text):
+            return {"type": "expect_text_exact", "selector": "#level", "text": text}
+
+        step = {"type": "click", "selector": "#step"}
+        reload_page = {"type": "navigate", "path": "/"}
+        changed = [sample("high"), step, sample("low")]
+        repeat = [step, sample("low")]
+        replay = [reload_page, sample("low")]
+        for count in (1, 2):
+            plan = BrowserCheck(actions=changed + repeat * count + replay).model_dump()
+            self.assertTrue(needs_disposable_storage(plan))
+            self.assertFalse(observes_page_reload(plan))
+        for steps in ([sample("low")] + repeat * 2 + replay,
+                      changed + [step] + replay,
+                      changed + repeat + [sample("high")] + replay,
+                      changed + repeat + [reload_page, sample("high")],
+                      changed + [step, dict(sample("low"), selector="#other")] + replay,
+                      changed + [dict(step, type="fill", text="low"), sample("low")] + replay,
+                      changed + repeat + [dict(reload_page, path="/other"), sample("low")]):
+            with self.subTest(steps=steps):
+                self.assertFalse(needs_disposable_storage(BrowserCheck(actions=steps).model_dump()))
+
     def test_exact_value_failure_is_private_and_stops_dependent_actions(self):
         namespace = {"__name__": "browser_driver_fixture"}
         exec(BROWSER_DRIVER, namespace)

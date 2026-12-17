@@ -423,13 +423,13 @@ def needs_disposable_storage(browser):
     readings = {}
     clicks = 0
     on_entry = True
-    changed = replay = None
+    changed = replay = reconfirm = None
     for step in browser["actions"]:
         kind = step["type"]
         if kind == "navigate":
             replay = changed if on_entry and step["path"] == browser["path"] else None
             on_entry = step["path"] == browser["path"]
-            changed = None
+            changed = reconfirm = None
             readings.clear()
         elif kind == "expect_text_exact":
             key = step["selector"], step["text"]
@@ -440,10 +440,14 @@ def needs_disposable_storage(browser):
             if changed and changed[0] == key[0] and changed != key:
                 changed = None
             prior = readings.get(key[0])
-            if prior and prior[0] < clicks and prior[1] != key[1] and key[1].strip():
+            if key == reconfirm or (prior and prior[0] < clicks and prior[1] != key[1] and key[1].strip()):
                 changed = key
+            reconfirm = None
             readings[key[0]] = clicks, key[1]
         elif kind in {"click", "fill", "type_text", "set_checked", "click_expect_change", "fill_click_read_number"}:
+            # A click at a limit may preserve a previously proven change. Require a new
+            # exact reading before reload. Neither the click nor a constant alone suffices.
+            reconfirm = changed if kind == "click" else None
             clicks += int(kind == "click")
             changed = replay = None
     return False

@@ -1497,6 +1497,44 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(budget.calls, 2 if complete else 3)
                 runner._model.assert_awaited_once()
 
+    async def test_low_call_reserve_recognizes_a_verified_multi_window_draft(self):
+        source = "<main>" + "אב" * 2200 + "</main>"
+        path = "index.html"
+        read = {"action": "read", "path": path, "limit": 2400}
+        for mode in ("complete", "gap", "stale", "partial", "continue", "ample"):
+            with self.subTest(mode=mode):
+                budget = RunBudget(30000)
+                budget.limit_calls(9 if mode == "ample" else 6)
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._model = AsyncMock(return_value={"steps": []})
+                write = {"action": "write", "path": path, "content": source, "continue": mode == "continue"}
+                tail = dict(read, offset=2401 if mode == "gap" else 2400, limit=99 if mode == "partial" else 2400)
+                choices = iter([write, read, tail, {"action": "submit"}])
+
+                async def decide(*args, **kwargs):
+                    budget.calls += 1
+                    return SimpleNamespace(text=json.dumps(next(choices)), model="fixture")
+
+                async def observe(project, op, args):
+                    result = await self.probe(project, op, args)
+                    if result["action"] == "read":
+                        action = args["action"]
+                        result.update(source_excerpt(path, source, action["offset"], action["limit"]))
+                        if mode == "stale" and action["offset"]:
+                            result["sha256"] = "a" * 64
+                    return result
+
+                self.broker.call.side_effect = observe
+                runner._generate = decide
+                candidate = await runner._work(
+                    EngineeringPlan().nodes[1], "Create a static page", {"base": BASE, "files": []},
+                    SCOPE, "home", "run", budget, lambda *args: None, context=[], replies=None,
+                    memory=None, state=None, persist=None)
+                self.assertEqual(budget.calls, 3 if mode == "complete" else 4)
+                self.assertEqual(candidate["edits"][0]["content"], source)
+                runner._model.assert_awaited_once()
+
     async def test_low_call_reserve_can_check_two_written_files_after_one_full_read(self):
         from execution.web_builds import REACT
         app, badge = "src/App.tsx", "src/Badge.tsx"
