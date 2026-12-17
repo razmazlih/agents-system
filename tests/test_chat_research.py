@@ -128,6 +128,58 @@ class ChatResearchTests(unittest.TestCase):
         self.assertIn("19B", public_search_text(question))
         self.assertEqual(review["review_scope"]["queries"][0], public_search_text(question))
 
+        async def search(method, url, **kwargs):
+            parts = urlsplit(url)
+            self.assertEqual((method, parts.hostname), ("GET", "html.duckduckgo.com"))
+            self.assertEqual(parse_qs(parts.query)["q"], [review["review_scope"]["queries"][0]])
+            return HTTPResponse(202, {"content-type": "text/html"}, b"", url)
+
+        with patch.object(self.web, "request", side_effect=search) as sent:
+            self.call("POST", "/integrations/approvals/" + review["id"] + "/decision", {"approve": True}, role="ADMIN")
+            result = self.finished(path)
+        self.assertEqual(result["status"], "completed", result.get("error"))
+        sent.assert_awaited_once()
+
+    def test_planned_article_title_never_replaces_the_primary_query(self):
+        from integrations.secondary_discovery import query_scope, search_query, wiki_query_scope
+
+        question = "Look up who starred in The Crown season 3?"
+        subject = "The Crown"
+        self.call("POST", "/integrations/chat-search/policy",
+                  {"enabled": True, "expanded_discovery": True, "adaptive_research": True,
+                   "secondary_search": True, "public_index": True}, role="ADMIN")
+        calls = []
+
+        async def plan(query, *args, select_subject, **kwargs):
+            self.assertEqual(query, question)
+            select_subject(subject)
+            return 3
+
+        async def read(method, url, **kwargs):
+            parts = urlsplit(url)
+            params = parse_qs(parts.query)
+            self.assertEqual(method, "GET")
+            if parts.hostname == "html.duckduckgo.com":
+                calls.append(("primary", params["q"][0]))
+                return HTTPResponse(202, {"content-type": "text/html"}, b"", url)
+            if parts.hostname == "mwmbl.org":
+                calls.append(("secondary", params["s"][0]))
+                return HTTPResponse(200, {"content-type": "application/json"}, b"[]", url)
+            if parts.hostname == "en.wikipedia.org":
+                calls.append(("article", params["srsearch"][0]))
+                return HTTPResponse(200, {"content-type": "application/json"}, b'{"query":{"search":[]}}', url)
+            self.fail(f"Unexpected research destination {parts.hostname}")
+
+        with (patch("backend.chat_research.research_source_limit", side_effect=plan) as planned,
+              patch.object(self.web, "request", side_effect=read)):
+            result = self.finished(self.send(question))
+        planned.assert_awaited_once()
+        search = self.direct_search(result)
+        secondary = search_query(question)
+        self.assertIn(query_scope(secondary), search["destinations"])
+        self.assertIn(wiki_query_scope(subject), search["destinations"])
+        self.assertEqual(calls, [("primary", question), ("secondary", secondary), ("article", subject)])
+
     def test_complex_question_can_read_more_than_three_result_pages_directly(self):
         question = ("Check online for current Cedar ferry prices, travel times and accessibility "
                     "for visitors traveling between Northport and Harbor Point.")
