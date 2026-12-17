@@ -14,7 +14,8 @@ from decimal import Decimal
 
 from backend import math_interpretation
 from backend.chat_research import select_research_query, submit_research
-from backend.extensions import execution_capabilities
+from backend.extensions import execution_capabilities, github_status
+from orchestration.delivery_intent import github_status_question
 from backend.local_page import run_local_page
 from backend.pending_delivery import publish_pending_deliveries
 from backend.schemas import valid_runtime_route
@@ -533,8 +534,11 @@ class ConversationRuns:
             if plan.get("version") != 1:
                 raise InvalidTask("Unsupported capability report plan")
             self.store.event(run_id, "run.stage", {"stage": "understand"})
-            result = await execution_capabilities(self.orchestrator.tools, self.execution_broker,
-                                                  self.orchestrator.gateway, record["project"], goal)
+            if github_status_question(goal):
+                result = github_status(self.integrations, record["project"], goal)
+            else:
+                result = await execution_capabilities(self.orchestrator.tools, self.execution_broker,
+                                                      self.orchestrator.gateway, record["project"], goal)
             self.store.event(run_id, "plan.route", {"method": "capability_discovery"})
             return result
         delivery = record.get("delivery_route") or {}

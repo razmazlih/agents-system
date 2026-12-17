@@ -234,6 +234,36 @@ class IntegrationAPITests(unittest.IsolatedAsyncioTestCase):
         reply = await self.call("POST", self.scope + "/provider/state", {"enabled": True}, role="ADMIN")
         self.assertTrue(reply.json()["enabled"])
 
+    async def test_auto_github_status_is_project_scoped_and_read_only(self):
+        from orchestration.delivery_intent import capability_question
+        from scripts.accept_repository_model import observe_run
+
+        async def ask(project, prompt, status):
+            base = f"/api/projects/{project}/conversations"
+            created = await self.call("POST", base, {"title": "Integration status"})
+            chat = f"{base}/{created.raise_for_status().json()['id']}"
+            payload = {"prompt": prompt, "mode": "auto", "strength": "medium", "request_id": secrets.token_hex(16)}
+            sent = await self.call("POST", chat + "/messages", payload)
+            self.assertEqual(sent.status_code, 202, sent.text)
+            run = sent.json()["id"]
+            self.assertEqual((await self.call("POST", chat + "/messages", payload)).json()["id"], run)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://relay.test",
+                                         headers={"Authorization": "Bearer " + self.keys["OPERATOR_TOKEN"]}) as api:
+                row, _ = await observe_run(api, f"{chat}/runs/{run}", timeout=5)
+            self.assertEqual((row["status"], row["strategy"], row["usage"]["calls"]), ("completed", "capabilities", 0))
+            self.assertEqual(row["result"]["capabilities"], {"github": status})
+            self.assertIn("GitHub", row["result"]["answer"])
+            self.assertNotIn(TOKEN, str(row))
+            self.assertNotIn("owner/example", str(row))
+
+        await self.github(write=False)
+        await ask("two", "אתה מחובר לגיטהאב?", "missing")
+        await ask("one", "האם יש לך גישה ל־GitHub?", "enabled")
+        await self.call("POST", self.scope + "/provider/state", {"enabled": False}, role="ADMIN")
+        await ask("one", "Are you connected to GitHub?", "disabled")
+        self.assertFalse(capability_question("אתה מחובר לגיטהאב? תבנה אתר"))
+        self.assertFalse(capability_question("Build a GitHub dashboard"))
+
     async def request_health(self, region="north"):
         return await self.call("POST", self.scope + "/actions", {
             "integration": "provider", "capability": "health", "arguments": {"region": region},
