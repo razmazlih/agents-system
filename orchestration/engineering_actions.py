@@ -204,24 +204,56 @@ def referenced_position(text, goal):
     return earliest if earliest < len(text) else None
 
 
+def _line_window(text, start, end, focus=None):
+    """Trim partial lines where possible without losing the selected position."""
+    if start and text[start - 1] != "\n":
+        newline = text.find("\n", start, end - 1)
+        if newline >= 0 and (focus is None or newline < focus):
+            start = newline + 1
+    if end < len(text):
+        # Prefer a nearby paragraph boundary over half of the next block.
+        stop = text.rfind("\n\n", end - (end - start) // 8, end)
+        if stop < start or (focus is not None and stop <= focus):
+            stop = text.rfind("\n", start, end)
+        if stop > start and (focus is None or stop > focus):
+            end = stop + 1
+    return text[start:end]
+
+
 def patch_excerpt(text, count, position):
     if position is None or position >= len(text) - count + 160 or count == len(text):
-        return text[-count:]
+        return _line_window(text, max(0, len(text) - count), len(text), position)
     # Offer both the identified region and the end of the file. A match
     # crossing the omitted middle can never authorize a patch.
     tail = count // 4
     start = min(max(0, position - count // 7), len(text) - count)
-    return [text[start:start + count - tail], text[-tail:]]
+    return [_line_window(text, start, start + count - tail, position),
+            _line_window(text, len(text) - tail, len(text))]
 
 
-def visible_patch(raw, windows):
+def visible_patch(raw, windows, *, sources=None):
     if raw.get("action") in ("search", "submit", "read", "inspect"):
         return True
     if (raw.get("action") != "patch" or not isinstance(raw.get("path"), str)
             or not isinstance(raw.get("old"), str) or not raw["old"]):
         return False
-    visible = windows.get(raw["path"], "")
-    return any(raw["old"] in part for part in (visible if isinstance(visible, list) else [visible]))
+    visible, old = windows.get(raw["path"], ""), raw["old"]
+    for part in visible if isinstance(visible, list) else [visible]:
+        if old not in part:
+            continue
+        if sources is not None:
+            source = sources.get(raw["path"], "")
+            offset = source.find(part)
+            end = offset + len(part)
+            if offset < 0:
+                continue
+            # Even a long single line can be edited in its visible interior.
+            # Reject a replacement that cuts a word at the hidden boundary.
+            if (offset and part.startswith(old) and re.search(r"[\w$]{2}", source[offset - 1:offset + 1])
+                    or end < len(source) and part.endswith(old) and re.search(r"[\w$]{2}", source[end - 1:end + 1])):
+                continue
+        return True
+    return False
 
 
 def _draft_read_windows(body, offset, excerpt):
@@ -388,9 +420,19 @@ def inspected_patch_plan(current, inputs, sizes, *, fits, typed):
     changes = current.get("changes", {})
     revisiting = len(changes) > 1 and material.keys() == changes.keys()
     selected = last.get("path")
-    focus_read = (revisiting and last.get("action") == "read" and last.get("ok") and selected in current["files"]
-                  and last.get("content") and type(last.get("offset")) is int and last["offset"] >= 0
-                  and material[selected].startswith(last["content"], last["offset"]))
+    focus_read = False
+    if (last.get("action") == "read" and last.get("ok") is True and selected in material
+            and last.get("content") and type(last.get("offset")) is int and last["offset"] >= 0
+            and material[selected].startswith(last["content"], last["offset"])):
+        if selected in current["files"]:
+            focus_read = revisiting
+        elif last.get("next_offset") is not None:
+            # A requested excerpt can be partial even when the complete
+            # immutable file has already been read and checked. Keep the
+            # patch anchored on that excerpt, never on unknown bytes.
+            end = last["offset"] + len(last["content"])
+            focus_read = (end == last.get("end_offset") == last["next_offset"] < len(material[selected])
+                          and digest(material[selected].encode()) == last.get("sha256"))
     if not focus_read and last.get("written") not in current["files"] and not (
             last.get("action") == "read" and last.get("ok") and last.get("path") in current["read"]
             and last.get("next_offset") is None and last.get("content")
@@ -404,7 +446,7 @@ def inspected_patch_plan(current, inputs, sizes, *, fits, typed):
     # A query belongs to search and a patch can address only inspected source.
     schema = edit_schema(material, sizes) if typed else None
     paths = sorted(material, key=lambda p: (p in current["files"], p != last.get("written"), len(material[p])))
-    if revisiting:
+    if revisiting or focus_read:
         # Budget across edits before spending the context on a single file.
         # The ledger is clipped mid-token and must not masquerade as patchable source.
         if focus_read:
@@ -414,13 +456,13 @@ def inspected_patch_plan(current, inputs, sizes, *, fits, typed):
                 trial["next_offset"] = last["next_offset"]
             if tail.strip():
                 windows[selected] = [excerpt, tail]
-                prompt = (_PATCH_WINDOW + " The requested range is from the current draft. "
+                prompt = (_PATCH_WINDOW + " The requested range is from the current source. "
                           "A separate window shows its end. Compare the existing edits. "
                           "Add only what is missing. Only source_windows is editable.")
                 if fits(prompt, trial, schema):
                     return prompt, trial, schema
             windows[selected] = excerpt
-            prompt = (_PATCH_WINDOW + " This window contains the requested range from the current draft. "
+            prompt = (_PATCH_WINDOW + " This window contains the requested range from the current source. "
                       "Implement the missing part here with a small patch if visible. Only source_windows is editable.")
             return (prompt, trial, schema) if fits(prompt, trial, schema) else None
         trial["changed_files"] = list(changes)

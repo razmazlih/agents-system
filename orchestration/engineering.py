@@ -5110,7 +5110,7 @@ class EngineeringRun:
                 if not isinstance(raw.get("operation"), dict):
                     raise Correction("invalid_action_format")
                 raw = raw["operation"]
-            if windows and not visible_patch(raw, windows):
+            if windows and not visible_patch(raw, windows, sources={**current["read"], **current["files"]}):
                 raise Correction("patch_visible_source_only")
             if raw.keys() == {"path", "content"}:
                 raw = {"action": "write", **raw}

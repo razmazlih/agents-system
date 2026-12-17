@@ -99,6 +99,24 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(visible_patch(dict(edit, old=""), windows))
         self.assertFalse(visible_patch({"action": "write", "path": "panel.js", "content": "excerpt"}, windows))
         self.assertTrue(visible_patch({"action": "inspect"}, windows))
+        # A model can quote a cut through an identifier exactly and still
+        # splice a complete replacement onto an invisible suffix.
+        body = "const header = '#slot';\n" + "// section\n" * 91 + "\nfunction getPanel() {\n  return targetElement;\n}\n"
+        body += "// second\n" * 400 + "load();\n"
+        end = body.index("targetElement") + 6
+        old = body[body.index("function"):end]
+        cut = {"panel.js": [body[:end], body[-90:]]}
+        request = dict(edit, old=old, new="function getPanel() { return mount; }")
+        focused = patch_excerpt(body, end * 4 // 3, body.index("#slot"))
+        self.assertTrue(focused[0].endswith("\n"))
+        self.assertFalse(visible_patch(request, {"panel.js": focused}))
+        self.assertFalse(visible_patch(request, cut, sources={"panel.js": body}))
+        self.assertFalse(visible_patch(dict(edit, old="Element;"), {"panel.js": body[end:]},
+                                       sources={"panel.js": body}))
+        self.assertTrue(visible_patch(dict(edit, old="target"), {"panel.js": body}, sources={"panel.js": body}))
+        self.assertTrue(visible_patch(dict(edit, old="load();"), cut, sources={"panel.js": body}))
+        self.assertEqual(patch_excerpt(body, len(body), None), body)
+        self.assertEqual(len(patch_excerpt("x" * 7000, 1000, None)), 1000)
         state = {"read": {"panel.js": source}, "files": {}}
         with self.assertRaisesRegex(Correction, "use_unique_existing_anchor"):
             _checked(dict(edit, old="#balance"), state, {"panel.js": digest(source.encode())}, (), set())
@@ -289,6 +307,38 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(can_patch("/* omitted */\n" * 25))
         state["observation"] = dict(read, content="obsolete")
         self.assertIsNone(plan())
+
+    def test_refocusing_a_verified_source_does_not_return_to_unscoped_reads(self):
+        from orchestration.engineering_actions import inspected_patch_plan, visible_patch
+
+        body = "// כותרת\n" * 40 + "const root = document.body;\n" + "// body\n" * 660 + "start(render);\n"
+        offset = body.index("const")
+        end = body.index(";", offset)
+        read = dict(action="read", ok=True, path="lib.js", offset=offset, end_offset=end, next_offset=end,
+                    sha256=digest(body.encode()), content=body[offset:end])
+
+        def plan(confirmed=body, feedback=None, files=None, **change):
+            state = {"observation": dict(read, **change), "read": {"lib.js": confirmed} if confirmed else {},
+                     "files": files or {}, "action_engine": {"feedback": feedback}}
+            return inspected_patch_plan(state, {"requirements": "Mount the control"},
+                                        {"lib.js": len(body.encode()), "menu.html": 22}, typed=True,
+                                        fits=lambda _, data, schema: len(json.dumps(data)) <= 2000)
+
+        for feedback in (None, "repeated_action"):
+            _, data, _ = plan(feedback=feedback)
+            self.assertEqual(data["read_offset"], offset)
+            self.assertEqual(data["next_offset"], end)
+            self.assertEqual(data["unread"], ["menu.html"])
+            windows = data["source_windows"]
+            self.assertEqual(set(windows), {"lib.js"})
+            a = dict(action="patch", path="lib.js", old="const root = document.body;")
+            self.assertTrue(visible_patch(a, windows))
+            self.assertFalse(visible_patch(dict(a, old="כותרת"), windows))
+        for stale in (dict(confirmed=""), dict(confirmed=body + " "), dict(sha256="0" * 64),
+                      dict(files={"lib.js": body + " "}), dict(end_offset=end + 1),
+                      dict(ok=False), dict(next_offset=end - 1), dict(content="not current")):
+            with self.subTest(stale=tuple(stale)):
+                self.assertIsNone(plan(**stale))
 
     def test_partial_draft_lines_and_separate_tail_do_not_create_synthetic_anchors(self):
         from orchestration.engineering_actions import inspected_patch_plan, visible_patch

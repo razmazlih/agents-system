@@ -830,8 +830,17 @@ def guarded_page_edit(prompt, *, relative_upper=False):
     guard = _GUARDED_VALUE.search(text)
     if not guard or "?" in text or not _COMPARISON.search(guard["condition"]):
         return False
-    if relative_upper and not _EXCEEDS_AVAILABLE.fullmatch(guard["condition"]):
-        return False
+    if relative_upper:
+        # A comparison can govern some *other* display, such as a score.
+        # Infer a quantity only from an unqualified reference to the balance
+        # in this clause. Leave numerical specifications and named measures
+        # elsewhere in the request to the planner.
+        measure = guard["keep"].rsplit(" ", 1)[-1].casefold()
+        rest = text[:guard.start()] + " " + text[guard.end():]
+        if (measure not in {"balance", "count", "היתרה", "הכמות"}
+                or not _EXCEEDS_AVAILABLE.fullmatch(guard["condition"])
+                or re.search(rf"\d|\b{re.escape(measure)}\b", rest, re.I)):
+            return False
     before = text[:guard.start()]
     if not (_UI_TRIGGER.search(before) or re.search(r"\bכשלוחצים על ה?(?:כפתור|לחצן)\b", before)):
         return False

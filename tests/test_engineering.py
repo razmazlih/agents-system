@@ -1538,6 +1538,20 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         for other in ("demand < availability", "demand > 80", "demand >= availability",
                       "demand > temperature", "demand > availability and confirmed"):
             self.assertEqual(design(steps, goal.replace("demand > availability", other)), original)
+        # A score can decrease by the requested amount without being
+        # the resource that authorizes a transaction.
+        independent = ("Extend the reservation form. Availability starts at 30. On click, subtract demand "
+                       "from availability and score. Scores can go negative. "
+                       "If demand > availability, do not change the score.")
+        scored = [[("#score" if item == "#free" else item) for item in row] for row in steps]
+        for other in (independent, independent.replace(" Availability starts at 30.", ""),
+                      goal.replace("the count", "the score"), goal.replace("On click", "Quota is 30. On click"),
+                      independent.replace("score", "count").replace(" Availability starts at 30.", "")):
+            self.assertEqual(design(scored, other), design(scored, "Extend the reservation form."))
+        for measure in (["expect_text_exact", "#quota", "30"],
+                        ["click_expect_change", "#init", "#quota", "30"]):
+            for records in ([measure, *steps], [*steps, measure]):
+                self.assertEqual(design(records), design(records, "Extend the reservation form."))
         larger = ["fill", "#group", "12"]
         trailing = ["expect_text_exact", "#status", "Full"]
         self.assertEqual(design([before, enter, submit, larger, submit, trailing]),

@@ -173,13 +173,22 @@ def _decrement(start, first, changed, again, step):
     return None not in (opening, amount, remaining) and amount > 0 and opening - amount == remaining
 
 
-def _crosses_remaining_limit(bound, step, goal):
-    return (len(bound) >= 4 and _decrement(*bound[-4:], step)
-            and (submitted := _integer(bound[-1])) is not None and submitted > _integer(step)
-            and guarded_page_edit(goal, relative_upper=True))
+def _single_quantity(actions, goal):
+    """A planned decrement alone does not identify the quantity being limited."""
+    if not guarded_page_edit(goal, relative_upper=True):
+        return None
+    targets = {row.get("result_selector", row["selector"]) for row in actions
+               if row["type"] in {"click_expect_change", "expect_text", "expect_text_exact", "expect_value_exact"}
+               and re.search(r"\d", row.get("text", ""))}
+    return next(iter(targets)) if len(targets) == 1 else None
 
 
-def _exercise_boundary(bound, goal):
+def _crosses_remaining_limit(bound, step, quantity):
+    return (step["result_selector"] == quantity and len(bound) >= 4 and _decrement(*bound[-4:], step)
+            and (submitted := _integer(bound[-1])) is not None and submitted > _integer(step))
+
+
+def _exercise_boundary(bound, quantity):
     """After two distinct subtractions and a rejected excess, test the inclusive end as well."""
     if not 8 <= len(bound) <= MAX_BROWSER_ACTIONS - 2:
         return
@@ -188,7 +197,7 @@ def _exercise_boundary(bound, goal):
         return
     prefix = bound[:-3] if bound[-3] == exact else bound[:-2]
     step = dict(click, type="click_expect_change", result_selector=exact["selector"], text=exact["text"])
-    if len(prefix) < 6 or not _crosses_remaining_limit(prefix, step, goal):
+    if len(prefix) < 6 or not _crosses_remaining_limit(prefix, step, quantity):
         return
     prior = dict(step, text=prefix[-4]["text"])
     if prefix[-5] == prefix[-3] or not _decrement(*prefix[-6:-2], prior):
@@ -205,6 +214,7 @@ def bind_input_transitions(actions, *, goal=""):
     """
     entered, submitted, bound = {}, set(), []
     actions = list(actions)
+    quantity = _single_quantity(actions, goal)
     for index, step in enumerate(actions):
         kind = step["type"]
         if kind == "navigate":
@@ -214,7 +224,7 @@ def bind_input_transitions(actions, *, goal=""):
             entered[step["selector"]] = step["text"]
         elif kind in {"click", "click_expect_change"}:
             if (kind == "click_expect_change" and len(entered) == 1
-                    and _crosses_remaining_limit(bound, step, goal)):
+                    and _crosses_remaining_limit(bound, step, quantity)):
                 # Before execution, reconcile a generated contradiction. A
                 # smaller input already has to change the same output. At
                 # the requested limit prove its exact value on BOTH sides of
@@ -234,7 +244,8 @@ def bind_input_transitions(actions, *, goal=""):
         if sample != step:
             _bind_single_result(actions, index, sample)
         bound.append(sample)
-    _exercise_boundary(bound, goal)
+    if quantity:
+        _exercise_boundary(bound, quantity)
     return bound
 
 
