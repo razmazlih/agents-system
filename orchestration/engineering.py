@@ -1191,11 +1191,35 @@ def _deduplicate_generated_clicks(browser, goal):
     return dict(browser, actions=[action for index, action in enumerate(actions) if index not in redundant])
 
 
+def _has_contrasting_repeat(samples, sample, following):
+    """Look ahead within this complete form for the same submission after a different result."""
+    fields, change = sample[:-1], sample[-1]
+    if change.get("text_parts") or any(row[-1] != change for row in samples):
+        return False
+    values = {tuple(field["text"] for field in row[:-1]): row[-1]["text"] for row in (*samples, sample)}
+    previous = change["text"]
+    width = len(sample)
+    for start in range(0, len(following) - width + 1, width):
+        row = following[start:start + width]
+        if row == sample and previous != change["text"]:
+            return True
+        action = row[-1]
+        if (action != dict(change, text=action.get("text"))
+                or any(a["type"] != "fill" or a["selector"] != b["selector"]
+                       for a, b in zip(row[:-1], fields, strict=True))):
+            break
+        inputs = tuple(field["text"] for field in row[:-1])
+        previous = action["text"]
+        if values.setdefault(inputs, previous) != previous:
+            break
+    return False
+
+
 def _separate_repeated_results(actions):
     """Replay a contrasting complete form submission between equal change assertions."""
     result, fields, samples = [], [], []
     previous_key = None
-    for action in actions:
+    for index, action in enumerate(actions):
         if action["type"] == "fill":
             fields.append(action)
             continue
@@ -1206,11 +1230,21 @@ def _separate_repeated_results(actions):
             if key != previous_key:
                 samples.clear()
             if samples and samples[-1][-1]["text"] == action["text"] and samples[-1] != sample:
-                # A no-op on the second submission must still fail the change assertion.
                 for prior in reversed(samples):
                     if prior[-1]["text"] != action["text"] and prior[:-1] != fields:
                         result.extend(prior)
                         break
+                else:
+                    # The first two submissions have equal expected output.
+                    # Keep every interaction in order. Only accept an exact
+                    # result here if this same input must also change it later.
+                    if _has_contrasting_repeat(samples, sample, actions[index + 1:]):
+                        result.extend([*fields, {"type": "click", "selector": action["selector"]},
+                                       {"type": "expect_text_exact", "selector": action["result_selector"],
+                                        "text": action["text"]}])
+                        samples.clear()
+                        fields = []
+                        continue
             samples.append(sample)
             previous_key = key
         else:

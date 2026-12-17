@@ -1598,6 +1598,28 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(InvalidReport, "action limit"):
             design(original + first + second)
 
+        # Equal results can precede the first contrasting sample. A later
+        # repeat must prove the very same submission changes the result.
+        leading = first + second + good + second
+        checked = design(leading)
+        direct = first + second[:-1] + [["click", "#compute"], ["expect_text_exact", "#total", "Invalid"]]
+        self.assertEqual(checked, design(direct + good + second))
+        self.assertEqual(design(checked), checked)
+        self.assertEqual(len(design(first + second + good)), 9)
+        self.assertEqual(len(design(first + first + good)), 9)
+        for tail in (good[1:], [["navigate", "/"]] + good, [*good[:-1], ["click_expect_change", "#save", "#total", "5"]],
+                     [*good[:-1], ["click_expect_change", "#compute", "#other", "5"]],
+                     submit("?", "2", "5"), submit("3", "?", "5")):
+            with self.subTest(tail=tail):
+                self.assertEqual(len(design(first + second + tail + second)), 9 + len(tail))
+
+        # Typing may clear the result. The final click can lock the game.
+        # Never assume that a different sample from later can be replayed.
+        game = []
+        for value, reply in (("red", "Try again"), ("blue", "Try again"), ("teal", "Won")):
+            game.extend([["fill", "#guess", value], ["click_expect_change", "#try", "#reply", reply]])
+        self.assertEqual(len(design(game)), len(game))
+
     def test_mixed_list_requires_nondefault_state_after_same_page_reload(self):
         goal = ("Build an interactive browser app for a recipe box. Enter a recipe name and click Add. "
                 "Allow clearing the list with Clear. Keep saved recipes after refreshing the page.")
