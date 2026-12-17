@@ -78,6 +78,12 @@ export function chatError(error, {resumable = false} = {}) {
   if (error?.recovery && ["checks_failed", "budget_exhausted", "deadline"].includes(error.code)) {
     return recoveryError(error, resumable);
   }
+  if (error?.code === "budget_exhausted") {
+    const reason = t("This run reached its model or time limit.", "ההרצה נעצרה במגבלת השימוש במודל או במגבלת הזמן.");
+    return reason + " " + (resumable
+      ? t("Choose Resume run to continue.", "אפשר לבחור ״המשך הרצה״ כדי להמשיך.")
+      : t("Try a smaller request in this project.", "אפשר לבקש שינוי מצומצם יותר באותו פרויקט."));
+  }
   if (error?.code === "deadline" && error.retryable === false) {
     return t("This run used all its execution time. Start a new request with a smaller scope.",
       "ההרצה ניצלה את כל זמן הביצוע. אפשר להתחיל בקשה חדשה בהיקף מצומצם יותר.");

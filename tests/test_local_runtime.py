@@ -64,6 +64,40 @@ class OllamaFixture(BaseHTTPRequestHandler):
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_local_pilot_is_private_reusable_and_cannot_inherit_production_settings(self):
+        from scripts import try_local
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "pilot"
+            self.assertEqual(try_local.workspace(root), root)
+            keys = (root / ".env").read_bytes()
+            self.assertEqual(try_local.workspace(root), root)
+            self.assertEqual((root / ".env").read_bytes(), keys)
+            for path in (root, root / "state", root / "broker", root / ".env"):
+                self.assertFalse(path.stat().st_mode & 0o077)
+            overrides = {"MODEL_PROVIDER": "remote", "MODEL_LOCAL_URL": "https://example.invalid",
+                         "RELAY_ENV_FILE": "unrelated", "DATA_DIR": "elsewhere", "ADMIN_TOKEN": "other",
+                         "RELAY_LOCAL_REQUIRE_KEY": "0", "RELAY_AUTOMATIONS_DISABLED": "0"}
+            with patch.dict(os.environ, overrides):
+                env = try_local.environment(root, root / "socket")
+                self.assertFalse(set(env) & {"ADMIN_TOKEN", "MODEL_LOCAL_URL", "MODEL_PROVIDER"})
+                config, _ = runtime_environment(environ=env)
+                self.assertEqual(config["DATA_DIR"], str((root / "state").resolve()))
+                self.assertEqual(config["MODEL_PROVIDER"], "local")
+                self.assertEqual(config["RELAY_LOCAL_REQUIRE_KEY"], "1")
+                self.assertEqual(config["RELAY_AUTOMATIONS_DISABLED"], "1")
+            with self.assertRaises(ValueError):
+                try_local.workspace(ROOT)
+            with self.assertRaises(ValueError):
+                try_local.workspace(Path(directory))
+            alias = Path(directory) / "alias"
+            alias.symlink_to(root)
+            with self.assertRaises(OSError):
+                try_local.workspace(alias)
+            (root / ".env").write_bytes(keys + b"MODEL_LOCAL_URL=https://example.invalid\n")
+            with self.assertRaises(ValueError):
+                try_local.workspace(root)
+
     def test_restart_rejects_invalid_configuration_before_stopping_and_redacts_values(self):
         from scripts import local_runtime as runtime
 

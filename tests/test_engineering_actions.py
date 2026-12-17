@@ -124,6 +124,10 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         draft = dict(state, files={"story.py": source}, observation=window, action_engine={"pending": None},
                      draft_inspections={"story.py": {"through": 3}})
         large = {"action": "read", "path": "story.py", "limit": MAX_READ_CHARS + 1}
+        unnamed = {"action": "read", "path": "story.py"}
+        self.assertEqual(_checked(unnamed, draft, {}, (), set())["limit"], MAX_READ_CHARS)
+        self.assertEqual(_checked(dict(unnamed, limit=71), draft, {}, (), set())["limit"], 71)
+        self.assertEqual(_checked(unnamed, state, {"story.py": "a" * 64}, (), set())["limit"], 1000)
         # Neither the raw validator nor the broker accepts an oversized window.
         with self.assertRaisesRegex(Correction, "invalid_read_range"):
             _checked(large, draft, {}, (), set())
@@ -372,6 +376,29 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             workspace=options.pop("workspace", {"base": BASE, "files": []}), scope=SCOPE, project="home",
             goal="Synthetic editor", broker=self.broker, propose=propose, emit=lambda *args: self.events.append(args),
             node_id="implementation", persist=lambda row: self.records.append(deepcopy(row)), state=state, **options)
+
+    async def test_new_draft_pages_advance_inside_oversized_range_without_submitting(self):
+        body = "x = 0\n" * 310 + "# סוף"
+        path = "worker.py"
+
+        async def browse(project, op, args):
+            reply = await self.probe(project, op, args)
+            action = args["action"]
+            if action["name"] == "read":
+                reply.update(source_excerpt(path, body, action["offset"], action["limit"]))
+            return reply
+
+        self.broker.call.side_effect = browse
+        result = await self.work(
+            {"action": "write", "path": path, "content": body},
+            {"action": "read", "path": path, "limit": 560},
+            {"action": "read", "path": path, "limit": 9000},
+            {"action": "patch", "path": path, "old": "# סוף", "new": "y = 1"},
+            {"action": "submit"},
+        )
+        reads = [a["action"] for a in self.calls if a["action"]["name"] == "read"]
+        self.assertEqual([(a["offset"], a["limit"]) for a in reads], [(0, 560), (560, len(body) - 560)])
+        self.assertTrue(result[0]["content"].endswith("y = 1"))
 
     async def test_interruption_restores_revised_candidate(self):
         put = {"action": "write", "path": "main.js", "content": "let n=1;"}
@@ -1312,6 +1339,33 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.calls, [])
         with self.assertRaisesRegex(ExecutionError, "does not match"):
             await self.work(InspectedEdit(replace, "stale"), workspace=workspace)
+
+    async def test_rewrites_without_a_probe_advance_to_check_design_only_for_an_idle_draft(self):
+        for mode in ("repeat", "continue", "probe", "other_source", "repair"):
+            with self.subTest(mode=mode):
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._model = AsyncMock(return_value={"steps": []})
+                edits = [dict(action="write", path="export.py", content=f"print({i})") for i in range(3)]
+                if mode == "continue":
+                    edits[-1]["continue"] = True
+                if mode == "probe":
+                    edits.insert(1, {"action": "lint"})
+                if mode == "other_source":
+                    edits[1]["path"] = "stats.py"
+                follow = [] if mode == "repeat" else [{"action": "submit"}]
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(row), model="fixture") for row in edits + follow])
+                events = []
+                result = await runner._work(
+                    EngineeringPlan().nodes[1], "Build a local export CLI", {"base": BASE, "files": []},
+                    SCOPE, "home", "run", RunBudget(24000), lambda _, e: events.append(e), context=[],
+                    replies=None, memory=None, state=None, persist=None,
+                    **({"failure": json.dumps({"error": "failed"})} if mode == "repair" else {}))
+                self.assertEqual(result["edits"][0]["content"], "print(2)")
+                self.assertEqual(sum(e.get("reason") == "verify_revised_draft" for e in events), int(mode == "repeat"))
+                self.assertEqual(runner._generate.await_count, len(edits + follow))
+                runner._model.assert_awaited_once()
 
     async def test_budget_reserves_checks_after_full_draft_reread_but_not_partial_evidence(self):
         source = 'print("sample")'

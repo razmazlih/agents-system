@@ -500,14 +500,20 @@ async (page) => {
     const failure = {message: "private diagnostic sentinel", recovery: {checked_candidates: 2, repair_attempts: 3, strategy_switches: 1}};
     const recovery = chatError({...failure, code: "checks_failed", reason: "no_progress", retryable: false});
     const timedOut = chatError({...failure, code: "deadline", retryable: true}, {resumable: true});
-    return {model, recovery, timedOut};
+    const exhausted = {code: "budget_exhausted", message: "private diagnostic sentinel"};
+    const budget = [chatError(exhausted), chatError(exhausted, {resumable: true})];
+    return {model, recovery, timedOut, budget};
   });
   checkpoint = "localized_errors";
-  const {model: englishModelErrors, recovery: englishRecovery, timedOut: englishTimedOut} = await runErrors();
+  const {model: englishModelErrors, recovery: englishRecovery, timedOut: englishTimedOut, budget: enLimit} = await runErrors();
   ensure(englishModelErrors[0].includes("did not answer in time") && englishModelErrors[1].includes("ran out of memory"),
     "English chat did not distinguish timeout from memory limits");
   await shell.account("עברית");
-  const {model: hebrewModelErrors, recovery: hebrewRecovery, timedOut: hebrewTimedOut} = await runErrors();
+  const {model: hebrewModelErrors, recovery: hebrewRecovery, timedOut: hebrewTimedOut, budget: heLimit} = await runErrors();
+  ensure(enLimit[0].includes("smaller request") && !enLimit[0].includes("Resume") && enLimit[1].includes("Resume") &&
+    heLimit[0].includes("באותו פרויקט") && !heLimit[0].includes("המשך הרצה") && heLimit[1].includes("המשך הרצה") &&
+    ![...enLimit, ...heLimit].some(message => message.includes("private diagnostic sentinel")),
+    "Budget limits need safe next steps that match the actual resume capability");
   ensure(hebrewModelErrors[0].includes("לא ענה בזמן") && hebrewModelErrors[1].includes("נגמר הזיכרון") &&
     hebrewModelErrors[2].includes("תשובה חלקית") && hebrewModelErrors[3].includes("מגבלת אורך") &&
     hebrewModelErrors[4].includes("זמן החשיבה") && hebrewModelErrors[5] === hebrewModelErrors[6] &&

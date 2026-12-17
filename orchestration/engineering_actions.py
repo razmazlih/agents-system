@@ -64,7 +64,11 @@ def _checked(raw, state, existing, manifest, required):
             if (type(raw.get("offset", 0)) is not int or not 0 <= raw.get("offset", 0) <= 262144
                     or type(raw.get("limit", 1000)) is not int or not 1 <= raw.get("limit", 1000) <= MAX_READ_CHARS):
                 raise Correction("invalid_read_range")
-            return {"offset": 0, "limit": 1000, **raw}
+            # An unsized reread of the agent's own new draft can use one
+            # full broker page. Explicit limits and existing files retain
+            # their ranges. Context admission may still shorten this page.
+            size = 0 if raw["path"] in existing else len(state["files"][raw["path"]])
+            return {"offset": 0, "limit": max(1000, min(MAX_READ_CHARS, size)), **raw}
         return raw
     if name not in _EDITS:
         raise Correction("choose_registered_action")
@@ -280,6 +284,32 @@ def state_edit_schema(development):
             }}
 
 
+def _source_windows(body, locations):
+    for radius in (540, 340, 200):
+        # Merge overlapping ranges, never join across an omitted region.
+        spans = []
+        for pos in sorted({locations[0], locations[len(locations) // 2], locations[-1]}):
+            start = max(0, pos - radius)
+            if spans and spans[-1][1] >= start:
+                start = spans.pop()[0]
+            spans.append((start, pos + radius))
+        yield [body[a:b] for a, b in spans]
+
+
+def failed_control_excerpts(body, failure):
+    """Locate a rejected interaction in an oversized draft without inferring its cause."""
+    failed = json.loads(failure).get("failed_actions", ())
+    if not failed or any(row.get("action") != failed[0]["action"] or row.get("failure_reason") not in {
+            "value_rejected", "control_not_fillable", "control_hidden", "control_disabled"} for row in failed):
+        return
+    selector = failed[0]["action"].get("selector", "")
+    if not re.fullmatch(r"#[A-Za-z_][\w-]{0,63}", selector):
+        return
+    literal = re.compile(r"""['"]#?""" + re.escape(selector[1:]) + r"""['"]""")
+    if locations := [m.start() for m in literal.finditer(body)]:
+        yield from _source_windows(body, locations)
+
+
 def input_repair_plan(files, inputs, diagnostics, sizes, *, fits, typed):
     """Connect a verified input to its handler when a draft script exceeds the context."""
     failed = diagnostics.get("failed_actions", ())
@@ -307,16 +337,8 @@ def input_repair_plan(files, inputs, diagnostics, sizes, *, fits, typed):
         "Use only text inside one source window for old. If needed read a different offset."
     )
     schema = edit_schema([path], sizes) if typed else None
-    for radius in (540, 340, 200):
-        # Merge overlapping ranges, never join across an omitted region.
-        spans = []
-        for pos in sorted({locations[0], locations[len(locations) // 2], locations[-1]}):
-            start = max(0, pos - radius)
-            if spans and spans[-1][1] >= start:
-                start = spans.pop()[0]
-            spans.append((start, pos + radius))
-        trial = dict(inputs, failure_evidence=diagnostics,
-                     source_windows={path: [body[a:b] for a, b in spans]})
+    for windows in _source_windows(body, locations):
+        trial = dict(inputs, failure_evidence=diagnostics, source_windows={path: windows})
         if fits(prompt, trial, schema):
             return prompt, trial, schema
     return None
@@ -503,6 +525,22 @@ def confirmed_draft(state, observation):
                 and last.get("content") and state["files"].get(last["path"]) == last["content"])
 
 
+def untested_rewrites(state):
+    """A third revision of one draft with no intervening diagnostic needs a check."""
+    path = (state["observation"] or {}).get("written")
+    if not path or state.get("continue_editing") or set(state["files"]) != {path}:
+        return False
+    writes = 0
+    for item in reversed(state["history"]):
+        if item.get("path") != path or not item.get("ok") or item["action"] not in {"read", "write"}:
+            break
+        if item["action"] == "write":
+            writes += 1
+            if writes >= 3:
+                return True
+    return False
+
+
 def _observed_boundary(state, path):
     """Advance only from a contiguous window confirmed by the broker."""
     last = state.get("observation") or {}
@@ -653,6 +691,9 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
     """Collect model-selected actions until a draft is submitted. No verification authority here."""
     base = workspace["base"]
     existing = {row["path"]: row["sha256"] for row in workspace["files"]}
+    # Reading an authored draft is independent of its language and runtime.
+    # Only the caller can decide whether inspection permits a verification attempt.
+    track_draft = bool(failure) or (not existing and contract is None)
     required = set(required)
     initial_files = {e["path"]: e["content"] for e in previous}
     signature = action_key([project, scope, base, goal, binding, list(manifest), sorted(required)],
@@ -688,7 +729,8 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
                 return submit
             # Extend a selected range only through a new broker read. A page
             # boundary does not make a draft eligible for verification.
-            if (action["action"] == "read" and (failure or fresh_page or action["path"] not in current["files"])
+            if (action["action"] == "read"
+                    and (failure or fresh_page and "index.html" in current["files"] or action["path"] not in current["files"])
                     and (followup := _continue_duplicate_read(current, action, base))):
                 emit("engineering.adapting", {"node_id": node_id, "reason": "continue_observed_read"})
                 return _checked(followup, current, existing, manifest, required)
@@ -778,8 +820,7 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
             observation = {"action": name, "ok": result["ok"], "truncated": True,
                            "excerpt": json.dumps(observation, ensure_ascii=False)[:3000]}
         current["observation"] = observation
-        if (failure or fresh_page and "index.html" in current["files"]
-                or not existing and contract is None and workspace.get("selected_web_build")):
+        if track_draft:
             _track_draft_read(current, action, observation, result.get("candidate_revision"))
         current.pop("failed_patch", None)
         current.pop("needs_read", None)

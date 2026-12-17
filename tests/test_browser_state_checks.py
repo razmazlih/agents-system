@@ -333,6 +333,56 @@ class NativeStateTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RevisionCheckTests(unittest.IsolatedAsyncioTestCase):
+    async def test_step_reference_binds_every_output_to_the_verified_parent_without_disclosing_it(self):
+        runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        advance, restore = ["click", "#advance"], ["click", "#home"]
+        start = [observe("Stage 8"), ["expect_text_exact", "#zone", "Coast"]]
+        second = [observe("Stage 9"), ["expect_text_exact", "#zone", "Ridge"]]
+        prior = {"server": "static", "entry": ".", "actions": _design_actions(
+            [*start, advance, *second, advance, observe("Stage 10"), ["expect_text_exact", "#zone", "Dune"]])}
+        workspace = {"base": "a" * 64, "files": [{"path": "index.html", "sha256": "b" * 64}],
+                     "revision": "b" * 32, "verification": {"browser": prior}}
+        proposal = [advance, observe("A"), restore, observe("B"), restore, observe("B")]
+        replan = {"initial": "0", "sequence": [["#advance", "1"], ["#home", "0"], ["#home", "0"]]}
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(raw),
+            model="local", output_tokens=90) for raw in (
+                {"design": "Check transitions", "browser": {"actions": proposal}}, replan)])
+        with patch("orchestration.engineering.develop", AsyncMock(
+                return_value=[{"path": "index.html", "content": '<button id="home">Home</button>'}])):
+            result = await runner._work(EngineeringPlan(adaptive=True).nodes[1],
+                                        "Add a #home button to reset both fields to the opening state.",
+                                        workspace, {"conversation": "a" * 32, "revision": "b" * 32},
+                                        "home", "run", RunBudget(24000), lambda *_: None,
+                                        context=[], replies=None, memory=None, state=None, persist=None)
+        self.assertTrue(result["contract"]["replay_previous_browser"])
+        self.assertEqual(result["contract"]["browser"]["actions"],
+                         _design_actions([advance, *second, restore, *start, restore, *start]))
+        prompt = runner._generate.await_args.args[1:3]
+        self.assertIn("prior_control", str(prompt))
+        for value in ("Stage 8", "Coast", "Stage 9", "Ridge", "Stage 10", "Dune"):
+            self.assertNotIn(value, str(prompt))
+
+        from orchestration.browser_persistence import prior_click_states
+        from orchestration.browser_state_checks import expand_button_sequence, state_retry
+
+        states = prior_click_states([prior], ["#advance"])
+        rejected = dict(prior, actions=_design_actions(proposal))
+        scope = state_retry(rejected, states, "#advance")
+        for invalid in (dict(replan, initial="1"), dict(replan, sequence=replan["sequence"][:-1]),
+                        dict(replan, sequence=[["#advance", "1"], ["#home", "1"], ["#home", "1"]]),
+                        dict(replan, sequence=[["#advance", "3"], *replan["sequence"][1:]])):
+            with self.assertRaises(InvalidReport):
+                expand_button_sequence(invalid, scope, scope["required_buttons"], states=states)
+        self.assertIsNone(state_retry(dict(rejected, path="/different"), states, "#advance"))
+        self.assertIsNone(state_retry(dict(rejected, actions=_design_actions([*proposal, ["click", "#other"]])),
+                                      states, "#advance"))
+        for other in (dict(prior, path="/other"), dict(prior, entry="elsewhere"), dict(prior, server="node"),
+                      dict(prior, actions=_design_actions([observe("Changed")])),
+                      dict(prior, actions=_design_actions([["fill", "#name", "private"]]))):
+            self.assertFalse(prior_click_states([prior, other], ["#advance"]))
+        self.assertFalse(prior_click_states([dict(prior, actions=prior["actions"][:-1])], ["#advance"]))
+        self.assertFalse(prior_click_states([prior], ["#advance", "#other"]))
+
     def test_effect_hints_are_relations_between_repeated_isolated_checks(self):
         from orchestration.browser_persistence import repeated_effects
 

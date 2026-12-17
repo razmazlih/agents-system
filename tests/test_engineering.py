@@ -1476,6 +1476,14 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(asks_for_page_replay("Build a list. Keep records until the page resets after a reload."))
         self.assertFalse(asks_for_page_replay("Build an app. Show the welcome screen after a reload."))
         self.assertFalse(asks_for_page_replay("Build a form. Restore defaults after a refresh."))
+        for text in ("צריך לצבור נקודות ולשמור את המאזן גם אחרי רענון.",
+                     "יש לשמור את המסננים לאחר טעינה מחדש.",
+                     "תשמור את בחירת התאריך אחרי רענון הדף."):
+            self.assertTrue(asks_for_page_replay(text), text)
+        for text in ("אין לשמור את הקלט אחרי רענון.", "לא צריך להזין ולשמור את השינויים אחרי רענון.",
+                     "שמור את המידע עד לסגירה אבל לא אחרי רענון.", "צריך להדפיס את הרשימה אחרי רענון.",
+                     "יש לשמור את הנתונים. אחרי רענון פתח תפריט."):
+            self.assertFalse(asks_for_page_replay(text), text)
 
     def test_contrasting_submission_separates_equal_results_without_dropping_invalid_inputs(self):
         def submit(x, y, result):
@@ -2079,6 +2087,19 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         for invalid in ("../panel.htm", "https://example.invalid/panel.htm", "secret.htm", "main.js"):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(InvalidReport, "Invalid browser design"):
                 design["browser"]["actions"] = [["navigate", invalid], actions[1]]
+                check()
+
+    def test_proposed_static_root_reload_stays_local_and_unambiguous(self):
+        actions = [["expect_text_exact", "#result", "4"], ["navigate", "."], ["expect_text_exact", "#result", "4"]]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+        check = lambda: EngineeringRun._check_design(design, "Display a local page")["browser"]["actions"]
+        self.assertEqual(check()[1], {"type": "navigate", "path": "/"})
+        self.assertEqual(design["browser"]["actions"], actions)
+        for changes in ({"path": "/other"}, {"entry": "dist"}, {"server": "python", "entry": "app.py"},
+                        {"actions": [["navigate", "/archive"], *actions]},
+                        {"actions": [["navigate", "../"], actions[-1]]}):
+            design["browser"] = {**BROWSER, "actions": actions, **changes}
+            with self.subTest(changes=changes), self.assertRaises(InvalidReport):
                 check()
 
     def test_compact_change_checks_each_real_transition_after_fill(self):
@@ -4846,6 +4867,37 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertEqual(edits[0]["content"], "const saved = true;")
         self.assertEqual(edits[1], entry)
         self.assertEqual(design["browser"], BROWSER)
+
+    async def test_control_failure_uses_only_visible_anchors_when_full_source_cannot_fit(self):
+        anchor = '<input id="units" type="number">'
+        update = '<input id="units" inputmode="decimal">'
+        hidden = '/* unchanged layout */'
+        body = '<style>' + hidden + 'x' * 5000 + '</style>' + anchor + '<script>bind("units")</script>'
+        source = {"path": "index.html", "content": body, "expected_sha256": None}
+        action = {"type": "fill", "selector": "#units", "text": "invalid"}
+        design = {"browser": dict(BROWSER, actions=[action]), "single_file": False, "source_files": ["index.html"]}
+        failure = json.dumps({"browser": {"error": "browser_assertion_failed"},
+                              "failed_actions": [{"action": action, "failure_reason": "value_rejected"}]})
+        runner = EngineeringRun(None, SimpleNamespace(), AgentRegistry.load())
+        runner._fits = lambda _step, _system, data, *_args, **_kwargs: "source_excerpts" in data
+
+        async def model(_step, _system, prompt, *args, validate, **kwargs):
+            self.assertIn(anchor, "".join(prompt["source_excerpts"]))
+            self.assertNotIn(hidden, str(prompt))
+            self.assertEqual(prompt["failure_evidence"], failure)
+            with self.assertRaisesRegex(InvalidReport, "anchors"):
+                validate({"replacements": [{"old": hidden, "new": "x"}]})
+            return validate({"replacements": [{"old": anchor, "new": update}]})
+
+        runner._model = AsyncMock(side_effect=model)
+        budget = RunBudget()
+        step = (await runner.prepare("Build a local page", [], "engineering", budget, lambda *_: None)).nodes[2]
+        result = await runner._implementation(step, "Validate input and reject malformed values", design,
+                                              {"files": [], "wheels": []}, budget, lambda *_: None,
+                                              previous=[source], failure=failure)
+        self.assertEqual(result, [dict(source, content=body.replace(anchor, update))])
+        self.assertEqual(design["browser"]["actions"], [action])
+        runner._model.assert_awaited_once()
 
     async def test_rendering_channel_failure_repairs_markup_within_existing_budget(self):
         source = '<input id="estimate" readonly>'

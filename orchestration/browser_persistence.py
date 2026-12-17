@@ -115,6 +115,37 @@ def restore_results(browser, refs, required, *, evidence=(), goal=""):
     return dict(browser, actions=resolved)
 
 
+def prior_click_states(retained, controls):
+    """Index complete, exact displays along one isolated click path, starting at open.
+
+    Only the control, selectors and available step numbers may reach the planner.
+    No form values, draft text, extrapolated states or unrelated mounts.
+    """
+    if len(controls) != 1 or not retained:
+        return {}
+    button, = controls
+    states = {}
+    for plan in retained:
+        if (plan.get("server") != "static" or plan.get("entry") != retained[0].get("entry")
+                or plan.get("path", "/") != "/" or any(
+                    a["type"] not in {"click", "click_expect_change", "expect_text", "expect_text_exact"}
+                    for a in plan["actions"])):
+            return {}
+        for (prefix, target), value in _exact_observations(plan):
+            if (any(action != ("click", button) for action in prefix)
+                    or not re.fullmatch(r"#[a-zA-Z][a-zA-Z0-9_-]{0,63}", target) or target == button):
+                return {}
+            display = states.setdefault(str(len(prefix)), {})
+            if display.setdefault(target, value) != value:
+                return {}
+    opening = states.get("0", {})
+    if (not 1 <= len(opening) <= 4 or len(states) < 3
+            or any(set(states.get(str(i), ())) != set(opening) for i in range(len(states)))
+            or len({tuple(sorted(s.items())) for s in states.values()}) != len(states)):
+        return {}
+    return states
+
+
 def repeated_effects(retained, controls):
     observations, _ = _observed_pairs(retained, controls)
     effects = []
@@ -151,7 +182,9 @@ _REQUEST = re.compile(
     r"(?:^|[.!?;]\s*|\band\s+)(?:keep|retain|preserve|persist|restore(?=\s+(?:the\s+)?saved\b))\s+"
     r"(?:(?!\b(?:but|until|unless|except)\b)[^.!?;]){1,125}?\b(?:after|across|through)\s+(?:(?:a|the)\s+)?"
     r"(?:refresh(?:ing)?|reload(?:ing)?)(?:\s+the\s+page)?\b"
-    r"|(?:^|[.!?;]\s*)(?:שמור|שמרו|השאר|השאירו|שחזר)\s+[^.!?;]{1,120}?"
+    r"|(?:^|[.!?;]\s*)(?:ת?שמור|שמרו|השאר|השאירו|שחזר|"
+    r"(?:יש|צריך|נדרש)\s+(?:(?:(?!(?:לא|בלי|אל|ללא|אסור)\b)[א-ת׳'״-]+\s+){1,6}ו)?לשמור)\s+"
+    r"(?:(?!\b(?:אבל|אלא|עד|לא|שלא|בלי|ללא)\b)[^.!?;]){1,120}?"
     r"(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)"
     r"|(?:^|[.!?;]\s*)(?:(?!(?:no|not|never|without|\w+n['’]t)\b)[\w'’-]+\s+){1,7}"
     r"(?:persists?|survives?|remains? (?:saved|available)|is (?:saved|retained)|are (?:saved|retained))\s+"

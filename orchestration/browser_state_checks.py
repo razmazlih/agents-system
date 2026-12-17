@@ -395,24 +395,48 @@ def button_retry(data, actions):
     return dict(scope, boundary_buttons=sorted(boundaries))
 
 
-def button_sequence_schema(buttons):
+def state_retry(browser, states, prior):
+    """A conflicting plan can name a verified display by step, without learning its text."""
+    if not states or browser.get("path", "/") != "/":
+        return None
+    clicks = []
+    for row in browser["actions"]:
+        op = row["type"]
+        if op in {"click", "click_expect_change"} and _ID.fullmatch(row["selector"]):
+            clicks.append(row["selector"])
+        elif op != "expect_text_exact":
+            return None
+        if op != "click" and row.get("result_selector", row["selector"]) not in states["0"]:
+            return None
+    buttons = sorted(set(clicks) | {prior})
+    if len(buttons) != 2 or len(clicks) > _MAX_CLICKS:
+        return None
+    return {"prior_control": prior, "available_steps": sorted(states, key=int),
+            "required_buttons": buttons, "retain_clicks": clicks, "boundary_buttons": []}
+
+
+def button_sequence_schema(buttons, *, states=None):
     text = {"type": "string", "minLength": 1, "maxLength": 256}
+    value = {"type": "string", "enum": sorted(states, key=int)} if states else text
     pair = {"type": "array", "minItems": 2, "maxItems": 2,
-            "prefixItems": [{"type": "string", "enum": sorted(buttons)}, text]}
+            "prefixItems": [{"type": "string", "enum": sorted(buttons)}, value]}
     return {"type": "object", "required": ["initial", "sequence"], "additionalProperties": False,
-            "properties": {"initial": text, "sequence": {"type": "array", "minItems": 1,
-                                                        "maxItems": _MAX_CLICKS, "items": pair}}}
+            "properties": {"initial": {"const": "0"} if states else text,
+                           "sequence": {"type": "array", "minItems": 1, "maxItems": _MAX_CLICKS, "items": pair}}}
 
 
-def expand_button_sequence(raw, scope, buttons):
+def expand_button_sequence(raw, scope, buttons, *, states=None):
     """Require an actual transition on every participating control as well as any retained no-op."""
     before = raw.get("initial")
     rows = raw.get("sequence")
     if (set(raw) != {"initial", "sequence"} or not isinstance(before, str) or not 0 < len(before) <= 256
             or not isinstance(rows, list) or not 1 <= len(rows) <= _MAX_CLICKS):
         raise InvalidReport("Invalid button sequence")
-    target = scope["result_selector"]
-    actions = [["expect_text_exact", target, before]]
+    if states and before != "0":
+        raise InvalidReport("Start at the retained opening")
+    target = scope.get("result_selector")
+    actions = [] if states else [["expect_text_exact", target, before]]
+    retain = list(scope.get("retain_clicks", ()))
     changed, unchanged = set(), set()
     opening = scope.get("opening_boundary_button")
     pending = set(scope.get("repeated_buttons", ()))
@@ -422,6 +446,8 @@ def expand_button_sequence(raw, scope, buttons):
                 or row[0] not in buttons or not 0 < len(row[1]) <= 256):
             raise InvalidReport("Use an offered button and its exact result")
         button, after = row
+        if retain and retain[0] == button:
+            retain.pop(0)
         if index == 0 and opening and (button != opening or before != after):
             raise InvalidReport("Check the unchanged opening state before any other interaction")
         if before == after:
@@ -429,12 +455,21 @@ def expand_button_sequence(raw, scope, buttons):
             if button == last_change:
                 pending.discard(button)
             last_change = None
-            actions.extend([["click", button], ["expect_text_exact", target, after]])
         else:
             changed.add(button)
             last_change = button
+        if states:
+            if after not in states:
+                raise InvalidReport("Choose an observed prior state")
+            actions.append(["click", button])
+            actions.extend(["expect_text_exact", selector, text] for selector, text in states[after].items())
+        elif before == after:
+            actions.extend([["click", button], ["expect_text_exact", target, after]])
+        else:
             actions.append(["click_expect_change", button, target, after])
         before = after
+    if retain:
+        raise InvalidReport("Keep the original button interactions in order")
     if pending:
         raise InvalidReport("Repeat the same button immediately after its change to verify the unchanged result")
     if not set(scope.get("required_buttons", ())) <= changed:
