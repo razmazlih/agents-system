@@ -89,11 +89,14 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 self.assertNotIn("MODEL_EDIT_OUTPUT_TOKENS", env)
                 large = try_local.environment(root, root / "socket", large_projects=True)
                 self.assertEqual({k for k in env.keys() | large if env.get(k) != large.get(k)}, {
-                    "MODEL_CONTEXT_TOKENS", "MODEL_EDIT_OUTPUT_TOKENS", "MODEL_TIMEOUT_SECONDS",
+                    "MODEL_HARDWARE_MODE", "MODEL_EDIT_OUTPUT_TOKENS", "MODEL_TIMEOUT_SECONDS",
                     "TASK_TIMEOUT_SECONDS", "TASK_TOKENS", "RELAY_CHAT_MODEL_CALL_LIMIT",
                 })
-                self.assertEqual(large["MODEL_EDIT_OUTPUT_TOKENS"], "16384")
-                self.assertEqual(large["MODEL_CONTEXT_TOKENS"], "24576")
+                self.assertEqual(large["MODEL_EDIT_OUTPUT_TOKENS"], "24576")
+                self.assertEqual(env["MODEL_CONTEXT_TOKENS"], "262144")
+                self.assertEqual(large["RELAY_CHAT_MODEL_CALL_LIMIT"], "48")
+                from orchestration.planning import EngineLimits
+                EngineLimits(max_tokens=int(large["TASK_TOKENS"]), timeout_seconds=float(large["TASK_TIMEOUT_SECONDS"]))
             with self.assertRaises(ValueError):
                 try_local.workspace(ROOT)
             with self.assertRaises(ValueError):

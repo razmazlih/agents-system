@@ -728,6 +728,10 @@ class AdaptiveRun:
             system += f"\nKeep the entire reply within {word_limit} words, including any explanation."
         assignment = getattr(step, "assignment", None)
         maximum = assignment.max_output_tokens if assignment else agent.max_output_tokens
+        if (assignment is None and strength in {"deep", "strong"} and not word_limit and not contract
+                and requirements.complexity == "complex"
+                and getattr(self.gateway, "wide_local_context", False)):
+            maximum = max(maximum, min(8192, maximum * 2))
         if audit_answer:
             maximum = min(maximum, 256)
         language_json = False

@@ -166,4 +166,4 @@ class Settings:
                    local_catalog=catalog, local_memory_mib=memory, require_local_response_model=strict_identity == "1",
                    hardware_policy=hardware_policy, inference_scope=scope, inference_memory_mib=inference_memory,
                    inference_execution=execution, fixed_engine=fixed, desktop_telemetry=telemetry == "1",
-                   edit_output_tokens=_integer(int(env.get("MODEL_EDIT_OUTPUT_TOKENS") or 3600), 3600, 16_384))
+                   edit_output_tokens=_integer(int(env.get("MODEL_EDIT_OUTPUT_TOKENS") or 3600), 3600, 24_576))

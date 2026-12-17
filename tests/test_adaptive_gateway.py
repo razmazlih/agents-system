@@ -38,7 +38,7 @@ def native(model, content="answer"):
                 prompt_eval_count=5, eval_count=3)
 
 
-def make_gateway(handler, *, available=45_000, env=None, selection_path=None, tools=False, pinned_model=None,
+def make_gateway(handler, *, available=45_000, total=65_536, env=None, selection_path=None, tools=False, pinned_model=None,
                  loaded=(), installed=None):
     def transport_handler(request):
         if request.url.path == "/api/tags":
@@ -57,7 +57,7 @@ def make_gateway(handler, *, available=45_000, env=None, selection_path=None, to
     manager = ResourceManager(
         mode="balanced", context_limit=4096, parallel_limit=1,
         probe=lambda: Hardware("Darwin", "arm64", logical_cores=16, unified_memory=True,
-                               ram_total_mib=65536, ram_available_mib=available, thermal="nominal",
+                               ram_total_mib=total, ram_available_mib=available, thermal="nominal",
                                gpus=(GPU("fixture", "metal"),)),
         inventory=OllamaInventory("http://127.0.0.1:11434/v1", transport),
     )
@@ -471,6 +471,49 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidReport):
             parse_delivery_decision('{"intent":"edit","target":"current","approved":true}')
 
+    async def test_wide_context_dispatch_sizes_the_window_and_still_checks_resources(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload["options"])
+            return httpx.Response(200, json=native(payload["model"], "{}"))
+
+        env = {"MODEL_CONTEXT_TOKENS": "262144", "MODEL_EDIT_OUTPUT_TOKENS": "24576"}
+        route = RouteRequest("structured", domain="software", action="implementation", requires_structured=True)
+        for available, model_limit, length, output, expected in (
+            (45_000, 262_144, 100, 256, 8192),
+            (45_000, 262_144, 15_000, 24_576, 65_536),
+            (45_000, 262_144, 52_000, 24_576, 76_640),
+            (110_000, 262_144, 245_000, 24_576, 262_144),
+            (110_000, 32_768, 18_000, 24_576, 32_768),
+            (45_000, 262_144, 245_000, 256, None),
+        ):
+            with self.subTest(available=available, model_limit=model_limit, length=length):
+                gateway = make_gateway(handler, env=env, pinned_model=STRONG,
+                                       available=available, total=65_536 if available < 50_000 else 131_072,
+                                       installed=[{"name": STRONG, "size": 18_800_000_000,
+                                                   "details": {"context_length": model_limit},
+                                                   "capabilities": ["completion"]}])
+                gateway.resources.context_limit = 262_144
+                budget = RunBudget(max_tokens=512_000)
+                args = dict(agent="engineer", requirements=route, budget=budget)
+                await gateway.refresh_local_models()
+                plan = gateway.request_output_limit(**args, input_bytes=length, max_output=output, minimum=256)
+                count = len(requests)
+                call = gateway.generate(**args, system="", prompt="x" * length,
+                                        max_output_tokens=output, min_output_tokens=256)
+                if expected is None:
+                    self.assertEqual(plan, 0)
+                    with self.assertRaises(ProviderUnavailable):
+                        await call
+                    self.assertEqual(len(requests), count)
+                else:
+                    reply = await call
+                    self.assertEqual(reply.context_tokens, expected)
+                    self.assertEqual(requests[-1]["num_ctx"], expected)
+                    self.assertEqual(requests[-1]["num_predict"], plan)
+                    self.assertEqual(plan, min(output, expected - length - 64))
+
     async def test_operator_edit_window_is_bounded_by_route_context_and_reserve(self):
         requests = []
 
@@ -508,7 +551,7 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                                         requirements=request, max_output_tokens=tokens)
         self.assertEqual(len(requests), 1)
         with self.assertRaises(ValueError):
-            make_gateway(handler, env={"MODEL_EDIT_OUTPUT_TOKENS": "16385"})
+            make_gateway(handler, env={"MODEL_EDIT_OUTPUT_TOKENS": "24577"})
 
     async def test_schema_preview_and_dispatch_agree_on_pinned_utf8_context(self):
         requests = []

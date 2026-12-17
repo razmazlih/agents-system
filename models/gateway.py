@@ -355,7 +355,7 @@ class Gateway:
     def _output_ceiling(self, requirements):
         if (self.uses_ollama and requirements and requirements.requires_structured
                 and requirements.software_action and requirements.action == "implementation"):
-            return min(16_384, max(8192, self.settings.edit_output_tokens))
+            return max(8192, self.settings.edit_output_tokens)
         return 8192
 
     def edit_allowance(self, system, prompt, schema, budget, *, reserve):
@@ -439,13 +439,30 @@ class Gateway:
                                                  profile.kv_mib_per_ktoken, execution=profile.execution)
         return full
 
-    def _admission(self, profile):
+    @property
+    def wide_local_context(self):
+        return self.uses_ollama and self.settings.hardware_policy.context_limit > 32_768
+
+    def _request_window(self, profile, tokens):
+        maximum = self._context_window(profile)
+        if not self.wide_local_context:
+            return maximum
+        # Group similar requests so a single extra token does not resize a
+        # runner. Admission still accounts for any larger resident allocation.
+        rounded = min(maximum, 262_144, max(8192, 1 << (tokens - 1).bit_length()))
+        if (self.resources is not None and tokens < rounded
+                and not self.resources.fits(profile.name, profile.memory_mib, tokens, profile.kv_mib_per_ktoken,
+                                            execution=profile.execution, context_limit=rounded)):
+            return max(512, tokens)
+        return rounded
+
+    def _admission(self, profile, tokens=512):
         options = {"execution": profile.execution}
         # Native Ollama also sends num_ctx. A profile or a caller can
         # narrow the policy window. Only the actual request window can
         # qualify for full credit from an already resident MLX runner.
         if self.uses_ollama or self.settings.inference_scope == "desktop_host":
-            options["context_limit"] = self._context_window(profile)
+            options["context_limit"] = self._request_window(profile, tokens)
         return options
 
     def _output_limit(self, provider, input_bytes, maximum, budget, profile=None, *, minimum=None):
@@ -519,7 +536,7 @@ class Gateway:
 
             def fits(tokens):
                 return self.resources.fits(profile.name, profile.memory_mib, estimated_input + tokens,
-                                           profile.kv_mib_per_ktoken, **self._admission(profile))
+                                           profile.kv_mib_per_ktoken, **self._admission(profile, estimated_input + tokens))
 
             if fits(output):
                 return output
@@ -891,7 +908,7 @@ class Gateway:
             try:
                 lease = await stack.enter_async_context(self.resources.reserve(
                     route.model, profile.memory_mib, required, profile.kv_mib_per_ktoken,
-                    deadline=budget.deadline, **self._admission(profile)))
+                    deadline=budget.deadline, **self._admission(profile, context)))
             except ResourceUnavailable:
                 if time.monotonic() >= budget.deadline:
                     stage("failed", failure_reason="budget_exceeded", dispatched=False)
@@ -903,9 +920,8 @@ class Gateway:
             if native:
                 verify_identity()
                 wait_ms = round((time.monotonic() - queued_at) * 1_000)
-                kwargs["ollama_context"] = self._context_window(profile)
+                kwargs["ollama_context"] = min(self._context_window(profile), lease.context_limit)
                 if self.settings.inference_scope == "desktop_host":
-                    kwargs["ollama_context"] = min(kwargs["ollama_context"], lease.context_limit)
                     if recovered and (not recovered.has_room() or kwargs["ollama_context"] != recovered.context
                                       or budget.deadline - time.monotonic() < 65
                                       or self.resources.thermal_observation(
@@ -1043,7 +1059,8 @@ class Gateway:
                 fresh = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
                                               min_output, tool_bytes, schema=response_schema is not None)
                 if (fresh and fresh[0].profile == recovery.previous
-                        and self._context_window(recovery.previous) == recovery.context):
+                        and self._request_window(recovery.previous, input_estimate + fresh[0].output_limit)
+                        == recovery.context):
                     routes = fresh[:1]
                     recovered = recovery
         if not routes:

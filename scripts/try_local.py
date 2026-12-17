@@ -49,14 +49,14 @@ def environment(root, endpoint, *, large_projects=False):
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR") if k in os.environ}
     env.update(RELAY_PYTHON=sys.executable, RELAY_ENV_FILE=str(root / ".env"), DATA_DIR=str(root / "state"),
                 RELAY_EXECUTION_SOCKET=str(endpoint), RELAY_LOCAL_REQUIRE_KEY="1", RELAY_AUTOMATIONS_DISABLED="1",
-                MODEL_HARDWARE_MODE="eco", MODEL_CONTEXT_TOKENS="8192", MODEL_LOCAL_MAX_PARALLEL="1",
+                MODEL_HARDWARE_MODE="eco", MODEL_CONTEXT_TOKENS="262144", MODEL_LOCAL_MAX_PARALLEL="1",
                 MODEL_LOCAL_MAX_DISTINCT_MODELS="1", MODEL_ENGINE_PARALLEL="1", MODEL_TIMEOUT_SECONDS="120",
                 TASK_ACTIVE="1", TASK_QUEUED="1", TASK_TIMEOUT_SECONDS="240", TASK_TOKENS="36000",
                 RELAY_CHAT_MODEL_CALL_LIMIT="12")
     if large_projects:
-        env.update(MODEL_CONTEXT_TOKENS="24576", MODEL_EDIT_OUTPUT_TOKENS="16384",
-                   MODEL_TIMEOUT_SECONDS="360", TASK_TIMEOUT_SECONDS="720",
-                   TASK_TOKENS="128000", RELAY_CHAT_MODEL_CALL_LIMIT="24")
+        env.update(MODEL_HARDWARE_MODE="auto",
+                   MODEL_EDIT_OUTPUT_TOKENS="24576", MODEL_TIMEOUT_SECONDS="480",
+                   TASK_TIMEOUT_SECONDS="900", TASK_TOKENS="512000", RELAY_CHAT_MODEL_CALL_LIMIT="48")
     return env
 
 
