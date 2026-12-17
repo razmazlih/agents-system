@@ -86,6 +86,14 @@ class RuntimeConfigurationTests(unittest.TestCase):
                 self.assertEqual(config["MODEL_PROVIDER"], "local")
                 self.assertEqual(config["RELAY_LOCAL_REQUIRE_KEY"], "1")
                 self.assertEqual(config["RELAY_AUTOMATIONS_DISABLED"], "1")
+                self.assertNotIn("MODEL_EDIT_OUTPUT_TOKENS", env)
+                large = try_local.environment(root, root / "socket", large_projects=True)
+                self.assertEqual({k for k in env.keys() | large if env.get(k) != large.get(k)}, {
+                    "MODEL_CONTEXT_TOKENS", "MODEL_EDIT_OUTPUT_TOKENS", "MODEL_TIMEOUT_SECONDS",
+                    "TASK_TIMEOUT_SECONDS", "TASK_TOKENS", "RELAY_CHAT_MODEL_CALL_LIMIT",
+                })
+                self.assertEqual(large["MODEL_EDIT_OUTPUT_TOKENS"], "16384")
+                self.assertEqual(large["MODEL_CONTEXT_TOKENS"], "24576")
             with self.assertRaises(ValueError):
                 try_local.workspace(ROOT)
             with self.assertRaises(ValueError):

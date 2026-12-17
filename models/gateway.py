@@ -352,6 +352,20 @@ class Gateway:
             raise ModelError("Structured response schema exceeds the byte limit")
         return size
 
+    def _output_ceiling(self, requirements):
+        if (self.uses_ollama and requirements and requirements.requires_structured
+                and requirements.software_action and requirements.action == "implementation"):
+            return min(16_384, max(8192, self.settings.edit_output_tokens))
+        return 8192
+
+    def edit_allowance(self, system, prompt, schema, budget, *, reserve):
+        """Spend only spare local headroom on a larger edit. Ordinary limits still apply at dispatch."""
+        if not self.uses_ollama or self.settings.edit_output_tokens <= 3600:
+            return 3600
+        size = len(system.encode()) + len(prompt.encode()) + self._schema_bytes(schema, True, ())
+        spare = budget.remaining_tokens - self._input_estimate("local", size) - reserve
+        return max(3600, min(self.settings.edit_output_tokens, spare))
+
     async def generate(self, *, agent: str, system: str, prompt: str, budget: RunBudget,
                        allow_external: bool = False, max_output_tokens: int = 256, min_output_tokens: int | None = None,
                        requirements: RouteRequest | None = None, json_object: bool = False, on_delta=None,
@@ -374,7 +388,7 @@ class Gateway:
                 tools, tool_bytes = prepare_tools(native_tools)
             except (TypeError, ValueError, RecursionError):
                 raise ModelError("Invalid or oversized native tool schema") from None
-        if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 8192:
+        if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= self._output_ceiling(requirements):
             raise ModelError("Invalid model output limit")
         if min_output_tokens is not None and (type(min_output_tokens) is not int
                 or not 1 <= min_output_tokens <= max_output_tokens):
@@ -717,7 +731,7 @@ class Gateway:
                              response_schema=None):
         """Preview the same output allocation used at dispatch, using observed inventory."""
         if (type(input_bytes) is not int or not 0 <= input_bytes <= 256_000
-                or type(max_output) is not int or not 1 <= max_output <= 8192
+                or type(max_output) is not int or not 1 <= max_output <= self._output_ceiling(requirements)
                 or native_tools and requirements is None
                 or minimum is not None and (type(minimum) is not int or not 1 <= minimum <= max_output)):
             return 0

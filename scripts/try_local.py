@@ -44,15 +44,20 @@ def workspace(path):
     return root
 
 
-def environment(root, endpoint):
+def environment(root, endpoint, *, large_projects=False):
     # Do not import the user's .env, providers, automation keys or production database.
     env = {k: os.environ[k] for k in ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR") if k in os.environ}
-    return dict(env, RELAY_PYTHON=sys.executable, RELAY_ENV_FILE=str(root / ".env"), DATA_DIR=str(root / "state"),
+    env.update(RELAY_PYTHON=sys.executable, RELAY_ENV_FILE=str(root / ".env"), DATA_DIR=str(root / "state"),
                 RELAY_EXECUTION_SOCKET=str(endpoint), RELAY_LOCAL_REQUIRE_KEY="1", RELAY_AUTOMATIONS_DISABLED="1",
                 MODEL_HARDWARE_MODE="eco", MODEL_CONTEXT_TOKENS="8192", MODEL_LOCAL_MAX_PARALLEL="1",
                 MODEL_LOCAL_MAX_DISTINCT_MODELS="1", MODEL_ENGINE_PARALLEL="1", MODEL_TIMEOUT_SECONDS="120",
                 TASK_ACTIVE="1", TASK_QUEUED="1", TASK_TIMEOUT_SECONDS="240", TASK_TOKENS="36000",
                 RELAY_CHAT_MODEL_CALL_LIMIT="12")
+    if large_projects:
+        env.update(MODEL_CONTEXT_TOKENS="24576", MODEL_EDIT_OUTPUT_TOKENS="16384",
+                   MODEL_TIMEOUT_SECONDS="360", TASK_TIMEOUT_SECONDS="720",
+                   TASK_TOKENS="128000", RELAY_CHAT_MODEL_CALL_LIMIT="24")
+    return env
 
 
 @contextmanager
@@ -70,7 +75,7 @@ def run(args):
     root = workspace(args.directory)
     with TemporaryDirectory(prefix="relay-pilot-", dir="/tmp") as temp:
         endpoint = Path(temp) / "relay.sock"
-        env = environment(root, endpoint)
+        env = environment(root, endpoint, large_projects=args.large_projects)
         report = asyncio.run(model_preflight(runtime_environment(environ=env)[0]))
         print_models(report)
         if report["model_state"] != "installed":
@@ -103,6 +108,8 @@ def main():
     parser.add_argument("--image", required=True, help="Immutable ID of the trusted, preinstalled Relay image")
     parser.add_argument("--directory", type=Path, default=Path.home() / ".relay-pilot")
     parser.add_argument("--port", type=int, default=8796)
+    parser.add_argument("--large-projects", action="store_true",
+                        help="Allow a wider context and longer bounded sessions for local software projects")
     parser.add_argument("--check", action="store_true", help="Initialize the pilot and check prerequisites only")
     args = parser.parse_args()
     os.umask(0o077)

@@ -471,6 +471,45 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidReport):
             parse_delivery_decision('{"intent":"edit","target":"current","approved":true}')
 
+    async def test_operator_edit_window_is_bounded_by_route_context_and_reserve(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"], "{}"))
+
+        route = RouteRequest("structured", domain="software", action="implementation", requires_structured=True)
+        env = {"MODEL_CONTEXT_TOKENS": "24576", "MODEL_EDIT_OUTPUT_TOKENS": "16384"}
+        gateway = make_gateway(handler, env=env, pinned_model=STRONG)
+        gateway.resources.context_limit = 24576
+        await gateway.refresh_local_models()
+        budget = RunBudget(max_tokens=96_000)
+        args = dict(agent="engineer", requirements=route, budget=budget)
+        self.assertEqual(gateway.edit_allowance("plan", "build", None, budget, reserve=8000), 16384)
+        self.assertEqual(gateway.request_output_limit(**args, input_bytes=9, max_output=16384, minimum=256), 16384)
+        reply = await gateway.generate(**args, system="plan", prompt="build", max_output_tokens=16384,
+                                       min_output_tokens=256)
+        self.assertEqual(requests[0]["options"]["num_predict"], reply.output_limit)
+        self.assertEqual(reply.output_limit, 16384)
+        self.assertEqual(gateway.request_output_limit(**args, input_bytes=20000, max_output=16384,
+                                                      minimum=256), 24576 - 20000 - 64)
+        schema = {"type": "object"}
+        small = RunBudget(max_tokens=13000)
+        self.assertEqual(gateway.edit_allowance("s", "א", schema, small, reserve=8000),
+                         5000 - 64 - 3 - len('{"type":"object"}'))
+        ordinary = make_gateway(handler)
+        self.assertEqual(ordinary.edit_allowance("", "", None, budget, reserve=8000), 3600)
+        for instance, request, tokens in ((ordinary, route, 8193), (gateway, route, 16385),
+                                          (gateway, RouteRequest("conversation"), 8193),
+                                          (gateway, RouteRequest("structured", action="intent"), 8193)):
+            self.assertEqual(instance.request_output_limit("engineer", request, 2, tokens, budget), 0)
+            with self.assertRaises(ModelError):
+                await instance.generate(agent="engineer", system="s", prompt="p", budget=budget,
+                                        requirements=request, max_output_tokens=tokens)
+        self.assertEqual(len(requests), 1)
+        with self.assertRaises(ValueError):
+            make_gateway(handler, env={"MODEL_EDIT_OUTPUT_TOKENS": "16385"})
+
     async def test_schema_preview_and_dispatch_agree_on_pinned_utf8_context(self):
         requests = []
 

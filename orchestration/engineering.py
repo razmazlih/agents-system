@@ -5225,7 +5225,12 @@ class EngineeringRun:
                     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
                     emit("engineering.adapting", {"node_id": step.id, "reason": "edit_verified_ranges"})
             try:
-                reply = await self._generate(step, instructions, payload, 3600, 256, budget, emit, journal["decisions"],
+                maximum = 3600
+                if step.id == "implementation" and isinstance(self.gateway, Gateway):
+                    maximum = self.gateway.edit_allowance(
+                        instructions + self._depth_notes(step), payload, response_schema, budget,
+                        reserve=_VERIFICATION_RESERVE)
+                reply = await self._generate(step, instructions, payload, maximum, 256, budget, emit, journal["decisions"],
                                              structured=True, strengthen_after=last_model if journal["feedback"] else None,
                                              response_schema=response_schema)
             except _ProposalTruncated:
