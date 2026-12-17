@@ -1329,6 +1329,23 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             source["content"] = bad
             with self.subTest(markup=bad), self.assertRaises(InvalidReport):
                 await check()
+        # Embedded code makes the HTML ineligible as a source of captions.
+        # Only a previously assigned ID has an independent expected label.
+        source["content"] = markup + "<script>render()</script>"
+        with self.assertRaises(InvalidReport):
+            await check()
+        proposal["browser"]["actions"][0][1] = "#control-1"
+        proposal["browser"]["actions"][1][1] = "#control-2"
+        with self.assertRaises(InvalidReport):
+            await check()
+        source["content"] = source["content"].replace("d2", "control-1").replace("n5", "control-2")
+        actions, data = await check()
+        self.assertEqual(data["button_captions"], {"#control-1": "הבא", "#control-2": "חזרה"})
+        self.assertEqual([(a["selector"], a["text"]) for a in actions if a["type"] == "expect_text_exact"],
+                         [("#control-1", "הבא"), ("#control-2", "חזרה")])
+        source["content"] += '<p id="control-1"></p>'
+        with self.assertRaises(InvalidReport):
+            await check()
 
     async def test_small_retained_source_finishes_its_read_before_the_next_decision(self):
         await self._finish_source("// " + "x" * 1060 + "\nlet value = 1;")

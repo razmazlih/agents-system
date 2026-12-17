@@ -4863,14 +4863,16 @@ class EngineeringRun:
         inspect_page = ((fresh_page or pinned_page) and contract is None and not _CLI_REQUEST.search(goal)
                         and not (previous or web or manifest or failure or _BACKEND_SERVICE.search(goal)
                                  or _BUILD_STACK.search(goal) or self._requires_service_state(goal, saved)))
+        assigned = {}
         if inspect_page and not _operator_browser_actions(goal):
             if captions := sorted(_literal_control_labels(goal)):
                 inputs["required_control_labels"] = captions[:MAX_BROWSER_ACTIONS]
+                if fresh_page and len(captions) <= MAX_BROWSER_ACTIONS:
+                    assigned = offer_control_ids(goal, captions)
+                    if assigned:
+                        system += "\nUse the assigned CSS IDs in button_captions for their respective buttons."
                 system += ("\nUse required_control_labels verbatim as visible captions, each on a unique button ID. "
                            "Respect the requested number of clicks in the page. A modal dialog costs another click.")
-            if re.search(rf"{_LABEL_NOUN}\s+{_CONTROL_ID}", goal, re.I):
-                system += ("\nA #selector specifies a DOM ID. Give buttons descriptive captions in the requested "
-                           "language. Only show an ID as the caption if explicitly requested.")
         replay = [saved["browser"], *saved.get("browser_replays", ())] if saved.get("browser") else []
         references = {}
         if replay:
@@ -5005,6 +5007,8 @@ class EngineeringRun:
                         observation = merged
             data = {**inputs, "existing": known[:48], "draft": list(current["files"]),
                     "history": current["history"], "observation": observation, "feedback": journal["feedback"]}
+            if assigned:
+                data["button_captions"] = assigned
             if missing := sorted(required - current["files"].keys()):
                 data["missing_files"] = missing
             if current["files"]:
@@ -5323,6 +5327,14 @@ class EngineeringRun:
                     if not fresh_page:
                         requested.update(*(_literal_control_labels(turn) for turn in previous_user))
                     retained = retained_button_ids(markup, requested)
+                    if not retained and assigned:
+                        # An inline script prevents inferring captions from markup.
+                        # Use only IDs assigned from the request before generation.
+                        # Each actual caption and the action still need browser proof.
+                        fields = selector_map.get(page, [])
+                        if all([field["tag"] for field in fields if "#" + field["id"] == key] == ["button"]
+                               for key in assigned):
+                            retained = assigned
                     if len(retained) > MAX_BROWSER_ACTIONS:
                         retained = {}
 
