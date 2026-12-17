@@ -148,6 +148,24 @@ _KEEP = r"(?:keep|leave|ו?(?:השאר|השאירי|הותר))"
 _UNCHANGED = r"(?:unchanged|intact|(?:בלי|ללא) שינוי(?:ים)?)"
 _FILE_UNCHANGED = rf"(?:{_UNCHANGED}|as[ -]is|alone|untouched)"
 _END = r"(?=[ \t]*(?:$|\n|[.!?;](?:\s|$)))"
+# A preservation clause about data content is a constraint on the change,
+# not a veto on the change. Recognize complete clauses with a bounded
+# data object so a data condition can be carried into the edit decision.
+# The separator is punctuation or a single space before the constraint; a
+# bounded gap keeps the pattern linear and never crosses a sentence end.
+_DATA_OBJECT = (r"(?:data|records?|entries?|rows?|database|db|content|items?)"
+                r"(?: ה?(?:קיימ(?:ים|ות)?|שלו|שלה|שלנו|מאגר|המאגר)?)?"
+                r"|נתונים(?: הקיימ(?:ים|ות)?)?")
+_DATA_EN = (r"(?:(?<![.!?])[,;]\s+|\.\s+|\s)(?:(?:and|but|yet|although|though|even though)\s+)?"
+            r"(?:do not|don't|never|without)\s*"
+            r"(?:[a-z ]{0,40}?(?:change|modify|edit|touch|alter|delete|remove|replace|overwrite|update)[a-z ]{0,40}?)?"
+            r"(?:(?:any|all|the|some|my|our|your|existing|current|original|already existing|"
+            r"preexisting|stored|saved|previous|real|live|changing|editing|modifying|touching|altering|deleting|removing) ){0,3}"
+            r"(?:" + _DATA_OBJECT + r")" + _END)
+_DATA_HE = (r"(?:(?<![.!?])[,;]\s+|\.\s+|\s)(?:(?:אבל|וגם)\s+)?"
+            r"(?:בלי|ללא|אל)\s+(?:לשנות|לערוך|לגעת|למחוק|לחדל|תשנה|תשני|תערוך|תערכי|תתקן|תתקני|תיגע|תמחק|תחדל)"
+            r"[^.!?\n]{0,20}?(?:את\s+)?(?:" + _DATA_OBJECT + r")" + _END)
+_DATA_CONSTRAINT = re.compile(rf"(?:{_DATA_EN})|(?:{_DATA_HE})", re.I)
 # A single grammatical subject in the immediately preceding clause can
 # supply a referent. Lists, quoted text and intervening directives cannot.
 _TEST_SUBJECT = (rf"(?:^|[.!?;]\s+){_TESTS} "
@@ -521,6 +539,14 @@ def repository_constraints(prompt):
     remaining = _RESULT_BOUND.sub(r"\g<start>…", text)
     remaining, references = _TEST_REFERENCE.subn(" ", remaining)
     preserve = set()
+    # A data-preservation clause is a constraint on the change, not a veto.
+    # Strip it from the prohibition text before the catch-all veto checks
+    # run, but only when the prompt contains an edit directive. This prevents
+    # a data condition from being misclassified as a discussion-only request.
+    has_edit = bool(_REPOSITORY_EDIT.match(remaining) or _EDIT.match(remaining)
+                    or _BUILD_DIRECTIVE.match(remaining))
+    if has_edit and _DATA_CONSTRAINT.search(remaining):
+        remaining = _DATA_CONSTRAINT.sub(" ", remaining)
 
     def keep(match):
         target = match["negative"] or match["keep"]

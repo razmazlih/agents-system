@@ -1056,6 +1056,38 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(delivery_intent(request).discussion)
         self.assertTrue(explicitly_read_only_check("Run the tests without changing anything."))
 
+    def test_data_preservation_clause_does_not_waive_a_write_ban(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        # A data-preservation clause is a constraint on the change, not a veto.
+        # These should be recognized as scoped edits, not discussion-only.
+        for request in (
+            "Add search to the application, but do not change the existing data.",
+            "Add search to the app, without changing the existing data.",
+            "Add search to the app, do not delete any records.",
+            "Add search, but do not delete the user records.",
+            "תוסיף חיפוש לאפליקציה, אבל אל תשנה את הנתונים הקיימים.",
+            "תוסיף חיפוש לאפליקציה בלי לשנות את הנתונים הקיימים.",
+            "תוסיף מיון חדש, אל תשנה את הנתונים.",
+        ):
+            with self.subTest(request=request):
+                intent = delivery_intent(request, check_workspace=True)
+                self.assertFalse(intent.discussion, request)
+                self.assertFalse(repository_constraints(request).blocked, request)
+
+        # These should remain blocked (write bans, not data constraints).
+        for request in (
+            "Add search to the app, but do not change the tests.",
+            "Add search to the app. Do not edit any files.",
+            "Add search. אל תשנה את הקוד.",
+            "Add search to the app, but do not change the code.",
+            "Add search to the app, but do not change the repository.",
+            "עדכן את אותו אתר. בכל לחיצה סמן בחירה בלי לשנות את הקוד.",
+        ):
+            with self.subTest(request=request):
+                intent = delivery_intent(request, check_workspace=True)
+                self.assertTrue(intent.discussion, request)
+
     def test_scoped_file_preservation_requires_a_distinct_repository_instruction(self):
         from orchestration.delivery_intent import delivery_intent, restricted_edit_path
 
