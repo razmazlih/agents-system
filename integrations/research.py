@@ -764,11 +764,12 @@ def _recheck_claims(previous, claims, selected):
 
 
 async def run(provider, arguments, *, credential, transport, private, gateway, activity=None, approved_destinations=(),
-              limits=None, source_cache=None, cache_scope=(), expires_at=None, chat_request=False, strength=None, emit=None):
+              limits=None, source_cache=None, cache_scope=(), expires_at=None, chat_request=False, strength=None, emit=None,
+              subject=None):
     trace = ResearchTrace(limits or ResearchLimits(), transport, activity, expires_at=expires_at)
     try:
         return await _gather(provider, arguments, credential, private, gateway, approved_destinations,
-                             trace, source_cache, cache_scope, strength=strength, emit=emit)
+                             trace, source_cache, cache_scope, strength=strength, emit=emit, subject=subject)
     except IntegrationError as error:
         if chat_request and error.code in {"no_sources", "search_unavailable", "provider_unavailable",
                                            "provider_http_error", "weather_unavailable", "sports_unavailable",
@@ -786,7 +787,7 @@ async def run(provider, arguments, *, credential, transport, private, gateway, a
 
 
 async def _gather(provider, arguments, credential, private, gateway, approved_destinations,
-                  trace, source_cache, cache_scope, *, strength=None, emit=None):
+                  trace, source_cache, cache_scope, *, strength=None, emit=None, subject=None):
     query = arguments["query"].strip()
     if len(query) < 5:
         raise IntegrationError("invalid_query", "Provide a research question")
@@ -837,6 +838,10 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
     transport, activity = trace, trace.activity
     deadline = trace.deadline
     max_age = cache_age(query) if source_cache is not None and cache_scope else 0
+
+    # Use the model-derived subject passed from chat_research if available.
+    # Falls back to the full question when no subject was provided.
+    search_subject = subject or query
 
     def passage(text):
         return extract_excerpt({"text": text}, query)[0]
@@ -1182,7 +1187,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
                                credential, transport, private, activity)
             return rank_results(hits["items"], query, unresolved=unresolved() if adaptive else ())
 
-        urls = await discover(public_search_text(query))
+        urls = await discover(search_subject)
         alternate = refinement(query, adaptive=adaptive)
         retry_allowed = (alternate and limits.retries and trace.searches < limits.searches
                          and refinement_scope(alternate) in approved_destinations)
@@ -1252,7 +1257,7 @@ async def _gather(provider, arguments, credential, private, gateway, approved_de
         official, wiki_language = fallback_routes(provider, query)
         await read_pages((url for url in official if f"GET {url}" in approved_destinations), product_docs=True)
         wiki_allowed = not performer and wiki_language and f"GET {wiki_endpoint(wiki_language)}" in approved_destinations
-        primary = public_search_text(query)
+        primary = search_subject
         secondary_query = secondary_discovery.search_query(primary)
         secondary_allowed = (provider.discover_sources and provider.search_provider == "duckduckgo"
                              and f"GET {secondary_discovery.SEARCH_ENDPOINT}" in approved_destinations

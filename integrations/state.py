@@ -413,7 +413,7 @@ class IntegrationState:
             review_changed(self.store.conversations, item)
             return item, destination, secret
 
-    def start_chat_search(self, profile, capability, arguments, actor, run_id, *, policy):
+    def start_chat_search(self, profile, capability, arguments, actor, run_id, *, policy, subject=None):
         """Bind a bounded public read once to the active turn, outside the approval queue."""
         project, key = profile["project"], profile["id"]
         if capability.name != "research.run" or not self.builtin_chat_web(profile):
@@ -424,7 +424,7 @@ class IntegrationState:
         targets = list(capability.destinations)
         canonical(targets, max_bytes=24_000)
         search = {"status": "executing", "integration": key, "revision": profile["revision"],
-                  "arguments": arguments, "destinations": targets}
+                  "arguments": arguments, "destinations": targets, "subject": subject}
         with self.store._write():
             if (self._get(project, key) != profile or not policy["automatic_chat_search"]
                     or (arguments["sources"] and not policy["pasted_sources"])

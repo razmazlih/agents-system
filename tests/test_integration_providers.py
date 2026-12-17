@@ -9,6 +9,8 @@ import hashlib
 import json
 import logging
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpcore
@@ -16,6 +18,7 @@ import httpcore
 from integrations.net import HTTPResponse, NetworkDenied, NetworkUnavailable, PublicHTTP, host_of
 from integrations.providers import build_provider
 from integrations.research import _call
+from integrations.research_intent import subject_query
 from integrations.sdk import IntegrationError, validate_value
 from integrations.source_routes import fallback_query
 
@@ -451,29 +454,45 @@ class BuiltinProviderTests(unittest.IsolatedAsyncioTestCase):
 
 
 class KeylessDiscoveryTests(unittest.IsolatedAsyncioTestCase):
-    def test_fallback_query_preserves_the_topic_and_qualifiers(self):
+    async def test_fallback_query_keeps_the_whole_question_when_no_model_is_configured(self):
+        # Without a local model the system must not guess at intent. It sends the
+        # question exactly as the user wrote it, so a public provider can interpret
+        # the query the way a person would read it.
         examples = {
-            "חפש באינטרנט מידע על נדידת חסידות": "נדידת חסידות",
-            "Search the web for information on bird migration": "bird migration",
-            "Please search online for bird migration in 2025?": "bird migration in 2025",
-            "חפש לי ברשת מידע על נדידת חסידות בישראל": "נדידת חסידות בישראל",
+            "חפש באינטרנט מידע על נדידת חסידות": "חפש באינטרנט מידע על נדידת חסידות",
+            "Search the web for information on bird migration": "Search the web for information on bird migration",
+            "Please search online for bird migration in 2025?": "Please search online for bird migration in 2025?",
+            "מי הם כל השחקנים בהשמיניה?": "מי הם כל השחקנים בהשמיניה?",
             "Search engine history": "Search engine history",
             "Find My iPhone": "Find My iPhone",
         }
         for question, expected in examples.items():
             with self.subTest(question=question):
                 self.assertEqual(fallback_query(question), expected)
+                # subject_query must agree with fallback_query when there is no model.
+                self.assertEqual(await subject_query(None, question), expected)
 
-    def test_hebrew_interrogative_prefix_is_stripped(self):
-        examples = {
-            "מי הם כל השחקנים בהשמיניה?": "השמיניה",
-            "תחפש ברשת מי כל השחקנים בהשמיניה": "השמיניה",
-            "מה השם של הסדרה השמיניה": "מה השם של הסדרה השמיניה",
-            "מי הנשיא של ארה\"ב": "מי הנשיא של ארה\"ב",
-        }
-        for question, expected in examples.items():
-            with self.subTest(question=question):
-                self.assertEqual(fallback_query(question), expected)
+    async def test_model_subject_is_only_accepted_as_a_literal_span(self):
+        # The local model names the subject; code enforces that it is a literal span
+        # of the question, so a model can identify what is there but never author it.
+        question = "מי הם כל השחקנים בהשמיניה?"
+        gateway = SimpleNamespace(settings=SimpleNamespace(provider="local"), generate=AsyncMock())
+        accepted = {"subject": "השמיניה"}
+        gateway.generate.return_value = SimpleNamespace(
+            text=json.dumps(accepted), provider="local", simulated=False, truncated=False)
+        self.assertEqual(await subject_query(gateway, question), "השמיניה")
+
+        for subject in ("השמיניה סדרה", "The Hashmishnia", "", "השמיניה!", 42, None):
+            with self.subTest(subject=subject):
+                gateway.generate.return_value = SimpleNamespace(
+                    text=json.dumps({"subject": subject}), provider="local", simulated=False, truncated=False)
+                self.assertEqual(await subject_query(gateway, question), fallback_query(question))
+
+        # A non-local or simulated model never widens the query.
+        for reply in (SimpleNamespace(text="{}", provider="local", simulated=True, truncated=False),
+                      SimpleNamespace(text="{}", provider="local", simulated=False, truncated=True)):
+            gateway.generate.return_value = reply
+            self.assertEqual(await subject_query(gateway, question), fallback_query(question))
 
     async def test_ranked_results_use_fixed_endpoint_and_filtered_public_links(self):
         provider = build_provider("web", {"search_provider": "duckduckgo", "allowed_hosts": ["weather.example"]})

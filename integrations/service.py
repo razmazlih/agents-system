@@ -223,7 +223,7 @@ class IntegrationService:
             raise IntegrationError("busy", "The integration worker pool is busy")
         await self.slots.acquire()
         try:
-            item = self.state.start_chat_search(profile, scope, arguments, actor, run_id, policy=policy)
+            item = self.state.start_chat_search(profile, scope, arguments, actor, run_id, policy=policy, subject=subject)
             job = asyncio.create_task(self._execute(item, profile, None, actor, direct=True))
         except BaseException:
             self.slots.release()
@@ -483,6 +483,7 @@ class IntegrationService:
                                 emit=model_event if chat else None,
                                 source_cache=self.source_cache, expires_at=deadline.when(),
                                 cache_scope=(project, profile["id"], profile["epoch"], profile["revision"]),
+                                subject=item.get("subject"),
                             )
                     with self.capacity.foreground_activity():
                         result, chat_answer = (await self.chat_step(project, key, gather_sources()) if chat is not None

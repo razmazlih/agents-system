@@ -16,20 +16,17 @@ _ALTERNATIVES = re.compile(
     r"[וה]?(?:מתחר(?:ה|ים|ות)|חלופ(?:ה|ות)|תחלי(?:ף|פים)|אלטרנטיב(?:ה|ות)))\b", re.I)
 _COMPARE = re.compile(r"\b(?:compar(?:e|ison)|versus|vs|השוואה|השווה|השווי)\b", re.I)
 _OTHER_CODEX = re.compile(r"\b(?:alimentarius|manuscript|sinaiticus|vaticanus|leicester)\b|כתב יד|קודקס המזון", re.I)
-_QUESTION_PREFIX = re.compile(
-    r"^(?:(?:please|can you|could you|tell me|find me|"
-    r"search (?:for|(?:the web|the internet|online) for)|look up|information (?:on|about)|"
-    r"what (?:is|are)|who (?:is|are)|"
-    r"בבקשה|אתה יכול|אפשר בבקשה|(?:ת?מצא|ת?חפש)(?: לי)?(?: באינטרנט| ברשת)?|מידע על|מה זה(?: אומר)?)"
-    r"\s+)+", re.I)
-# Hebrew question words and research verbs before the named subject.
-_HE_PREFIX = re.compile(
-    r"^(?:בבקשה\s+)?"
-    r"(?:מי\s+הם\s+|מה\s+הן\s+|מי\s+|מה\s+|היכן\s+|מתי\s+|אילו\s+|איזה\s+|איזו\s+|האם\s+)?"
-    r"(?:כל\s+)?"
-    r"(?:השחקנים|השחקניות|הדמויות|המשתתפים|השדרנים)\s+"
-    r"(?:ב|על|של)?\s*|"
-    r"(?:ת?חפש\s+ברשת|ת?חפש\s+באינטרנט|ת?חפש\s+וויקיפדיה|חקור)\s+", re.I)
+
+
+def fallback_query(query):
+    """Return the question exactly as the user wrote it.
+
+    This is the deterministic safety net for when no local model is available to
+    interpret the question. It never guesses at intent and never strips anything:
+    the caller sends the whole question as the search text, which is a valid query
+    for public providers. Trimming would silently alter the user's question.
+    """
+    return query.strip()
 
 
 def official_sources(query):
@@ -53,11 +50,3 @@ def official_sources(query):
         for _, repo in _CODING_TOOLS
         if repo in selected
     )
-
-
-def fallback_query(query):
-    """Remove conversational prefixes while preserving names, qualifiers and other scripts."""
-    stripped = query.strip().rstrip(" ?!؟")
-    stripped = _QUESTION_PREFIX.sub("", stripped).strip()
-    stripped = _HE_PREFIX.sub("", stripped).strip() or stripped
-    return stripped or query.strip()
