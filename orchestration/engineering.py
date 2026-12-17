@@ -88,7 +88,7 @@ from orchestration.source_actions import (
 from execution import web_builds
 from orchestration.engineering_actions import (
     MAX_READ_CHARS, Correction, InspectedEdit, confirmed_draft, develop, fit_work_sources, inspected_sources,
-    untested_rewrites,
+    document_overlap, untested_rewrites,
     draft_environment, edit_schema, failed_control_excerpts, input_repair_plan, state_edit_schema,
     inspected_patch_plan, inspection_followup, next_read_page, patch_excerpt, reconsider_probe, rollback_patch_plan,
     visible_patch,
@@ -1215,6 +1215,54 @@ def _has_contrasting_repeat(samples, sample, following):
     return False
 
 
+def _exact_submission(sample):
+    change = sample[-1]
+    return [*sample[:-1], {"type": "click", "selector": change["selector"]},
+            {"type": "expect_text_exact", "selector": change["result_selector"], "text": change["text"]}]
+
+
+def _corroborate_unchanged_form(browser, goal, failure):
+    """Retain every interaction and prove the blocked input from a contrasting state."""
+    if (not browser or browser["server"] != "static" or browser.get("api_checks")
+            or _operator_browser_actions(goal) or _OPERATOR_REPEAT.search(goal) or asks_for_page_replay(goal)
+            or not _failed_only_browser_text(failure)):
+        return None
+    evidence = json.loads(failure)
+    rows = evidence["failed_actions"]
+    if [row["width"] for row in rows] != browser["viewports"]:
+        return None
+    actions = browser["actions"]
+    width = rows[0]["action_number"] // 2
+    first, second, rest = actions[:width], actions[width:2 * width], actions[2 * width:]
+    if width < 2 or not rest or first == second or first[-1] != second[-1]:
+        return None
+    click = second[-1]
+    if (click["type"] != "click_expect_change" or click.get("text_parts") or not click["text"]
+            or any(row["action_number"] != 2 * width or row["failure_reason"] != "text_unchanged"
+                   or row["observed_text"] != click["text"] for row in rows)):
+        return None
+    fields = [item["selector"] for item in first[:-1] if item["type"] == "fill"]
+    if (len(set(fields)) != width - 1 or click["result_selector"] in fields
+            or any(b["type"] != "fill" or b["selector"] != a for a, b in zip(fields, second[:-1], strict=True))):
+        return None
+    # Never infer an expected value from the page. The new proof must
+    # execute the exact same checked click after a different, verified value.
+    if not _has_contrasting_repeat([first], second, rest):
+        rest = rest + second
+        if not _has_contrasting_repeat([first], second, rest):
+            return None
+    proof = first + _exact_submission(second) + rest
+    if len(proof) > MAX_BROWSER_ACTIONS:
+        return None
+    try:
+        checked = BrowserCheck.model_validate(dict(browser, actions=proof))
+        _check_static_assertion_consistency(checked.actions, goal)
+        _check_browser_behavior(goal, checked.model_dump(), [])
+    except (InvalidReport, ValidationError):
+        return None
+    return checked.model_dump()
+
+
 def _separate_repeated_results(actions):
     """Replay a contrasting complete form submission between equal change assertions."""
     result, fields, samples = [], [], []
@@ -1239,9 +1287,7 @@ def _separate_repeated_results(actions):
                     # Keep every interaction in order. Only accept an exact
                     # result here if this same input must also change it later.
                     if _has_contrasting_repeat(samples, sample, actions[index + 1:]):
-                        result.extend([*fields, {"type": "click", "selector": action["selector"]},
-                                       {"type": "expect_text_exact", "selector": action["result_selector"],
-                                        "text": action["text"]}])
+                        result.extend(_exact_submission(sample))
                         samples.clear()
                         fields = []
                         continue
@@ -5952,6 +5998,9 @@ class EngineeringRun:
             async def verify(edits):
                 if missing_components(edits):
                     return {"ok": False, "commands": [], "browser": None, "error": _STATIC_COMPONENTS}
+                if (not workspace.get("files") and (design.get("browser") or {}).get("server") == "static"
+                        and any(document_overlap(row["path"], row["content"]) is not None for row in edits)):
+                    return {"ok": False, "commands": [], "browser": None, "error": "overlapping_html_documents"}
                 return await self._verify(project, step, workspace["base"], edits, design, emit,
                                           scope=scope, test_only=test_only, expected_replays=expected_replays)
 
@@ -6009,12 +6058,29 @@ class EngineeringRun:
 
             actions = (design.get("browser") or {}).get("actions", [])
             implementation = prior["implementation"]
+
+            async def recheck(edits, failure):
+                nonlocal original_contract
+                if (not adaptive or workspace["files"] or revision or expected_replays
+                        or design != original_contract or design.get("build_outputs")):
+                    return None
+                proof = _corroborate_unchanged_form(design.get("browser"), goal, failure)
+                if not proof:
+                    return None
+                alternate = dict(design, browser=proof)
+                emit("run.stage", {"stage": "verify", "node_id": step.id, "attempt": 2,
+                                   "reason": "Recheck the same submission from a different verified result"})
+                result = await self._verify(project, step, workspace["base"], edits, alternate, emit, scope=scope)
+                if result["ok"]:
+                    original_contract = alternate
+                return result
+
             verified = await verify_candidates(
                 implementation["edits"], base=(action_key(workspace["base"], [scope, design])
                                                 if adaptive else workspace["base"]), verify=verify, repair=repair, recover=recover,
                 blocker=self._failed_verification, failure_text=lambda result: _repair_evidence(result, actions),
                 describe_setback=_describe_setback,
-                emit=emit, node_id=step.id, state=repair_state, persist=persist_repair,
+                emit=emit, node_id=step.id, state=repair_state, persist=persist_repair, recheck=recheck,
             )
             if (implementation.get("source_method") in _COMPILED_SOURCE_METHODS
                     and implementation["edits"] == verified["edits"]):

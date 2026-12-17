@@ -121,6 +121,28 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(Correction, "use_unique_existing_anchor"):
             _checked(dict(edit, old="#balance"), state, {"panel.js": digest(source.encode())}, (), set())
 
+    def test_fresh_edits_preserve_one_complete_document_and_never_trim_uncertain_source(self):
+        from orchestration.engineering_actions import Correction, _checked
+        path = "index.html"
+        start = '<html><body><textarea>example </html></textarea><script>const tag="</html>"; const id='
+        tail = 'document.querySelector("button").id;</script></body></html>'
+        original = start + tail
+        fix = start.replace("const id=", "const value=")
+        draft = {"files": {path: original}, "read": {}}
+        action = {"action": "patch", "path": path, "old": start, "new": fix + tail}
+        self.assertEqual(_checked(action, draft, {}, (), set())["content"], fix + tail)
+        self.assertEqual(draft["files"][path], original)
+        for extra in ("", "\n<!-- example </html> -->", "\n"):
+            raw = {"action": "write", "path": path, "content": fix + tail + extra}
+            self.assertEqual(_checked(raw, draft, {}, (), set()), raw)
+        for new in (fix + tail + "another change", fix + tail + tail):
+            with self.assertRaisesRegex(Correction, "document"):
+                _checked(dict(action, new=new), draft, {}, (), set())
+        existing = {"files": {}, "read": {path: original}}
+        with self.assertRaisesRegex(Correction, "document"):
+            _checked(action, existing, {path: digest(original.encode())}, (), set())
+        self.assertEqual(existing["read"][path], original)
+
     def test_paging_counts_bytes_without_overrunning_read_budget_or_advancing_a_gap(self):
         from orchestration.engineering_actions import MAX_READ_CHARS, Correction, _bound_draft_read, _checked, next_read_page
         read = {"action": "read", "path": "story.py", "ok": True}

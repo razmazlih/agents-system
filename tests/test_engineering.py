@@ -1620,6 +1620,72 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             game.extend([["fill", "#guess", value], ["click_expect_change", "#try", "#reply", reply]])
         self.assertEqual(len(design(game)), len(game))
 
+    async def test_conflicting_form_probe_rechecks_same_bytes_and_binds_delivery_to_the_full_proof(self):
+        goal = "Build a web page to compare the lengths of two words."
+        actions = []
+        for word, length in (("sun", "3"), ("ice", "3"), ("stone", "5"), ("it", "2")):
+            actions.extend([["fill", "#word", word], ["click_expect_change", "#show", "#size", length]])
+        contract = EngineeringRun._check_design(
+            Design(design="length", browser={"actions": actions}, source_files=["index.html"]).model_dump(), goal)
+        submitted = []
+        failures = []
+
+        async def execute(project, method, args):
+            self.assertEqual(method, "engineering.verify")
+            submitted.append(args)
+            if len(submitted) == 1:
+                views = []
+                for width in (390, 1280):
+                    checks = [{"type": "http_status", "passed": True}]
+                    for i, action in enumerate(args["browser"]["actions"]):
+                        check = {"type": action["type"], "passed": i < 3}
+                        if i == 3:
+                            check.update(failure_reason="text_unchanged", observed_text="3")
+                        elif i > 3:
+                            check["skipped"] = True
+                        checks.append(check)
+                    views.append({"width": width, "document_width": width, "status": 200, "checks": checks})
+                failures.append({"ok": False, "commands": [], "browser": {
+                    "passed": False, "error": "browser_assertion_failed", "viewports": views}})
+                return failures[-1]
+            return {"ok": True, "commands": [], "browser": {"passed": True}, "ticket": "verified",
+                    "revision": "1" * 32, "source_sha256": "d" * 64, "archive_sha256": "b" * 64,
+                    "verification_sha256": verification_digest(project, args, [])}
+
+        owner = EngineeringRun(SimpleNamespace(call=execute), None, AgentRegistry.load())
+        plan = await owner.prepare(goal, [], "engineering", RunBudget(), lambda *_: None)
+        workspace = {"base": "c" * 64, "files": [], "wheels": [], "engineering_explore": 1}
+        prior = {"design": {"design": {}, "adaptive": True, "workspace": workspace},
+                 "implementation": {"edits": [HTML], "contract": contract}}
+        result = await owner.execute_step(plan.nodes[-2], plan=plan, goal=goal, context=[], prior=prior,
+                                          budget=RunBudget(), project="one", run_id="fixture", emit=lambda *_: None,
+                                          conversation="e" * 32, intent="build")
+        original, proof = submitted
+        self.assertEqual(original["edits"], proof["edits"])
+        self.assertEqual(original["browser"], contract["browser"])
+        self.assertEqual(proof["browser"], result["contract"]["browser"])
+        before, after = (item["browser"]["actions"] for item in submitted)
+        self.assertEqual(after, before[:3] + [{"type": "click", "selector": "#show"},
+                         {"type": "expect_text_exact", "selector": "#size", "text": "3"}] + before[4:] + before[2:4])
+        owner._check_evidence("one", proof, [], result["evidence"])
+        with self.assertRaises(ExecutionError):
+            owner._check_evidence("one", original, [], result["evidence"])
+
+        from orchestration.engineering import _corroborate_unchanged_form, _repair_evidence
+        failure = _repair_evidence(failures[0], before)
+        browser = contract["browser"]
+        for request in ('Fill #word with "ice", click #show, and expect "3" in #size.',
+                        "Press #show twice.", "Save and keep the value after refreshing the page."):
+            with self.subTest(request=request):
+                self.assertIsNone(_corroborate_unchanged_form(browser, request, failure))
+        for rejected in (failure.replace("text_unchanged", "text_mismatch", 1),
+                         failure.replace("text_unchanged", "control_disabled")):
+            self.assertIsNone(_corroborate_unchanged_form(browser, goal, rejected))
+        for suffix in ([], [{"type": "navigate", "path": "/"}, *before[4:]],
+                       [dict(before[4], selector="#other"), before[5]], [before[2], before[5]],
+                       before[4:] * 4):
+            self.assertIsNone(_corroborate_unchanged_form(dict(browser, actions=before[:4] + suffix), goal, failure))
+
     def test_mixed_list_requires_nondefault_state_after_same_page_reload(self):
         goal = ("Build an interactive browser app for a recipe box. Enter a recipe name and click Add. "
                 "Allow clearing the list with Clear. Keep saved recipes after refreshing the page.")

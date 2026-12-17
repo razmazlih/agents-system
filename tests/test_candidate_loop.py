@@ -44,6 +44,28 @@ def failed_browser(index, reason, *, widths=(390, 1280), text="private DOM"):
 
 
 class CandidateLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_failed_recheck_consumes_one_existing_check_even_after_resume(self):
+        from orchestration.candidate_loop import MAX_CHECKS
+
+        verify = AsyncMock(side_effect=[failed(i) for i in range(MAX_CHECKS)])
+        recheck = AsyncMock(return_value=failed(0))
+        repair = AsyncMock(side_effect=[RuntimeError("interrupt")] + [candidate(str(i)) for i in range(MAX_CHECKS)])
+        saved = []
+
+        async def run():
+            return await verify_candidates(
+                candidate("original"), base="base", verify=verify, recheck=recheck, repair=repair, recover=AsyncMock(),
+                blocker=lambda _: None, failure_text=json.dumps, emit=lambda *_: None, node_id="verification",
+                state=saved[-1] if saved else None, persist=lambda cursor: saved.append(copy.deepcopy(cursor)))
+
+        with self.assertRaisesRegex(RuntimeError, "interrupt"):
+            await run()
+        with self.assertRaises(CandidateRecoveryExhausted) as stopped:
+            await run()
+        self.assertEqual(stopped.exception.reason, "check_limit")
+        self.assertEqual(recheck.await_count, 1)
+        self.assertEqual(verify.await_count + recheck.await_count, MAX_CHECKS)
+
     async def test_rolled_back_alternative_reaches_next_worker_without_changing_the_best_source(self):
         from orchestration.engineering import _describe_setback
         repair = AsyncMock(side_effect=[candidate("regression" * 500), candidate("fixed")])

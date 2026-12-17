@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
+from html.parser import HTMLParser
 
 from pydantic import ValidationError
 
@@ -38,6 +39,40 @@ class Correction(InvalidReport):
     def __init__(self, reason):
         self.reason = reason
         super().__init__(reason)
+
+
+class _DocumentEnds(HTMLParser):
+    """Locate real document boundaries outside comments, examples and scripts."""
+    CDATA_CONTENT_ELEMENTS = (*HTMLParser.CDATA_CONTENT_ELEMENTS, "textarea", "title", "iframe", "xmp")
+
+    def __init__(self):
+        super().__init__()
+        self.ends = []
+
+    def handle_endtag(self, tag):
+        if tag == "html":
+            self.ends.append(self.getpos())
+
+
+def document_overlap(path, content):
+    """Only an exact repeated suffix of a newly authored page can be coalesced."""
+    if not path.lower().endswith((".htm", ".html")) or content.lower().count("</html") < 2:
+        return None
+    parser = _DocumentEnds()
+    try:
+        parser.feed(content)
+        parser.close()
+    except AssertionError:
+        return None
+    if len(parser.ends) < 2:
+        return None
+    row, column = parser.ends[0]
+    offset = sum(len(line) + 1 for line in content.split("\n", row - 1)[:-1]) + column
+    end = content.index(">", offset) + 1
+    tail = content[end:]
+    if len(parser.ends) == 2 and content[:end].endswith(tail):
+        return content[:end]
+    return ""  # Ambiguous overlap. Never discard the additional text.
 
 
 def _checked(raw, state, existing, manifest, required):
@@ -98,6 +133,11 @@ def _checked(raw, state, existing, manifest, required):
         content = raw["content"]
     if not content.strip() or "\0" in content or len(content) > 32000:
         raise Correction("invalid_source_size")
+    page = document_overlap(path, content)
+    if page is not None:
+        if not page or path in existing:
+            raise Correction("submit_one_complete_document_without_overlapping_text")
+        content = page
     if content == original:
         raise Correction("unchanged_source")
     files = {**state["files"], path: content}
