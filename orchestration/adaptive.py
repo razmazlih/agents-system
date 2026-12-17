@@ -496,14 +496,16 @@ class AdaptiveRun:
             return [{"kind": "note", "id": item["id"], "title": item["title"], "text": item["content"],
                      "truncated": item["truncated"]} for item in receipt["result"]["items"][:limit]]
 
+        exact_call = exact_receipt = None
         if query:
             exact_call = {**default, "arguments": {"query": query}}
-            receipt = await self._dispatch(step, project, grants, exact_call, emit)
-            if receipt["status"] != "ok":
-                raise InvalidTask(receipt["error"]["message"])
-            if receipt["result"]["items"]:
+            exact_receipt = await self._dispatch(step, project, grants, exact_call, emit)
+            if exact_receipt["status"] != "ok":
+                raise InvalidTask(exact_receipt["error"]["message"])
+            if exact_receipt["result"]["items"]:
                 # Preserve all returned records, including any competing assignment.
-                return notes(receipt, 5)
+                return notes(exact_receipt, 5)
+
         async def propose(state):
             if state.get("receipt") is not None:
                 return default
@@ -533,7 +535,8 @@ class AdaptiveRun:
             return default
 
         async def lookup(payload, state):
-            receipt = await self._dispatch(step, project, grants, payload, emit)
+            # The planner can propose the exact lookup that already returned no notes.
+            receipt = exact_receipt if payload == exact_call else await self._dispatch(step, project, grants, payload, emit)
             state["receipt"] = receipt
             state["complete"] = (
                 receipt["status"] == "ok" and bool(receipt["result"]["items"]) or payload == default

@@ -1,5 +1,13 @@
 # Task ledger
 
+The [December 17 integration record](docs/validation/selective-integration-2026-12-17.md) tracks the recovery, compatibility and provider-scope gates that remain open.
+
+## Engineering simplification
+
+- [x] Consolidate compiled design validation, focused repair admission and browser receipt construction.
+- [x] Replay a new Auto project through creation, an independent chat after restart and revision-bound browser and ZIP checks.
+- [ ] Qualify any further adaptive routing changes on a paired model cohort with independent scoring. Preserve zero-call successes, failure controls and cumulative budgets. [Evidence and restart point](docs/validation/relay-simplification-2026-12-17.md)
+
 ## December 17 pilot
 
 - [x] Exercise [Quick Start and continuation](docs/validation/relay-daily-2026-12-17.md) with two real chats, separate restarts, old and new downloads, concurrent and stale writes and project isolation.

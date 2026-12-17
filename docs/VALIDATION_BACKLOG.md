@@ -1,5 +1,7 @@
 # Validation backlog for phases 8–14
 
+The [selective integration record](validation/selective-integration-2026-12-17.md) records the pending adaptive runtime and primary research query acceptance gates.
+
 ## December 17 follow-up
 
 The [pilot report](validation/relay-daily-2026-12-17.md) keeps the public regression distinct from two separate internal development cohorts (10/20 and 9/20 on different revisions). Keep the later scoped routing comparison separate from both. Preserve the original browser false success. A different draft in an incident replay cannot certify those bytes. Recheck both execution and evaluation under a protected handoff, including event bounds, localized controls, repeated actions at empty history, durable state and an already-correct parent. Keep the SQLite dynamic preview disagreement open until the check owners resolve it. No change here qualifies a runtime learning policy.

@@ -1,5 +1,11 @@
 # Status
 
+The [December 17 integration record](docs/validation/selective-integration-2026-12-17.md) records the accepted routing and note lookup changes, provider-scope regressions and remaining native-model gates.
+
+## Engineering simplification candidate
+
+The review branch shares recipe validation, repair admission and browser evidence logic. A new two-turn Auto fixture passed across a service restart, including exact Preview and ZIP parity, old revision reopening and stale-parent denial. The paired native-model run completed only the initial turn on both revisions. The [measurement and verification record](docs/validation/relay-simplification-2026-12-17.md) tracks candidate gates and the scope of the scripted evidence.
+
 ## December 17 checkpoint
 
 Product `d80a6ae5f6fda3e8d27cb5efcc66328297f81095` passed 2,313 Linux tests with PostgreSQL and controlled Chrome chat, plan and streaming flows. The extended local pilot offers longer structured edits and paged draft reads. The real build trial was interrupted for shutdown before delivery. Previous results apply to the stated revisions. See the [daily report](docs/validation/relay-daily-2026-12-17.md).

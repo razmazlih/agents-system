@@ -1,6 +1,7 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import httpx
@@ -541,6 +542,25 @@ class AdaptiveTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["verification"]["status"], "needs_review")
         self.assertEqual(result["verification"]["criteria"][0]["source_ids"], [note["id"]])
         self.assertEqual(sum(kind == "tool.receipt" for kind, _ in self.events), 1)
+
+    async def test_note_fallback_does_not_repeat_the_empty_exact_lookup(self):
+        goal = "Search the shared notes for the Atlas calibration label. Return only the identifier."
+        exact = "Atlas calibration label"
+        proposals = []
+
+        def handler(request):
+            messages = json.loads(request.content)["messages"]
+            task = json.loads(messages[-1]["content"])
+            if "tools" not in task:
+                return response("UNKNOWN")
+            proposals.append(task["id"])
+            return response(json.dumps({"version": 1, "id": task["id"], "name": "memory.search",
+                                        "arguments": {"query": exact}}))
+
+        with patch.object(self.store, "search", wraps=self.store.search) as search:
+            await self.run_plan(self.runtime(handler), goal, "auto", strength="medium")
+        self.assertEqual(len(proposals), 1)
+        self.assertEqual([call.args[2] for call in search.call_args_list], [exact, goal])
 
     async def test_incompatible_shared_note_values_are_not_chosen_by_format(self):
         def unexpected(_):

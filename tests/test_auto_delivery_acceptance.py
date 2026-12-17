@@ -1502,6 +1502,8 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("backend.strategy_routing._classify", return_value=(("other", "none"), None, None)) as classify:
             for prompt in ("Which planet has the largest radius? One short sentence.",
+                           "Which gas do plants absorb? Reply using a single word.",
+                           "Who wrote Hamlet? Answer with one word.",
                            "מה מגדיר משולש? בשורה אחת.",
                            "The team had a rough week. Write a warm message of at most 21 words.",
                            "החבר שלי עובר דירה. נסח לו הודעה קצרה שתשמח אותו."):
