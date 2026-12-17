@@ -1400,12 +1400,16 @@ def _literal_control_labels(goal):
             for match in pattern.finditer(goal) for label in match.groups() if label and label.strip()}
 
 
-def _captions_by_id(labels):
+def _captions_by_id(labels, *, aliases=False):
     captions = {}
     for label in labels:
         selector = "#" + re.sub(r"\s+", "-", label.casefold())
         if re.fullmatch(r"#[a-z][a-z0-9-]*", selector):
             captions.setdefault(selector, []).append(label)
+            if aliases and re.fullmatch(r"[a-z][a-z0-9]*(?:\s+[a-z0-9]+)+", label.casefold()):
+                words = label.casefold().split()
+                for separator in ("", "_"):
+                    captions.setdefault("#" + separator.join(words), []).append(label)
     return {selector: values[0] for selector, values in captions.items() if len(values) == 1}
 
 
@@ -1431,7 +1435,7 @@ def _ground_button_checks(design, goal, *, new_page=False, offered=None, retaine
         return design
     # Exact caption assertions bind an observed selector in any script.
     # Infer a selector from the label only for unambiguous ASCII IDs.
-    captions = _captions_by_id(required_captions)
+    captions = _captions_by_id(required_captions, aliases=True)
     if new_page and offered:
         # Only the locally supplied association may add a caption assertion.
         # No translated name or order of interaction can establish it.
@@ -5580,7 +5584,8 @@ class EngineeringRun:
             contract = await self._model(verifier, specification, data, Design, _DESIGN_OUTPUT_TOKENS, budget, emit,
                                          validate=check, minimum=384, attempts=2, response_schema=check_schema,
                                          # Generic scenarios cannot express a retained result reference.
-                                         scenario_retry=static_page and not new_effects and not _LIVE_TEXT_REQUEST.search(goal)
+                                         scenario_retry=static_page and not (new_effects or panel_button)
+                                         and not _LIVE_TEXT_REQUEST.search(goal)
                                          and "prior_form" not in data)
             emit("engineering.designed", {"node_id": step.id, "steps": len(contract["steps"])})
         emit("engineering.proposed", {"node_id": step.id, "files": len(edits)})

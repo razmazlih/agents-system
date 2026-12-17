@@ -312,7 +312,7 @@ def _changed_display(actions):
     if not changes:
         return None
     target = changes[0]["result_selector"]
-    controls = {a["selector"] for a in changes}
+    controls = {a["selector"] for a in actions if a["type"] in {"click", "click_expect_change"}}
     if target in controls:
         return None
     initial = current = witness = None
@@ -326,6 +326,13 @@ def _changed_display(actions):
                 initial = current = action["text"]
             elif action["text"] != current:
                 return None
+        elif action["type"] == "click" and initial is not None and index + 1 < len(actions):
+            # Plain setup and boundary clicks are allowed only with their own
+            # exact read. They cannot establish a change or supply a witness.
+            after = actions[index + 1]
+            if after["type"] != "expect_text_exact" or after["selector"] != target:
+                return None
+            current = after["text"]
         elif (action["type"] == "click_expect_change" and action["result_selector"] == target
               and initial is not None and action["text"].strip() and action["text"] != current):
             current = action["text"]

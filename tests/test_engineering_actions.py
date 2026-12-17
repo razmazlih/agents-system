@@ -1327,6 +1327,7 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(contract["browser"]["actions"][0],
                          {"type": "expect_text_exact", "selector": "#next", "text": "דילוג"})
         self.assertEqual(call.args[2]["button_captions"], {"#next": "דילוג"})
+        self.assertFalse(call.kwargs["scenario_retry"])
         self.assertNotIn("private", json.dumps(call.args[2]))
         self.assertNotIn("untrusted result", json.dumps(call.args[2]))
         schema = json.dumps(call.kwargs["response_schema"])

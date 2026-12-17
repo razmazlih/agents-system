@@ -1531,6 +1531,18 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(new["actions"], [start, caption, switch, reload, dict(start, text="running"), reset])
         self.assertEqual(add_page_replay(new, limit=10), new)
         self.assertEqual(add_page_replay(check, limit=5), check)
+        # Setup and a later no-op are not themselves witnesses. Keep both
+        # exact reads around the genuine change which must survive reload.
+        prepare = dict(type="click", selector="#ready")
+        primed = dict(start, text="ready")
+        boundary = dict(type="click", selector="#go")
+        observed = dict(start, text="running")
+        mixed = dict(check, actions=[start, prepare, primed, caption, switch, boundary, observed])
+        self.assertEqual(add_page_replay(mixed, limit=9)["actions"],
+                         [start, prepare, primed, caption, switch, reload, observed, boundary, observed])
+        for skipped in ([prepare], [prepare, dict(primed, selector="#wrong")], [prepare, dict(primed, text="")]):
+            incomplete = dict(check, actions=[start, *skipped, switch])
+            self.assertEqual(add_page_replay(incomplete, limit=20), incomplete)
         for other in (dict(check, server="python"), dict(check, actions=[caption, switch]),
                       dict(check, actions=[start, reset]), dict(check, actions=[start, switch, reload]),
                       dict(check, actions=[start, switch, dict(reset, result_selector="#another")]),
@@ -4532,6 +4544,18 @@ function render() { output.textContent = price.value * quantity.value; }
                     captions + first + [second[0], first[1]]]:
             with self.subTest(bad=bad), self.assertRaises(InvalidReport):
                 validate(bad)
+
+    def test_multiword_button_aliases_require_the_exact_caption_and_cannot_collide(self):
+        from orchestration.engineering import _ground_button_checks
+
+        goal = 'Button "Save copy" stores a copy. Button "Read back" restores it.'
+        for selector, label in (("#saveCopy", "Save copy"), ("#read_back", "Read back")):
+            change = ["click_expect_change", selector, "#note", "Done"]
+            raw = {"browser": {"actions": [change]}}
+            checked = _ground_button_checks(raw, goal)
+            self.assertEqual(checked["browser"]["actions"], [["expect_text_exact", selector, label], change])
+        ambiguous = {"browser": {"actions": [["click_expect_change", "#readBack", "#text", "Restored"]]}}
+        self.assertEqual(_ground_button_checks(ambiguous, goal + ' Button "Readback" checks format.'), ambiguous)
 
     def test_each_naturally_named_control_needs_its_own_bound_result(self):
         def expect(selector, value):
