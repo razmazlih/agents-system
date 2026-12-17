@@ -491,12 +491,17 @@ def _input_checks(goal):
 
 
 def _static_plan_schema(transition_size, *, goal="", button_only=False):
-    operations = [("click", 2), ("navigate", 2), ("fill", 3), ("type_text", 3),
-                  ("expect_text", 3), ("expect_text_exact", 3), ("click_expect_change", transition_size)]
+    operations = ["click", "navigate", "fill", "type_text", "expect_text", "expect_text_exact", "click_expect_change"]
     if button_only:
-        operations = [(op, size) for op, size in operations if op not in {"fill", "type_text"}]
+        operations = [op for op in operations if op not in {"fill", "type_text"}]
     elif _input_checks(goal):
-        operations.append(("expect_value_exact", 3))
+        operations.append("expect_value_exact")
+    alternatives = []
+    for name in operations:
+        size = transition_size if name == "click_expect_change" else 1 + len(_COMPACT_ACTION_FIELDS[name])
+        alternatives.append({"type": "array", "minItems": size, "maxItems": size, "prefixItems": [
+            {"const": name}, *([{"type": "string", "maxLength": 256}] * (size - 1)),
+        ]})
     return {
         "type": "object",
         "required": ["design", "browser"],
@@ -510,11 +515,7 @@ def _static_plan_schema(transition_size, *, goal="", button_only=False):
                 "properties": {
                     "actions": {
                         "type": "array", "minItems": 1, "maxItems": MAX_BROWSER_ACTIONS,
-                        "items": {"anyOf": [
-                            {"type": "array", "minItems": size, "maxItems": size,
-                             "prefixItems": [{"const": name}, *([{"type": "string", "maxLength": 256}] * (size - 1))]}
-                            for name, size in operations
-                        ]},
+                        "items": {"anyOf": alternatives},
                     },
                     "viewports": {"type": "array", "minItems": 2, "maxItems": 3,
                                   "items": {"type": "integer", "minimum": 320, "maximum": 1600}},
@@ -3468,6 +3469,12 @@ class EngineeringRun:
                 )
         return checked
 
+    def _compiled_design(self, raw, goal, *, manifest=(), entry=None, require_state=False, compact_browser=False):
+        return self._check_delivery_design(
+            Design.model_validate(raw).model_dump(), goal, require_state=require_state,
+            manifest=manifest, entry=entry, compact_browser=compact_browser,
+        )
+
     @staticmethod
     def _model_workspace(workspace, *, excerpts):
         rows = workspace["files"][:48]
@@ -3586,6 +3593,24 @@ class EngineeringRun:
         if single_path and not existing:
             system += "\nEmbed all page templates, styles and scripts in the entry. Do not load separate HTML files."
         if previous is not None:
+            async def attempt_repair(proposal):
+                try:
+                    return await proposal, None
+                except (InvalidReport, ProviderUnavailable) as error:
+                    if isinstance(error, ProviderUnavailable) and error.reason != "local_context":
+                        raise
+                    return None, error
+
+            async def propose_patch(instructions, data, content, validate_edit, *, attempts, visible=None):
+                def merge(proposal):
+                    updated = _apply_replacements(content, proposal["replacements"], visible=visible)
+                    return validate_edit({"edits": [{"path": data["target_file"], "content": updated}]})
+
+                return await attempt_repair(self._model(
+                    step, instructions, data, _FocusedPatch, _PATCH_OUTPUT_TOKENS, budget, emit,
+                    validate=merge, minimum=_PATCH_MIN_OUTPUT, attempts=attempts,
+                ))
+
             # Broker checks may have outlived the gateway's residency sample.
             # Refresh before sizing repair context so stale headroom alone
             # cannot prevent even a small correction from being proposed.
@@ -3623,19 +3648,12 @@ class EngineeringRun:
                     emit("run.stage", {"stage": "correct", "node_id": step.id,
                                        "reason": "Check the browser exception against the failing source"})
 
-                    def merge_script_patch(proposal):
-                        visible = None if "current_source" in focused else [
-                            focused["near_failed_line"], *focused["related_lines"]]
-                        updated = _apply_replacements(source, proposal["replacements"], visible=visible)
-                        return validate({"edits": [{"path": target, "content": updated}]})
-
-                    try:
-                        return await self._model(step, repair_system, focused, _FocusedPatch, _PATCH_OUTPUT_TOKENS,
-                                                 budget, emit, validate=merge_script_patch,
-                                                 minimum=_PATCH_MIN_OUTPUT, attempts=2)
-                    except (InvalidReport, ProviderUnavailable) as error:
-                        if isinstance(error, ProviderUnavailable) and error.reason != "local_context":
-                            raise
+                    visible = None if "current_source" in focused else [
+                        focused["near_failed_line"], *focused["related_lines"]]
+                    result, _ = await propose_patch(repair_system, focused, source, validate,
+                                                    attempts=2, visible=visible)
+                    if result is not None:
+                        return result
             if browser and browser["server"] == "static" and failure and checks_changed_state_after_reload(browser):
                 lost = _failed_static_reload(failure, browser.get("path", "/"))
                 scripts = [path for path in candidate if path.endswith((".js", ".mjs"))]
@@ -3672,19 +3690,12 @@ class EngineeringRun:
                                            "reason": ("Preserve interactions with storage disabled" if denied else
                                                       "Restore saved browser state after page reload")})
 
-                        def merge_reload_patch(proposal):
-                            content = _apply_replacements(source, proposal["replacements"],
-                                                          visible=focused.get("source_excerpts"))
-                            return validate({"edits": [{"path": target, "content": content}]})
-
-                        try:
-                            return await self._model(step, repair_system, focused, _FocusedPatch, _PATCH_OUTPUT_TOKENS,
-                                                     budget, emit, validate=merge_reload_patch,
-                                                     minimum=_PATCH_MIN_OUTPUT,
-                                                     attempts=2 if "source_excerpts" in focused else 1)
-                        except (InvalidReport, ProviderUnavailable) as error:
-                            if isinstance(error, ProviderUnavailable) and error.reason != "local_context":
-                                raise
+                        result, _ = await propose_patch(
+                            repair_system, focused, source, validate, visible=focused.get("source_excerpts"),
+                            attempts=2 if "source_excerpts" in focused else 1,
+                        )
+                        if result is not None:
+                            return result
                     reload_script = (
                         "Return only the complete JavaScript for target_file. Save every requested update. "
                         "Read localStorage and render the saved entries when the page loads. Reuse the actual "
@@ -3696,13 +3707,12 @@ class EngineeringRun:
                             step, reload_script, focused, 2200, _PATCH_MIN_OUTPUT, budget, structured=False):
                         emit("run.stage", {"stage": "correct", "node_id": step.id,
                                            "reason": "Rewrite only the script that restores saved browser state"})
-                        try:
-                            return await self._model(step, reload_script, focused, Implementation, 2200, budget, emit,
-                                                     validate=validate, single_path=target,
-                                                     minimum=_PATCH_MIN_OUTPUT, attempts=1)
-                        except (InvalidReport, ProviderUnavailable) as error:
-                            if isinstance(error, ProviderUnavailable) and error.reason != "local_context":
-                                raise
+                        result, _ = await attempt_repair(self._model(
+                            step, reload_script, focused, Implementation, 2200, budget, emit,
+                            validate=validate, single_path=target, minimum=_PATCH_MIN_OUTPUT, attempts=1,
+                        ))
+                        if result is not None:
+                            return result
             if (browser and browser["server"] == "python" and entry in candidate and not existing
                     and (excerpt := _python_entry_failure_excerpt(failure, entry, candidate[entry]))):
                 focused = {"requirements": goal, "target_file": entry, "backend_failure": excerpt}
@@ -3911,13 +3921,12 @@ class EngineeringRun:
                                                "reason": ("Bind generated results to the verified interaction"
                                                           if dynamic_output else
                                                           "Repair the generated handler from its observed inputs")})
-                            try:
-                                return await self._model(step, script_system, rewrite, Implementation, 2200,
-                                                         budget, emit, validate=validate, single_path=target,
-                                                         minimum=_PATCH_MIN_OUTPUT, attempts=1)
-                            except (InvalidReport, ProviderUnavailable) as error:
-                                if isinstance(error, ProviderUnavailable) and error.reason != "local_context":
-                                    raise
+                            result, _ = await attempt_repair(self._model(
+                                step, script_system, rewrite, Implementation, 2200, budget, emit,
+                                validate=validate, single_path=target, minimum=_PATCH_MIN_OUTPUT, attempts=1,
+                            ))
+                            if result is not None:
+                                return result
                 target = _failed_javascript_syntax(failure)
                 if browser and target and target in required and any(row["path"] == target for row in candidates):
                     if target not in existing and (stripped := _strip_appended_html(failure, target, candidate[target])):
@@ -4024,14 +4033,12 @@ class EngineeringRun:
                                                "reason": ("Repair the preset output in the generated page"
                                                           if startup_output else
                                                           "Repair missing controls or results in the generated page")})
-                            try:
-                                return await self._model(step, markup_system, rewrite, Implementation, 1800, budget, emit,
-                                                         validate=validate_focused, single_path=target, attempts=2,
-                                                         minimum=_PATCH_MIN_OUTPUT)
-                            except (InvalidReport, ProviderUnavailable) as error:
-                                if isinstance(error, ProviderUnavailable) and error.reason != "local_context":
-                                    raise
-                                rejected = error
+                            result, rejected = await attempt_repair(self._model(
+                                step, markup_system, rewrite, Implementation, 1800, budget, emit,
+                                validate=validate_focused, single_path=target, minimum=_PATCH_MIN_OUTPUT, attempts=2,
+                            ))
+                            if rejected is None:
+                                return result
                     if browser and not self._fits(
                             step, repair_system, focused, _PATCH_OUTPUT_TOKENS, _PATCH_MIN_OUTPUT, budget):
                         # Failure evidence retains the exact failed actions. The
@@ -4062,37 +4069,30 @@ class EngineeringRun:
                                 focused, repair_system = enriched, guidance
                         emit("run.stage", {"stage": "correct", "node_id": step.id,
                                            "reason": "Repair one candidate file with exact replacements"})
-                        def merge_patch(proposal):
-                            content = _apply_replacements(candidate["content"], proposal["replacements"],
-                                                          visible=focused.get("source_excerpts"))
-                            return validate_focused({"edits": [{"path": target, "content": content}]})
-                        try:
-                            return await self._model(step, repair_system, focused, _FocusedPatch,
-                                                     _PATCH_OUTPUT_TOKENS, budget, emit, validate=merge_patch,
-                                                     minimum=_PATCH_MIN_OUTPUT,
-                                                     attempts=2 if prefer_focused and batch_fits else 3)
-                        except (InvalidReport, ProviderUnavailable) as error:
-                            if isinstance(error, ProviderUnavailable) and error.reason != "local_context":
-                                raise
-                            rejected = error
-                            if prefer_focused and batch_fits:
+                        result, rejected = await propose_patch(
+                            repair_system, focused, candidate["content"], validate_focused,
+                            visible=focused.get("source_excerpts"), attempts=2 if prefer_focused and batch_fits else 3,
+                        )
+                        if rejected is None:
+                            return result
+                        if prefer_focused and batch_fits:
+                            emit("run.stage", {"stage": "correct", "node_id": step.id,
+                                               "reason": "Use complete source edits after the focused patch was rejected"})
+                            break
+                        if (browser and browser["server"] == "static" and target in required
+                                and PurePosixPath(target).suffix.lower() in {".js", ".mjs"}):
+                            rewrite = {key: value for key, value in focused.items()
+                                       if key not in {"candidate_files", "sibling_paths"}}
+                            rewrite.update(siblings=[_file_interface(row) for row in candidates if row["path"] != target])
+                            if self._fits(step, _ONE_PROJECT_FILE, rewrite, 3600, _SOURCE_MIN_OUTPUT, budget,
+                                          structured=False):
                                 emit("run.stage", {"stage": "correct", "node_id": step.id,
-                                                   "reason": "Use complete source edits after the focused patch was rejected"})
-                                break
-                            if (browser and browser["server"] == "static" and target in required
-                                    and PurePosixPath(target).suffix.lower() in {".js", ".mjs"}):
-                                rewrite = {key: value for key, value in focused.items()
-                                           if key not in {"candidate_files", "sibling_paths"}}
-                                rewrite.update(siblings=[_file_interface(row) for row in candidates if row["path"] != target])
-                                if self._fits(step, _ONE_PROJECT_FILE, rewrite, 3600, _SOURCE_MIN_OUTPUT, budget,
-                                              structured=False):
-                                    emit("run.stage", {"stage": "correct", "node_id": step.id,
-                                                       "reason": "Regenerate the new script after the focused patch was rejected"})
-                                    try:
-                                        return await self._model(step, _ONE_PROJECT_FILE, rewrite, Implementation, 3600,
-                                                                 budget, emit, validate=validate, single_path=target, attempts=1)
-                                    except InvalidReport as rewrite_error:
-                                        rejected = rewrite_error
+                                                   "reason": "Regenerate the new script after the focused patch was rejected"})
+                                try:
+                                    return await self._model(step, _ONE_PROJECT_FILE, rewrite, Implementation, 3600,
+                                                             budget, emit, validate=validate, single_path=target, attempts=1)
+                                except InvalidReport as rewrite_error:
+                                    rejected = rewrite_error
                 if prefer_focused and batch_fits:
                     return await self._model(step, system, data, Implementation, 3600, budget, emit,
                                              validate=validate, attempts=1)
@@ -5630,6 +5630,16 @@ class EngineeringRun:
                         **({"first_action": first} if first else {}),
                         **({"consulted_memory": memory} if memory else {})}
 
+            def compiled_design(raw, *, source_method=None, cards=None, **checks):
+                checked = self._compiled_design(raw, goal, **checks)
+                emit("engineering.designed", {"node_id": step.id, "steps": 0})
+                checkpoint = {"design": checked, "workspace": workspace}
+                if cards is not None:
+                    checkpoint["cards"] = cards
+                if source_method:
+                    checkpoint["source_method"] = source_method
+                return checkpoint
+
             profile = (workspace.get("development") or {}).get("profile")
             if not workspace["files"]:
                 profile = requested_profile
@@ -5689,13 +5699,7 @@ class EngineeringRun:
                 arithmetic_plan = (declared.browser_plan() if declared else
                                    explicit_counter_plan(goal, controls) or explicit_division_plan(goal, controls))
                 if arithmetic_plan:
-                    proposal = self._check_delivery_design(
-                        Design.model_validate(arithmetic_plan).model_dump(), goal,
-                        require_state=False, manifest=manifest, entry=entry,
-                    )
-                    emit("engineering.designed", {"node_id": step.id, "steps": 0})
-                    return {"design": proposal, "workspace": workspace,
-                            **({"source_method": method} if method else {})}
+                    return compiled_design(arithmetic_plan, manifest=manifest, entry=entry, source_method=method)
             direct_plan = None
             direct_method = flashcards = None
             if not (history or older or replies or controls or conditional_results or memory):
@@ -5717,12 +5721,7 @@ class EngineeringRun:
                     and not (_BACKEND_SERVICE.search(goal) or _CLI_REQUEST.search(goal) or _BUILD_STACK.search(goal)
                              or _NAMED_WEB_SOURCE.search(goal) or _requested_control_labels(goal))
                     and (content_plan := literal_page_plan(goal))):
-                proposal = self._check_delivery_design(
-                    Design.model_validate(content_plan).model_dump(), goal,
-                    require_state=False, manifest=(), entry=None,
-                )
-                emit("engineering.designed", {"node_id": step.id, "steps": 0})
-                return {"design": proposal, "workspace": workspace}
+                return compiled_design(content_plan)
             compact_browser = (not static and not workspace["files"] and not require_state
                                and (direct_plan or flashcards or _INTERACTIVE_REQUEST.search(goal)
                                     or needs_both_input_values(goal)
@@ -5734,16 +5733,8 @@ class EngineeringRun:
                                     or browser_request and not _NAMED_WEB_SOURCE.search(goal))
                                and getattr(self.gateway, "uses_ollama", False) is True)
             if compact_browser and direct_plan is not None:
-                proposal = self._check_delivery_design(
-                    Design.model_validate(direct_plan).model_dump(), goal,
-                    require_state=False, manifest=(), entry=None,
-                    compact_browser=direct_method != "native_faq_compiler",
-                )
-                emit("engineering.designed", {"node_id": step.id, "steps": 0})
-                result = {"design": proposal, "workspace": workspace}
-                if direct_method:
-                    result["source_method"] = direct_method
-                return result
+                return compiled_design(direct_plan, source_method=direct_method,
+                                       compact_browser=direct_method != "native_faq_compiler")
             if compact_browser and flashcards:
                 def validate_deck(data):
                     cards = [(row["question"].strip(), row["answer"].strip()) for row in data["cards"]]
@@ -5758,13 +5749,8 @@ class EngineeringRun:
                     {"topic": flashcards.topic, "count": flashcards.count}, DeckContent, 1200, budget, emit,
                     validate=validate_deck, minimum=320, attempts=2, response_schema=DeckContent.model_json_schema(),
                 )
-                proposal = self._check_delivery_design(
-                    Design.model_validate(flashcards.browser_plan(cards)).model_dump(), goal,
-                    require_state=False, manifest=(), entry=None, compact_browser=True,
-                )
-                emit("engineering.designed", {"node_id": step.id, "steps": 0})
-                return {"design": proposal, "workspace": workspace, "cards": cards,
-                        "source_method": "flashcard_compiler"}
+                return compiled_design(flashcards.browser_plan(cards), cards=cards,
+                                       source_method="flashcard_compiler", compact_browser=True)
             numeric_output = _single_numeric_output(goal) if static else None
             backend_runtime = None
             if (not static and not workspace["files"] and not _CLI_REQUEST.search(goal)
@@ -5776,15 +5762,8 @@ class EngineeringRun:
                 backend_plan = (form.browser_plan() if form and form.persistent == require_state
                                 else server_heading_plan(goal) if not require_state else None)
                 if backend_plan:
-                    proposal = self._check_delivery_design(
-                        Design.model_validate(backend_plan).model_dump(), goal,
-                        require_state=require_state, manifest=(), entry=None,
-                    )
-                    emit("engineering.designed", {"node_id": step.id, "steps": 0})
-                    result = {"design": proposal, "workspace": workspace}
-                    if form:
-                        result["source_method"] = "server_form_compiler"
-                    return result
+                    return compiled_design(backend_plan, require_state=require_state,
+                                           source_method="server_form_compiler" if form else None)
             system = _STATIC_DESIGN if static or compact_browser else _DESIGN
             unbound = static and not (literal_actions or conditional_results or replies or history or memory
                                        or revision or saved or older or workspace["files"])
@@ -5964,51 +5943,39 @@ class EngineeringRun:
                                         state=construction_state, persist=persist_construction)
             if test_only:
                 return {"edits": []}
-            if prior["design"].get("source_method") == "server_form_compiler":
+            source_method = prior["design"].get("source_method")
+            compiled_files = None
+            if source_method == "server_form_compiler":
                 form = parse_server_append_form(goal)
                 if form is None or workspace["files"] or replies or construction_state is not None:
                     raise ExecutionError("conflict", "The saved form plan no longer matches this build")
-                expected = self._check_delivery_design(
-                    Design.model_validate(form.browser_plan()).model_dump(), goal,
-                    require_state=form.persistent, manifest=(), entry=None,
-                )
-                if design != expected:
+                if design != self._compiled_design(form.browser_plan(), goal, require_state=form.persistent):
                     raise ExecutionError("conflict", "The saved form does not match its verified design")
-                edit = SourceEdit(path=form.entry, content=form.source(), expected_sha256=None).model_dump()
-                emit("engineering.proposed", {"node_id": step.id, "files": 1})
-                return {"edits": [edit], "source_method": "server_form_compiler"}
-            source_method = prior["design"].get("source_method")
-            if source_method in _DECLARED_SOURCE_METHODS:
+                compiled_files = {form.entry: form.source()}
+            elif source_method in _DECLARED_SOURCE_METHODS:
                 manifest, entry = standalone_manifest(goal)
                 declared = _DECLARED_SOURCE_METHODS[source_method](goal, manifest=manifest) if manifest else None
                 if (declared is None or workspace["files"] or replies or construction_state is not None
-                        or design != self._check_delivery_design(
-                            Design.model_validate(declared.browser_plan()).model_dump(), goal,
-                            require_state=False, manifest=manifest, entry=entry,
-                        )):
+                        or design != self._compiled_design(declared.browser_plan(), goal, manifest=manifest, entry=entry)):
                     raise ExecutionError("conflict", "The saved app does not match its declared design")
-                edits = [SourceEdit(path=path, content=content, expected_sha256=None).model_dump()
-                         for path, content in declared.source(manifest).items()]
-                emit("engineering.proposed", {"node_id": step.id, "files": len(edits)})
-                return {"edits": edits, "source_method": source_method}
-            if source_method in {_HEADING_EDIT_METHOD, _FOOTER_EDIT_METHOD}:
+                compiled_files = declared.source(manifest)
+            elif source_method in {_HEADING_EDIT_METHOD, _FOOTER_EDIT_METHOD}:
                 edit_key = "heading_edit" if source_method == _HEADING_EDIT_METHOD else "footer_edit"
                 edit = SourceEdit.model_validate(prior["design"][edit_key]).model_dump()
                 emit("engineering.proposed", {"node_id": step.id, "files": 1})
                 return {"edits": [edit], "source_method": source_method}
-            if source_method in _COMPILED_STATIC_METHODS:
+            elif source_method in _COMPILED_STATIC_METHODS:
                 if workspace["files"] or replies or construction_state is not None:
                     raise ExecutionError("conflict", "The saved browser plan no longer matches this build")
                 recipe = _COMPILED_STATIC_METHODS[source_method](goal)
                 arguments = (prior["design"]["cards"],) if source_method == "flashcard_compiler" else ()
-                if recipe is None or design != self._check_delivery_design(
-                        Design.model_validate(recipe.browser_plan(*arguments)).model_dump(), goal,
-                        require_state=False, manifest=(), entry=None,
-                        compact_browser=source_method != "native_faq_compiler"):
+                if recipe is None or design != self._compiled_design(
+                        recipe.browser_plan(*arguments), goal, compact_browser=source_method != "native_faq_compiler"):
                     raise ExecutionError("conflict", "The saved browser source does not match its design")
-                files = recipe.source(*arguments)
+                compiled_files = recipe.source(*arguments)
+            if compiled_files is not None:
                 edits = [SourceEdit(path=path, content=content, expected_sha256=None).model_dump()
-                         for path, content in files.items()]
+                         for path, content in compiled_files.items()]
                 emit("engineering.proposed", {"node_id": step.id, "files": len(edits)})
                 return {"edits": edits, "source_method": source_method}
             sources = await self._sources(project, scope, workspace, design)
