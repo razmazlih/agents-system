@@ -17,7 +17,7 @@ from .protocol import ExecutionError, Strict, digest, source_path
 
 
 _PNG = b"\x89PNG\r\n\x1a\n"
-_INPUT_MISMATCH = {"expect_value_exact": "value_mismatch", "expect_checked": "checked_mismatch"}
+PRIVATE_INPUT_MISMATCH = {"expect_value_exact": "value_mismatch", "expect_checked": "checked_mismatch"}
 MAX_BROWSER_ACTIONS = 20
 MAX_API_CHECKS = 6
 MAX_API_JSON_BYTES = 4096
@@ -325,11 +325,11 @@ class _BrowserAssertion(Strict):
             raise ValueError("A skipped action cannot pass")
         if self.failure_reason is not None and (self.passed or self.skipped):
             raise ValueError("A failure reason requires a failed action that ran")
-        mismatch = _INPUT_MISMATCH.get(self.type)
+        mismatch = PRIVATE_INPUT_MISMATCH.get(self.type)
         if self.failure_reason == "value_unchanged" and (
                 self.type != "click" or self.observed_text is not None):
             raise ValueError("A failed input precondition is a private click failure")
-        if self.failure_reason in _INPUT_MISMATCH.values() and self.failure_reason != mismatch:
+        if self.failure_reason in PRIVATE_INPUT_MISMATCH.values() and self.failure_reason != mismatch:
             raise ValueError("An input mismatch requires the corresponding assertion")
         if mismatch:
             if self.observed_text is not None or not (self.passed or self.skipped) and self.failure_reason not in {
@@ -544,7 +544,7 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
                            if probe["error"] == "browser_assertion_failed" else "storage_fallback_unverified")
             return receipt, None
         receipt["storage_fallback"] = "verified"
-    if not receipt["passed"] and any(step.type in _INPUT_MISMATCH for step in check.actions):
+    if not receipt["passed"] and any(step.type in PRIVATE_INPUT_MISMATCH for step in check.actions):
         # A failed input assertion must not expose the live value via pixels or backend diagnostics.
         receipt["screenshot_sha256"] = None
         return receipt, None

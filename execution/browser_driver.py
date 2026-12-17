@@ -1,12 +1,16 @@
 """Trusted stdlib Chromium driver executed only inside a disposable sandbox."""
 
 
+from .browser import PRIVATE_INPUT_MISMATCH
 from .delivery import preview_content_policy
 
 
 _STATIC_ORIGIN = "http://127.0.0.1:4173"
 _STATIC_POLICY = preview_content_policy(_STATIC_ORIGIN + "/", _STATIC_ORIGIN)
-BROWSER_DRIVER = f"STATIC_PREVIEW_POLICY = {_STATIC_POLICY!r}\n" + r'''
+BROWSER_DRIVER = (
+    f"STATIC_PREVIEW_POLICY = {_STATIC_POLICY!r}\n"
+    f"PRIVATE_INPUT_CHECKS = {tuple(PRIVATE_INPUT_MISMATCH)!r}\n"
+) + r'''
 import base64
 import ctypes
 import fcntl
@@ -27,7 +31,6 @@ import time
 
 ORIGIN = "http://127.0.0.1:4173"
 HEIGHT = 800
-PRIVATE_INPUT_CHECKS = ("expect_value_exact", "expect_checked")
 
 
 def script_diagnostic(details):
@@ -696,44 +699,38 @@ def run_actions(chrome, actions, *, ready=True):
     checks = []
     hidden_target = None
     for index, step in enumerate(actions):
+        kind = step["type"]
         # Appearance can be checked independently on the same node. Never
         # resume the sequence, read field values or infer a CSS result.
-        if (hidden_target is not None and step.get("selector") == hidden_target
-                and step["type"] in {"expect_background_color", "expect_font_size"}):
-            outcome = chrome.action(step)
-            check = {"type": step["type"], "passed": outcome is True}
-            if outcome is not True:
-                check["failure_reason"] = outcome
-            checks.append(check)
+        if not ready and not (hidden_target is not None and step.get("selector") == hidden_target
+                              and kind in {"expect_background_color", "expect_font_size"}):
             hidden_target = None
+            checks.append({"type": kind, "passed": False, "skipped": True})
             continue
-        if ready:
-            after = actions[index + 1] if index + 1 < len(actions) else {}
-            if (step["type"] == "click" and after.get("type") == "expect_value_exact"
-                    and after.get("require_change")):
-                outcome = chrome.action(after, before_click=step["selector"])
-            else:
-                outcome = chrome.action(step)
-            if step["type"] == "fill_click_read_number" and isinstance(outcome, dict):
-                ready = "failure_reason" not in outcome
-                checks.append({"type": step["type"], "passed": ready, **outcome})
-                continue
-            ready = outcome is True
-            check = {"type": step["type"], "passed": ready}
-            if not ready:
-                check["failure_reason"] = outcome
-                if outcome == "control_hidden" and step["type"] in {"expect_text", "expect_text_exact"}:
-                    hidden_target = step.get("selector")
-                if step["type"] not in PRIVATE_INPUT_CHECKS and outcome in {"text_mismatch", "text_unchanged"}:
-                    observed = chrome.observed_text(step.get("result_selector", step["selector"]))
-                    if isinstance(observed, str):
-                        check["observed_text"] = observed
-                    if chrome.expected_in_control_value(step) is True:
-                        check["expected_in_control_value"] = True
-            checks.append(check)
+        hidden_target = None
+        after = actions[index + 1] if index + 1 < len(actions) else {}
+        if kind == "click" and after.get("type") == "expect_value_exact" and after.get("require_change"):
+            outcome = chrome.action(after, before_click=step["selector"])
         else:
-            hidden_target = None
-            checks.append({"type": step["type"], "passed": False, "skipped": True})
+            outcome = chrome.action(step)
+        if kind == "fill_click_read_number" and isinstance(outcome, dict):
+            ready = "failure_reason" not in outcome
+            checks.append({"type": kind, "passed": ready, **outcome})
+            continue
+        passed = outcome is True
+        check = {"type": kind, "passed": passed}
+        if not passed:
+            check["failure_reason"] = outcome
+            if kind in {"expect_text", "expect_text_exact"} and outcome == "control_hidden":
+                hidden_target = step.get("selector")
+            if ready and kind not in PRIVATE_INPUT_CHECKS and outcome in {"text_mismatch", "text_unchanged"}:
+                observed = chrome.observed_text(step.get("result_selector", step["selector"]))
+                if isinstance(observed, str):
+                    check["observed_text"] = observed
+                if chrome.expected_in_control_value(step) is True:
+                    check["expected_in_control_value"] = True
+        checks.append(check)
+        ready = ready and passed
     return checks
 
 
