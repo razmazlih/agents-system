@@ -592,6 +592,9 @@ class ResearchSourceTests(unittest.IsolatedAsyncioTestCase):
             ("How does flushCache process timeouts?",
              "flushCache: how to process timeouts.",
              "By returning an empty response, flushCache signals timeouts to the caller.", 2),
+            ("How does resolve_path handle conflicts?",
+             "What if resolve_path causes conflicts? Check the release notes.",
+             "When a conflict occurs in the active directory, resolve_path returns the candidate with priority.", 1),
         ):
             with self.subTest(question=question):
                 body = gap + overview + gap + explanation + gap

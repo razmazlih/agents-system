@@ -447,8 +447,12 @@ def _operation_passage(text, query, limit):
         if distance is None:
             continue
         distance += min(abs(m.start() - center) for m in subject.finditer(text, left, right))
-        if best is None or distance < best[0]:
-            best = distance, center
+        # A hypothetical in a FAQ can contain a very tight cluster. Prefer a
+        # statement when available. A dot inside a qualified name is not a stop.
+        stop = re.search(r"[!?]|\.(?=\s|$)", text[match.end():right])
+        rank = (bool(stop and stop[0] == "?"), distance)
+        if best is None or rank < best[0]:
+            best = rank, center
     if best:
         start = max(0, min(best[1] - limit // 2, len(text) - limit))
         return text[start:start + limit]
