@@ -23,12 +23,20 @@ _REVERSE = re.compile(
     r"(?P<scope>[^.!?;\n]{0,180})(?=[.!;]|$)", re.I,
 )
 _UNTIL_EMPTY = re.compile(r"\b(?:until|עד)\b[^.!?;\n]{0,50}\b(?:empty|ריק[ה]?)\b", re.I)
+_IDLE_AFTER_EMPTY = re.compile(
+    r"\s*,?\s*(?:(?:then|and then)\s+(?:it\s+)?(?:does nothing|has no effect|changes nothing)"
+    r"|(?:ואז|אז)\s+(?:לא קורה (?:כלום|דבר)|שום דבר לא משתנה))\s*", re.I,
+)
 
 
 def bind_reverse_history(actions, goal):
     """Check a generated return path against the plan's exact forward changes."""
     matches = list(_REVERSE.finditer(goal))
-    if len(matches) != 1 or not _UNTIL_EMPTY.search(matches[0]["scope"]):
+    if len(matches) != 1:
+        return actions
+    scope = matches[0]["scope"]
+    boundary = _UNTIL_EMPTY.search(scope)
+    if not boundary:
         return actions
     button = matches[0]["button"]
     values, controls, history = {}, {}, []
@@ -77,7 +85,7 @@ def bind_reverse_history(actions, goal):
         stop += 1
     # Assert a further click only where the request explicitly defines an idle boundary.
     if (len(actions) + 1 + len(values) <= MAX_BROWSER_ACTIONS
-            and re.search(r"\b(?:does nothing|no effect|no change|לא (?:ת?שנה|קורה|משתנה))\b", matches[0]["scope"], re.I)
+            and _IDLE_AFTER_EMPTY.fullmatch(scope, boundary.end())
             and all(row.get("selector") != button for row in actions[stop:])):
         result.append(dict(type="click", selector=button))
         result.extend(dict(type="expect_text_exact", selector=key, text=value) for key, value in values.items())

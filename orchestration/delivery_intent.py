@@ -403,6 +403,12 @@ _RETURN_FORMAT = re.compile(
     rf"(?:without (?:(?:leading|trailing|extra|surrounding) )?(?:spaces|whitespace)"
     rf"|(?:בלי|ללא) רווחים(?: מיותרים| בקצוות(?: ה?(?:טקסט|תוצאה|פלט))?)?){_END}", re.I,
 )
+# Negation in a numeric adjective belongs to the input type. Only neutralize
+# this token pair in the catch-all veto, never in the edit or scope checks.
+_INPUT_SIGN = re.compile(
+    r"\b(?:ה?קלט(?:ים)?(?: (?:הוא|הם))?(?: מספר(?:ים)?)?|מספר(?:ים)?)"
+    r"(?: של(?:ם|מים))? ו?לא שלילי(?:ים)?\b"
+)
 _OTHER_BAN = re.compile(r"\b(?:never|do not|don't|without|ו?(?:אל|בלי|ללא|לא))\b"
                         r"(?! (?:return|returning|להחזיר|תחזיר|מחזיר[ה]?)\b)", re.I)
 
@@ -591,6 +597,7 @@ def repository_constraints(prompt):
     folded = {path.casefold() for path in only}
     if scoped:
         prohibitions = _RETURN_FORMAT.sub(r"\g<output>…", prohibitions)
+        prohibitions = _INPUT_SIGN.sub("…", prohibitions)
     blocked = bool(_source_on_hold(text) or _HOLD_CLAUSE.search(text) or invalid_body or body and limits
                    or len(limits) > 1 or len(folded) != len(only) or folded & preserve or checked_file and not only
                    or signatures and (len(only) != 1 or not only[0].endswith(".py"))

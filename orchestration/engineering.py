@@ -4950,6 +4950,20 @@ class EngineeringRun:
             last = current["observation"] or {}
             if page := next_read_page(current, sizes):
                 return page
+            # A rejected range cannot supply evidence. If the broker already
+            # covered the entire single-page draft, use that prior observation
+            # to design checks instead of repeating the invalid read.
+            if inspect_page and journal["feedback"] == "invalid_read_range" and not current.get("continue_editing"):
+                path = last.get("path")
+                draft = current["files"].get(path)
+                inspected = current.get("draft_inspections", {}).get(path, {})
+                if (draft and len(current["files"]) == 1 and last.get("action") == "read"
+                        and last.get("ok") is True and last.get("next_offset") is None
+                        and inspected.get("through") == last.get("end_offset") == len(draft)
+                        and last.get("sha256") == digest(draft.encode())
+                        and _inspectable_static_page(goal, current["files"])):
+                    emit("engineering.adapting", {"node_id": step.id, "reason": "verify_inspected_draft"})
+                    return {"action": "submit"}
             # Spend the first decision on the project itself. Optional advice
             # is useful after a setback or when the operator requests depth.
             if ("advice" not in current and not failure and

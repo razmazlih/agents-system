@@ -706,6 +706,11 @@ class ButtonSequenceRetryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(repaired[:len(more) + 4], more + twice + [second, early])
         self.assertEqual(bind_reverse_history(plan, "#back מבטל את הפעולה האחרונה עד שההיסטוריה ריקה."),
                          forward + [first, second, change("#back", "#card", "open")] + tail)
+        for suffix in ("disables itself with no effect on the score", "it has no effect unless Shift is held",
+                       "there is no change to the label", "no change is allowed"):
+            goal = request.replace("it has no effect", suffix)
+            self.assertEqual(bind_reverse_history(plan, goal),
+                             forward + [first, second, change("#back", "#card", "open")] + tail, suffix)
         for other in ("#back reverts the last edit once.", "Never " + request,
                       request.replace("#back", "#else"), request.replace("last", "first")):
             self.assertEqual(bind_reverse_history(plan, other), plan)

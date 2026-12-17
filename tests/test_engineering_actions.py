@@ -1535,6 +1535,49 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(candidate["edits"][0]["content"], source)
                 runner._model.assert_awaited_once()
 
+    async def test_invalid_optional_reread_can_only_hand_a_fully_observed_page_to_check_design(self):
+        path = "index.html"
+        source = "<main>" + "אב" * 2200 + "</main>"
+        read = dict(action="read", path=path, limit=2400)
+        for mode in ("complete", "gap", "digest", "missing", "continue", "other"):
+            with self.subTest(mode=mode):
+                self.calls.clear()
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                goal = "Build a static website." + (" Use terrain.js." if mode == "missing" else "")
+                write = {"action": "write", "path": path, "content": source, "continue": mode == "continue"}
+                tail = dict(read, offset=2401 if mode == "gap" else 2400)
+                bad = dict(read, limit=8000) if mode != "other" else dict(read, path="absent.js")
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(row), model="fixture") for row in (write, read, tail, bad, bad)])
+
+                async def observe(project, op, args):
+                    result = await self.probe(project, op, args)
+                    cmd = args["action"]
+                    if cmd["name"] == "read":
+                        result.update(source_excerpt(path, source, cmd["offset"], cmd["limit"]))
+                        if mode == "digest" and cmd["offset"]:
+                            result["sha256"] = "b" * 64
+                    return result
+
+                self.broker.call.side_effect = observe
+                call = runner._work(EngineeringPlan().nodes[1], goal, {"base": BASE, "files": []},
+                                    SCOPE, "home", "run", RunBudget(30000), lambda *_: None,
+                                    context=[], replies=None, memory=None, state=None, persist=None)
+                if mode == "complete":
+                    candidate = await call
+                    self.assertEqual(candidate["edits"][0]["content"], source)
+                    self.assertEqual(runner._generate.await_count, 4)
+                    runner._model.assert_awaited_once()
+                else:
+                    with self.assertRaises(InvalidReport):
+                        await call
+                    runner._model.assert_not_awaited()
+                self.assertEqual([r["action"]["limit"] for r in self.calls if r["action"]["name"] == "read"],
+                                 [2400, 2400])
+
     async def test_low_call_reserve_can_check_two_written_files_after_one_full_read(self):
         from execution.web_builds import REACT
         app, badge = "src/App.tsx", "src/Badge.tsx"
