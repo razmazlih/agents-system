@@ -581,6 +581,44 @@ class ResearchSourceTests(unittest.IsolatedAsyncioTestCase):
             self.url, transport=_ProviderTransport((status, media, payload)),
         )
 
+    async def test_long_manual_prefers_an_outcome_for_the_named_operation_and_condition(self):
+        from integrations.research import _source_evidence, extract_excerpt
+
+        gap = "Operational notes for other services. " * 200
+        for question, overview, explanation, exact in (
+            ("How does the store_item function handle duplicates in a bulk import?",
+             "The store_item function: bulk import and duplicates.",
+             "If a duplicate is found, store_item returns the existing key. Otherwise a new key is allocated.", 1),
+            ("How does flushCache process timeouts?",
+             "flushCache: how to process timeouts.",
+             "By returning an empty response, flushCache signals timeouts to the caller.", 2),
+        ):
+            with self.subTest(question=question):
+                body = gap + overview + gap + explanation + gap
+                transport = _ProviderTransport((200, "text/plain", body.encode()))
+                source = await self.provider().read_research_source(
+                    self.url, transport=transport, select_text=lambda text: extract_excerpt({"text": text}, question)[0])
+                row = _source_evidence(source, question)
+                excerpt = row["excerpt"]
+                self.assertIn(explanation, excerpt)
+                self.assertIn(excerpt, body)
+                self.assertEqual(row["relevance"], exact)
+                self.assertLessEqual(len(excerpt), 900)
+                self.assertEqual(row["sha256"], hashlib.sha256(body.encode()).hexdigest())
+                self.assertEqual(row["excerpt_sha256"], hashlib.sha256(excerpt.encode()).hexdigest())
+                self.assertEqual(len(transport.calls), 1)
+
+    def test_outcome_for_another_operation_or_condition_does_not_replace_the_literal_hit(self):
+        from integrations.research import extract_excerpt
+
+        question = "How does ping_host handle timeouts?"
+        answer = "ping_host handles timeouts by waiting longer."
+        for distractor in ("If a timeout occurs, ping_host_v2 returns a failure indicator.",
+                           "If a connection is refused, ping_host returns a failure indicator."):
+            with self.subTest(distractor=distractor):
+                body = answer + " Maintenance notes." * 100 + distractor
+                self.assertIn(answer, extract_excerpt({"text": body}, question)[0])
+
     async def test_markup_only_lead_is_not_the_citation_title_or_an_instruction_to_parse_html(self):
         for media in ("text/plain", "text/markdown"):
             content = b'<div class="brand">\nThe route is open.\n</div>'

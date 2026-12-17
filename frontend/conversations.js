@@ -1617,7 +1617,8 @@ export function conversationsPage(
             const candidate = runRecord.result?.repository?.adoption;
             if (candidate?.candidate_id && reviewKey !== candidate.candidate_id && runRecord.status === "completed") {
               reviewKey = candidate.candidate_id;
-              candidatePanel.replaceChildren(repositoryReview(project, candidate, session.role === "admin", signal));
+              candidatePanel.replaceChildren(repositoryReview(project, candidate, session.role === "admin", signal,
+                runRecord.result.verification));
             }
           }
           const olderContext = runRecord.result?.compacted?.excerpts;

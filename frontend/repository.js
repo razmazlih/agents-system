@@ -64,7 +64,25 @@ export function projectInstructions(project, signal) {
     field(path, editor), actions(load, save), status);
 }
 
-export function repositoryReview(project, candidate, admin, signal) {
+function coverageNote(candidate, verification) {
+  const checks = verification?.examples;
+  if (verification?.scope !== "repository_and_examples" || !checks ||
+      checks.base_revision !== candidate.base_revision || checks.candidate_revision !== candidate.candidate_revision ||
+      !Number.isInteger(checks.total) || checks.total < 1 || checks.passed !== checks.total) {
+    return t("Check the requested behavior before adoption. The repository tests may only cover existing behavior.",
+      "לפני החלת השינוי כדאי לבדוק את הדרישה החדשה. ייתכן שבדיקות המאגר מכסות רק את ההתנהגות הקודמת.");
+  }
+  const comparison = checks.parent_passed === null
+    ? t("No result for the base revision.", "אין תוצאה לגרסת הבסיס.")
+    : checks.parent_passed === checks.total
+      ? t("The base also passed every example.", "גם גרסת הבסיס עברה את כל הדוגמאות.")
+      : t(`The base passed ${checks.parent_passed} of ${checks.total}.`,
+          `גרסת הבסיס עברה ${checks.parent_passed} מתוך ${checks.total}.`);
+  return t(`The candidate passed all ${checks.total} examples from the request. `,
+           `ההצעה עברה את כל ${checks.total} הדוגמאות מהבקשה. `) + comparison;
+}
+
+export function repositoryReview(project, candidate, admin, signal, verification) {
   const { candidate_id, base_revision, candidate_revision } = candidate;
   const args = { candidate_id, base_revision, candidate_revision };
   const content = el("div", { class: "stack" });
@@ -75,12 +93,14 @@ export function repositoryReview(project, candidate, admin, signal) {
     content.replaceChildren(facts([
       [t("Project", "פרויקט"), project], [t("Candidate ID", "מזהה הצעה"), candidate_id],
       [t("Base revision", "גרסת בסיס"), base_revision], [t("Candidate revision", "גרסת ההצעה"), candidate_revision],
-      [t("Review state", "מצב בדיקה"), reviewState(record.status)],
+      [record.status === "verified" ? t("Repository checks", "בדיקות המאגר") : t("Review state", "מצב בדיקה"),
+        reviewState(record.status)],
     ]), el("pre", { dir: "ltr", class: "report" }, record.diff));
     if (record.truncated) content.append(el("p", { class: "run-error" },
       t("The diff exceeds the review limit.", "השינויים חורגים ממגבלת התצוגה לבדיקה.")));
     let operation, label;
     if (record.status === "verified" && !record.truncated) {
+      content.append(el("p", { dir: "auto", class: "muted" }, coverageNote(candidate, verification)));
       operation = "repository.adopt";
       label = t("Approve adoption", "אישור החלת השינויים");
     } else if (record.status === "adopted") {

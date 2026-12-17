@@ -13,7 +13,7 @@ from .protocol import ExecutionError, Strict, digest, fingerprint, source_revisi
 from .repository_edits import (
     MAX_MODULE_BYTES, eligible_source_path, is_public_test_path, prepare_repository_edits, readable_sources, visible_sources,
 )
-from . import repository_node
+from . import repository_node, request_examples
 from .repository_edits import NODE_SUFFIXES, new_test_allowed, node_test_path
 from .source_index import dependencies, search, source_excerpt
 from .workspace import _bounded_diff
@@ -32,6 +32,10 @@ class RepositoryCandidate(RepositoryScope):
     edits: list[dict] = Field(max_length=24)
     body_only: Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z_0-9]{0,63}$")] | None = None
     no_imports: bool = False
+
+
+class RepositoryVerification(RepositoryCandidate):
+    examples: list[request_examples.Example] = Field(default_factory=list, max_length=8)
 
 
 class RepositoryQuery(RepositoryCandidate):
@@ -382,7 +386,7 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
     base = source_revision(original, wheels)
     if operation == "repository.inspect":
         return inspect(original, base, args, framework=framework)
-    schema = RepositoryQuery if operation == "repository.explore" else RepositoryCandidate
+    schema = RepositoryQuery if operation == "repository.explore" else RepositoryVerification
     value = schema.model_validate(args)
     if value.base != base:
         raise ExecutionError("conflict", "Source or approved dependencies changed after inspection")
@@ -411,6 +415,11 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
     candidate_revision = source_revision(candidate, wheels)
     if operation == "repository.explore":
         return dict(explore(original, candidate, value, framework=framework), candidate_revision=candidate_revision)
+    examples = [case.model_dump() for case in value.examples]
+    if examples:
+        if not value.edits or framework or hasattr(sandbox, "select_candidate"):
+            raise ExecutionError("checks_unavailable", "Request examples require an imported Python edit")
+        request_examples.validate_examples(examples)
     if not value.edits and allowed & repairable:
         raise ExecutionError("checks_unavailable", "The selected source requires repair before isolated verification")
     if (not framework and any(edit["path"].endswith(".py") for edit in value.edits)
@@ -422,6 +431,13 @@ def dispatch_repository(operation, workspace, dependency_cache, sandbox, args, c
         result = sandbox.verify_framework(framework, candidate)
     else:
         result = verify(sandbox, candidate, wheels, cancel)
+    if examples and result["ok"]:
+        evidence = request_examples.compare(sandbox, original, candidate, allowed, examples,
+                                            base, candidate_revision, wheels, cancel)
+        result["examples"] = evidence
+        if evidence["passed"] != evidence["total"]:
+            result.update(ok=False, diagnostic="examples_unavailable" if evidence["passed"] is None
+                          else "examples_failed")
     wheels = dependency_cache.wheels()
     if source_revision(workspace.snapshot(), wheels) != base:
         raise ExecutionError("conflict", "Source or approved dependencies changed during verification")

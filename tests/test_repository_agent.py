@@ -639,6 +639,14 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         state = dict(candidate_revision=BASE, editable_paths=["a.py"], edits=[], read_context=[page],
                      shown_coverage={key([BASE, "a.py"]): [[0, len(text)]]})
         self.assertEqual(_retry_anchor(state), text.rstrip("\n"))
+        # A failed edit on a reviewed version can use that version's own
+        # confirmed text. A read of the parent is never a valid substitute.
+        rejected = dict(state, rejected_candidate=ORIGINAL, candidate=ORIGINAL,
+                        editable_paths=["a.py", "b.py"], edits=[{"path": "a.py"}])
+        self.assertEqual(_retry_anchor(rejected, rejected_path="a.py"), text.rstrip("\n"))
+        for change in (dict(candidate=BASE), dict(candidate_revision=ORIGINAL),
+                       dict(edits=[{"path": "b.py"}]), dict(editable_paths=["b.py"])):
+            self.assertIsNone(_retry_anchor({**rejected, **change}, rejected_path="a.py"))
         for change in (dict(editable_paths=["b.py"]), dict(editable_paths=["a.py", "b.py"]),
                        dict(edits=[{}]), dict(candidate_revision=ORIGINAL), dict(shown_coverage={}),
                        dict(shown_coverage={key([BASE, "a.py"]): [[0, len(text)-1]]})):
@@ -1668,6 +1676,22 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(correction["verification"]["ok"])
             self.assertEqual(correction["diff"]["changes"], [change])
             self.assertEqual(correction["correction"]["repair"], "Correct the candidate body.")
+            choices = self.model.calls[-1]["response_schema"]["properties"]["action"]["enum"]
+            self.assertNotIn("verify", choices)
+            self.assertTrue({"read", "patch", "stop"} <= set(choices))
+
+            async def reject_noop(project, operation, arguments):
+                if operation == "repository.explore" and len(arguments.get("edits", ())) == 2:
+                    raise ExecutionError("invalid_edit", "No change")
+                return await broker(project, operation, arguments)
+
+            noop = '{"action":"patch","edits":[{"path":"a.py","search":"return 3","replacement":"return 3"}]}'
+            with patch.object(self.broker, "call", reject_noop), self.assertRaises(asyncio.CancelledError):
+                await self.run_agent([*actions, rejection, noop, asyncio.CancelledError()],
+                                     timeout_seconds=30, user_context=context)
+            feedback = json.loads(self.model.calls[-1]["prompt"])["correction"]
+            self.assertEqual(feedback["review"], "Correct the candidate body.")
+            self.assertIn("replacement", feedback["repair"])
 
         self.assertNotIn("repository.adopt", self.broker.ops)
 
@@ -1697,6 +1721,67 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
                        dict(adoption=dict(proof, candidate_revision=source)), dict(exit_code=1), dict(adoption=None)):
             with self.subTest(change=change), self.assertRaises(InvalidReport):
                 check_receipt(dict(good, **change), state)
+
+        from execution.request_examples import commitment, requested_examples
+        cases = requested_examples("Round each charge down.\nassert charge(7) == 3\ncharge(0) == 0")
+        evidence = dict(base_revision=BASE, candidate_revision=revision, total=2, passed=2, failed=[],
+                        parent_passed=1, commitment=commitment(cases))
+        checked = dict(good, candidate_revision=revision, examples=evidence)
+        self.assertEqual(check_receipt(checked, state, cases)[0]["examples"], evidence)
+        for bad in (None, dict(evidence, candidate_revision=source), dict(evidence, commitment=BASE),
+                    dict(evidence, total=True), dict(evidence, parent_passed=3), dict(evidence, passed=1),
+                    dict(evidence, failed=[1]), dict(evidence, passed=None, failed=None)):
+            with self.subTest(bad=bad), self.assertRaises(InvalidReport):
+                check_receipt(dict(checked, examples=bad), state, cases)
+        with self.assertRaises(InvalidReport):
+            check_receipt(good, state, cases)
+        for unsafe in ("charge(other()) == 0", "charge(1) == 0 == 1", "charge(a=2) == 0",
+                       "charge(0) == 0\ncharge(0) == 2", "charge(1e400) == 0", "charge(2) == 1; charge(3)",
+                       'charge(1) == {"fee": 0, "fee": 2}', "charge(1) == 8  # old behavior"):
+            with self.subTest(unsafe=unsafe), self.assertRaises(ExecutionError):
+                requested_examples(unsafe)
+        self.assertEqual(requested_examples('assert label("#87") == {"id": 87}'),
+                         [{"symbol": "label", "args": ["#87"], "expected": {"id": 87}}])
+
+    async def test_green_suite_with_a_failed_request_example_is_repaired_on_the_same_candidate(self):
+        runs = []
+
+        def run(files, argv, **kwargs):
+            if argv[1] == "-m":
+                return SandboxResult(0, "", "-" * 70 + "\nRan 1 test in 0.01s\n\nOK\n", {}, 1)
+            self.assertEqual(argv, ("python", "relay_probe.py"))
+            runs.append(files["meter.py"])
+            return SandboxResult(0, "[0, 2]" if b"// 3" in files["meter.py"] else "[0, 7]", "", {}, 1)
+
+        original = "def units(n):\n    return n\n"
+        with TemporaryDirectory() as path:
+            broker = Broker(Path(path), SimpleNamespace(run=run), None)
+            broker.dispatch("p", "files.import", {"files": {"meter.py": original, "test_meter.py":
+                "import unittest\nfrom meter import units\nclass Meter(unittest.TestCase):\n"
+                "    def test_empty(self):\n        self.assertEqual(units(0), 0)\n"}})
+
+            async def call(project, op, args):
+                return broker.dispatch(project, op, args)
+
+            actions = [{"plan": ["Read and adjust units"]}, {"action": "read", "path": "meter.py"},
+                       {"action": "patch", "edits": [{"path": "meter.py", "search": "return n",
+                                                      "replacement": "return n + 0"}]},
+                       {"action": "patch", "edits": [{"path": "meter.py", "search": "return n + 0",
+                                                      "replacement": "return n // 3"}]}]
+            model = Decisions(map(json.dumps, actions))
+            agent = RepositoryAgent(SimpleNamespace(call=call), model, AgentRegistry.load())
+            result = await agent.run(project="p", goal="Update units to count full triples.\nunits(0) == 0\nunits(7) == 2",
+                                     scope={}, budget=RunBudget(16000, timeout_seconds=30), emit=lambda *a: None,
+                                     persist=self.copies.append)
+            self.assertEqual(len(runs), 4)
+            self.assertIn("examples [2] failed", model.calls[-1]["prompt"])
+            self.assertTrue(any(not s["adoption"] and s["verification"] and not s["verification"]["ok"]
+                                for s in self.copies))
+            proof = result["verification"]["examples"]
+            self.assertEqual((proof["parent_passed"], proof["passed"]), (1, 2))
+            self.assertEqual(proof["candidate_revision"], result["repository"]["adoption"]["candidate_revision"])
+            self.assertEqual(result["completion"]["status"], "review_required")
+            self.assertEqual(broker.dispatch("p", "files.read", {"path": "meter.py"})["content"], original)
 
     def require_dependencies(self):
         arguments = {"revision": "d" * 64, "lock_id": "e" * 64}

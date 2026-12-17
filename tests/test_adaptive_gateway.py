@@ -1528,6 +1528,45 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(result.text), {"answer": "ready"})
             self.assertIs(self.calls[-1]["think"], expected)
 
+    async def test_structured_retry_reuses_only_matching_in_run_budget_evidence(self):
+        self.models[0]["digest"] = "1" * 64
+        self.show_details["thinking"] = {"values": [False, "low", "medium", "high"], "default": "medium"}
+        gateway = self.gateway(pinned_model=self.model)
+        budget = RunBudget(max_tokens=48000)
+        self.exhaust_thinking = True
+        self.reply_text = '{"action":"verify"}'
+
+        async def ask(ledger=budget, action="repair", strength="medium", output=900):
+            request = RouteRequest("structured", domain="software", requires_structured=True, action=action,
+                                   strength=strength, complexity="complex")
+            return await gateway.generate(agent="manager", system="Return one action", prompt="Inspect the result",
+                                          budget=ledger, requirements=request, json_object=True, max_output_tokens=output)
+
+        await ask()
+        self.assertEqual([r["think"] for r in self.calls], ["low", False])
+        repeat = await ask()
+        self.assertEqual([r["think"] for r in self.calls], ["low", False, False])
+        self.assertEqual((budget.calls, repeat.reasoning_requested, repeat.reasoning_applied), (3, "low", "none"))
+        self.assertIn("reasoning_budget", repeat.routing)
+        self.exhaust_thinking = False
+        await ask(action="review")
+        await ask(output=1800)
+        await ask(strength="deep", output=1800)
+        await ask(RunBudget())
+        self.assertEqual([r["think"] for r in self.calls[3:]], ["low", "low", "medium", "low"])
+
+        from types import SimpleNamespace
+        from orchestration.repository_agent import _CallBudget
+
+        limits = {"model_calls": 9}
+        state = {"stage": "act", "strategy": "reviewed", "model_calls": 8, "limits": limits}
+        cursor = SimpleNamespace(s=state, budget=budget, user_context=[])
+        await ask(_CallBudget(cursor), output=1800)
+        state["model_calls"] = 7
+        await ask(_CallBudget(cursor), output=1800)
+        self.assertEqual([r["think"] for r in self.calls[-2:]], [False, "low"])
+        self.assertEqual(limits, {"model_calls": 9})
+
     async def test_depth_reaches_advertised_wire_controls_and_records_actual_receipt(self):
         tag = self.models[0]
         tag["digest"] = "1" * 64

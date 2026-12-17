@@ -920,6 +920,20 @@ class Gateway:
                     stage("loading")
             disable_thinking = False
             fallback_reason = None
+            # One exhausted attempt and a successful structured retry are
+            # evidence about an output ceiling, not about the model's quality.
+            # Retry at a wider allowance if there is room for recovery.
+            cutoffs = getattr(budget, "structured_cutoffs", None)
+            key = None
+            if (native and json_object and not tools and not recovered and requirements
+                    and requirements.requires_structured and requirements.software_action
+                    and requirements.strength in {"weak", "medium"} and requirements.reasoning is None
+                    and applied == "low" and False in profile.thinking_controls
+                    and _runtime_pin.get() is None and isinstance(cutoffs, dict)):
+                key = self._evidence_key(profile, requirements, applied, schema=response_schema is not None,
+                                         context=kwargs.get("ollama_context"))
+                if key in cutoffs and (output <= cutoffs[key] or not getattr(budget, "has_retry_slot", True)):
+                    return await attempt(output, reasons, disable_thinking=True)
             if tool_output:
                 try:
                     return await attempt(tool_output, (*reasons, "native_tools"), use_tools=True)
@@ -945,8 +959,12 @@ class Gateway:
                 retry_output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
                 if retry_output < minimum:
                     raise
-                return await attempt(retry_output, (*reasons, "thinking_exhausted"), disable_thinking=True,
-                                     fallback_reason="thinking_exhausted")
+                result = await attempt(retry_output, (*reasons, "thinking_exhausted"), disable_thinking=True,
+                                       fallback_reason="thinking_exhausted")
+                if (key and not result.truncated and result.response_model == profile.name
+                        and result.inventory_digest == profile.digest and result.reasoning_applied == "none"):
+                    cutoffs[key] = max(output, cutoffs.get(key, 0))
+                return result
 
     def _no_route(self, agent, requirements, input_bytes, fit_output, deadline):
         if self.uses_ollama:

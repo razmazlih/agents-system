@@ -52,6 +52,9 @@ class RunBudget:
         self.cost = self.reserved_cost = Decimal(0)
         self.reserved_tokens = 0
         self.max_calls = None
+        # Transient, model-bound evidence for this task only. Never serialized
+        # into a receipt, checkpoint or cross-conversation routing policy.
+        self.structured_cutoffs: dict[tuple, int] = {}
         self.provider_usage = dict(measured_calls=0, input_tokens=0, output_tokens=0,
                                    duration_calls=0, elapsed_ms=0)
 

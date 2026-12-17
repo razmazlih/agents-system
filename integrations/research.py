@@ -410,6 +410,50 @@ def _author_passage(text, query, limit):
     return text[start:start + limit].strip(), score
 
 
+_ACTION_OBJECT = re.compile(
+    r"\b(?:handles?|process(?:es)?|(?:reacts?|responds?) to|deals? with)\s+(?:(?:an?|the)\s+)?([a-z]{4,})\b", re.I
+)
+_OUTCOME = re.compile(
+    r"\b(?:return(?:s|ed|ing)?|yield(?:s|ed|ing)?|result(?:s|ed|ing)? in|causes?|leads? to|instead|otherwise)\b", re.I
+)
+
+
+def _operation_passage(text, query, limit):
+    """Look for a local explanation of a named operation before ranking index-like mentions."""
+    if len(text) <= limit or not (action := _ACTION_OBJECT.search(query)) or _YEAR.search(query):
+        return None
+    names = {word for word in _WORD.findall(query) if "_" in word or re.search("[a-z][A-Z]", word)}
+    if len(names) != 1:
+        return None
+    name = names.pop()
+    # Singular forms guide navigation only. The ordinary literal scorer still
+    # runs on the selected passage and the original source is never rewritten.
+    target = action[1].lower()
+    if target.endswith("s") and not target.endswith(("ss", "us", "is")):
+        target = target[:-1] + "s?"
+    subject = re.compile(r"\b" + target + r"\b", re.I)
+    radius = min(200, (limit - len(name)) // 2)
+    if radius <= 0:
+        return None
+    best = None
+    for match in re.finditer(r"\b" + re.escape(name) + r"\b", text):
+        left = max(0, match.start() - radius)
+        right = min(len(text), match.end() + radius)
+        if not subject.search(text, left, right):
+            continue
+        # Prefer the tightest cluster of operation, condition and outcome.
+        center = (match.start() + match.end()) // 2
+        distance = min((abs(m.start() - center) for m in _OUTCOME.finditer(text, left, right)), default=None)
+        if distance is None:
+            continue
+        distance += min(abs(m.start() - center) for m in subject.finditer(text, left, right))
+        if best is None or distance < best[0]:
+            best = distance, center
+    if best:
+        start = max(0, min(best[1] - limit // 2, len(text) - limit))
+        return text[start:start + limit]
+
+
 def extract_excerpt(source, query, limit=900):
     words = set(_WORD.findall(query.casefold())) - _COMMON
     text = source["text"]
@@ -421,6 +465,7 @@ def extract_excerpt(source, query, limit=900):
         return dated
     if explanation := explanatory_excerpt(text, query, limit):
         return explanation, 1
+    text = _operation_passage(text, query, limit) or text
     translations = translated_terms(query) if len(text) > limit else set()
     hints = words | translations
     matches = deque()

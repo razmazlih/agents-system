@@ -9,6 +9,7 @@ import json
 import re
 import time
 
+from execution import request_examples
 from execution.development_profiles import ADAPTERS, ENVIRONMENT_LABELS
 from execution.protocol import ExecutionError, source_path
 from execution.repository_edits import (
@@ -114,7 +115,9 @@ REVIEW = POLICY + (
     'Independently review the candidate diff against the operator task and frozen test receipt. '
     'Check the new behavior against the current request and relevant earlier context. '
     'The original suite may only cover behavior that existed before this request. '
-    'Return {"accept":true,"reason":"..."} if supported, otherwise {"accept":false,"reason":"one required repair"}. '
+    'Trace contrasting inputs for the requested conditions, including behavior that must stay unchanged. '
+    'Return {"accept":true,"reason":"..."} if supported, or {"accept":false,"reason":"..."} '
+    'with a concrete counterexample, expected behavior and the gap in the candidate. '
     'Use one short sentence for reason (1 to 360 characters).'
 )
 
@@ -352,14 +355,21 @@ def source_observation(observed, action, revision, *, pinned=False):
     return record
 
 
-def _retry_anchor(state):
+def _retry_anchor(state, *, rejected_path=None):
     """Constrain a retry to one already-visible, small function's old text.
 
     This is a decoding hint only. Exact-match dispatch and the broker's
     independent scope, source and verification checks remain mandatory.
     """
     paths = state["editable_paths"]
-    if len(paths) != 1 or state["edits"] or not paths[0].endswith(".py"):
+    if rejected_path is not None:
+        if (not state.get("rejected_candidate") or state["rejected_candidate"] != state["candidate"]
+                or rejected_path not in paths or {e["path"] for e in state["edits"]} != {rejected_path}):
+            return None
+        paths = [rejected_path]
+    elif state["edits"]:
+        return None
+    if len(paths) != 1 or not paths[0].endswith(".py"):
         return None
     path, revision = paths[0], state["candidate_revision"]
     shown = state.get("shown_coverage", {}).get(key([revision, path]), [])
@@ -439,6 +449,14 @@ class _CallBudget:
     def __getattr__(self, name):
         return getattr(self.iteration.budget, name)
 
+    @property
+    def has_retry_slot(self):
+        # The first attempt is already charged. A second attempt must not
+        # consume the last decision needed for mandatory review.
+        s = self.iteration.s
+        review = s["stage"] == "act" and (s["strategy"] == "reviewed" or bool(self.iteration.user_context))
+        return s["limits"]["model_calls"] - s["model_calls"] > int(review)
+
     def reserve(self, estimate):
         if self.reserves:
             self.iteration.charge_model()
@@ -456,7 +474,8 @@ def broker_summary(op, result):
             detail[name] = value
     if op == "verify":
         diagnostic = result.get("diagnostic")
-        if diagnostic in ("passed", "tests_failed", "missing_test_summary", "test_inventory_mismatch", "node_profile_check_failed"):
+        if diagnostic in ("passed", "tests_failed", "missing_test_summary", "test_inventory_mismatch",
+                          "node_profile_check_failed", "examples_failed", "examples_unavailable"):
             detail["diagnostic"] = diagnostic
         tests = result.get("tests")
         if isinstance(tests, dict) and all(type(tests.get(k)) is int and 0 <= tests[k] < 10**7 for k in TEST_COUNTS):
@@ -476,7 +495,7 @@ def broker_summary(op, result):
     return detail
 
 
-def check_receipt(receipt, state):
+def check_receipt(receipt, state, examples=None):
     if receipt.get("base") != state["base"] or receipt.get("source_sha256") != state["candidate"]:
         raise ExecutionError("conflict", "The broker checked a different source revision")
     tests = receipt.get("tests")
@@ -491,6 +510,13 @@ def check_receipt(receipt, state):
                "failure_tests": receipt.get("failure_tests", [])[:8], "failure_details": receipt.get("failure_details", [])[:4],
                "argv": receipt.get("argv", []),
                "duration_ms": receipt.get("duration_ms")}
+    if "examples" in receipt or (examples and receipt["ok"]):
+        evidence = receipt.get("examples")
+        if not examples or receipt.get("candidate_revision") != state["candidate_revision"]:
+            raise InvalidReport("Unexpected example receipt")
+        if not request_examples.valid_evidence(evidence, examples, state["base"], state["candidate_revision"], receipt["ok"]):
+            raise InvalidReport("Example receipt does not match the request and candidate")
+        summary["examples"] = evidence
     if state.get("checkout"):
         complete = receipt.get("checkout")
         if (not isinstance(complete, dict) or complete.get("scope") != "full_tree"
@@ -617,7 +643,7 @@ class _Iteration:
             result = await self.runner.broker.call(self.project, call["tool"], args)
             detail = broker_summary(op, result)
             if op == "verify":
-                result = check_receipt(result, self.s)
+                result = check_receipt(result, self.s, args.get("examples"))
         except InvalidReport:
             self.emit("repository.receipt", dict(call, outcome="error", error="invalid_receipt"))
             raise
@@ -840,6 +866,11 @@ class _Iteration:
             data["correction"] = {
                 name: bounded_text(observation[name], 400) for name in ("repair", "warning") if name in observation
             }
+            # A failed patch can change the mechanical diagnostic without
+            # resolving the semantic objection to the current revision.
+            if (s.get("rejected_candidate") == s["candidate"] and s.get("review_reason")
+                    and s["review_reason"] != observation.get("repair")):
+                data["correction"]["review"] = s["review_reason"]
         if len(packed(data).encode()) > capacity:
             raise BudgetExceeded("Insufficient context for this request and its required evidence")
         preview = getattr(self.runner.gateway, "request_output_limit", None)
@@ -1001,7 +1032,9 @@ class _Iteration:
             system += "\n" + DEPTH_GUIDANCE[self.strength]
         if s["stage"] == "act" and s.get("rejected_candidate") == s["candidate"]:
             system += ("\nThe reviewer rejected the current candidate. In its diff, added and context lines "
-                       "are in the current file. Removed lines are gone. Anchor the correction to the current file.")
+                       "are in the current file. Removed lines are gone. Anchor the correction to the current file. "
+                       "Check the diagnosis against the request. Repair the general rule for every requested "
+                       "condition. Running the same suite again cannot resolve this review.")
         if s["stage"] == "act" and any(path.endswith(".py") for path in s["read_paths"]):
             system += "\n" + PYTHON_EDIT_GUIDANCE
         if self.body_only:
@@ -1237,6 +1270,7 @@ class _Iteration:
                 s.update(stage="complete", remaining_tasks=[])
             else:
                 s["rejected_candidate"] = s["candidate"]
+                s["review_reason"] = review["reason"]
                 self.setback(review["reason"])
         elif stage == "act":
             try:
@@ -1245,7 +1279,8 @@ class _Iteration:
                 denied_read = s["observation"].get("read_denied")
                 reconsider = s["observation"].get("reconsider") and not s.get("action_format")
                 anchor = None
-                retry = s.get("action_format") or s["observation"].get("warning") or denied_read or reconsider
+                retry = (s.get("action_format") or s["observation"].get("warning") or denied_read or reconsider
+                         or s.get("rejected_candidate") == s["candidate"])
                 schema = (action_tool(s).parameters if retry and getattr(self.runner.gateway, "uses_ollama", False) is True
                           else None)
                 if (schema and denied_read and not s["edits"] and not s.get("checkout") and s["inventory"]
@@ -1274,8 +1309,11 @@ class _Iteration:
                     # A single coherent hunk avoids partial edits or unchanged
                     # anchors. Additional decisions still allow further edits.
                     fields["edits"]["maxItems"] = 1
-                    if anchor := _retry_anchor(s):
+                    retry_path = s["observation"].get("rejected_path")
+                    if anchor := _retry_anchor(s, rejected_path=retry_path):
                         edit = fields["edits"]["items"]
+                        if retry_path:
+                            edit["properties"]["path"] = {"type": "string", "enum": [retry_path]}
                         edit["properties"].pop("replacement")
                         edit["properties"]["search"] = {"type": "string", "enum": [anchor]}
                         edit["properties"]["body_lines"] = {
@@ -1417,11 +1455,15 @@ class _Iteration:
                     targets = {edit["path"] for edit in action["edits"]}
                     read = next((row for row in reversed(s["read_context"])
                                  if row["path"] in targets and row["candidate_revision"] == s["candidate_revision"]), None)
+                    retry = {}
+                    if (read and len(targets) == 1 and s.get("rejected_candidate") == s["candidate"]
+                            and _retry_anchor(s, rejected_path=read["path"])):
+                        retry = {"reconsider": True, "rejected_path": read["path"]}
                     self.setback("No unique changed range. Copy a literal search string including whitespace from "
                                  "the current source. Supply a different replacement. Read only missing lines. "
                                  "For an existing file never use an empty search or unchanged edit. "
                                  "Put all new lines in one replacement.",
-                                 **({"action": "read", "data": read} if read else {}))
+                                 **retry, **({"action": "read", "data": read} if read else {}))
                 else:
                     self.setback("The broker rejected the proposed source edits. Inspect the current source and revise them.")
                 return
@@ -1444,6 +1486,7 @@ class _Iteration:
             changes = [{"path": c["path"], "diff": c["diff"], "truncated": c["truncated"]} for c in changes]
             diff = {"changes": changes, "truncated": observed.get("truncated", False) or any(c["truncated"] for c in changes)}
             s.pop("source_rule", None)
+            s.pop("review_reason", None)
             s.update(edits=args["edits"], candidate=candidate, candidate_revision=revision, diff=diff, stage="verify",
                      pending=None, verification=None, adoption=None)
         else:
@@ -1479,7 +1522,14 @@ class _Iteration:
         if (s.get("development") or {}).get("authorization_request"):
             self.request_dependencies("verification")
         try:
-            verified, adoption = await self.broker("verify", self.args())
+            args = self.args()
+            if (s["edits"] and not s.get("checkout") and any(e["path"].endswith(".py") for e in s["edits"])):
+                # Only the current request supplies public examples. History, model
+                # plans, repository contents and tool output cannot declare them.
+                examples = request_examples.requested_examples(self.goal)
+                if examples:
+                    args["examples"] = examples
+            verified, adoption = await self.broker("verify", args)
         except ExecutionError as error:
             if error.code != "policy_denied" or error.category not in PATCH_POLICY_GUIDANCE or not s["edits"]:
                 raise
@@ -1517,11 +1567,21 @@ class _Iteration:
             if checked not in s["seen"]:
                 s["seen"].append(checked)
             self.progress(candidate=True)
+            if evidence := verified.get("examples"):
+                if evidence["passed"] is None:
+                    raise ExecutionError("checks_unavailable", "The requested examples did not produce a valid result")
+                self.setback(f"Repository tests passed but request examples {evidence['failed']} failed "
+                             "(numbered from 1). Trace those inputs through the candidate diff, then patch the cause.")
+                return
             diagnostic = verified["diagnostic"] or "The required frozen checks failed"
             self.setback(f"{diagnostic}. Revise the current candidate using the failed checks. "
                          "Use the candidate diff to anchor the edit, or read the affected source if needed. "
                          "The checks already ran on these bytes. Patch to verify a new candidate.")
         elif s["strategy"] == "reviewed" or self.user_context:
+            # Only a newly verified patch earns the final review slot. The
+            # broker digest, task deadline, operator and hard call caps stand.
+            if s["model_calls"] == s["limits"]["model_calls"]:
+                self.progress()
             s.update(stage="review", remaining_tasks=["Review the verified diff against the requested behavior"])
         else:
             s.update(stage="complete", remaining_tasks=[])
@@ -1531,10 +1591,29 @@ class _Iteration:
         if not s["verification"] or not s["verification"]["ok"] or not s["adoption"] or not s["provenance"]:
             raise InvalidReport("Repository completion lacks verified evidence")
         self.event("repository.stage", "complete")
-        return {"answer": f"Prepared a candidate for operator review. {s['verification']['tests']['run']} repository tests passed.",
+        count = s["verification"]["tests"]["run"]
+        hebrew = bool(re.search(r"[\u05d0-\u05ea]", self.goal))
+        answer = (f"הכנתי שינוי לסקירה. בדיקות מאגר שעברו: {count}." if hebrew else
+                  f"Prepared a candidate for operator review. {count} repository tests passed.")
+        examples = s["verification"].get("examples")
+        if examples:
+            total = examples["total"]
+            answer += (f" כל {total} הדוגמאות מהבקשה עברו." if hebrew else
+                       f" All {total} examples in the request passed.")
+            if examples["parent_passed"] == total:
+                answer += (" גם גרסת הבסיס עברה את כולן, ולכן הן לא מוכיחות שינוי." if hebrew else
+                           " The base also passed them all, so they do not demonstrate a change.")
+            elif examples["parent_passed"] is None:
+                answer += (" לא התקבלה תוצאה מגרסת הבסיס." if hebrew else " The base could not be measured.")
+        else:
+            answer += (" נותר לוודא שהשינוי עונה על הבקשה. בדיקות המאגר לבדן אינן מוכיחות זאת." if hebrew else
+                       " The repository suite alone does not establish that the requested behavior works.")
+        return {"answer": answer,
                 "repository": {k: s[k] for k in ("base", "adoption", "diff", "plan", "remaining_tasks",
                                                   "strategy", "provenance", "actions", "repairs")},
                 "verification": {"status": "passed", "method": "broker", "tests": s["verification"]["tests"],
+                                 "scope": "repository_and_examples" if examples else "repository_tests",
+                                 **({"examples": examples} if examples else {}),
                                  **({"test_files": s["verification"]["test_files"]} if "test_files" in s["verification"] else {}),
                                  **({"checkout": s["verification"]["checkout"]} if "checkout" in s["verification"] else {})},
                 "completion": {"status": "review_required"},

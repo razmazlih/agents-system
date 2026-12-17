@@ -590,6 +590,8 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
         for prompt, confirm in (
             ("תקן את ההמרה בקובץ units.py. אין לשנות את החתימה ואת הבדיקות.", False),
+            ("תקן את ההמרה בקובץ units.py. שמור על הממשק והבדיקות הקיימות.", False),
+            ("Fix the conversion in units.py. Preserve the interface and tests.", False),
             ("תקן את ההמרה בקובץ units.py. לקריאה בלי ערכים התוצאה ריקה. "
              "אין לערוך את החתימה או את הבדיקות.", False),
             ("Fix the conversion in units.py. Do not change the signature or tests.", False),
@@ -1044,6 +1046,62 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     selected = await route(prompt, mode)
                     self.assertTrue(selected.mode == "auto" or selected.intent == "test" or
                                     selected.blocker == "discussion_requested", selected)
+
+    async def test_numeric_result_bounds_do_not_cancel_a_scoped_repository_edit(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import repository_constraints
+
+        context = {"artifact": None, "recent": ["Only acknowledge the proposed rule for now."]}
+        for prompt, paths, body in (
+            ("עדכן את החיוב במאגר. הפחת את הזיכוי ואל תרד מתחת לאפס. שמור על הבדיקות.", (), None),
+            ("תקן את המאזן בריפו. התוצאה לא תרד מתחת ל־5. שמור על הבדיקות.", (), None),
+            ("תקן את מדד האיכות בריפו. הערך לא יעלה מעל 100. שמור על הבדיקות.", (), None),
+            ("Repair the score in this repository. Deduct the penalty but don't go below zero. Preserve tests.", (), None),
+            ("Fix the average in stats.py. Never let the result rise above 8.5. Preserve tests.", ("stats.py",), None),
+            ("Fix only scale in plot.py. Do not go below 0.25. Keep tests unchanged.", ("plot.py",), "scale"),
+        ):
+            with self.subTest(prompt=prompt), patch("backend.strategy_routing._classify") as classify:
+                choice = await select_strategy(ConversationMessage(prompt=prompt), context,
+                                               gateway=None, capacity=None, limits=None)
+                classify.assert_not_called()
+                self.assertEqual((choice.mode, choice.intent, choice.blocker),
+                                 ("repository", "edit", "workspace_required"))
+                scope = repository_constraints(prompt)
+                self.assertTrue(scope.scoped)
+                self.assertFalse(scope.blocked)
+                self.assertEqual((scope.only, scope.body_only), (paths, body))
+
+    async def test_numeric_bounds_cannot_grant_edit_authority_or_hide_another_veto(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+
+        context = {"artifact": {"mode": "repository"}, "recent": ["Update the calculation in this repository."]}
+        he = "עדכן את המאזן בריפו. שמור על הבדיקות. "
+        en = "Update the score in this repository. Preserve tests. "
+        for prompt in (
+            "אל תרד מתחת לאפס. שמור על הבדיקות.",
+            '"Update the score in this repository." Do not go below zero. Preserve tests.',
+            "הסבר איך לתקן את הסכום במאגר. התוצאה לא תרד מתחת ל־5. שמור על הבדיקות.",
+            he + "אל תרד מתחת לאפס. אל תשנה קבצים.",
+            he + "התוצאה לא תרד מתחת ל־5. רק הסבר.",
+            he + "מספר הקבצים לא יעלה מעל 2.",
+            he + "מבחינת קבצים, אל תעלה מעל 5.",
+            he + "אל תרד מתחת למגבלה.",
+            en + "Never go below zero. Wait for my confirmation.",
+            en + "Do not change any files. Never let the result rise above 8.5.",
+            en + "Never go above 2 files.",
+            en + "For the number of changes: never go above 3.",
+            en + 'Do not go below "5".',
+            en + "Do not go below 4 or edit the adapter.",
+        ):
+            with self.subTest(prompt=prompt), patch("backend.strategy_routing._classify",
+                                                    return_value=(("edit", "current"), None, None)):
+                for mode in ("auto", "repository"):
+                    choice = await select_strategy(ConversationMessage(prompt=prompt, mode=mode), context,
+                                                   gateway=None, capacity=None, limits=None)
+                    self.assertEqual(choice.mode, mode)
+                    self.assertEqual(choice.blocker, "discussion_requested" if mode == "repository" else None)
 
     async def test_repository_constraints_resolve_only_local_unambiguous_test_references(self):
         from backend.schemas import ConversationMessage

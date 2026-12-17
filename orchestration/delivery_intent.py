@@ -219,7 +219,10 @@ _FIXED_SIGNATURE = re.compile(
     rf"\b(?:{_KEEP} {_INTERFACE_OBJECTS} {_UNCHANGED}|{_GUARD_INTERFACE} {_INTERFACE_OBJECTS}){_END}", re.I,
 )
 _PYTHON_API = re.compile(
-    rf"\b{_GUARD_INTERFACE} (?:(?:the )?inputs?(?:,| and) )?(?:the )?(?:(?:existing|current) )?api{_WITH_TESTS}{_END}", re.I,
+    # The standalone interface clause is enforceable only with the same
+    # single-source, single-function restriction as a Python API request.
+    rf"(?:\b{_GUARD_INTERFACE} (?:(?:the )?inputs?(?:,| and) )?(?:the )?(?:(?:existing|current) )?api|"
+    rf"(?:(?<=[.!;])\s+|\n[ \t]*){_GUARD_INTERFACE} (?:(?:the )?interface|(?:את )?ה?ממשק)){_WITH_TESTS}{_END}", re.I,
 )
 _FAILURE_PREFIX = re.compile(
     r"(?:the|my|our|this|an?) [\w -]{1,72} (?:fails?|failed|(?:is|are) (?:failing|broken|wrong|incorrect))"
@@ -236,6 +239,16 @@ _EMPTY_VALUE = re.compile(
     r"\bל(?!(?:בינתיים|עתיד|תכנון|פני|עכשיו)\b)[א-ת]{2,20} (?:בלי|ללא) "
     r"(?!(?:קבצים|אישורים|שינויים|בדיקות|עריכות|הרצות|נגיעות|תיקונים|הרשאות)\b)[א-ת]{1,18}(?:ים|ות),? "
     rf"(?:ה?תוצאה|ה?פלט) (?:(?:היא|הוא) )?(?:אפס|ריק[ה]?|[0-9]+|True|False|None){_END}",
+)
+# A closed comparison can qualify an output. Leave ambiguous prefixes
+# ("For the number of changes: ...") and trailing units unresolved.
+_NUMBER = r"[+-]?[0-9]+(?:\.[0-9]+)?"
+_RESULT_BOUND = re.compile(
+    r"(?P<start>^|[.!;\n][ \t]*|\b(?:and|but) |(?=\bו))"
+    r"(?:(?:do not|don't|never) (?:let (?:the )?(?:result|value|output|total) )?"
+    rf"(?:(?:go|fall|drop) below|(?:go|rise) above) (?:zero|{_NUMBER})|"
+    r"ו?(?:אל|ה(?:תוצאה|ערך|פלט|סכום) לא) "
+    rf"(?:[ית]רדי? מתחת ל[־-]? ?|[ית]על[הי] מעל )(?:אפס|{_NUMBER})){_END}", re.I,
 )
 # A body-bound transformation can preserve pieces of its output. Only
 # complete lists of data units qualify, never a source path or arbitrary tail.
@@ -481,7 +494,10 @@ def _source_on_hold(text):
 def repository_constraints(prompt):
     """Resolve current user instructions only. File lists never grant access."""
     text = _QUOTES.sub("…", prompt.lstrip().replace("’", "'"))
-    remaining, references = _TEST_REFERENCE.subn(" ", text)
+    # Mask only in the constraint parser, before a decimal can be mistaken
+    # for a second filename and obscure a file or function boundary.
+    remaining = _RESULT_BOUND.sub(r"\g<start>…", text)
+    remaining, references = _TEST_REFERENCE.subn(" ", remaining)
     preserve = set()
 
     def keep(match):
