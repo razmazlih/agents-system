@@ -499,6 +499,34 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(decision.confirm_scoped_edit)
                 self.assertTrue(delivery_intent(text, mode="repository").discussion)
 
+    def test_preservation_lists_keep_repository_evidence_and_source_vetoes_separate(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for instruction, protected in (
+            ("תקן במאגר את חישוב המרחק. שמור על קובץ הבדיקה ועל guide.md ללא שינוי.", "guide.md"),
+            ("שנה בריפו את פענוח הטקסט. החזר טקסט ללא רווחים מיותרים. "
+             "השאר את בדיקות המקור ואת parser.py ללא שינוי.", "parser.py"),
+            ("Update the parser in this repository. Keep the original test file and notice.rst intact.", "notice.rst"),
+            ("Fix the issue in this repo. Preserve the README and all current tests.", "readme"),
+            ("עדכן במאגר את מנגנון העיגול. שמור על הבדיקות הקיימות ועל fees.py ללא שינוי.", "fees.py"),
+        ):
+            with self.subTest(instruction=instruction):
+                scope = repository_constraints(instruction)
+                self.assertTrue(scope.scoped)
+                self.assertFalse(scope.blocked)
+                self.assertIn(protected, scope.preserve)
+                self.assertEqual(delivery_intent(instruction, check_workspace=True).mode, "repository")
+                for veto in (" Do not edit any files.", " אל תשנה את הקוד.", " בלי אישור.", " בהמשך בלבד.",
+                             " Keep all files unchanged.", " Do not start.", " בלי לשנות שום דבר."):
+                    self.assertTrue(repository_constraints(instruction + veto).blocked, veto)
+        for instruction in (
+            "Update the repo. Edit only fees.py. Keep the current tests and fees.py unchanged.",
+            "תקן בריפו. שמור על קובץ הבדיקה ועל כל שאר הקוד ללא שינוי.",
+            "תקן במאגר את הפונקציה. החזר דוגמה בלי אישור. שמור על הבדיקות ועל X.md ללא שינוי.",
+            "תקן במאגר את הפונקציה. החזר טקסט בלי רווחים ובלי שינויים. שמור על הבדיקות.",
+        ):
+            self.assertTrue(repository_constraints(instruction).blocked, instruction)
+
     async def test_compound_preservation_reaches_one_body_and_keeps_unrelated_vetoes(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy

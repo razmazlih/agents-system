@@ -167,6 +167,17 @@ _PRESERVE = re.compile(
     rf"(?:(?P<default>את [\w -]{{1,80}} כברירת מחדל) ו)?(?P<keep>{_OBJECT}) "
     rf"{_FILE_UNCHANGED}){_END}", re.I,
 )
+# A single prohibition can cover immutable evidence and named source paths.
+# Parse the entire list or leave the restriction intact for the normal veto.
+_TEST_ARTIFACT = (rf"(?:{_TESTS}|(?:the )?(?:(?:original|existing|current) )?test files?"
+                  r"|ה?קוב(?:ץ|צי) ה?בדיק(?:ה|ות)(?: ה?(?:מקורי|קיים)(?:ים)?)?|בדיקות המקור)")
+_PRESERVED_ITEM = rf"(?:{_TEST_ARTIFACT}|(?:the |הקובץ )?(?:{_LITERAL_FILE}|README))"
+_ITEM_SEPARATOR = r"(?:, (?:and )?| and | ואת | ועל )"
+_PRESERVED_LIST = re.compile(
+    rf"(?:^|(?<=[.;!])\s+|(?<=\n)[ \t]*)(?:(?P<keep>{_KEEP})|preserve|ו?(?:שמור|שמרי) על) (?:את )?"
+    rf"(?P<items>{_PRESERVED_ITEM}(?:{_ITEM_SEPARATOR}{_PRESERVED_ITEM}){{1,23}})"
+    rf"(?(keep) {_FILE_UNCHANGED}|(?: {_FILE_UNCHANGED})?){_END}", re.I,
+)
 _ONLY = r"(?:(?:edit|change|modify|update) only |(?:שנה|עדכן|ערוך) רק (?:את )?)"
 # A complete restriction can narrow a separate edit instruction. It cannot
 # establish an edit by itself. Keep partial and qualified objects unresolved.
@@ -326,7 +337,7 @@ _DEFER_EDIT = re.compile(
 _HOLD_CLAUSE = re.compile(
     r"(?:^|[.!?;,\n]\s*)(?:please |בבקשה )?(?:later|tomorrow|next (?:week|time)|"
     r"(?:stop|wait|hold|pause)(?: here| for now| now)?|(?:עצור|עצרי|המתן|חכה)(?: כרגע| עכשיו| כאן)?|"
-    rf"מחר|אחר כך|בהמשך|בשלב הבא(?: בלבד)?){_END}", re.I,
+    rf"(?:מחר|אחר כך|בהמשך|בשלב הבא)(?: בלבד)?){_END}", re.I,
 )
 _OTHER_SCOPE = re.compile(
     r"\b(?:(?:in|inside|from|for|to|use) (?:(?:the|my|our|a) )?(?:previous|other|another|different|separate) "
@@ -387,6 +398,11 @@ _UNRESOLVED = re.compile(
 )
 # Negated return values describe function behavior, not permission to mutate.
 # Every other unclassified prohibition remains a veto on a scoped edit.
+_RETURN_FORMAT = re.compile(
+    rf"(?P<output>\b(?:returns?|returning|ש?תחזיר|החזר|להחזיר|ש?מחזיר[ה]?)\b[^.!?;\n]{{0,120}}? )"
+    rf"(?:without (?:(?:leading|trailing|extra|surrounding) )?(?:spaces|whitespace)"
+    rf"|(?:בלי|ללא) רווחים(?: מיותרים| בקצוות(?: ה?(?:טקסט|תוצאה|פלט))?)?){_END}", re.I,
+)
 _OTHER_BAN = re.compile(r"\b(?:never|do not|don't|without|ו?(?:אל|בלי|ללא|לא))\b"
                         r"(?! (?:return|returning|להחזיר|תחזיר|מחזיר[ה]?)\b)", re.I)
 
@@ -520,6 +536,15 @@ def repository_constraints(prompt):
     if locations:
         remaining = _LOCATION_LIMIT.sub(" ", remaining)
     remaining, protections = _PRESERVE.subn(keep, remaining)
+    if _REPO.search(text):
+        def keep_list(match):
+            for item in re.split(_ITEM_SEPARATOR, match["items"], flags=re.I):
+                if not re.fullmatch(_TEST_ARTIFACT, item, re.I):
+                    preserve.add(re.sub(r"^(?:the |הקובץ )", "", item, flags=re.I).casefold())
+            return " "
+
+        remaining, groups = _PRESERVED_LIST.subn(keep_list, remaining)
+        protections += groups
     remaining, signatures = _FIXED_SIGNATURE.subn(" ", remaining)
     if re.search(r"\.py\b", remaining, re.I):
         remaining, apis = _PYTHON_API.subn(" ", remaining)
@@ -564,6 +589,8 @@ def repository_constraints(prompt):
         remaining = _DEFAULT_BEHAVIOR.sub(" ", remaining)
         prohibitions = _EMPTY_VALUE.sub(" ", remaining)
     folded = {path.casefold() for path in only}
+    if scoped:
+        prohibitions = _RETURN_FORMAT.sub(r"\g<output>…", prohibitions)
     blocked = bool(_source_on_hold(text) or _HOLD_CLAUSE.search(text) or invalid_body or body and limits
                    or len(limits) > 1 or len(folded) != len(only) or folded & preserve or checked_file and not only
                    or signatures and (len(only) != 1 or not only[0].endswith(".py"))

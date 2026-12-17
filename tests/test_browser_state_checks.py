@@ -676,6 +676,45 @@ class RevisionCheckTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ButtonSequenceRetryTests(unittest.IsolatedAsyncioTestCase):
+    def test_ordered_returns_use_the_actual_prior_field_and_keep_every_other_assertion(self):
+        from orchestration.browser_state_checks import bind_reverse_history
+
+        def see(name, text):
+            return dict(type="expect_text_exact", selector=name, text=text)
+
+        def change(control, name, text):
+            return dict(type="click_expect_change", selector=control, result_selector=name, text=text)
+
+        forward = [see("#card", "open"), see("#room", "A"), change("#close", "#card", "closed"),
+                   change("#move", "#room", "B"), change("#send", "#card", "sent")]
+        first = change("#back", "#card", "closed")
+        second = change("#back", "#room", "A")
+        tail = [see("#room", "A"), see("#card", "open"), change("#move", "#room", "B")]
+        back = dict(type="click", selector="#back")
+        plan = forward + [first, second, back] + tail
+        request = "#back reverts the last edit until history is empty, then it has no effect."
+        result = bind_reverse_history(plan, request)
+        self.assertEqual(result, forward + [first, second, change("#back", "#card", "open"),
+                                           *tail[:2], back, *forward[:2], tail[-1]])
+        self.assertEqual(bind_reverse_history(result, request), result)
+        # A later field was predicted one click too early. Restore the intermediate
+        # state first, then check that both fields return to their starting values.
+        more = forward + [change("#move", "#room", "C")]
+        twice = [change("#back", "#room", "B"), first]
+        early = change("#back", "#card", "open")
+        repaired = bind_reverse_history(more + twice + [early, back], request)
+        self.assertEqual(repaired[:len(more) + 4], more + twice + [second, early])
+        self.assertEqual(bind_reverse_history(plan, "#back מבטל את הפעולה האחרונה עד שההיסטוריה ריקה."),
+                         forward + [first, second, change("#back", "#card", "open")] + tail)
+        for other in ("#back reverts the last edit once.", "Never " + request,
+                      request.replace("#back", "#else"), request.replace("last", "first")):
+            self.assertEqual(bind_reverse_history(plan, other), plan)
+        for seq in (plan[1:], forward + [second, first, back], forward + [first, second],
+                    forward + [first, second, dict(back, selector="#clear")],
+                    forward + [first, second, change("#back", "#card", "unknown")],
+                    forward + [first, second, back, see("#room", "C")]):
+            self.assertEqual(bind_reverse_history(seq, request), seq)
+
     def test_only_unambiguous_button_plans_replan_as_sequences(self):
         from orchestration.browser_state_checks import button_retry
         data = {"button_captions": {"#arm": "Arm"}, "required_control_labels": ["Arm"]}

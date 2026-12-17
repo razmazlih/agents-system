@@ -13,6 +13,77 @@ _MAX_CLICKS = (MAX_BROWSER_ACTIONS - 1) // 3  # opening, then caption, click and
 _ID = re.compile(r"#[a-zA-Z][a-zA-Z0-9_-]{0,63}")
 
 
+# Repeated reversal is a stack of prior observations. Only use a named,
+# affirmative instruction to undo the most recent change until empty.
+# Single undo, reset, redo and literal operator traces keep their own plans.
+_REVERSE = re.compile(
+    rf"(?:^|[.!;\n])\s*(?P<button>{_ID.pattern})\s+"
+    r"(?:undo(?:es)?|reverses?|reverts?|cancels?|מבטלת?)\s+"
+    r"(?:(?:just |only )?the |את )?(?:most recent|last|latest|[א-ת]+ האחרו(?:ן|נה))\b"
+    r"(?P<scope>[^.!?;\n]{0,180})(?=[.!;]|$)", re.I,
+)
+_UNTIL_EMPTY = re.compile(r"\b(?:until|עד)\b[^.!?;\n]{0,50}\b(?:empty|ריק[ה]?)\b", re.I)
+
+
+def bind_reverse_history(actions, goal):
+    """Check a generated return path against the plan's exact forward changes."""
+    matches = list(_REVERSE.finditer(goal))
+    if len(matches) != 1 or not _UNTIL_EMPTY.search(matches[0]["scope"]):
+        return actions
+    button = matches[0]["button"]
+    values, controls, history = {}, {}, []
+    for start, row in enumerate(actions):
+        kind, name = row["type"], row.get("selector")
+        if name == button:
+            break
+        if kind == "navigate" and not values:
+            continue
+        if kind == "expect_text_exact" and not history and _ID.fullmatch(name) and name not in values:
+            values[name] = row["text"]
+            continue
+        target = row.get("result_selector")
+        if (kind != "click_expect_change" or row.get("text_parts") or target not in values
+                or name in values or values[target] == row["text"] or not _ID.fullmatch(name)
+                or name in controls and controls[name] != target):
+            return actions
+        controls[name] = target
+        history.append((target, values[target]))
+        values[target] = row["text"]
+    else:
+        return actions
+    # Require exact anchors for every output, two different returns already
+    # corroborated by the plan, and a complete uninterrupted series of clicks.
+    targets = set(controls.values())
+    stop = start + len(history)
+    if (len(targets) < 2 or set(values) != targets or stop > len(actions)
+            or history[-1][0] == history[-2][0]):
+        return actions
+    result = list(actions[:start])
+    for index, row in enumerate(actions[start:stop]):
+        if row.get("selector") != button or row["type"] not in ("click", "click_expect_change") or row.get("text_parts"):
+            return actions
+        requested = row.get("result_selector"), row.get("text")
+        if (index < 2 and requested != history[-1]
+                or row["type"] == "click_expect_change" and requested not in history):
+            return actions
+        target, before = history.pop()
+        result.append(dict(type="click_expect_change", selector=button, result_selector=target, text=before))
+        values[target] = before
+    while stop < len(actions) and actions[stop]["type"] == "expect_text_exact":
+        row = actions[stop]
+        if row["text"] != values.get(row["selector"]):
+            return actions
+        result.append(row)
+        stop += 1
+    # Assert a further click only where the request explicitly defines an idle boundary.
+    if (len(actions) + 1 + len(values) <= MAX_BROWSER_ACTIONS
+            and re.search(r"\b(?:does nothing|no effect|no change|לא (?:ת?שנה|קורה|משתנה))\b", matches[0]["scope"], re.I)
+            and all(row.get("selector") != button for row in actions[stop:])):
+        result.append(dict(type="click", selector=button))
+        result.extend(dict(type="expect_text_exact", selector=key, text=value) for key, value in values.items())
+    return result + actions[stop:]
+
+
 def repeated_form(actions):
     """Recover the shape of a repeatable submission without its values or outputs."""
     fields, seen = [], set()

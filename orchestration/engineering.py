@@ -33,8 +33,8 @@ from orchestration.browser_revision_edits import (
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
 from orchestration.delivery_intent import guarded_page_edit
 from orchestration.browser_state_checks import (
-    bind_input_transitions, button_retry, button_sequence_schema, expand_button_sequence, native_checkboxes,
-    form_locators, pending_checkbox_reads, repeated_form, retained_button_plan,
+    bind_input_transitions, bind_reverse_history, button_retry, button_sequence_schema, expand_button_sequence,
+    form_locators, native_checkboxes, pending_checkbox_reads, repeated_form, retained_button_plan,
     requested_checkbox, state_retry, weak_reverse_check, with_checkbox_reads, with_control_read,
 )
 from orchestration.browser_control_binding import (
@@ -3338,6 +3338,8 @@ class EngineeringRun:
             if not operator_actions and browser.server == "static":
                 actions = [action.model_dump() for action in browser.actions]
                 bound = bind_input_transitions(actions, goal=goal)
+                if not _OPERATOR_REPEAT.search(goal) and not asks_for_page_replay(goal):
+                    bound = bind_reverse_history(bound, goal)
                 if actions != bound:
                     if len(bound) > MAX_BROWSER_ACTIONS:
                         raise _BrowserBehavior("Leave room for a separate click and exact input transition check.",
