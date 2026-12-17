@@ -5,6 +5,7 @@ from copy import deepcopy
 import re
 
 from execution.browser import MAX_BROWSER_ACTIONS
+from orchestration.delivery_intent import guarded_page_edit
 from orchestration.reports import InvalidReport
 
 
@@ -143,7 +144,19 @@ def bind_input_transitions(actions, *, goal=""):
         elif kind in {"fill", "type_text"}:
             entered[step["selector"]] = step["text"]
         elif kind in {"click", "click_expect_change"}:
-            if (kind == "click_expect_change" and not entered and not step.get("text_parts")
+            if (kind == "click_expect_change" and not step.get("text_parts")
+                    and len(entered) == 1 and len(bound) >= 3 and bound[-2] == step
+                    and bound[-3] == bound[-1] and bound[-1]["type"] == "fill"
+                    and step["result_selector"] not in entered and step["selector"] != step["result_selector"]
+                    and guarded_page_edit(goal)):
+                # Before execution, reconcile a generated contradiction. The
+                # same submission already has to change the same output. At
+                # the requested limit prove its exact value on BOTH sides of
+                # the repeated click. No observed value is used as an oracle.
+                exact = {"type": "expect_text_exact", "selector": step["result_selector"], "text": step["text"]}
+                bound.extend([exact, {"type": "click", "selector": step["selector"]}])
+                step = dict(exact)
+            elif (kind == "click_expect_change" and not entered and not step.get("text_parts")
                     and step["selector"] != step["result_selector"]
                     and (step["result_selector"], step["text"]) in submitted):
                 bound.append({"type": "click", "selector": step["selector"]})

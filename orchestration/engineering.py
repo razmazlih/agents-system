@@ -31,6 +31,7 @@ from orchestration.browser_revision_edits import (
     append_footer, background_change, edit_background, edit_heading, footer_addition, heading_change,
 )
 from orchestration.browser_choice import parse_monthly_choice, parse_swatch_choice
+from orchestration.delivery_intent import guarded_page_edit
 from orchestration.browser_state_checks import (
     bind_input_transitions, button_retry, button_sequence_schema, expand_button_sequence, native_checkboxes,
     form_locators, pending_checkbox_reads, repeated_form, retained_button_plan,
@@ -5175,6 +5176,12 @@ class EngineeringRun:
             )
             if memory_items:
                 specification += "\n" + _PROJECT_CONTEXT
+            if static_page and not literal and guarded_page_edit(goal):
+                specification += (
+                    "\nCheck the requested limit on both sides AND at equality. Verify the control changes "
+                    "the result on a permitted input. When it must stay unchanged, check the exact text "
+                    "before and after a plain click. Derive each expected value from the task."
+                )
             if inputs.get("requested_ids"):
                 specification += ("\nMatch requested_ids to their roles in the request. Exercise user-named "
                                   "controls and check outputs at those exact IDs, even when the draft differs.")

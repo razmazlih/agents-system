@@ -268,6 +268,39 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(request=request, hold=hold):
                     self.assertTrue(delivery_intent(f"{request} {hold}", check_workspace=True).discussion)
 
+    async def test_guarded_display_updates_require_an_existing_page_and_separate_edit(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import repository_constraints
+
+        async def select(text, kind="engineering"):
+            context = {"artifact": {"mode": kind} if kind else None, "recent": []}
+            return await select_strategy(ConversationMessage(prompt=text), context,
+                                         gateway=None, capacity=None, limits=None)
+
+        for edit, guard in (
+            ("הוסף הזמנה. כשלוחצים על הכפתור מקצים כיסאות. ", "אם הכמות גדולה מ־12, אל תשנה את המספר."),
+            ("תוסיף החזר. בכל לחיצה החזר את התשלום. ", "אם הסכום קטן מאפס, אל תשנה את היתרה."),
+            ("Extend the counter. On click, apply a penalty. ", "If points < 2, do not change the score."),
+        ):
+            with self.subTest(edit=edit):
+                request = edit + guard
+                self.assertTrue(repository_constraints(request).blocked)
+                decision = await select(request)
+                self.assertEqual((decision.mode, decision.intent, decision.blocker), ("engineering", "edit", None))
+                for kind in (None, "repository", "application"):
+                    self.assertEqual((await select(request, kind)).mode, "auto")
+                for control in ("Explain how to do this. " + request, "Add an outline. " + guard,
+                                request + " Wait for my approval.", request + " אל תשנה את הקבצים.",
+                                request + " אל תיגע בפרויקט.", request + " For now, just explain.",
+                                request[:-1] + " or any files.", request + " Keep secret.py unchanged."):
+                    self.assertEqual((await select(control)).mode, "auto", control)
+        for tail in ("If the count > 3, do not change the code.",
+                     "If I approve, do not change the score.", "Do not change the score.",
+                     "If total > 3, do not change the score in tests.",
+                     "אם הסכום קטן מאפס, אל תשנה את הערך או את הקוד."):
+            self.assertEqual((await select("Add a button. On click, update the view. " + tail)).mode, "auto")
+
     async def test_same_page_interaction_can_preserve_a_live_value_but_not_waive_a_veto(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy

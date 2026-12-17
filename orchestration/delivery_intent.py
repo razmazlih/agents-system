@@ -806,6 +806,30 @@ _DISPLAY_PAIR = re.compile(
     rf"|(?:בלי|ללא) לשנות (?:את )?ה?(?:טיוטה|קלט|בחירה) (?:או |ו)ה?(?:פלט|תצוגה|תוצאה)){_END}", re.I,
 )
 
+# A runtime guard is narrower than a permission to write. Only recognize
+# a complete state object, after a UI event and a separate comparison.
+_GUARDED_VALUE = re.compile(
+    r"(?:^|[.!;\n])[ \t]*(?:if|אם) (?P<condition>[^.!?,;:\n]{1,120}), "
+    r"(?P<keep>(?:do not|don't) change the (?:value|balance|count|total|score|quantity)"
+    rf"|אל תשנ[הי] את ה(?:ערך|יתרה|מספר|סכום|ניקוד|כמות)){_END}", re.I,
+)
+_COMPARISON = re.compile(r"[<>]|\b(?:(?:less|more|greater) than|above|below)\b"
+                         r"|\b(?:פחות|יותר|קטנה|קטן|גדולה?) מ", re.I)
+
+
+def guarded_page_edit(prompt):
+    """Retain the condition itself and every other restriction, even inside the condition."""
+    text = _QUOTES.sub("…", prompt.lstrip().replace("’", "'"))
+    guard = _GUARDED_VALUE.search(text)
+    if not guard or "?" in text or not _COMPARISON.search(guard["condition"]):
+        return False
+    before = text[:guard.start()]
+    if not (_UI_TRIGGER.search(before) or re.search(r"\bכשלוחצים על ה?(?:כפתור|לחצן)\b", before)):
+        return False
+    if any(_CONDITIONAL_EDIT.search(part) for part in (before, guard["condition"], text[guard.end():])):
+        return False
+    return _no_other_restrictions(text[:guard.start("keep")] + "…" + text[guard.end():])
+
 
 def _keep_displays(match):
     """Require an actual control and a second DOM target in the same interaction."""
@@ -819,7 +843,11 @@ def _keep_displays(match):
 def _display_only_constraint(text):
     """Only a UI condition may be removed. File scopes and other vetoes still apply."""
     remaining = _DISPLAY_PAIR.sub(_keep_displays, text)
-    if remaining == text or _OTHER_BAN.search(remaining):
+    return remaining != text and _no_other_restrictions(remaining)
+
+
+def _no_other_restrictions(remaining):
+    if _OTHER_BAN.search(remaining):
         return False
     constraints = repository_constraints(remaining)
     return not constraints.blocked and not constraints.scoped
@@ -904,7 +932,7 @@ def build_subject(prompt):
     return " ".join(words).strip("'’\"״-")
 
 
-def delivery_intent(prompt, *, mode="auto", check_workspace=False):
+def delivery_intent(prompt, *, mode="auto", check_workspace=False, current_page=False):
     text = prompt.lstrip().replace("’", "'")
     directive, repository = _directive(text)
     unquoted = _QUOTES.sub(lambda match: " " * len(match[0]), text)
@@ -1001,6 +1029,9 @@ def delivery_intent(prompt, *, mode="auto", check_workspace=False):
             return DeliveryIntent(confirm_scoped_edit=True)
         return DeliveryIntent(mode="repository")
     if constraints.blocked:
+        if (mode == "auto" and current_page and local_page and _EDIT.match(instruction)
+                and guarded_page_edit(text)):
+            return DeliveryIntent(follows_project_work=True, artifact_scope_needed=True)
         if (mode == "auto" and local_page and (same_artifact or _PAGE_EDIT.match(instruction))
                 and _display_only_constraint(rules)):
             return DeliveryIntent(follows_project_work=True, artifact_scope_needed=True)

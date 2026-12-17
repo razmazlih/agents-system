@@ -31,6 +31,16 @@ _WEB_FILENAME = re.compile(
     r"`?(?P<path>[A-Za-z0-9_-][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,16})`?"
     r"(?=$|[\s,;:!?)]|\.(?![\w./]))", re.I,
 )
+# An explicit one-file handoff has the same completion boundary as a closed
+# file list. Require the delivery clause itself to name the sole entry.
+_SINGLE_PAGE = re.compile(
+    r"(?:^|(?<=[.!;\n]))\s*(?:(?:build|create|provide|deliver) (?:a |the )?(?:static )?"
+    r"(?:web ?page|web ?site|site|page|app) (?:in|as) (?:a )?(?:one|single) (?:html )?file"
+    r"(?: named | called |: *){path}(?: without dependencies)?|"
+    r"(?:צור|בנה|מסור|ספק) (?:לי )?(?:אתר|עמוד|דף|יישום)(?: סטטי)? בקובץ "
+    r"(?:(?:אחד|יחיד)(?: בשם |: *){path}|{path} (?:אחד|יחיד))(?: (?:ללא|בלי) תלויות)?)"
+    r"(?=[ \t]*(?:$|\n|[.!;](?:\s|$)))".format(path=r"`?[A-Za-z0-9_-][A-Za-z0-9_./-]*\.html`?"), re.I,
+)
 _FILES_JOIN = re.compile(r"\s*(?:,\s*(?:and\s+|ו[-־]\s*)?|and\s+|ו[-־]\s*)", re.I)
 _LIST_LABEL = re.compile(
     rf"(?:(?:(?:the following|these|the) )?(?:(?P<count>{_COUNT}) )?(?:source )?files?|קבצים(?: הבאים)?|קובץ)"
@@ -189,6 +199,12 @@ def standalone_manifest(goal):
             if len(roots) != 1:
                 raise InvalidReport("Name a single static preview entry in the source list")
             return tuple(paths), roots[0]
+    if _SINGLE_PAGE.search(goal):
+        files = list(_WEB_FILENAME.finditer(goal))
+        if len(files) == 1:
+            path = source_path(files[0]["path"])
+            if path.rpartition("/")[2] == "index.html":
+                return (path,), path.rpartition("/")[0] or "."
     return (), None
 
 

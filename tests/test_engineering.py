@@ -1026,6 +1026,23 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
     def test_explicit_manifest_is_bilingual_and_ignores_open_ended_mentions(self):
         from orchestration.source_actions import standalone_manifest
 
+        for request in (
+            "ספק לי עמוד סטטי בקובץ יחיד בשם index.html.",
+            "צור אתר בקובץ `index.html` אחד ללא תלויות.",
+            "Build a web page in a single file named ui/index.html.",
+            "Deliver a static site as one file: index.html without dependencies.",
+        ):
+            path = "ui/index.html" if "ui/" in request else "index.html"
+            self.assertEqual(standalone_manifest(request), ((path,), path.rpartition("/")[0] or "."))
+        for request in (
+            "Explain how to deliver a site as one file: index.html.",
+            "Provide a site in one file named index.html or another layout.",
+            "Build a site in a single file named index.html. Include separate theme.css.",
+            "צור תיאור של אתר בקובץ index.html יחיד.",
+            "ספק דף בקובץ index.html יחיד וגם סקריפט נפרד.",
+            "הדוגמה שלי. \"צור אתר בקובץ index.html יחיד.\"",
+        ):
+            self.assertEqual(standalone_manifest(request), ((), None))
         paths = ("index.html", "theme.css", "app/main.mjs")
         self.assertEqual(standalone_manifest("השתמש בדיוק ב־`index.html`, theme.css ו־app/main.mjs."), (paths, "."))
         self.assertEqual(standalone_manifest("Deliver a bundle containing exactly index.html, theme.css and app/main.mjs."),
@@ -1484,6 +1501,32 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                      "שמור את המידע עד לסגירה אבל לא אחרי רענון.", "צריך להדפיס את הרשימה אחרי רענון.",
                      "יש לשמור את הנתונים. אחרי רענון פתח תפריט."):
             self.assertFalse(asks_for_page_replay(text), text)
+
+    def test_a_guarded_repeat_must_prove_both_the_effect_and_the_preserved_value(self):
+        goal = "Extend the reservation form. On click, reserve seats. If demand > availability, do not change the count."
+        before = ["expect_text_exact", "#free", "9"]
+        enter = ["fill", "#group", "6"]
+        submit = ["click_expect_change", "#book", "#free", "3"]
+        steps = [before, enter, submit, enter, submit]
+
+        def design(actions, request=goal):
+            return EngineeringRun._check_design(
+                Design(design="Reserve seats", browser={"actions": actions}).model_dump(), request,
+                check_static_plan=True,
+            )["browser"]["actions"]
+
+        original = design(steps, "Extend the reservation form.")
+        actual = design(steps)
+        exact = {"type": "expect_text_exact", "selector": "#free", "text": "3"}
+        self.assertEqual(actual, [*original[:-1], exact, {"type": "click", "selector": "#book"}, exact])
+        self.assertEqual(design(actual), actual)
+        for control in ([before, enter, submit],
+                        [*steps[:-1], ["click_expect_change", "#other", "#free", "3"]],
+                        [*steps[:-1], ["click_expect_change", "#book", "#free", "1"]],
+                        [*steps[:-2], ["fill", "#group", "1"], submit],
+                        [*steps[:-2], ["navigate", "/"], enter, submit]):
+            self.assertEqual(design(control), design(control, "Extend the reservation form."))
+        self.assertEqual(design(steps, 'Extend the form. Only a quote. "' + goal + '"'), original)
 
     def test_contrasting_submission_separates_equal_results_without_dropping_invalid_inputs(self):
         def submit(x, y, result):

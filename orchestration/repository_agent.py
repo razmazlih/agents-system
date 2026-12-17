@@ -22,6 +22,7 @@ from orchestration.goals import EXCERPT_INSTRUCTIONS, read_object
 from orchestration.action_engine import action_key, stage_action
 from orchestration.model_requirements import action_route, depth_receipt, project_evidence, route_event
 from orchestration.reports import InvalidReport
+from orchestration.repository_review import ROUNDING_CHOICES, ROUNDING_REVIEW, rounding_contrast
 from orchestration.strength import DEPTH_GUIDANCE
 
 
@@ -60,6 +61,11 @@ SOURCE_ALTERNATIVES = {
 REVIEW_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["accept", "reason"],
     "properties": {"accept": {"type": "boolean"}, "reason": {"type": "string", "minLength": 1, "maxLength": 360}},
+}
+ROUNDING_SCHEMA = {
+    **REVIEW_SCHEMA,
+    "required": ["rounding", *REVIEW_SCHEMA["required"]],
+    "properties": {"rounding": {"type": "string", "enum": ROUNDING_CHOICES}, **REVIEW_SCHEMA["properties"]},
 }
 MODEL_OUTPUT_FAILURES = {"invalid_output", "output_limit", "thinking_exhausted"}
 MODEL_FAILURE_REASONS = MODEL_OUTPUT_FAILURES | {
@@ -1125,6 +1131,16 @@ class _Iteration:
             # Plain JSON goes through the same action, scope and review validators.
             response_schema = None
             prompt, _ = build_prompt(require_read=True)
+        if response_schema is REVIEW_SCHEMA and (contrast := rounding_contrast(s["diff"]["changes"])):
+            # Never displace the diff, prior requirements or the frozen receipt.
+            enriched = packed(dict(json.loads(prompt), arithmetic_contrast=contrast))
+            extra = system + ROUNDING_REVIEW
+            needed = len((extra + enriched).encode())
+            if (len(enriched.encode()) <= s["limits"]["context_bytes"]
+                    and (preview is None or preview(agent.model, route, needed, agent.max_output_tokens,
+                                                   self.budget, minimum=minimum,
+                                                   response_schema=ROUNDING_SCHEMA) >= minimum)):
+                system, prompt, response_schema = extra, enriched, ROUNDING_SCHEMA
         alternate = s.get("last_models", {}).get(role) if correction or s.get("review_format") else None
         self.charge_model()
         self.event("repository.stage", "model", role=role)
@@ -1166,7 +1182,12 @@ class _Iteration:
             if not native or call.name != "repository_action":
                 raise InvalidReport("Unexpected native repository action")
             return call.arguments
-        return read_object(reply.text, 16000)
+        decision = read_object(reply.text, 16000)
+        if response_schema is ROUNDING_SCHEMA:
+            rounding = decision.pop("rounding", None)
+            if rounding not in ROUNDING_CHOICES or (rounding == "final_result" and decision.get("accept") is True):
+                raise InvalidReport("The review did not reconcile the arithmetic comparison")
+        return decision
 
     def progress(self, *, candidate=False):
         """Reallocate only on new broker evidence. Never refill the durable budget or legacy limits."""

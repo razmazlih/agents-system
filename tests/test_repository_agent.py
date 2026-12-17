@@ -1632,6 +1632,23 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(d.get("policy_category") == "source_profile" for _, d in self.events))
         self.assertNotIn("PRIVATE_POLICY_DETAIL", str(self.events) + str(self.model.calls))
 
+    def test_rounding_comparisons_are_bounded_abstract_inputs_not_executed_source(self):
+        from orchestration.repository_review import rounding_contrast
+
+        def evidence(expr, path="calc.py", *, truncated=False):
+            return rounding_contrast([dict(path=path, diff="-    return 0\n+    return " + expr, truncated=truncated)])
+
+        row = evidence("items // 4 * 9")
+        x = row["integer_inputs"]["items"]
+        self.assertEqual((row["as_written"], row["if_floor_only_at_end"]), (x // 4 * 9, x * 9 // 4))
+        self.assertNotEqual(row["as_written"], row["if_floor_only_at_end"])
+        for expr in ("items * 9 // 4", "items + items // 3", "items // 0", "items // 2 * func()",
+                     "items // 2 ** items", "items // 2 * True", "items // 2 * 12345678901234",
+                     "items // 2 * a * b * c * d", "items // 3 * 4" + " + 1" * 32, "items // 2)"):
+            self.assertIsNone(evidence(expr), expr)
+        self.assertIsNone(evidence("items // 2 * 7", path="a.js"))
+        self.assertIsNone(evidence("items // 2 * 7", truncated=True))
+
     async def test_malformed_continuation_review_retries_once_with_frozen_evidence(self):
         source, revision = "c" * 64, "d" * 64
         counts = dict(run=2, failures=0, errors=0, skipped=0, expected_failures=0, unexpected_successes=0)
@@ -1692,6 +1709,21 @@ class RepositoryAgentTests(unittest.IsolatedAsyncioTestCase):
             feedback = json.loads(self.model.calls[-1]["prompt"])["correction"]
             self.assertEqual(feedback["review"], "Correct the candidate body.")
             self.assertIn("replacement", feedback["repair"])
+
+            expression = "items // 4 * 9"
+            with patch.dict(change, diff="-return 1\n+return " + expression):
+                conflicting = '{"rounding":"final_result","accept":true,"reason":"Accept anyway"}'
+                intentional = '{"rounding":"intermediate","accept":true,"reason":"Pay for complete groups."}'
+                result = await self.run_agent([*actions, conflicting, intentional], user_context=context)
+                self.assertEqual(result["completion"]["status"], "review_required")
+                self.assertFalse(result["verification"].get("examples"))
+                for call in self.model.calls[-2:]:
+                    data = json.loads(call["prompt"])
+                    self.assertEqual(data["diff"]["changes"], [change])
+                    self.assertEqual(data["earlier_user_context"], context)
+                    self.assertEqual(data["arithmetic_contrast"]["expression"], expression)
+                    self.assertEqual(call["response_schema"]["required"][0], "rounding")
+                    self.assertNotIn(expression, call["system"])
 
         self.assertNotIn("repository.adopt", self.broker.ops)
 

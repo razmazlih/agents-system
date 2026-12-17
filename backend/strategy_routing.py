@@ -190,8 +190,9 @@ async def _classify(gateway, capacity, limits, model_call_limit, prompt, context
 async def select_strategy(message, context, *, gateway, capacity, limits, model_call_limit=None, ambiguous_page=False):
     if message.mode not in EXECUTION_MODES and (message.mode != "auto" or message.replies):
         return Strategy(message.mode)
-    fast = delivery_intent(message.prompt, mode=message.mode, check_workspace=True)
     previous = (context["artifact"] or {}).get("mode")
+    fast = delivery_intent(message.prompt, mode=message.mode, check_workspace=True,
+                           current_page=previous == "engineering")
     if ambiguous_page:
         # Only a fresh source build can supersede a request for clarification.
         # Do not infer authority to interact, edit an existing target or use the network.
