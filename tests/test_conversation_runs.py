@@ -670,8 +670,31 @@ os._exit(0)
         outcome = await self.wait(service, run["id"])
         self.assertEqual(outcome["status"], "failed")
         self.assertEqual(outcome["error"]["code"], "budget_exhausted")
+        self.assertEqual(outcome["error"]["reason"], "task_time")
         self.assertEqual(outcome["usage"]["elapsed_ms"], 1_000)
         self.assertEqual(fixture.executed, [])
+
+    def test_budget_reports_only_the_limit_that_blocked_admission(self):
+        from backend.conversation_runs import _failure
+        from models import BudgetExceeded, RunBudget
+
+        for expected in ("task_calls", "task_tokens", "task_cost"):
+            budget = RunBudget(max_tokens=100)
+            if expected == "task_calls":
+                budget.limit_calls(1)
+                budget.calls = 1
+            estimate = Usage(5, 96 if expected == "task_tokens" else 12,
+                             budget.cost + int(expected == "task_cost"))
+            with self.assertRaises(BudgetExceeded) as blocked:
+                budget.reserve(estimate)
+            error = _failure(blocked.exception)
+            self.assertEqual((error["code"], error.get("reason")), ("budget_exhausted", expected))
+            self.assertEqual(budget.remaining_tokens, 100)
+        for reason in ("context_fit", "private prompt", None):
+            error = _failure(ExceptionGroup("private prompt", [BudgetExceeded("private prompt", reason=reason)]))
+            self.assertEqual(error.get("reason"), "context_fit" if reason == "context_fit" else None)
+            self.assertNotIn("private prompt", str(error))
+            self.assertFalse(error["retryable"])
 
     async def test_retries_are_bounded_and_failed_turn_can_have_a_followup(self):
         async def failing(step):

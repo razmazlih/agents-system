@@ -43,7 +43,7 @@ async def refresh_context(gateway, budget):
             async with asyncio.timeout(budget.deadline - time.monotonic()):
                 await gateway.refresh_local_models()
         except TimeoutError:
-            raise BudgetExceeded("Task deadline reached before context selection") from None
+            raise BudgetExceeded("Task deadline reached before context selection", reason="task_time") from None
 
 
 def project_evidence(memory):

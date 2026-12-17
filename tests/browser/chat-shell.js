@@ -502,6 +502,10 @@ async (page) => {
     const timedOut = chatError({...failure, code: "deadline", retryable: true}, {resumable: true});
     const exhausted = {code: "budget_exhausted", message: "private diagnostic sentinel"};
     const budget = [chatError(exhausted), chatError(exhausted, {resumable: true})];
+    budget.push(chatError({...exhausted, reason: "task_calls"}),
+      chatError({...exhausted, reason: "task_tokens"}),
+      chatError({...failure, ...exhausted, reason: "context_fit"}),
+      chatError({...exhausted, reason: "private diagnostic sentinel"}));
     return {model, recovery, timedOut, budget};
   });
   checkpoint = "localized_errors";
@@ -510,6 +514,12 @@ async (page) => {
     "English chat did not distinguish timeout from memory limits");
   await shell.account("עברית");
   const {model: hebrewModelErrors, recovery: hebrewRecovery, timedOut: hebrewTimedOut, budget: heLimit} = await runErrors();
+  ensure(enLimit[2].includes("call limit") && heLimit[2].includes("מכסת הקריאות") &&
+    enLimit[3].includes("tokens") && heLimit[3].includes("טוקנים") &&
+    enLimit[4].includes("context") && heLimit[4].includes("ההקשר") &&
+    enLimit[4].includes("(3)") && heLimit[4].includes("(3)") &&
+    enLimit[5] === enLimit[0] && heLimit[5] === heLimit[0],
+    "Execution limits lost the specific public reason, recovery counts or safe fallback");
   ensure(enLimit[0].includes("smaller request") && !enLimit[0].includes("Resume") && enLimit[1].includes("Resume") &&
     heLimit[0].includes("באותו פרויקט") && !heLimit[0].includes("המשך הרצה") && heLimit[1].includes("המשך הרצה") &&
     ![...enLimit, ...heLimit].some(message => message.includes("private diagnostic sentinel")),

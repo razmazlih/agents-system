@@ -162,10 +162,16 @@ def _failure(error):
     if isinstance(error, AnswerLanguageError):
         return {"code": "verification_failed", "reason": "response_language", "retryable": True,
                 "message": "The model could not answer in the requested language"}
+    if isinstance(error, BudgetExceeded):
+        detail = {"code": "budget_exhausted", "message": "Run reached its model budget or deadline",
+                  "retryable": False}
+        if error.reason in ("task_calls", "task_tokens", "task_cost", "task_time", "context_fit",
+                            "decision_limit", "usage_reservation"):
+            detail["reason"] = error.reason
+        return detail
     failures = (
         (ProviderUnavailable, "model_unavailable", "Requested model route is unavailable", True),
         (ProviderIdentityError, "model_identity_unconfirmed", "The local provider did not confirm the requested model", False),
-        (BudgetExceeded, "budget_exhausted", "Run reached its model budget or deadline", False),
         (TimeoutError, "deadline", "Run reached its execution deadline", True),
         (AttemptLimit, "attempt_limit", "A step reached its lifetime attempt limit", False),
         (InvalidReport, "verification_failed", "The model response could not be verified", True),
@@ -444,7 +450,7 @@ class ConversationRuns:
                         or dynamic or tagged):
                     remaining = lifetime - record["usage"].get("elapsed_ms", 0) / 1000
                     if remaining <= 0:
-                        raise BudgetExceeded("The run used its cumulative execution time")
+                        raise BudgetExceeded("The run used its cumulative execution time", reason="task_time")
                     timeout = min(timeout, remaining)
                 # Give the scheduler priority when the shared time limit expires,
                 # even if a provider call also uses the remaining budget as its timeout.

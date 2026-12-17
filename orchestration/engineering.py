@@ -4090,7 +4090,8 @@ class EngineeringRun:
                                              validate=validate, attempts=1)
                 if rejected is not None:
                     raise rejected
-                raise BudgetExceeded("Engineering repair cannot fit the required source and failure evidence. Narrow the requested change or context.")
+                raise BudgetExceeded("Engineering repair cannot fit the required source and failure evidence. "
+                                     "Narrow the requested change or context.", reason="context_fit")
         selected = required | ({row["path"] for row in sources or ()} & set(design.get("source_files", ())))
         if (previous is None and not existing and not sources and browser and browser["server"] == "static"
                 and len(manifest) == 1 and manifest[0].lower().endswith(".html") and not replies

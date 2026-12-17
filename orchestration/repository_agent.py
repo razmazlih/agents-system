@@ -829,7 +829,7 @@ class _Iteration:
 
     def charge_model(self):
         if self.s["model_calls"] >= self.s["limits"]["model_calls"]:
-            raise BudgetExceeded("Repository decision limit reached")
+            raise BudgetExceeded("Repository decision limit reached", reason="decision_limit")
         self.s["model_calls"] += 1
         self.s["inflight_at"] = time.time()
         self.save()
@@ -878,7 +878,7 @@ class _Iteration:
                     and s["review_reason"] != observation.get("repair")):
                 data["correction"]["review"] = s["review_reason"]
         if len(packed(data).encode()) > capacity:
-            raise BudgetExceeded("Insufficient context for this request and its required evidence")
+            raise BudgetExceeded("Insufficient context for this request and its required evidence", reason="context_fit")
         preview = getattr(self.runner.gateway, "request_output_limit", None)
         target = minimum
 

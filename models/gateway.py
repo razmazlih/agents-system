@@ -398,7 +398,7 @@ class Gateway:
             async with asyncio.timeout(budget.deadline - time.monotonic()):
                 await self.refresh_local_models()
         except TimeoutError:
-            raise BudgetExceeded("Task model deadline reached during local model discovery") from None
+            raise BudgetExceeded("Task model deadline reached during local model discovery", reason="task_time") from None
         return await self._generate_adaptive(
             agent, system, prompt, input_bytes, max_output_tokens, budget, requirements,
             json_object, on_delta, strengthen_after, on_status, min_output_tokens, tools, tool_bytes, on_route,
@@ -803,7 +803,7 @@ class Gateway:
                         await self.resources.refresh()
                 except TimeoutError:
                     stage("failed", failure_reason="budget_exceeded", dispatched=False)
-                    raise BudgetExceeded("Task model deadline reached before retry dispatch") from None
+                    raise BudgetExceeded("Task model deadline reached before retry dispatch", reason="task_time") from None
                 verify_identity()
                 renewed = self.resources.recheck(lease)
                 # Retries must still fit the complete envelope agreed at dispatch.
@@ -816,7 +816,7 @@ class Gateway:
             if limitation and requirements and requirements.strength:
                 reason_codes = (*reason_codes, limitation)
             if not attempted():
-                raise BudgetExceeded("The model route attempt limit was reached")
+                raise BudgetExceeded("The model route attempt limit was reached", reason="decision_limit")
             call_bytes = input_bytes + (tool_bytes if use_tools else 0)
             admission = {}
             if native:
@@ -881,7 +881,7 @@ class Gateway:
             except ResourceUnavailable:
                 if time.monotonic() >= budget.deadline:
                     stage("failed", failure_reason="budget_exceeded", dispatched=False)
-                    raise BudgetExceeded("Task model deadline reached in the resource queue") from None
+                    raise BudgetExceeded("Task model deadline reached in the resource queue", reason="task_time") from None
                 if native:
                     verify_identity()
                 stage("failed", failure_reason="local_resources", dispatched=False)
@@ -1012,7 +1012,7 @@ class Gateway:
         required_bytes = input_bytes + (tool_bytes if requirements and requirements.requires_tools else 0)
         input_estimate = self._input_estimate(self.settings.provider, required_bytes)
         if budget.remaining_tokens < input_estimate + floor:
-            raise BudgetExceeded("Task model token limit cannot fit the input and minimum output")
+            raise BudgetExceeded("Task model token limit cannot fit the input and minimum output", reason="task_tokens")
         budget.check(Usage(input_estimate, floor, Decimal(0)))
         routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
                                        min_output, tool_bytes, schema=response_schema is not None)
@@ -1053,7 +1053,7 @@ class Gateway:
         for index in range(2):
             output = min(route.output_limit, budget.remaining_tokens - input_estimate)
             if output < floor:
-                raise BudgetExceeded("Task model token limit reached")
+                raise BudgetExceeded("Task model token limit reached", reason="task_tokens")
             try:
                 result = await self._dispatch_route(
                     route, agent, system, prompt, input_bytes, output, budget, requirements, json_object, on_delta,
@@ -1162,7 +1162,7 @@ class Gateway:
             provider_ms = reply.provider_ms
             response_model = reply.response_model
             if reply.input_tokens > input_estimate or reply.output_tokens > max_output:
-                raise BudgetExceeded("Model usage exceeded the reserved allowance")
+                raise BudgetExceeded("Model usage exceeded the reserved allowance", reason="usage_reservation")
             if (reply.truncated and reply.reasoning_observed and ollama_think not in {None, False}
                     and not published):
                 raise ProviderUnavailable("The model did not finish its answer within the shared thinking allowance",
@@ -1202,7 +1202,7 @@ class Gateway:
                 provider_ms = error.provider_ms
             if actual is not None and (actual.input_tokens > input_estimate or actual.output_tokens > max_output):
                 failure = "budget_exceeded"
-                raise BudgetExceeded("Model usage exceeded the reserved allowance") from None
+                raise BudgetExceeded("Model usage exceeded the reserved allowance", reason="usage_reservation") from None
             if published:
                 raise ModelError("Model answer was interrupted") from None
             raise
@@ -1212,7 +1212,7 @@ class Gateway:
                 raise ModelError("Model answer was interrupted") from None
             if time.monotonic() >= budget.deadline:
                 failure = "budget_exceeded"
-                raise BudgetExceeded("Task model deadline reached") from None
+                raise BudgetExceeded("Task model deadline reached", reason="task_time") from None
             raise ProviderUnavailable("Model provider timed out", reason="timeout") from None
         except BudgetExceeded:
             failure = "budget_exceeded"

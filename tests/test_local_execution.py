@@ -262,6 +262,7 @@ class ChatCallLimitTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("Beginning", json.dumps(receipt))
             if cap == 1:
                 self.assertEqual((run["status"], run["error"]["code"]), ("failed", "budget_exhausted"))
+                self.assertEqual(run["error"]["reason"], "task_calls")
             else:
                 self.assertEqual(run["status"], "completed")
                 self.assertEqual(run["result"]["answer"], "A complete short answer.")

@@ -138,7 +138,7 @@ class ResearchModelBudget(RunBudget):
     def reserve(self, estimate):
         try:
             if self.calls >= self.max_calls:
-                raise BudgetExceeded("Research model call limit reached")
+                raise BudgetExceeded("Research model call limit reached", reason="task_calls")
             super().reserve(estimate)
         except BudgetExceeded:
             self.exhausted = True

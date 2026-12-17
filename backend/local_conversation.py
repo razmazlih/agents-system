@@ -23,7 +23,7 @@ async def run_detached_conversation(gateway, prompt, mode, budget, *, title, rea
     """Only the supplied prompt and local model gateway enter this execution context."""
     seconds = budget.deadline - monotonic()
     if seconds <= 0:
-        raise BudgetExceeded("Task deadline reached")
+        raise BudgetExceeded("Task deadline reached", reason="task_time")
     limits = EngineLimits(max_active=1, max_queued=1, max_depth=4, max_tokens=budget.max_tokens,
                           timeout_seconds=seconds, max_prompt_chars=MAX_PROMPT_CHARS)
     with TemporaryDirectory(prefix="relay-detached-conversation-") as directory:
