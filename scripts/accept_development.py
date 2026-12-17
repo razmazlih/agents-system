@@ -37,6 +37,7 @@ WHEEL_FILENAME = "bottle-0.13.4-py2.py3-none-any.whl"
 WHEEL_URL = "https://files.pythonhosted.org/packages/83/f6/b55ec74cfe68c6584163faa311503c20b0da4c09883a41e8e00d6726c954/" + WHEEL_FILENAME
 MARKER = "Bottle 0.13.4 ready"
 PROJECT = "bottle-acceptance"
+_TEMP_ROOT = Path("/tmp")
 ROUTE = "/api/projects/" + PROJECT + "/engineering"
 FILES = {
     "requirements.txt": "bottle==0.13.4\n",
@@ -142,12 +143,15 @@ class ObservedDelivery(DeliveryService):
         super().__init__()
         self._observation_lock = Lock()
         self.last_url = None
+        self.last_preview = None
         self.publish_count = 0
 
     def publish(self, *args, **kwargs):
         with self._observation_lock:
             result = super().publish(*args, **kwargs)
             self.last_url = result["download_url"]
+            self.last_preview = (self.last_url, kwargs.get("isolated_storage", False), kwargs.get("storage_scope"),
+                                 kwargs.get("service") is not None)
             self.publish_count += 1
             return result
 
@@ -406,7 +410,10 @@ def measure(tier, allow, image, cloud_registry_proxy=False):
     else:
         receipt.update(executed=True, status="FAILED")
         try:
-            with TemporaryDirectory(prefix="relay-env-", dir="/tmp") as directory:
+            # macOS exposes /tmp via a symlink. Pick the physical system temp
+            # parent before creating private state. Broker paths still reject
+            # every symlink supplied by a project or a cache entry.
+            with TemporaryDirectory(prefix="relay-env-", dir=_TEMP_ROOT.resolve(strict=True)) as directory:
                 asyncio.run(exercise(Path(directory), sandbox, tier, image, receipt, proxy=proxy))
             receipt["status"] = "VERIFIED"
         except CriterionFailed as error:

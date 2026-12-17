@@ -51,6 +51,14 @@ def _active_clauses(goal):
             yield clause
 
 
+def interface_ids(goal):
+    """Keep user-named DOM locators distinct from IDs proposed by the implementation."""
+    return list(dict.fromkeys(
+        token[0] for clause in _active_clauses(goal) for token in _HASH_ID.finditer(clause)
+        if not (_PAINT.search(clause) and _HEX_COLOR.fullmatch(token[0]))
+    ))[:20]
+
+
 def submission_targets(goal):
     """Pairs explicitly connected by a submit instruction in the same clause."""
     return {(match["id"], _HASH_ID.search(match["button"])[0])
@@ -163,17 +171,29 @@ class _ButtonMarkup(HTMLParser):
             self.caption.append(data)
 
 
-def retained_button_ids(content, labels):
-    """Match only user-named buttons. The browser must still check each caption and effect."""
-    if not labels or not content or _TEMPLATE.search(content):
-        return {}
+def _safe_button_markup(content):
+    if not content or _TEMPLATE.search(content):
+        return None
     markup = _ButtonMarkup(content)
     try:
         markup.feed(content)
         markup.close()
     except (AssertionError, ValueError):
-        return {}
-    if markup.unsafe or markup.current_button is not None:
+        return None
+    return None if markup.unsafe or markup.current_button is not None else markup
+
+
+def has_observed_button_caption(content, selector, observed):
+    """Match a visible browser observation to a single literal button in this draft."""
+    if not observed or not _HASH_ID.fullmatch(selector) or not (markup := _safe_button_markup(content)):
+        return False
+    identifier = selector[1:]
+    return markup.ids[identifier] == 1 and markup.buttons.get(identifier) == observed
+
+
+def retained_button_ids(content, labels):
+    """Match only user-named buttons. The browser must still check each caption and effect."""
+    if not labels or not (markup := _safe_button_markup(content)):
         return {}
     identifiers = Counter(identifier.casefold() for identifier in markup.ids.elements())
     requested = Counter(" ".join(label.casefold().split()) for label in labels)
@@ -222,8 +242,6 @@ def _value_spans(markup, old, new):
 
 def normalize_generated_button_ids(content, actions, goal):
     """Change case only when the planned click and exact caption identify one button."""
-    if _TEMPLATE.search(content):
-        return content
     used = defaultdict(set)
     captions = defaultdict(set)
     clicked = set()
@@ -244,13 +262,8 @@ def normalize_generated_button_ids(content, actions, goal):
     if not clicked.intersection(captions):
         return content
 
-    markup = _ButtonMarkup(content)
-    try:
-        markup.feed(content)
-        markup.close()
-    except (AssertionError, ValueError):
-        return content
-    if markup.unsafe or markup.current_button is not None or any(count > 1 for count in markup.ids.values()):
+    markup = _safe_button_markup(content)
+    if not markup or any(count > 1 for count in markup.ids.values()):
         return content
     actual = defaultdict(list)
     for identifier in markup.ids:

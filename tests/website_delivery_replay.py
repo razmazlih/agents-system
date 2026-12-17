@@ -17,18 +17,22 @@ from threading import Thread
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import urlsplit
 from zipfile import ZipFile
 
 import httpx
 
 from execution.broker import Broker
-from execution.browser_driver import BROWSER_DRIVER
+from execution.browser import needs_disposable_storage
+from execution.browser_driver import BROWSER_DRIVER, STORAGE_BROWSER_DRIVER
+from execution.delivery import preview_content_policy
 from execution.protocol import digest
 from models.resources import ResourceManager
 from tests.test_hardware_resources import mac
 from scripts.accept_development import services
 from scripts.accept_website import fetch_delivery, need
 from scripts.check_application_preview import chromium_check
+from scripts.static_preview import fetch_static_preview, project_preview_scope
 from scripts.validation_evidence import revision, write_receipt
 from tests.website_delivery_cases import CASES, SHIFT_BROKEN, independent_actions, plan
 
@@ -103,8 +107,11 @@ def provider(case, prompt, source, responses, context=None):
                 evidence = json.loads(failure) if isinstance(failure, str) else failure
                 failed_actions = evidence.get("failed_actions", [])
                 need(case == "shifts" and failed_actions, "missing_runtime_repair_evidence")
-                need(all(row["action"]["selector"] == "#hours" and row["observed_text"] == "0"
-                         for row in failed_actions), "wrong_runtime_repair_evidence")
+                need(all(row.get("observed_text") == "0" and row["action"].get("text") == "8" and (
+                    row["action"]["type"] == "expect_text_exact" and row["action"]["selector"] == "#hours"
+                    or row["action"]["type"] == "click_expect_change" and row["action"]["selector"] == "#save"
+                    and row["action"].get("result_selector") == "#hours"
+                ) for row in failed_actions), "wrong_runtime_repair_evidence")
                 responses.append({"stage": "repair", "failed_actions": failed_actions})
                 if target:
                     need(target == "app.js", "wrong_repair_path")
@@ -130,6 +137,23 @@ def provider(case, prompt, source, responses, context=None):
 class QuietStatic(SimpleHTTPRequestHandler):
     def log_message(self, *_args):
         pass
+
+
+class ReviewedPreview(QuietStatic):
+    """Match the trusted driver server's origin policy on this temporary port."""
+
+    def __init__(self, *args, isolated_storage, **kwargs):
+        self.isolated_storage = isolated_storage
+        super().__init__(*args, **kwargs)
+
+    def end_headers(self):
+        origin = f"http://127.0.0.1:{self.server.server_port}"
+        self.send_header("Content-Security-Policy", preview_content_policy(
+            origin + "/", origin, isolated_storage=self.isolated_storage))
+        self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+        self.send_header("Access-Control-Allow-Origin", "null")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
 
 
 def allowed_files(case, files):
@@ -167,7 +191,8 @@ class ReviewedStaticSandbox:
         spec = json.loads(argv[1])
         need(spec["server"] == "static" and spec["entry"] == ".", "unreviewed_fixture_server")
         driver = {"__name__": "reviewed_website_fixture_driver"}
-        exec(BROWSER_DRIVER, driver)
+        storage = needs_disposable_storage(spec)
+        exec(STORAGE_BROWSER_DRIVER if storage else BROWSER_DRIVER, driver)
         with TemporaryDirectory(prefix="relay-website-stage-") as temporary:
             root = Path(temporary)
             public = root / "source"
@@ -176,7 +201,7 @@ class ReviewedStaticSandbox:
             evidence = root / "evidence"
             evidence.mkdir(mode=0o700)
             driver["EVIDENCE"] = evidence
-            with listening(partial(QuietStatic, directory=public)) as origin:
+            with listening(partial(ReviewedPreview, directory=public, isolated_storage=storage)) as origin:
                 driver["ORIGIN"] = origin
                 deadline = time.monotonic() + 25
                 views = [driver["run_viewport"](self.chromium, width, spec, deadline,
@@ -277,7 +302,11 @@ async def submit_case(relay, delivery, output, case, cli, chromium, receipt, *, 
              "chat_retained_workspace_unavailable_" + submitted.get("delivery_links_error", "unknown"))
         receipt["chat_delivery_links"] = True
         receipt["chat_retained_workspace"] = True
-    exported, _headers = await fetch_delivery(artifact, delivery.last_url)
+    observed = delivery.last_preview
+    builds = (await relay.get(f"/api/projects/{project}/engineering/builds")).raise_for_status().json()
+    scope = project_preview_scope(project, conversation["id"], start["id"], run, events, builds["builds"])
+    exported, policies = await fetch_static_preview(artifact, observed, project, scope)
+    need((policies is not None) == (case == "shifts"), "unexpected_static_storage_policy")
     need(exported.keys() == expected.keys()
          and all(value.strip() == expected[name].strip().encode() for name, value in exported.items()),
          "unexpected_exported_source")
@@ -285,6 +314,15 @@ async def submit_case(relay, delivery, output, case, cli, chromium, receipt, *, 
         raw = (await client.get(artifact["download_url"])).raise_for_status().content
     need(digest(raw) == artifact["sha256"], "saved_archive_digest")
     (output / (case + ".zip")).write_bytes(raw)
+    variants = {}
+    if policies is not None:
+        # Prove both revision-bound reloads and the original no-storage fallback on the same source.
+        host = digest(observed[2].encode("ascii"))[:52]
+        port = urlsplit(artifact["preview_url"]).port
+        opaque = delivery.publish(project, exported)
+        replay, _ = await fetch_delivery({**opaque, "source_sha256": artifact["source_sha256"]}, delivery.last_url)
+        need(replay == exported, "opaque_source_divergence")
+        variants.update(opaque=opaque["preview_url"], storageOrigin=f"http://{host}.localhost:{port}")
     with TemporaryDirectory(prefix="relay-export-") as directory:
         with ZipFile(BytesIO(raw)) as archive:
             need(set(archive.namelist()) == set(exported), "archive_member_inventory")
@@ -294,8 +332,11 @@ async def submit_case(relay, delivery, output, case, cli, chromium, receipt, *, 
         with listening(partial(QuietStatic, directory=directory)) as export_url:
             score = await asyncio.to_thread(chromium_check, BROWSER_SCRIPT, cli, chromium, {
                 "case": case, "preview": artifact["preview_url"], "export": export_url + "/",
-                "actions": independent_actions(case),
+                "actions": independent_actions(case), **variants,
             })
+    targets = ("preview", "export", "opaque") if variants else ("preview", "export")
+    need(sorted((r["target"], r["width"]) for r in score["observations"])
+         == sorted((target, width) for target in targets for width in (390, 1280)), "browser_matrix")
     if case == "shifts":
         screenshot = base64.b64decode(score.pop("shiftPreview"), validate=True)
         need(screenshot.startswith(b"\x89PNG\r\n\x1a\n"), "preview_screenshot_format")

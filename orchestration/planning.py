@@ -32,7 +32,7 @@ class EngineLimits:
         bounds = {
             "max_active": (1, 16), "max_queued": (0, 128), "max_workers": (1, 8),
             "max_depth": (1, 4), "max_nodes": (2, 16), "max_retries": (0, 2),
-            "max_tokens": (1, 256_000), "max_prompt_chars": (1, 16_000),
+            "max_tokens": (1, 512_000), "max_prompt_chars": (1, 16_000),
         }
         for key, (low, high) in bounds.items():
             value = getattr(self, key)

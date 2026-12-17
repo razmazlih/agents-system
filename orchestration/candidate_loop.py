@@ -202,7 +202,7 @@ def _progress_change(best, progress, previous, current):
 
 
 async def verify_candidates(edits, *, base, verify, repair, recover, blocker, failure_text, emit, node_id,
-                            state=None, persist=None, describe_setback=None):
+                            state=None, persist=None, describe_setback=None, recheck=None):
     """Keep the staged source and failure evidence across a transient interruption."""
     if state is None:
         state = {"version": 2, "base": base, "edits": edits, "checked": [], "best": [-1, -1, 0],
@@ -254,10 +254,13 @@ async def verify_candidates(edits, *, base, verify, repair, recover, blocker, fa
         state["strategy_switches"] += 1
         state["switch_reason"] = reason
 
+    def checks():
+        return len(state["checked"]) + int(bool(state.get("rechecked")))
+
     while True:
         staged = False
         if state["failure"] is not None:
-            if len(state["checked"]) >= MAX_CHECKS:
+            if checks() >= MAX_CHECKS:
                 raise exhausted("check_limit")
             if state["non_improving"] >= MAX_NON_IMPROVING_CHECKS:
                 raise exhausted("no_progress")
@@ -314,7 +317,7 @@ async def verify_candidates(edits, *, base, verify, repair, recover, blocker, fa
             continue
         if staged:
             save()
-        emit("run.stage", {"stage": "verify", "node_id": node_id, "attempt": len(state["checked"]) + 1})
+        emit("run.stage", {"stage": "verify", "node_id": node_id, "attempt": checks() + 1})
         result = await verify(state["edits"])
         if type(result.get("ok")) is not bool:
             raise ExecutionError("invalid_evidence", "The broker did not report whether verification passed")
@@ -323,11 +326,23 @@ async def verify_candidates(edits, *, base, verify, repair, recover, blocker, fa
             return {"evidence": result, "edits": state["edits"]}
         if error := blocker(result):
             raise error
+        failure = failure_text(result)
+        if recheck and checks() == 0 and MAX_CHECKS > 1:
+            # One corroborating run of the unchanged first draft. A failed
+            # alternative cannot replace the original diagnostic or its score.
+            proof = await recheck(state["edits"], failure)
+            if proof is not None:
+                state["rechecked"] = True
+                if type(proof.get("ok")) is not bool:
+                    raise ExecutionError("invalid_evidence", "Missing corroborating verification result")
+                if proof["ok"]:
+                    return {"evidence": proof, "edits": state["edits"]}
+                if error := blocker(proof):
+                    raise error
         progress = list(check_progress(result))
         observation = _observation(result, progress)
         marker = _failure_marker(result, observation["profile"])
         best_marker = state.get("best_marker")
-        failure = failure_text(result)
         anchor = state.pop("repair_anchor", None)
         change = _progress_change(state["best"], progress, best_marker, marker)
         if change > 0:
@@ -337,7 +352,7 @@ async def verify_candidates(edits, *, base, verify, repair, recover, blocker, fa
             # Spend the next existing repair differently, before the second
             # setback exhausts the budget. Never count a switch we cannot use.
             if (anchor and marker and best_marker and state["strategy_switches"] < len(RECOVERY_STRATEGIES)
-                    and len(state["checked"]) + 1 < MAX_CHECKS and state["repair_attempts"] < MAX_REPAIR_ATTEMPTS
+                    and checks() + 1 < MAX_CHECKS and state["repair_attempts"] < MAX_REPAIR_ATTEMPTS
                     and state["non_improving"] < MAX_NON_IMPROVING_CHECKS):
                 if change < 0:
                     switch("verification_regression")

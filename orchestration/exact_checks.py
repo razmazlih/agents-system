@@ -36,6 +36,40 @@ def arithmetic_result(goal: str) -> Fraction | None:
     return calculation.value if calculation else None
 
 
+_OPERAND = r"[-−]?[0-9]+(?:\.[0-9]+)?"
+_PLAIN_BINARY = re.compile(
+    rf"{_OPERAND}(?: *[+−*/×÷-] *| +(?:plus|minus|times|multiplied by|divided by|"
+    rf"ועוד|פלוס|פחות|מינוס|כפול|חלקי) +){_OPERAND}",
+    re.I,
+)
+
+
+def contradictory_equation(answer: str) -> dict[str, str] | None:
+    """Report an internal mismatch only. Neither operand is evidence for the user's question."""
+    if len(answer) > 256:
+        return None
+    # Require the entire answer so quoted examples, conditions and corrections
+    # cannot be mistaken for assertions. Keep the parser's date/identifier guards.
+    left, _, right = answer.rstrip(" \r\n").partition("=")
+    expression, reported = left.rstrip(" "), right.lstrip(" ")
+    if not _PLAIN_BINARY.fullmatch(expression) or not _RESULT.fullmatch(reported):
+        return None
+    expected = arithmetic_result(expression)
+    if expected is None:
+        return None
+    try:
+        actual = Fraction(reported.replace("−", "-"))
+    except ZeroDivisionError:
+        return None
+    if actual == expected:
+        return None
+    # A decimal or integer may be rounded. Only compare it when the exact result
+    # fits its displayed precision. An explicit fraction already states an exact ratio.
+    if "/" not in reported and (expected * 10 ** len(reported.partition(".")[2])).denominator != 1:
+        return None
+    return {"expression": expression, "reported": reported, "expected": str(expected)}
+
+
 _PRICE = r"(?:\$(?P<{name}_symbol>[0-9]{{1,7}}(?:\.[0-9]{{1,2}})?)|(?P<{name}_words>[0-9]{{1,7}}(?:\.[0-9]{{1,2}})?) dollars?)"
 _ITEM = r"(?:an? |the )?(?P<{name}>[a-z][a-z0-9_]{{0,39}})"
 _PRICE_DIFFERENCE = re.compile(
@@ -246,7 +280,9 @@ def _valid_scalar(kind: str, value: str) -> bool:
 _COMMAND = re.compile(r"(?:^|(?<=[.!?,;\n]))[ \t]*(?:please\s+)?"
                       r"(give|return|reply|answer|respond|output|express|classify|"
                       r"ענה|עני|החזר|החזירי|כתוב|כתבי|השב|השיבי|סווג)\b", re.I)
-_QUOTED = re.compile(r'```[\s\S]*?(?:```|$)|"[^"\n]*"|“[^”\n]*”|`[^`\n]*`|(?<!\w)\'[^\'\n]*\'(?!\w)')
+_QUOTED = re.compile(
+    r'```[\s\S]*?(?:```|$)|`[^`\n]*`|(?m:^[ \t]*>.*$)|“[^”]*”|‘[^’]*’|'
+    r'(?<!\w)(?:"[^"]*"|\'[^\']*\'|״[^״]*״|«[^»]*»)(?!\w)')
 _EXCLUSIVE = re.compile(r"\b(?:only|alone|just|exactly|without (?:any )?(?:prose|explanation))\b|"
                         r"\b(?:one|a single) word\b|בלבד|(?:^|\s)רק\s|במילה אחת|ללא (?:הסבר|מלל)", re.I)
 _SHAPES = {
@@ -321,6 +357,46 @@ def asks_for_single_value(goal: str) -> bool:
                              clause, re.I)):
             return True
     return False
+
+
+def instruction_text(goal: str) -> str:
+    """Exclude quoted examples, Markdown blockquotes and code from output directives."""
+    return _QUOTED.sub(" ", goal)
+
+
+_WORD_LIMIT = re.compile(
+    r"\b(?:(?:at most|up to|no more than|עד|לכל היותר)\s+([1-9]\d{0,2})\s+(?:words|מילים)"
+    r"|([1-9]\d{0,2})\s+words (?:or (?:fewer|less)|maximum|max))\b", re.I)
+_OUTPUT_REQUEST = re.compile(
+    r"^(?:please\s+)?(?:write|summari[sz]e|reply|answer|respond|explain|describe|give|use|"
+    r"ת?כתוב|ת?כתבי|ת?סכ(?:ם|מי)|ת?ענה|עני|השב|השיבי|הסבר|[תה]סביר\w*|נסח\w*|נמק\w*|תן|תני)\b", re.I)
+
+
+def response_word_limit(goal: str) -> int | None:
+    """Recognize a single, unconditional upper bound on the entire reply."""
+    text = instruction_text(goal)
+    bounds = list(_WORD_LIMIT.finditer(text))
+    if len(bounds) != 1:
+        return None
+    match = bounds[0]
+    clause = re.split(r"[.!?;\n]", text[:match.start()])[-1].strip()
+    # Stop at a separate data block. A multi-part assignment may impose
+    # different bounds on individual sections.
+    tail = re.split(r"\n(?=\s*(?:[^:\n]{1,50}:|[-•*]\s))", text[match.end():], maxsplit=1)[0].strip()
+    if (clause and not _OUTPUT_REQUEST.match(clause) and clause.casefold() != "in"
+            or clause.isascii() and clause and not _OUTPUT_REQUEST.fullmatch(clause)
+            and not re.search(r"(?:\b(?:in|using|of)|,)$", clause, re.I)
+            or re.search(r"\b(?:if|unless|otherwise|each|per|אם|אחרת|לכל|בכל)\b", clause + " " + tail, re.I)
+            or re.search(r"[.!?;]\s*\w|\b(?:and then|followed by|then|also|אחר כך|ולאחר מכן|וגם)\b", tail, re.I)
+            or any(_OUTPUT_REQUEST.match(part.strip()) for part in re.split(r",|\band\b", tail, flags=re.I)[1:])
+            or tail and tail[0] not in ".,;!?-–—"):
+        return None
+    return int(match[1] or match[2])
+
+
+def response_word_count(answer: str) -> int:
+    """Count written tokens separated by whitespace. Ignore bullets and standalone punctuation."""
+    return sum(bool(re.search(r"\w", token)) for token in answer.split())
 
 
 def inconsistent_integer_check(check: str, answer: str) -> bool:

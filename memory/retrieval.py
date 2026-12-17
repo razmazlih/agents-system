@@ -6,12 +6,26 @@ from collections import Counter, defaultdict
 
 WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 _HEBREW_MARKS = re.compile(r"[\u0591-\u05bd\u05bf-\u05c2\u05c4-\u05c5\u05c7]")
+_HEBREW_WORD = re.compile(r"[\u05d0-\u05ea]+")
+_HEBREW_PREFIXES = frozenset("והבכלמש")
 QUESTION_WORDS = frozenset("can could does did has have how should was were what when where which who will why would "
                            "איזה איך כיצד מתי האם למה מדוע".split())
 STOPWORDS = frozenset(
     "a an and are as at be by for from in is it of on or that the this to with "
     "את על של עם או היא הוא גם אם זה זו כי מה לא כל אל".split()
 )
+
+
+def term_variant(word):
+    """One weak prefix or plural match, shared by ranking and passage selection."""
+    if len(word) >= 5 and word[0] in _HEBREW_PREFIXES and _HEBREW_WORD.fullmatch(word):
+        return word[1:]
+    if len(word) >= 5 and word.isascii() and word.isalpha():
+        if word.endswith("ies"):
+            return word[:-3] + "y"
+        if word.endswith("s") and not word.endswith(("ss", "us", "is")):
+            return word[:-1]
+    return None
 
 
 def tokens(text):

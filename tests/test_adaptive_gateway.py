@@ -38,7 +38,7 @@ def native(model, content="answer"):
                 prompt_eval_count=5, eval_count=3)
 
 
-def make_gateway(handler, *, available=45_000, env=None, selection_path=None, tools=False, pinned_model=None,
+def make_gateway(handler, *, available=45_000, total=65_536, env=None, selection_path=None, tools=False, pinned_model=None,
                  loaded=(), installed=None):
     def transport_handler(request):
         if request.url.path == "/api/tags":
@@ -57,7 +57,7 @@ def make_gateway(handler, *, available=45_000, env=None, selection_path=None, to
     manager = ResourceManager(
         mode="balanced", context_limit=4096, parallel_limit=1,
         probe=lambda: Hardware("Darwin", "arm64", logical_cores=16, unified_memory=True,
-                               ram_total_mib=65536, ram_available_mib=available, thermal="nominal",
+                               ram_total_mib=total, ram_available_mib=available, thermal="nominal",
                                gpus=(GPU("fixture", "metal"),)),
         inventory=OllamaInventory("http://127.0.0.1:11434/v1", transport),
     )
@@ -245,6 +245,63 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
             result = await self.generate(gateway, requirements=retry)
             self.assertEqual((result.model, requests[-1]["keep_alive"]), (STRONG, expected))
 
+    async def test_context_planning_reobserves_expired_residency_before_dropping_evidence(self):
+        from orchestration.model_requirements import refresh_context
+
+        loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,
+                   "context_length": 4096}]
+        gateway = make_gateway(lambda _: self.fail("Sizing cannot dispatch inference"),
+                               available=19_000, loaded=loaded, pinned_model=STRONG)
+        budget = RunBudget()
+
+        def limit():
+            return gateway.request_output_limit("engineer", RouteRequest("coding"), 1700, 3600, budget, minimum=1024)
+
+        await gateway.refresh_local_models()
+        original = limit()
+        self.assertGreater(original, 0)
+        gateway.resources._refreshed_at -= 10
+        self.assertEqual(limit(), 0)
+        await refresh_context(gateway, budget)
+        self.assertEqual(limit(), original)
+        self.assertFalse(gateway.resources.planning_refresh_due)
+        loaded.clear()
+        gateway.resources._refreshed_at -= 10
+        await refresh_context(gateway, budget)
+        self.assertEqual(limit(), 0)
+        self.assertEqual(budget.calls, 0)
+
+    async def test_grounding_schema_is_sized_with_fresh_residency_and_keeps_the_veto(self):
+        from types import SimpleNamespace
+        from orchestration.answer_review import GROUNDING
+
+        sent = []
+
+        def handler(payload):
+            sent.append(payload)
+            # A provider can ignore constrained decoding. Keep the veto
+            # without accepting its invented evidence as a record.
+            raw = json.dumps({"grounding": "fail", "issue": {
+                "kind": "unsupported", "claim": "installed", "evidence": "invented record"}})
+            return httpx.Response(200, json=native(payload["model"], raw))
+
+        loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,
+                   "context_length": 4096}]
+        gateway = make_gateway(handler, available=19_000, loaded=loaded, pinned_model=STRONG)
+        runner = AdaptiveRun(AgentRegistry.load(), gateway, None, EngineLimits())
+        await gateway.refresh_local_models()
+        gateway.resources._refreshed_at -= 10
+        result = await runner._assess(SimpleNamespace(id="answer"), [GROUNDING],
+                                      "Check the record.\nHardware was ordered.", "It was installed.",
+                                      RunBudget(), lambda *_: None, history=[], sources=[], replies=[],
+                                      strength="medium", risk="records")
+        self.assertEqual(len(sent), 1)
+        self.assertIsInstance(sent[0]["format"], dict)
+        self.assertEqual(sent[0]["format"]["required"], ["grounding"])
+        self.assertTrue(result.rejected)
+        self.assertFalse(result.conforms)
+        self.assertEqual(result.issue, {"kind": "unsupported", "claim": "installed"})
+
     async def test_warm_route_satisfies_routine_action_without_unnecessary_thinking(self):
         requests = []
         loaded = [{"name": STRONG, "size": 18_800_000_000, "size_vram": 18_800_000_000,
@@ -260,6 +317,27 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
             generation = await self.generate(gateway, requirements=requirement)
             self.assertEqual((generation.model, generation.routing), (STRONG, ("warm_fit",)))
         self.assertTrue(all(payload.get("think") is False for payload in requests))
+
+    async def test_native_prose_sampling_matches_receipt_and_does_not_override_structured_or_software_calls(self):
+        from orchestration.model_requirements import depth_receipt
+
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"], "{}" if "format" in payload else "answer"))
+
+        gateway = make_gateway(handler)
+        for route, expected in (
+                (RouteRequest("conversation", language="he"), 0.25),
+                (RouteRequest("analysis", language="he", action="repair"), 0.25),
+                (RouteRequest("conversation", language="en"), None),
+                (RouteRequest("coding", language="he"), None),
+                (RouteRequest("structured", language="he", action="review", requires_structured=True), 0.1)):
+            with self.subTest(route=route):
+                reply = await self.generate(gateway, requirements=route, json_object=route.requires_structured)
+                self.assertEqual(requests[-1]["options"].get("temperature"), expected)
+                self.assertEqual(depth_receipt(reply, route).get("temperature"), expected)
 
     async def test_quick_software_design_prefers_a_coding_profile_when_it_fits(self):
         warm = [{"name": LIGHT, "size": 4_700_000_000, "size_vram": 4_700_000_000,
@@ -383,8 +461,97 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
                                               {"recent": [], "artifact": None})
         self.assertEqual(decision, ("edit", "current"), error)
         self.assertEqual(requests[0]["format"], "json")
+        # Disambiguating an actual page operation from a new build must
+        # never lose the middle of a directive to a shortened prompt.
+        decision, _, error = await _classify(gateway, JobCapacity(limits), limits, None, "אבג" * 1200,
+                                              {"recent": [], "artifact": None}, complete=True)
+        self.assertIsNone(decision)
+        self.assertIn("cannot fit", error)
+        self.assertEqual(len(requests), 1)
         with self.assertRaises(InvalidReport):
             parse_delivery_decision('{"intent":"edit","target":"current","approved":true}')
+
+    async def test_wide_context_dispatch_sizes_the_window_and_still_checks_resources(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload["options"])
+            return httpx.Response(200, json=native(payload["model"], "{}"))
+
+        env = {"MODEL_CONTEXT_TOKENS": "262144", "MODEL_EDIT_OUTPUT_TOKENS": "24576"}
+        route = RouteRequest("structured", domain="software", action="implementation", requires_structured=True)
+        for available, model_limit, length, output, expected in (
+            (45_000, 262_144, 100, 256, 8192),
+            (45_000, 262_144, 15_000, 24_576, 65_536),
+            (45_000, 262_144, 52_000, 24_576, 76_640),
+            (110_000, 262_144, 245_000, 24_576, 262_144),
+            (110_000, 32_768, 18_000, 24_576, 32_768),
+            (45_000, 262_144, 245_000, 256, None),
+        ):
+            with self.subTest(available=available, model_limit=model_limit, length=length):
+                gateway = make_gateway(handler, env=env, pinned_model=STRONG,
+                                       available=available, total=65_536 if available < 50_000 else 131_072,
+                                       installed=[{"name": STRONG, "size": 18_800_000_000,
+                                                   "details": {"context_length": model_limit},
+                                                   "capabilities": ["completion"]}])
+                gateway.resources.context_limit = 262_144
+                budget = RunBudget(max_tokens=512_000)
+                args = dict(agent="engineer", requirements=route, budget=budget)
+                await gateway.refresh_local_models()
+                plan = gateway.request_output_limit(**args, input_bytes=length, max_output=output, minimum=256)
+                count = len(requests)
+                call = gateway.generate(**args, system="", prompt="x" * length,
+                                        max_output_tokens=output, min_output_tokens=256)
+                if expected is None:
+                    self.assertEqual(plan, 0)
+                    with self.assertRaises(ProviderUnavailable):
+                        await call
+                    self.assertEqual(len(requests), count)
+                else:
+                    reply = await call
+                    self.assertEqual(reply.context_tokens, expected)
+                    self.assertEqual(requests[-1]["num_ctx"], expected)
+                    self.assertEqual(requests[-1]["num_predict"], plan)
+                    self.assertEqual(plan, min(output, expected - length - 64))
+
+    async def test_operator_edit_window_is_bounded_by_route_context_and_reserve(self):
+        requests = []
+
+        def handler(payload):
+            requests.append(payload)
+            return httpx.Response(200, json=native(payload["model"], "{}"))
+
+        route = RouteRequest("structured", domain="software", action="implementation", requires_structured=True)
+        env = {"MODEL_CONTEXT_TOKENS": "24576", "MODEL_EDIT_OUTPUT_TOKENS": "16384"}
+        gateway = make_gateway(handler, env=env, pinned_model=STRONG)
+        gateway.resources.context_limit = 24576
+        await gateway.refresh_local_models()
+        budget = RunBudget(max_tokens=96_000)
+        args = dict(agent="engineer", requirements=route, budget=budget)
+        self.assertEqual(gateway.edit_allowance("plan", "build", None, budget, reserve=8000), 16384)
+        self.assertEqual(gateway.request_output_limit(**args, input_bytes=9, max_output=16384, minimum=256), 16384)
+        reply = await gateway.generate(**args, system="plan", prompt="build", max_output_tokens=16384,
+                                       min_output_tokens=256)
+        self.assertEqual(requests[0]["options"]["num_predict"], reply.output_limit)
+        self.assertEqual(reply.output_limit, 16384)
+        self.assertEqual(gateway.request_output_limit(**args, input_bytes=20000, max_output=16384,
+                                                      minimum=256), 24576 - 20000 - 64)
+        schema = {"type": "object"}
+        small = RunBudget(max_tokens=13000)
+        self.assertEqual(gateway.edit_allowance("s", "א", schema, small, reserve=8000),
+                         5000 - 64 - 3 - len('{"type":"object"}'))
+        ordinary = make_gateway(handler)
+        self.assertEqual(ordinary.edit_allowance("", "", None, budget, reserve=8000), 3600)
+        for instance, request, tokens in ((ordinary, route, 8193), (gateway, route, 16385),
+                                          (gateway, RouteRequest("conversation"), 8193),
+                                          (gateway, RouteRequest("structured", action="intent"), 8193)):
+            self.assertEqual(instance.request_output_limit("engineer", request, 2, tokens, budget), 0)
+            with self.assertRaises(ModelError):
+                await instance.generate(agent="engineer", system="s", prompt="p", budget=budget,
+                                        requirements=request, max_output_tokens=tokens)
+        self.assertEqual(len(requests), 1)
+        with self.assertRaises(ValueError):
+            make_gateway(handler, env={"MODEL_EDIT_OUTPUT_TOKENS": "24577"})
 
     async def test_schema_preview_and_dispatch_agree_on_pinned_utf8_context(self):
         requests = []
@@ -631,6 +798,36 @@ class AdaptiveGatewayTests(unittest.IsolatedAsyncioTestCase):
     async def generate(self, gateway, **kwargs):
         return await gateway.generate(agent="manager", system="Synthetic.", prompt="Fixture.",
                                       budget=RunBudget(), **kwargs)
+
+    async def test_native_residency_credit_requires_the_window_sent_to_ollama(self):
+        sent = []
+
+        def handler(payload):
+            sent.append(payload["options"]["num_ctx"])
+            return httpx.Response(200, json=native(STRONG))
+
+        # At 21,000 MiB free there is room for a fresh workspace, but
+        # not for a different context with only disk-weight credit.
+        for window, free, expected in ((4096, 21000, []), (8192, 21000, [8192]), (4096, 35000, [4096])):
+            with self.subTest(window=window, available=free):
+                sent.clear()
+                tag = dict(name=STRONG, size=17000 << 20, capabilities=["completion"],
+                           details={"context_length": window})
+                loaded = dict(tag, size=31000 << 20, size_vram=31000 << 20, context_length=8192, runner="mlx")
+                gateway = make_gateway(handler, available=free, pinned_model=STRONG, installed=[tag],
+                                       loaded=[loaded], env={"MODEL_CONTEXT_TOKENS": "8192"})
+                gateway.resources.context_limit = 8192
+                budget = RunBudget()
+                request = dict(agent="manager", prompt="Fixture.", system="Synthetic.", budget=budget,
+                               max_output_tokens=64, requirements=RouteRequest("conversation"))
+                if expected:
+                    await gateway.generate(**request)
+                else:
+                    with self.assertRaises(ProviderUnavailable) as error:
+                        await gateway.generate(**request)
+                    self.assertEqual(error.exception.reason, "local_resources")
+                self.assertEqual(sent, expected)
+                self.assertEqual((budget.calls, budget.reserved_tokens), (len(expected), 0))
 
     async def test_no_route_reports_the_preflight_rejection_without_dispatch(self):
         catalog = json.dumps([dict(name=LIGHT, capabilities=["conversation"], quality=100, latency_ms=60_000,
@@ -1413,6 +1610,45 @@ class SingleMachineGatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(result.text), {"answer": "ready"})
             self.assertIs(self.calls[-1]["think"], expected)
 
+    async def test_structured_retry_reuses_only_matching_in_run_budget_evidence(self):
+        self.models[0]["digest"] = "1" * 64
+        self.show_details["thinking"] = {"values": [False, "low", "medium", "high"], "default": "medium"}
+        gateway = self.gateway(pinned_model=self.model)
+        budget = RunBudget(max_tokens=48000)
+        self.exhaust_thinking = True
+        self.reply_text = '{"action":"verify"}'
+
+        async def ask(ledger=budget, action="repair", strength="medium", output=900):
+            request = RouteRequest("structured", domain="software", requires_structured=True, action=action,
+                                   strength=strength, complexity="complex")
+            return await gateway.generate(agent="manager", system="Return one action", prompt="Inspect the result",
+                                          budget=ledger, requirements=request, json_object=True, max_output_tokens=output)
+
+        await ask()
+        self.assertEqual([r["think"] for r in self.calls], ["low", False])
+        repeat = await ask()
+        self.assertEqual([r["think"] for r in self.calls], ["low", False, False])
+        self.assertEqual((budget.calls, repeat.reasoning_requested, repeat.reasoning_applied), (3, "low", "none"))
+        self.assertIn("reasoning_budget", repeat.routing)
+        self.exhaust_thinking = False
+        await ask(action="review")
+        await ask(output=1800)
+        await ask(strength="deep", output=1800)
+        await ask(RunBudget())
+        self.assertEqual([r["think"] for r in self.calls[3:]], ["low", "low", "medium", "low"])
+
+        from types import SimpleNamespace
+        from orchestration.repository_agent import _CallBudget
+
+        limits = {"model_calls": 9}
+        state = {"stage": "act", "strategy": "reviewed", "model_calls": 8, "limits": limits}
+        cursor = SimpleNamespace(s=state, budget=budget, user_context=[])
+        await ask(_CallBudget(cursor), output=1800)
+        state["model_calls"] = 7
+        await ask(_CallBudget(cursor), output=1800)
+        self.assertEqual([r["think"] for r in self.calls[-2:]], [False, "low"])
+        self.assertEqual(limits, {"model_calls": 9})
+
     async def test_depth_reaches_advertised_wire_controls_and_records_actual_receipt(self):
         tag = self.models[0]
         tag["digest"] = "1" * 64
@@ -1649,6 +1885,46 @@ class LocalModelBoundaryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((detail["context_tokens"], detail["profile_evidence"]), (8192, "uncatalogued"))
             self.assertIs(detail["resident_before_dispatch"], False)
             self.assertGreaterEqual(detail["resource_wait_ms"], 0)
+
+    async def test_reviewer_protocol_failures_change_only_the_comparable_review_route(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from orchestration.answer_review import GROUNDING
+        from orchestration.model_requirements import action_route
+
+        gateway = Gateway.from_env(self.env)
+        runner = AdaptiveRun(AgentRegistry.load(), gateway, None, EngineLimits())
+        goal = "Read this record and check the outcome."
+        route = action_route("structured", goal, action="review", strength="medium", complexity="complex",
+                             reasoning=False, structured=True)
+
+        async def call(request=route):
+            return await gateway.generate(agent="manager", system="Check the outcome", prompt=goal,
+                                          requirements=request, budget=RunBudget())
+
+        first = await call()
+        for altered in (dict(truncated=True), dict(simulated=True), dict(estimated=True),
+                        dict(inventory_digest="4" * 64), dict(response_model="fixture:unexpected")):
+            sample = replace(first, **altered)
+            gateway.record_verified_outcome(sample, passed=False)
+            gateway.record_proposal_validation(sample, accepted=False)
+        self.assertIsNone(gateway._evidence.quality(first.evidence_key))
+        self.assertIsNone(gateway._evidence.acceptance(first.evidence_key))
+
+        # The loopback peer sends valid JSON of the wrong schema. It cannot
+        # gain or lose factual credit by agreeing with the candidate.
+        for _ in range(5):
+            result = await runner._assess(SimpleNamespace(id="answer"), [GROUNDING], goal,
+                                          "A sample conclusion", RunBudget(), lambda *_: None,
+                                          history=[], sources=[], replies=[], strength="medium")
+            self.assertFalse(result.verdicts)
+            self.assertEqual(self.calls[-1], "fixture:small")
+        self.assertEqual(gateway._evidence.acceptance(first.evidence_key), 0)
+        self.assertIsNone(gateway._evidence.quality(first.evidence_key))
+        self.assertEqual((await call()).model, "fixture:large")
+        for request in (replace(route, action="answer"), replace(route, language="he"),
+                        replace(route, strength="deep")):
+            self.assertEqual((await call(request)).model, "fixture:small")
 
     async def test_validated_proposals_have_separate_digest_and_protocol_scoped_history(self):
         # Both peers can produce JSON. Only one has a history of rejected

@@ -7,7 +7,7 @@ import { messageMemory } from "./message-memory.js";
 import { depthLabel, depthSlider } from "./strength.js";
 import { actions, button, el, field, statusMessage } from "./dom.js";
 import { api, apiResponse, badge, notify, safe, t } from "./app.js";
-import { chatModeChoices, currentStage, executionPlan, modeLabels, verificationSummary } from "./plan.js";
+import { chatModeChoices, currentStage, executionPlan, modeLabels, updatePlanStrip, verificationSummary } from "./plan.js";
 import { memorySources } from "./knowledge-memory.js";
 import { projectInstructions, repositoryProgress, repositoryReview } from "./repository.js";
 import { engineeringDeliveryLinks } from "./engineering.js";
@@ -28,6 +28,10 @@ function projectRunLabel(mode, projectName) {
 
 function routingFailure(code) {
   switch (code) {
+    case "project_changed": return t("The project changed. Load the latest version and review your draft before sending it again.",
+      "הפרויקט השתנה. טענו את הגרסה העדכנית ובדקו את הטיוטה לפני שתשלחו אותה שוב.");
+    case "project_busy": return t("Another chat is updating this project. Your draft is saved. Reload after the update.",
+      "שיחה אחרת מעדכנת את הפרויקט. הטיוטה נשמרה. אפשר לטעון את הגרסה העדכנית בסיום העדכון.");
     case "execution_not_configured": return t(
       "Building or editing a project needs a Relay instance with an execution broker and a real local model. Your draft is still here.",
       "כדי לבנות או לערוך פרויקט צריך להפעיל את Relay עם שירות ביצוע מבודד ומודל מקומי אמיתי. הטיוטה שלך עדיין כאן.",
@@ -153,7 +157,8 @@ const empty = (en, he) => el("p", { class: "muted" }, t(en, he));
 
 export function conversationsPage(
   view,
-  { project, chooseProject, choose, titles, agents, saved, session, rail, historyRail = rail, titleSlot, closeDrawer, openSidebar, isSessionCurrent, routeConversation = () => {} },
+  { project, chooseProject, openStartedProject, openQuickStart, projectLabel, choose, titles, agents, saved, session, rail,
+    historyRail = rail, titleSlot, closeDrawer, openSidebar, isSessionCurrent, routeConversation = () => {} },
 ) {
   if (session.role === "viewer") {
     view.append(
@@ -190,6 +195,7 @@ export function conversationsPage(
     el("summary", {}, t("Project tools", "כלי הפרויקט")), el("div", {}, environment, application));
   let turn;
   const base = "projects/" + route(project) + "/conversations";
+  const trackProject = project !== "default" && session.features?.quick_start;
   const read = (path, signal = page.signal, diagnosticOrigin) =>
     api(path, "GET", undefined, signal, {diagnosticOrigin});
   const projects = el("div", { class: "chat-projects" });
@@ -303,6 +309,10 @@ export function conversationsPage(
       if (page.signal.aborted) return;
     }
     projectName = selectedProject?.title ?? project;
+    if (projectLabel && /^quick-[0-9a-f]{32}$/.test(project)) {
+      projectLabel.textContent = projectName;
+      projectLabel.title = project;
+    }
     const picker = el("div", {class:"chat-project-choices", role:"group",
       "aria-label":t("Saved projects", "פרויקטים שמורים")});
     const searchLabel = t("Filter loaded projects", "סינון הפרויקטים שנטענו");
@@ -357,7 +367,8 @@ export function conversationsPage(
             else chooseProject(item.id);
           }},
           icon("workspace", "chat-icon"),
-          el("bdi", {dir:"auto"}, item.title),
+          el("bdi", {dir:"auto"}, ordered.some(other => other.id !== item.id && other.title === item.title)
+            ? item.title + " · " + (item.id.startsWith("quick-") ? item.id.slice(-8) : item.id) : item.title),
           current ? lineIcon("m5 12 4 4L19 6") : null);
       }));
       noMatches.hidden = !query || matches.length > 0;
@@ -378,6 +389,11 @@ export function conversationsPage(
       "details",
       { class: "conversation-create", open: !selectedProject },
       el("summary", {}, t("New project", "פרויקט חדש")),
+      session.features?.quick_start ? button(t("Quick Start · describe what to build", "התחלה מהירה · תארו מה לבנות"), () => {
+        projectMenu.hidePopover();
+        if (project === "default") newChat.click();
+        else openQuickStart();
+      }) : null,
       el(
         "form",
         {
@@ -403,6 +419,26 @@ export function conversationsPage(
       ),
     );
     projects.replaceChildren(searchField, picker, noMatches, moreProjects, create);
+    if (selectedProject && session.features?.project_rename) {
+      const name = el("input", {required:true, maxlength:100, dir:"auto", value:projectName});
+      const save = submitButton("Save name", "שמירת השם");
+      const rename = el("details", {class:"conversation-create"},
+        el("summary", {}, t("Rename project", "שינוי שם הפרויקט")),
+        el("form", {class:"form", onsubmit:safe(async () => {
+          if (save.disabled || !name.value.trim()) return;
+          save.disabled = true;
+          try {
+            await api("projects/" + route(project) + "/rename", "POST",
+              {title:name.value.trim(), expected_title:projectName});
+            if (page.signal.aborted) return;
+            projectMenu.hidePopover();
+            await loadProjects();
+          } finally {
+            save.disabled = false;
+          }
+        })}, field(t("New project name", "שם חדש לפרויקט"), name), save));
+      projects.append(rename);
+    }
     if (selectedProject && titles.tools && session.features?.engineering)
       projects.append(button(t("Open code and files", "פתיחת קוד וקבצים"), () => choose("tools","source"), "project-link"));
     projectTools.hidden = !selectedProject || !(application || environment);
@@ -424,6 +460,13 @@ export function conversationsPage(
     items = pageItems;
     hasMoreConversations = items.length === 100;
     newChat.disabled = false;
+    // Resume the most recent project chat after a restart.
+    // Explicit New Chat uses null and must always keep its empty draft.
+    const initial = saved.conversation === undefined && /^quick-[0-9a-f]{32}$/.test(project) && items[0];
+    if (initial) {
+      saved.conversation = initial.id;
+      routeConversation(true);
+    }
     await showConversation(saved.conversation ?? null);
   }
 
@@ -481,7 +524,9 @@ export function conversationsPage(
     saved.conversation = id;
     if (focus) routeConversation();
     renderConversationList(id);
-    if (id || sending.has(id))
+    // Retire the previous editor before awaiting a fresh project's head.
+    // Otherwise input can attach to the old chat and vanish on hydration.
+    if (id || trackProject || sending.has(id))
       loading();
     // A new view may mount while the previous view is still posting this draft.
     // Wait before reading its transcript or offering another submit button.
@@ -494,9 +539,11 @@ export function conversationsPage(
     let conversation;
     try {
       conversation = id ? await read(url, request.signal) : { messages: [], runs: [], next_cursor: null };
+      if (!id && trackProject)
+        conversation.project_revision = (await read("projects/" + route(project), request.signal)).revision;
     } catch (error) {
       if (!visible()) return;
-      if (![403,404].includes(error.status)) {
+      if (!id || ![403,404].includes(error.status)) {
         unavailable(() => showConversation(id, true));
         return;
       }
@@ -552,9 +599,15 @@ export function conversationsPage(
       popovertarget:"chat-project-picker", "aria-label":chooseProjectLabel, "aria-description":projectName,
       title:`${chooseProjectLabel} · ${projectName}`},
       icon("workspace", "chat-icon"), el("bdi", {dir:"auto"}, projectName));
+    const heading = el("h1", {}, t("What are we working on?", "על מה נעבוד היום?"));
+    const revision = conversation.project_revision;
     const welcome = el("header", { class: "chat-welcome" },
       el("span", {class:"relay-symbol", "aria-hidden":true}),
-      el("h1", {}, t("What are we working on?", "על מה נעבוד היום?")));
+      revision && session.features?.engineering ? el("div", {}, heading,
+        el("button", {class:"chat-current-build", type:"button", title:revision,
+          onclick:() => choose("tools", "source")},
+          icon("workspace", "chat-icon"), t("Project files", "קובצי הפרויקט"), " · ",
+          el("bdi", {dir:"ltr"}, revision.slice(0, 12)))) : heading);
     const index = chatOutline(messages, t);
     const title = el("h1", { class: "chat-title", dir: "auto" }, conversation.title ?? "");
     if (saved.goalSeed && saved.goalSeed.id === id) {
@@ -584,7 +637,11 @@ export function conversationsPage(
     }
     function clearSubmitted({typedText, originalReplies, submitted, resend}) {
       if (resend) return;
-      if (draftState.text === typedText) draftState.text = "";
+      delete draftState.startKey;
+      if (draftState.text === typedText) {
+        draftState.text = "";
+        delete draftState.projectRevision;
+      }
       originalReplies.forEach((reply, index) => {
         const position = replies.indexOf(reply);
         if (position >= 0 && reply.comment === submitted[index].comment) replies.splice(position, 1);
@@ -597,6 +654,8 @@ export function conversationsPage(
     }
     draft.addEventListener("input", () => {
       draftState.text = draft.value;
+      if (trackProject && draft.value) draftState.projectRevision ??= conversation.project_revision ?? "empty";
+      if (!draft.value) delete draftState.projectRevision;
       saveDraft();
     });
     const replyEditor = replyCards(replies, draft, t, notify, saveDraft, request.signal, messages);
@@ -745,6 +804,7 @@ export function conversationsPage(
         else composer.requestSubmit();
         return;
       }
+      if (reloadNeeded) delete draftState.projectRevision;
       await showConversation(id, true);
     }));
     retrySend.dataset.reportAction = "Retry chat delivery";
@@ -765,13 +825,18 @@ export function conversationsPage(
     );
     deliveryChoices.hidden = true;
     const sendError = el("div", {class:"chat-send-error", hidden:true}, errorRoute, errorText, retrySend, deliveryChoices);
+    function receiptPath(receipt, action = "") {
+      const proof = receipt.creationId ? "?creation_id=" + route(receipt.creationId) : "";
+      return url + "/messages/receipts/" + route(receipt.requestId) + action + proof;
+    }
     async function checkReceipt(receipt) {
       const saved = session.features?.conversation_receipts
-        ? await read(`${url}/messages/receipts/${route(receipt.requestId)}`, request.signal) : null;
+        ? await read(receiptPath(receipt), request.signal) : null;
       if (!visible() || draftState.receipt !== receipt) return true;
       if (saved?.run_id) {
         failedSubmission = null;
         resolveDraft(true);
+        followStart(receipt, saved);
         return true;
       }
       const match = matchingMessage(receipt);
@@ -908,9 +973,21 @@ export function conversationsPage(
     }
 
     let submittedRun;
-    async function refreshConversation(signal = request.signal, origin) {
+    async function refreshConversation(signal = request.signal, origin, watchedRunId) {
       const ticket = ++conversationRequest;
+      // A lost first POST may have atomically moved the empty chat. Check the
+      // scoped receipt before attempting to read its old project URL.
+      const uncertain = draftState.receipt;
+      if (uncertain?.quickStart && !watchedRunId) {
+        const received = await read(receiptPath(uncertain), signal);
+        if (received?.project && followStart(uncertain, received)) return false;
+      }
       const updated = await read(url, signal, origin);
+      const latest = updated.runs.at(-1);
+      // A previous run's final read can see the next answer before its POST receipt.
+      // Let that submission finish before displaying a different run, then recheck freshness.
+      if (watchedRunId && latest?.id !== watchedRunId && sending.has(id))
+        await sending.get(id).catch(() => {});
       if (!visible() || signal.aborted || ticket !== conversationRequest)
         return;
       const firstMessage = updated.messages[0]?.id;
@@ -928,7 +1005,6 @@ export function conversationsPage(
       }
       // A completed turn and a new submission can refresh the same conversation.
       // The refresh that first renders the new run also subscribes to its updates.
-      const latest = updated.runs.at(-1);
       const newPanel = latest && !runPanels.has(latest.id);
       if (latest && latest.id !== conversation.runs.at(-1)?.id) {
         const retained = new Set(updated.runs.map(run => run.id));
@@ -954,10 +1030,11 @@ export function conversationsPage(
       try {
         if (!receipt) return await action("cancel");
         // The browser may deliver the stop request before the message POST.
-        const endpoint = `${url}/messages/receipts/${route(receipt.requestId)}/cancel`;
+        const endpoint = receiptPath(receipt, "/cancel");
         for (let attempt = 0; isSessionCurrent(); attempt++) {
           try {
             const result = await api(endpoint, "POST", undefined, undefined, {localErrors:true});
+            if (result.run_id && followStart(receipt, result)) return;
             if (visible() && result.run_id) await refreshConversation();
             break;
           } catch (error) {
@@ -1014,12 +1091,31 @@ export function conversationsPage(
       }
     }
 
+    let followedStart = false;
+    function followStart(receipt, result) {
+      if (!receipt.quickStart || result?.project !== "quick-" + id) return false;
+      if (!followedStart && isSessionCurrent()) {
+        followedStart = true;
+        clearSubmitted(receipt);
+        delete draftState.receipt;
+        items = items.filter(item => item.id !== id);
+        openStartedProject(result.project, id, draftState);
+        if (!page.signal.aborted) renderConversationList(saved.conversation);
+      }
+      return true;
+    }
+
     async function postMessage(payload, receipt) {
       if (!id) {
         const words = Array.from(payload.prompt.trim().replace(/\s+/gu, " "));
         const title = words.length > 64 ? words.slice(0, 63).join("") + "…" : words.join("");
         const created = await createChat(title, receipt.diagnostic);
         if (!created) return null;
+        if (project === "default" && session.features?.quick_start && draftState.creationReceipt &&
+            payload.mode === "auto" && !payload.replies && !payload.editable_paths) {
+          draftState.startKey = draftState.creationReceipt.requestId;
+          receipt.requestId = payload.request_id = draftState.startKey;
+        }
         delete draftState.creationReceipt;
         id = created.id;
         url = base + "/" + route(id);
@@ -1037,6 +1133,14 @@ export function conversationsPage(
         // A second write must never be issued with a subsequently changed session.
         if (!isSessionCurrent()) return null;
       }
+      if (draftState.startKey && payload.mode === "auto" && !payload.replies && !payload.editable_paths) {
+        // A deliberate retry gets a fresh message ID. A lost response reuses
+        // the pending ID. Both must still prove ownership of the same draft.
+        if (receipt.requestId !== draftState.startKey) {
+          receipt.creationId = payload.creation_id = draftState.startKey;
+        }
+        receipt.quickStart = payload.quick_start = true;
+      }
       draftState.receipt = receipt;
       drafts.set(id, draftState);
       receipt.diagnostic = {
@@ -1045,7 +1149,18 @@ export function conversationsPage(
       };
       routingReceipt = receipt;
       if (visible()) updateControls();
-      return api(url + "/messages", "POST", payload, undefined, {context:receipt.diagnostic});
+      try {
+        return await api(url + "/messages", "POST", payload, undefined,
+          {context:receipt.diagnostic, localErrors:!!receipt.quickStart});
+      } catch (error) {
+        if (!receipt.quickStart || !isSessionCurrent() || error.status < 500) throw error;
+        // A successful admission moves the chat. Recover the authoritative
+        // receipt before reporting an outage or refreshing the old URL.
+        const proof = await api(receiptPath(receipt),
+          "GET", undefined, undefined, {localErrors:true, diagnosticOrigin:receipt.diagnostic});
+        if (!proof?.run_id) throw error;
+        return {id:proof.run_id, project:proof.project ?? project};
+      }
     }
 
     async function submitMessage(resend = null) {
@@ -1081,6 +1196,7 @@ export function conversationsPage(
       const payload = {
         ...(selectedRoute ? {runtime_family:selectedRoute.family, runtime_language:selectedRoute.language} : {}),
         prompt, mode: priorMode ?? executionMode,
+        ...(trackProject ? {project_revision: draftState.projectRevision ?? conversation.project_revision ?? "empty"} : {}),
         ...(selectedStrength ? {strength: selectedStrength} : {}),
         ...(submitted.length ? {replies:submitted} : {}),
         ...(!resend && executionMode === "repository" && editablePaths.length ? { editable_paths: editablePaths } : {}),
@@ -1112,18 +1228,20 @@ export function conversationsPage(
           failedSubmission = null;
           posted = receipt.posted = true;
           if (selectedRoute && payload.mode === "auto") strategy.clear();
-          clearSubmitted(receipt);
-          delete draftState.receipt;
-          if (visible()) replyEditor.render();
+          if (!followStart(receipt, result)) {
+            clearSubmitted(receipt);
+            delete draftState.receipt;
+            if (visible()) replyEditor.render();
+          }
         }
         return result;
       }
-      const submission = submit();
+      const submission = submit().then(result => {
+        if (visible() && result && !followedStart) return refreshConversation(request.signal, receipt.diagnostic);
+      });
       sending.set(originalId, submission);
       try {
-        const result = await submission;
-        if (!visible() || !result) return;
-        await refreshConversation(request.signal, receipt.diagnostic);
+        await submission;
       } catch (error) {
         if (error.code === "submission_cancelled") {
           if (draftState.receipt === receipt) delete draftState.receipt;
@@ -1144,7 +1262,9 @@ export function conversationsPage(
             errorRoute.hidden = false;
           }
           errorText.textContent = refused;
-          retrySend.hidden = error.code !== "broker_unavailable";
+          reloadNeeded = ["project_changed", "project_busy"].includes(error.code);
+          if (reloadNeeded) retrySend.textContent = t("Load latest version", "טעינת הגרסה העדכנית");
+          retrySend.hidden = !reloadNeeded && error.code !== "broker_unavailable";
           sendError.hidden = false;
           return;
         }
@@ -1245,10 +1365,11 @@ export function conversationsPage(
       const plan = el("div", { class: "run-plan" });
       const candidatePanel = el("div", {});
       const reviewHint = el("span", { class: "chat-plan-review-hint", hidden: true });
+      const strip = el("span", {class:"chat-step-strip", hidden:true});
       const planSummary = el("summary", { class: "chat-plan-toggle" },
         el("span", { class: "chat-plan-title" }, lineIcon("M5 5h3v3H5z M12 6.5h7 M5 12h3v3H5z M12 13.5h7 M6.5 18.5h12.5"),
           t("Thinking process", "תהליך החשיבה")),
-        reviewHint,
+        reviewHint, strip,
       );
       const planBody = el("section", { class: "chat-plan-body", tabindex: "0",
         "aria-label": t("Run details", "פרטי ההרצה") }, plan, candidatePanel);
@@ -1401,6 +1522,7 @@ export function conversationsPage(
           reviewHint.hidden = !hint;
           reviewNotice.hidden = runRecord.status !== "completed" ||
             !(runRecord.result?.repository?.adoption?.candidate_id || runRecord.result?.application);
+          updatePlanStrip(strip, runRecord, events, agents);
           const stage = executing ? currentStage(events) : null;
           const web = runRecord.plan?.web_search ?? approval;
           const activity = executing && web?.status === "executing" ? lastWebActivity : null;
@@ -1497,7 +1619,8 @@ export function conversationsPage(
             const candidate = runRecord.result?.repository?.adoption;
             if (candidate?.candidate_id && reviewKey !== candidate.candidate_id && runRecord.status === "completed") {
               reviewKey = candidate.candidate_id;
-              candidatePanel.replaceChildren(repositoryReview(project, candidate, session.role === "admin", signal));
+              candidatePanel.replaceChildren(repositoryReview(project, candidate, session.role === "admin", signal,
+                runRecord.result.verification));
             }
           }
           const olderContext = runRecord.result?.compacted?.excerpts;
@@ -1595,7 +1718,7 @@ export function conversationsPage(
                 if (latest()) {
                   diagnostic = {...requestContext(url, "GET", null, origin),
                     requestId:null, outcome:"Refreshing the transcript after the run ended"};
-                  await refreshConversation(signal, origin);
+                  await refreshConversation(signal, origin, runId);
                 }
                 return;
               }

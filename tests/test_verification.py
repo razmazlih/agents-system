@@ -2,7 +2,9 @@ import unittest
 
 from orchestration.evidence_values import bind_evidence_value, evidence_lookup_query
 
-from orchestration.exact_checks import arithmetic_result, has_result, missing_literals, response_format
+from orchestration.exact_checks import (
+    arithmetic_result, contradictory_equation, has_result, missing_literals, response_format,
+)
 from orchestration.goals import Criterion
 from orchestration.verification import evidence_differences, verification
 
@@ -31,6 +33,8 @@ class BoundValueTest(unittest.TestCase):
         for wrong in (
             {**note, "text": ""}, {**note, "id": ""},
             {**note, "kind": "worker"}, {**note, "simulated": True}, {**note, "truncated": True},
+            {**note, "kind": "memory", "trust": "model_assumption"},
+            {**note, "kind": "memory", "trust": "untrusted"},
             {**note, "text": "The Vega calibration label is ORI-32."},
             {**note, "text": "The Orion transport label is ORI-32."},
             {**note, "text": "For the Orion calibration label return ORI-32."},
@@ -90,6 +94,12 @@ class BoundValueTest(unittest.TestCase):
 
 
 class VerificationTest(unittest.TestCase):
+    def test_assistant_claim_cannot_validate_a_new_number_in_synthesis(self):
+        claim = {"role": "assistant", "content": "Budget 5700"}
+        guess = {"kind": "memory", "trust": "model_assumption", "text": "Budget 5700"}
+        self.assertEqual(evidence_differences("Summarize", [claim], [guess], "5700")["added"], ["5700"])
+        self.assertEqual(evidence_differences("Summarize", [{**claim, "role": "user"}], [], "5700")["added"], [])
+
     def test_explicit_scalar_formats_check_the_entire_candidate(self):
         for goal, kind, raw, expected in (
             ("What is printed? Give only the number.", "number", "The answer is **-3.5**.", "-3.5"),
@@ -181,6 +191,11 @@ class VerificationTest(unittest.TestCase):
         for answer, evidence, expected in (
             ("The shipment arrived.", [{"kind": "worker", "text": "It arrived."}], "unverified"),
             ("R12 contains 8 items.", sources, "passed"),
+            ("### 1. Contents\n**2)** R12 contains 8 items.", sources, "passed"),
+            ("**1. Contents**\n2) R12 contains 8 items.", sources, "passed"),
+            ("**1.** R12 contains 8 items and 9 samples.", sources, "failed"),
+            ("### 11.5 packages\nR12 contains 8 items.", sources, "failed"),
+            ("**17** samples. R12 contains 8 items.", sources, "failed"),
             ("R12 contains 9 items.", sources, "failed"),
         ):
             with self.subTest(expected=expected):
@@ -235,6 +250,35 @@ class VerificationTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 self.assertTrue(has_result(answer, expected, goal))
                 self.assertEqual(verification(goal, answer, (), {}, None, False, False)["status"], "passed")
+
+    def test_wrong_standalone_equation_preserves_claim_and_exact_result(self):
+        for expression, reported, expected in (
+            ("39 divided by 3", "11", "13"), ("16 ועוד 29", "44", "45"),
+            ("2.5  ×  3", "7.0", "15/2"), ("14 ÷ 4", "3/2", "7/2"),
+            ("−7 − 3", "−4", "-10"), ("4*0", "4", "0"),
+        ):
+            with self.subTest(expression=expression):
+                self.assertEqual(contradictory_equation(f"{expression} = {reported}"), {
+                    "expression": expression, "reported": reported, "expected": expected,
+                })
+
+    def test_equation_check_abstains_on_correct_or_ambiguous_answers(self):
+        for answer in (
+            "39 divided by 3 = 13", "16 ועוד 29 = 45", "0.1 + 0.2 = 0.30", "14 ÷ 4 = 7/2",
+            "4*0=0", "−7 − 3 = -10", "3 = 4", "3 = 2 + 2", "3 + 2 = 4 = 5",
+            "3 + 2 - 1 = 5", "3**2=6", "2 ^ 8 = 16", "2023-12-04=5", "12/03=5",
+            "2 / 0 = 3", "1 + 4 = 2/0", "5 ÷ 3 = 1.67", "1.7 כפול 2 = 3",
+            "5 / 2 ≈ 3", "9 + 4 = about 12", "3 + 2 = 4 בקירוב", "3 + 2 = 4%",
+            "3 kg + 2 kg = 4 kg", "3 + 2 = 4 ש״ח", "3 + 2 = $4", "3 + 2 = 4?",
+            "If 3 + 2 = 4", "3 + 2 = 4 is wrong", "אם 3 + 2 = 4", "3 + 2 = 4 זו טעות",
+            "Incorrect example:\n3 + 2 = 4", "3 + 2 = 4\nזו טעות", "3 + 2 = 4\n3 + 2 = 5",
+            "“3 + 2 = 4”", "> 3 + 2 = 4", "**3 + 2 = 4**", "3 + 2 = *4*", "`3 + 2 = 4`",
+            "Compute 3 + 2 = 4", "3 then add 2 = 4", "3 ואז הוסף 2 = 4", "3 + 2\n= 4",
+            "1. 3 + 2 = 4", "- 3 + 2 = 4", "\t3 + 2 = 4", "    3 + 2 = 4",
+            "~~~\n3 + 2 = 4\n~~~", "3 + 2 = 4" + " " * 1000, "1" * 500 + "+2=4",
+        ):
+            with self.subTest(answer=answer):
+                self.assertIsNone(contradictory_equation(answer))
 
     def test_simulation_and_fallback_cannot_earn_an_overall_pass(self):
         for simulated, fallback, expected in ((True, False, "simulated"), (False, True, "needs_review")):

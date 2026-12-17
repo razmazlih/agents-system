@@ -10,14 +10,13 @@ from orchestration.web_intent import SEARCH_QUERY_LIMIT, public_question_private
 
 from .adapter_support import clean_text, http_request
 from .net import NetworkDenied, public_resource_host
-from .research_links import publisher_url
+from .research_links import VOID_ELEMENTS, hidden_markup, publisher_url
 from .sdk import IntegrationError
 
 
 SEARCH_HOST = "www.bing.com"
 SEARCH_ENDPOINT = f"https://{SEARCH_HOST}/search"
 _ENGINES = ("bing.com", "bing.net", "duckduckgo.com", "mwmbl.org", "search.brave.com", "search.yahoo.com")
-_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _IGNORE = frozenset("script style template noscript iframe nav aside footer svg".split())
 _CHALLENGE = re.compile(r"captcha|challenge[-_]?form|b_challenge|^challenge$|cf-turnstile|^bpc_cont$", re.I)
 
@@ -83,12 +82,11 @@ class _Results(HTMLParser):
         if (any(_CHALLENGE.search(fields.get(k) or "") for k in ("id", "class", "name"))
                 or tag == "form" and _CHALLENGE.search(fields.get("action") or "")):
             self.blocked = True
-        if tag in _VOID:
+        if tag in VOID_ELEMENTS:
             return
         if len(self.stack) >= 96:
             raise ValueError("Excessive index nesting")
-        hidden = (tag in _IGNORE or "hidden" in fields or fields.get("aria-hidden") == "true"
-                  or any(c.startswith("b_ad") for c in classes))
+        hidden = tag in _IGNORE or hidden_markup(attrs) or any(c.startswith("b_ad") for c in classes)
         if self.hidden_depth is None:
             if hidden:
                 self.hidden_depth = len(self.stack)
@@ -108,7 +106,7 @@ class _Results(HTMLParser):
         self.stack.append(tag)
 
     def handle_endtag(self, tag):
-        if tag in _VOID or not self.stack:
+        if tag in VOID_ELEMENTS or not self.stack:
             return
         if tag != self.stack[-1]:
             self.item = None

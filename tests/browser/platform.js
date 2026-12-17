@@ -24,6 +24,47 @@ async (page) => {
   await shell.account("English");
   await field("Access key").fill(FIXTURE_OPERATOR_KEY);
   await button("Open workbench").click();
+  // Stop the first Auto submission before admission. The API lane covers
+  // actual cancellation. Here delay the transport, then lose the retry's
+  // accepted response so recovery must keep both draft and attempt IDs.
+  const inbox = field("Message Relay");
+  const messages = "**/api/projects/default/conversations/*/messages";
+  let releaseStop;
+  const held = page.waitForRequest(messages);
+  const cancelled = new Promise(resolve => { releaseStop = resolve; });
+  await page.route(messages, async route => {
+    await cancelled;
+    await route.fulfill({status:409, json:{code:"submission_cancelled"}});
+  }, {times:1});
+  await inbox.fill("Build a website for a library.");
+  await inbox.press("Enter");
+  const stopped = await held;
+  const original = stopped.postDataJSON();
+  ensure(original.quick_start && original.request_id, "First Auto message lost its draft key");
+  await page.route(stopped.url() + "/receipts/" + original.request_id + "/cancel", async route => {
+    await route.fulfill({json:{status:"cancelled", run_id:null}});
+    releaseStop();
+  }, {times:1});
+  await button("Stop run").click();
+  await page.locator('button[aria-label="Send message"]:enabled:visible').waitFor();
+  ensure(await inbox.inputValue() === original.prompt, "Stop discarded the draft");
+  await page.route(messages, async route => {
+    const accepted = await route.fetch();
+    await route.fulfill(accepted.status() === 202 ? {status:503, json:{code:"lost_response"}} : {response:accepted});
+  }, {times:1});
+  const retried = page.waitForRequest(messages);
+  const recovered = page.waitForResponse(r => r.url().startsWith(stopped.url() + "/receipts/") &&
+    r.request().method() === "GET");
+  await inbox.fill("17 + 26");
+  await inbox.press("Enter");
+  const retry = await retried, body = retry.postDataJSON();
+  ensure(retry.url() === stopped.url() && body.quick_start && body.creation_id === original.request_id &&
+    body.request_id !== original.request_id, "Retry reused the stopped key or created another chat");
+  const proof = await recovered;
+  ensure(new URL(proof.url()).searchParams.get("creation_id") === original.request_id &&
+    (await proof.json()).run_id, "Lost retry receipt");
+  await page.locator(".assistant-message").first().waitFor();
+  ensure(await page.locator(".user-message").count() === 1 && !(await inbox.inputValue()), "Duplicate retry");
   await shell.navigate("Workspace");
   const skip = page.getByRole("link", { name: "Skip to content" });
   await skip.focus();
@@ -157,6 +198,55 @@ async (page) => {
   await page.locator(".user-message .message-text").filter({ hasText: /^Check the delivery date in South$/ }).waitFor();
   await page.locator(".assistant-message").waitFor();
   ensure(await page.locator(".user-message").count() === 1, "Recovering an accepted goal sent it twice");
+  // Simulate another chat committing while this draft is open. Reload must
+  // reconcile the version without submitting the old request on its own.
+  const draft = field("Message Relay");
+  const change = "Update the project status display";
+  const versions = [];
+  const chatPath = "**/api/projects/" + sibling + "/conversations/*";
+  const revised = "b".repeat(32);
+  await page.route(chatPath + "/messages", async route => {
+    versions.push(route.request().postDataJSON().project_revision);
+    await route.fulfill({status:409, json:{code:"project_changed", execution_route:"engineering"}});
+  });
+  await page.route(chatPath, async route => {
+    const response = await route.fetch();
+    await route.fulfill({response, json:{...await response.json(), project_revision:revised}});
+  });
+  // Hold an accepted message while the user writes the NEXT draft. Its
+  // original project precondition must survive the previous response.
+  let resumeMessage, acceptedMessage;
+  const holdMessage = new Promise(resolve => { resumeMessage = resolve; });
+  const messageSeen = new Promise(resolve => { acceptedMessage = resolve; });
+  await page.route(chatPath + "/messages", async route => {
+    const response = await route.fetch();
+    acceptedMessage(response.status());
+    await holdMessage;
+    await route.fulfill({response});
+  }, {times:1});
+  const question = "What is the capital of France?";
+  await draft.fill(question);
+  await draft.press("Enter");
+  ensure(await messageSeen === 202, "The preceding message was not accepted");
+  await draft.fill(change);
+  resumeMessage();
+  await page.locator(".user-message .message-text").filter({hasText:question}).waitFor();
+  await page.locator('button[aria-label="Send message"]:enabled:visible').waitFor();
+  ensure(await draft.inputValue() === change, "Previous receipt dropped the next draft");
+  await draft.press("Enter");
+  const refresh = button("Load latest version");
+  await refresh.waitFor();
+  ensure(versions.length === 1 && versions[0] === "empty", "Missing original project precondition");
+  const previous = await draft.elementHandle();
+  await refresh.click();
+  await page.waitForFunction(old => !old.isConnected, previous);
+  await draft.waitFor();
+  ensure(await draft.inputValue() === change && versions.length === 1, "Reload lost or sent a stale draft");
+  await draft.press("Enter");
+  await refresh.waitFor();
+  ensure(versions.length === 2 && versions[1] === revised, "Review did not rebind the updated project version");
+  await page.unroute(chatPath + "/messages");
+  await page.unroute(chatPath);
   await shell.navigate("Workspace");
   for (const width of [1360, 375]) {
     await page.setViewportSize({ width, height: width < 800 ? 812 : 900 });

@@ -20,7 +20,7 @@ from automation.runner import AutomationRunner
 from automation.state import AutomationError, AutomationStore, utc_now
 from automation.webhooks import router as automation_webhooks
 from backend.automations import controls as automation_controls, router as automation_api
-from backend.build_info import source_checkout
+from backend.build_info import packaged_build, source_checkout
 from backend.conversation_runs import ConversationRuns
 from backend.conversations import router as conversations
 from backend.learning_cases import router as case_api
@@ -48,7 +48,7 @@ from integrations.recipes import router as recipes
 from integrations.research_plan import ResearchLimits
 from integrations.sdk import IntegrationError
 from integrations.service import IntegrationService
-from memory.conversations import ConversationConflict
+from memory.conversations import ConversationConflict, ProjectConflict
 from memory.knowledge import MemoryConflict
 from memory.service import MemoryService
 from memory.store import Store
@@ -79,6 +79,7 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
         raise ValueError("RELAY_LOCAL_REQUIRE_KEY must be 0 or 1")
     local_port = local_port if require_key == "0" else None
     compose_local_access = False
+    bundle = packaged_build(ROOT) if env.get("RELAY_COMPOSE") == "1" else None
     if env.get("RELAY_COMPOSE") == "1":
         local_port = None
         compose_require_key = env.get("RELAY_COMPOSE_REQUIRE_KEY", "1")
@@ -234,6 +235,10 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     app.add_exception_handler(FileExistsError, handler(409, "File already exists"))
     app.add_exception_handler(FileNotFoundError, handler(404, "File unavailable"))
     app.add_exception_handler(ConversationConflict, handler(409))
+
+    @app.exception_handler(ProjectConflict)
+    async def project_conflict(request, exc):
+        return JSONResponse({"detail": str(exc), "code": exc.code, "execution_route": "engineering"}, 409)
     app.add_exception_handler(MemoryConflict, handler(409))
     app.add_exception_handler(SkillConflict, handler(409))
     app.add_exception_handler(EngineBusy, handler(429, "Task queue is full"))
@@ -304,15 +309,20 @@ def create_app(env=None, *, integration_transport=None, integration_providers=No
     async def session(request: Request):
         strategies = await broker.strategies() if broker else set()
         await gateway.refresh_local_models()
+        build = {"version": app.version}
+        if request.state.role in {"operator", "admin"}:
+            build.update(bundle if bundle is not None else await run_in_threadpool(source_checkout, ROOT))
         return {
             "role": request.state.role,
-            "report_build": {"version": app.version, **await run_in_threadpool(source_checkout, ROOT)},
+            "report_build": build,
             "models": gateway.describe(),
             "shared_database": shared_knowledge.snapshot(),
             "limits": asdict(limits),
             "execution_strength": {"default": "medium", "caps": STRENGTH_CAPS},
             "features": {"conversations": True, "conversation_memory": request.state.role != "viewer",
                          "conversation_receipts": request.state.role != "viewer",
+                         "quick_start": request.state.role != "viewer" and "engineering" in strategies,
+                         "project_rename": request.state.role != "viewer",
                          "project_insights": request.state.role != "viewer", "skills": True,
                          "engineering": "engineering" in strategies,
                          "repository": "repository" in strategies, "application": "application" in strategies,

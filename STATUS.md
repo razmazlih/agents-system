@@ -1,5 +1,47 @@
 # Status
 
+## December 17 checkpoint
+
+Product `d80a6ae5f6fda3e8d27cb5efcc66328297f81095` passed 2,313 Linux tests with PostgreSQL and controlled Chrome chat, plan and streaming flows. The extended local pilot offers longer structured edits and paged draft reads. The real build trial was interrupted for shutdown before delivery. Previous results apply to the stated revisions. See the [daily report](docs/validation/relay-daily-2026-12-17.md).
+
+## Daily pilot · 2026-12-17
+
+On [product commit 85cbded](https://github.com/razmazlih/agents-system/commit/85cbded0f7710e4b21415f01e6593066287c7e33), Auto delivered five small browser projects. One of five follow-ups passed after a restart and a new conversation. A real repository edit passed 80 independent input checks. Adoption and rollback required explicit approval. A different invoice change produced a wrong result even though both existing tests passed. The repository gate failed. The separate SQLite gate still disagrees with the documented private preview behavior.
+
+The known public regression passed 20/20 and the pinned execution gate passed 4/4. A separate internal development cohort verified **9/20**, with nine failures and two resource blocks. Four completions lacked adequate evidence. A prior internal cohort had a false success on an earlier build. Independent acceptance, general autonomous execution and learning transfer remain open. Keep the installed version unchanged. Use the [isolated pilot](README.md#פיילוט-מקומי-מבודד) with supervision.
+
+See the [delivery report](docs/validation/relay-daily-2026-12-17.md), [experiments](docs/validation/relay-daily-experiments-2026-12-17.md) and [measurement summary](docs/validation/relay-daily-2026-12-17.json) for scope, model identities, timings and failures.
+
+## Stabilization candidate · 2026-12-16
+
+The [Hebrew report](docs/validation/relay-stabilization-2026-12-16.md) and [engineering notes](docs/validation/relay-engineering-evidence-2026-12-16.md) separate the comparison snapshots from tested runtime `6b1df214047efd839a1eb262c5930635912d171a`. The new admission check sizes native Ollama requests with the actual context window. It retains the ordinary rejection path when an existing runner has a different window and the machine lacks headroom. A bounded file list can narrow an explicit repair. Denials and conflicting paths remain enforced before planning.
+
+For the internal 48-task comparison the direct model completed 13 tasks fully, main completed 11 and the conversation snapshot completed 24. That snapshot had four material inventions. The four public research tasks lacked supporting citations. In the paired eight-project transfer set, Relay completed two and the restricted OpenHands SDK completed three. The earlier six-case measurement lost Relay telemetry at the client. A separate development check also found zero repairs there. The learning experiment rejected a regression.
+
+The public regression verified 19 of 20 development cases. One continuation completed without a verified edit. The separate four-lane model gate failed on expenses. The invoice repair passed external checks, but the discount follow-up failed the independent calculation after both original tests passed. A static npm build passed on the downloaded bytes. The SQLite exercise and the public research gate requiring supported model citations failed. The protected acceptance score is unknown.
+
+Chrome with local Auto verified a two-chat Quick Start update after restart. External checks on the downloaded versions passed 18/18 and 38/38 across two widths. A new Hebrew weaving tool passed 28 initial checks, but its undo update failed twice during test planning. A separate three-turn chat recalled the revised workshop count after reconnection and retained Hebrew wording errors.
+
+Internal use should remain supervised. The report lists the public regression, browser and local model runs by revision. The protected evaluation, independent reviews, real-world qualification and learned-policy transfer are open. There was no deployment, installation or policy promotion.
+
+## Evidence across project chats · 2026-12-16
+
+A real browser run caught a false delivery when a check designer guessed the value of a saved project decision. The editor and designer now receive the same bounded evidence. A corrected decision was retrieved after restart in a second project, and the downloaded revision passed 38 external browser assertions. In a controlled repair replay Relay preserved a useful change when the model tried to restore the exact failed files. [Development results, counterexamples and limits](docs/validation/project-evidence-2026-12-16.md)
+
+## Project continuity · 2026-12-16
+
+Two internal [Quick Start exercises](docs/validation/project-continuity-2026-12-16.md) used a real local model and isolated Chrome. A new chat retained a verified build across a restart, and the old ZIP and files remained accessible. The first attempts exposed wrong predictions in generated verification plans. These are development results. Host directory grants, independent product qualification and a live upgrade are still open.
+
+## Static verification and delivery · 2026-12-16
+
+An isolated project with two HTML pages passed the original sandbox checks but opened its old index in Chrome. The candidate opened the checked nested page on delivery and reopen. Both archives had the same digest. Removing a linked stylesheet now prevents publication. The local Chromium checks also refused covered controls and invisible output. These are delivery diagnostics with authored fixtures, not model task completions.
+
+## Adaptive conversation candidate · 2026-12-16
+
+The follow-up binds automatic research to its user turn, ranks permitted sources against missing evidence and returns failed probes to the draft. Three synthetic traffic sets found privacy failures on first use. The fixes passed the sensitive-marker replays with some public requests withheld. The real browser, local chat and repository runs described in the record used the earlier feature checkpoint. Both website development cases stalled on that revision. Full candidate model evaluation, autonomous learning transfer and comparative product claims remain open.
+
+The feature branch adds selective evidence review, rejection-aware streaming, speaker-aware context retrieval and stricter research evidence checks to the existing Auto path. [Validation record](docs/validation/adaptive-conversation-2026-12-16.md) distinguishes controlled failures, browser evidence and local inference. The running workbench is unchanged. Protected generalization, deployment and adoption of a learned policy remain open.
+
 ## Direct public search in Auto · 2026-12-16
 
 An operator can ask a short public question with the built-in [chat search](docs/INTEGRATIONS.md#web-and-cited-research) without creating an approval. A Hebrew weather probe used one local Gemma 3 4B planning call and retrieved a cited answer from Open-Meteo. The answer disclosed the missing second publisher. The same submission key returned the original run. Offline checks cover the no-location question, explicit opt-out, mixed messages, cancellation and recovery. Pasted links, configured providers and external writes retain separate controls.

@@ -104,7 +104,8 @@ def bind_evidence_value(goal: str, contract: ResponseFormat | None, sources: Seq
     ambiguous = False
     ids = []
     for source in sources:
-        if source.get("kind") not in {"note", "memory"} or source.get("simulated"):
+        if (source.get("kind") not in {"note", "memory"} or source.get("simulated")
+                or source.get("trust") in {"untrusted", "model_assumption"}):
             continue
         text, source_id = source.get("text"), source.get("id")
         if not isinstance(text, str) or not subject.search(text):

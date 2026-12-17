@@ -1,5 +1,19 @@
 # Implementation roadmap
 
+## After the December 17 pilot
+
+Prioritize reproducing false deliveries from retained bytes, distinct new-requirement checks, and coverage of browser state after reload. Next resolve the dynamic preview acceptance disagreement, qualify unstructured follow-ups, and measure recovery after rejected edits. Recheck each change against the [development baseline](docs/validation/relay-daily-2026-12-17.md) with separate fresh tasks. Keep protected acceptance and learned policy approval independent.
+
+Use the [stabilization evidence](docs/validation/relay-stabilization-2026-12-16.md) to prioritize false deliveries, repeatable recovery and supported project types. Measure the cost of verification on ordinary conversation separately from multi-file work. Require a new independent privacy assessment before expanding automatic outbound search. Keep dependency selection limited to reviewed environments until a package resolver, isolated cache, explicit grant and rollback have been qualified together.
+
+Measure how often both the developer and verifier preserve a relevant, revised decision in a new chat. Track incorrect verified claims separately from blocked drafts.
+
+Keep the project as the unit of version ownership. Test multi-chat edits with concurrent writers, recovery from old backups, renewed ZIPs and explicit user decisions. Before supporting [linked host folders](docs/ENGINEERING.md#project-continuity), qualify directory grants, revocation, import checks and safe publication on each supported host.
+
+Prioritize open-work recovery when outputs are cut short, preservation of requirements across revisions and proof against the delivered artifact. Keep the restricted SDK comparison distinct from user-facing product evaluation. Coordinate execution and admission changes with the infrastructure owner.
+
+Track [adaptive conversation quality](docs/validation/adaptive-conversation-2026-12-16.md) on genuinely new tasks. Compare material errors, false rejections, latency, tokens and measured local identities. Retain separate gates for protected evaluation, public-source quality, long conversations under pressure and transfer of a learned strategy through a reviewed runtime release.
+
 Keep [arithmetic checks](docs/validation/relay-math.md) separate from unverified prose and symbolic algebra when evaluating future model changes.
 
 Track [Auto routing](docs/validation/relay-intent-local.md) on independent bilingual conversations. Keep intent accuracy, unnecessary actions, verified delivery, and stop latency separate. Validate public-source quality under an authorized research grant.

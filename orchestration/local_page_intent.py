@@ -2,7 +2,9 @@
 
 import re
 
-from orchestration.delivery_intent import _directive, delivery_intent, likely_delivery_request, requested_source_inventory
+from orchestration.delivery_intent import (
+    _BUILD_DIRECTIVE, _directive, delivery_intent, likely_delivery_request, requested_source_inventory,
+)
 
 
 _REF = r"""(?:the\s+)?(`?#[A-Za-z_][A-Za-z0-9_-]{0,79}`?|"[^"\r\n]{1,120}"|“[^”\r\n]{1,120}”|'[^'\r\n]{1,120}'|‘[^’\r\n]{1,120}’)(?![\w-])"""
@@ -74,6 +76,27 @@ _SCOPE_PREFIX = re.compile(
 _JOIN = re.compile(r"[\s,.;]+(?:(?:and then|and|then|ואז|ולאחר מכן|לאחר מכן|ו)\s*)?", re.I)
 _EXPECT_JOIN = re.compile(r"[\s,.;]+(?:(?:and\s+)?(?:i\s+)?|ו)?", re.I)
 _TRAILING = re.compile(r"[\s.!?]*")
+
+
+def ambiguous_source_brief(prompt):
+    """Only a loose filename and a behavior, with no explicit page target or field operation."""
+    text = prompt.strip()
+    clauses = re.split(r"[.!?;](?=\s|$)\s*|\n\s*", text)
+    if (len(text) > 4096 or _SCOPE_PREFIX.match(text) or _CLICK_REQUEST.search(clauses[0])
+            or any(p.search(text) for p in (_FILL, _KEEP, _REPORT))):
+        return False
+    if first := _PAGE.search(clauses[0]):
+        before = text[:first.start()]
+        if (not _BUILD_DIRECTIVE.match(_directive(before)[0])
+                or not likely_delivery_request(before, current_artifact=False)):
+            return False
+    for clause in clauses[1:]:
+        # Splitting consumed the delimiter after a standalone page target.
+        if (_SCOPE_PREFIX.match(clause + " ") or
+                _PAGE.search(clause) and _CLICK_REQUEST.match(_directive(clause)[0])):
+            return False
+    pages = [match[0].casefold() for match in _PAGE.finditer(text)]
+    return bool(pages) and all(page == "index.html" for page in pages)
 
 
 def local_page_intent(prompt):

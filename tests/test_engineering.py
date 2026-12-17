@@ -1026,6 +1026,23 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
     def test_explicit_manifest_is_bilingual_and_ignores_open_ended_mentions(self):
         from orchestration.source_actions import standalone_manifest
 
+        for request in (
+            "ספק לי עמוד סטטי בקובץ יחיד בשם index.html.",
+            "צור אתר בקובץ `index.html` אחד ללא תלויות.",
+            "Build a web page in a single file named ui/index.html.",
+            "Deliver a static site as one file: index.html without dependencies.",
+        ):
+            path = "ui/index.html" if "ui/" in request else "index.html"
+            self.assertEqual(standalone_manifest(request), ((path,), path.rpartition("/")[0] or "."))
+        for request in (
+            "Explain how to deliver a site as one file: index.html.",
+            "Provide a site in one file named index.html or another layout.",
+            "Build a site in a single file named index.html. Include separate theme.css.",
+            "צור תיאור של אתר בקובץ index.html יחיד.",
+            "ספק דף בקובץ index.html יחיד וגם סקריפט נפרד.",
+            "הדוגמה שלי. \"צור אתר בקובץ index.html יחיד.\"",
+        ):
+            self.assertEqual(standalone_manifest(request), ((), None))
         paths = ("index.html", "theme.css", "app/main.mjs")
         self.assertEqual(standalone_manifest("השתמש בדיוק ב־`index.html`, theme.css ו־app/main.mjs."), (paths, "."))
         self.assertEqual(standalone_manifest("Deliver a bundle containing exactly index.html, theme.css and app/main.mjs."),
@@ -1046,6 +1063,12 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         for request in (
             "Provide a ZIP containing only index.html, paint.css and draw.js, all non-empty.",
+            "Provide only the following source files:\nindex.html, paint.css and draw.js.",
+            "Create exactly 3 files: index.html, paint.css and draw.js.",
+            "Write exactly three source files:\n  index.html, paint.css, and draw.js.",
+            "בנה אתר נגיש ובדיוק ב־3 קבצים: index.html, paint.css ו־draw.js.",
+            "צור בדיוק שלושה קובצי מקור:\n  index.html, paint.css ו־draw.js.",
+            "ספק דף סטטי רק בשלושה קבצים: index.html, paint.css ו־draw.js.",
             "Deliver an archive with exactly three files: index.html, paint.css and draw.js.",
             "ספק ארכיון עם 3 קבצים בלבד, index.html, paint.css ו־draw.js.",
             "מסור תצוגה מקומית ו־ZIP עם שלושה קבצים בלבד בשם index.html, paint.css ו־draw.js, עם תוכן בכל אחד.",
@@ -1055,6 +1078,14 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(standalone_manifest(request), (("index.html", "paint.css", "draw.js"), "."))
         for unbound in (
             "Provide a ZIP with only index.html, paint.css, all nonempty, and anything else.",
+            "Create a guide explaining how to deliver exactly two files: index.html and draw.js.",
+            "Create exactly two files: index.html and paint.css, plus any required scripts.",
+            "Explain this example.\n> Write exactly two source files: index.html and draw.js.",
+            'Translate “Provide only the following files: index.html and draw.js.”',
+            "צור מדריך לבניית אתר בדיוק בשני קבצים: index.html ו־draw.js.",
+            "מסור תיאור של דף בדיוק בשני קבצים: index.html ו־draw.js.",
+            "בנה דף בדיוק בשני קבצים: index.html ו־draw.js או קבצים אחרים.",
+            "Provide only index.html and any other file.",
             "Provide a ZIP with only index.html, paint.css, plus other files.",
             "Deliver a description of a ZIP with exactly two files: index.html and paint.css.",
             "מסור תיאור של ZIP עם שני קבצים בלבד בשם index.html ו־paint.css.",
@@ -1064,6 +1095,8 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(standalone_manifest(unbound), ((), None))
         for inconsistent in (
             "Deliver a ZIP containing exactly four files: index.html and paint.css.",
+            "Deliver exactly four source files:\nindex.html and paint.css.",
+            "ספק עמוד בדיוק בשלושה קבצים: index.html ו־draw.js.",
             "ספק ארכיון עם שלושה קבצים בלבד: index.html ו־paint.css.",
         ):
             with self.assertRaises(InvalidReport):
@@ -1176,9 +1209,34 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             {"type": "expect_text_exact", "selector": "#publish", "text": "Publish"},
             {"type": "click_expect_change", "selector": "#publish", "result_selector": "#status", "text": "Published"},
         ])
+
         selector = "#other"
         with self.assertRaises(InvalidReport):
             await design()
+
+    def test_literal_flow_and_named_control_must_both_be_verified(self):
+        from orchestration.engineering import Design, _has_operator_sequence, _operator_browser_actions
+
+        def check(label, flow):
+            goal = "Build a page with a " + label + " button #archive. " + flow
+            proposed = Design.model_validate({"design": "Archive an item", "browser": {"actions": [
+                ["fill", "#title", "River"], ["expect_value_exact", "#title", "River"],
+                ["click", "#archive"], ["expect_text", "#result", "River"],
+            ]}}).model_dump()
+            actions = EngineeringRun._check_design(proposed, goal)["browser"]["actions"]
+            self.assertTrue(_has_operator_sequence(actions, _operator_browser_actions(goal)))
+            return actions
+
+        flow = 'Fill #title with "River", click #archive, and expect "River" in #result.'
+        self.assertEqual(check("Archive", flow), [
+            {"type": "fill", "selector": "#title", "text": "River"},
+            {"type": "expect_text_exact", "selector": "#archive", "text": "Archive"},
+            {"type": "click_expect_change", "selector": "#archive", "result_selector": "#result", "text": "River"},
+        ])
+        for label, request in (("Publish", flow), ("Archive", flow.replace("#result", "#archive")),
+                               ("Archive", flow.replace("#archive", "#upload"))):
+            with self.subTest(label=label, flow=request), self.assertRaises(InvalidReport):
+                check(label, request)
 
     async def test_named_control_in_a_new_static_plan_keeps_the_authored_selector_and_change(self):
         workspace = {"base": "e" * 64, "files": [], "wheels": []}
@@ -1427,10 +1485,141 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(asks_for_page_replay("שמור את הנתונים אחרי רענון."))
         self.assertTrue(asks_for_page_replay("Build a list. Retain the records across a reload."))
+        self.assertTrue(asks_for_page_replay("הבחירות יישמרו גם לאחר רענון הדף."))
+        self.assertTrue(asks_for_page_replay("שמור על הסינון ועל השמירה בטעינה מחדש."))
+        self.assertTrue(asks_for_page_replay("תשמור על כל האפשרויות, כולל שמירה ברענון."))
+        self.assertFalse(asks_for_page_replay("השאר את השאר בלי שמירה ברענון."))
+        self.assertFalse(asks_for_page_replay("שמור על הסינון והסר את השמירה ברענון."))
+        self.assertFalse(asks_for_page_replay("שמור על הסינון ולא על השמירה ברענון."))
+        self.assertFalse(asks_for_page_replay("שמור על הסימון כולל שמירה ברענון התפריט בלבד."))
+        self.assertTrue(asks_for_page_replay("The revised table must survive a page reload."))
+        self.assertFalse(asks_for_page_replay("הבחירות לא נשמרות לאחר רענון הדף."))
+        self.assertFalse(asks_for_page_replay("The revised table must not survive a reload."))
         self.assertFalse(asks_for_page_replay("Build a list. Do not keep records after a refresh."))
         self.assertFalse(asks_for_page_replay("Build a list. Keep records until the page resets after a reload."))
         self.assertFalse(asks_for_page_replay("Build an app. Show the welcome screen after a reload."))
         self.assertFalse(asks_for_page_replay("Build a form. Restore defaults after a refresh."))
+        for text in ("צריך לצבור נקודות ולשמור את המאזן גם אחרי רענון.",
+                     "יש לשמור את המסננים לאחר טעינה מחדש.",
+                     "תשמור את בחירת התאריך אחרי רענון הדף."):
+            self.assertTrue(asks_for_page_replay(text), text)
+        for text in ("אין לשמור את הקלט אחרי רענון.", "לא צריך להזין ולשמור את השינויים אחרי רענון.",
+                     "שמור את המידע עד לסגירה אבל לא אחרי רענון.", "צריך להדפיס את הרשימה אחרי רענון.",
+                     "יש לשמור את הנתונים. אחרי רענון פתח תפריט."):
+            self.assertFalse(asks_for_page_replay(text), text)
+        for text in ("בחירת השפה צריכה להישמר ברענון הדף.", "הבחירה תישמר גם בטעינה מחדש.",
+                     "שיטת המיון תישמר כשמרעננים את הדף.", "התצוגה תישמר אם מרעננים את העמוד.",
+                     "גם אחרי טעינה מחדש יש להציג את הערך האחרון."):
+            self.assertTrue(asks_for_page_replay(text), text)
+        for text in ("הבחירה לא תישמר ברענון.", "אין לשמור או להישמר ברענון.",
+                     "השפה אינה צריכה להישמר ברענון.", "ההזמנה תישמר אם מאשרים אותה.",
+                     "אחרי רענון צריך לראות את מסך הפתיחה.", "אחרי טעינה מחדש לא להציג את הערך האחרון.",
+                     "ההודעה לא תישמר אם מרעננים את הדף.", "הבחירה תישמר ברענון מלאי.",
+                     "אחרי רענון צריך להציג את המחיר האחרון."):
+            self.assertFalse(asks_for_page_replay(text), text)
+
+    def test_only_one_exact_changed_display_can_supply_a_missing_button_reload_witness(self):
+        from orchestration.browser_persistence import add_page_replay
+
+        start = dict(type="expect_text_exact", selector="#mode", text="waiting")
+        caption = dict(start, selector="#go", text="Start")
+        switch = dict(type="click_expect_change", selector="#go", result_selector="#mode", text="running")
+        reset = dict(switch, selector="#stop", text="waiting")
+        check = dict(server="static", path="/lab", actions=[start, caption, switch, reset])
+        reload = dict(type="navigate", path="/lab")
+        new = add_page_replay(check, limit=6)
+        self.assertEqual(new["actions"], [start, caption, switch, reload, dict(start, text="running"), reset])
+        self.assertEqual(add_page_replay(new, limit=10), new)
+        self.assertEqual(add_page_replay(check, limit=5), check)
+        # Setup and a later no-op are not themselves witnesses. Keep both
+        # exact reads around the genuine change which must survive reload.
+        prepare = dict(type="click", selector="#ready")
+        primed = dict(start, text="ready")
+        boundary = dict(type="click", selector="#go")
+        observed = dict(start, text="running")
+        mixed = dict(check, actions=[start, prepare, primed, caption, switch, boundary, observed])
+        self.assertEqual(add_page_replay(mixed, limit=9)["actions"],
+                         [start, prepare, primed, caption, switch, reload, observed, boundary, observed])
+        for skipped in ([prepare], [prepare, dict(primed, selector="#wrong")], [prepare, dict(primed, text="")]):
+            incomplete = dict(check, actions=[start, *skipped, switch])
+            self.assertEqual(add_page_replay(incomplete, limit=20), incomplete)
+        for other in (dict(check, server="python"), dict(check, actions=[caption, switch]),
+                      dict(check, actions=[start, reset]), dict(check, actions=[start, switch, reload]),
+                      dict(check, actions=[start, switch, dict(reset, result_selector="#another")]),
+                      dict(check, actions=[start, switch, dict(start, text="conflict")]),
+                      dict(check, actions=[start, dict(type="fill", selector="#edit", text="x"), switch])):
+            self.assertEqual(add_page_replay(other, limit=20), other)
+
+    def test_a_guarded_repeat_must_prove_both_the_effect_and_the_preserved_value(self):
+        goal = "Extend the reservation form. On click, reserve seats. If demand > availability, do not change the count."
+        before = ["expect_text_exact", "#free", "9"]
+        enter = ["fill", "#group", "6"]
+        submit = ["click_expect_change", "#book", "#free", "3"]
+        steps = [before, enter, submit, enter, submit]
+
+        def design(actions, request=goal):
+            return EngineeringRun._check_design(
+                Design(design="Reserve seats", browser={"actions": actions}).model_dump(), request,
+                check_static_plan=True,
+            )["browser"]["actions"]
+
+        original = design(steps, "Extend the reservation form.")
+        actual = design(steps)
+        exact = {"type": "expect_text_exact", "selector": "#free", "text": "3"}
+        self.assertEqual(actual, [*original[:-1], exact, {"type": "click", "selector": "#book"}, exact])
+        self.assertEqual(design(actual), actual)
+        for control in ([before, enter, submit],
+                        [*steps[:-1], ["click_expect_change", "#other", "#free", "3"]],
+                        [*steps[:-1], ["click_expect_change", "#book", "#free", "1"]],
+                        [*steps[:-2], ["fill", "#group", "1"], submit],
+                        [*steps[:-2], ["navigate", "/"], enter, submit]):
+            self.assertEqual(design(control), design(control, "Extend the reservation form."))
+        self.assertEqual(design(steps, 'Extend the form. Only a quote. "' + goal + '"'), original)
+        # An identical input can still fit. Never certify a button which
+        # simply stops working after its first success.
+        for amount, expected in (("3", "6"), ("5", "5"), ("6", "1"), ("3", "unknown")):
+            enter_again = ["fill", "#group", amount]
+            reserve = ["click_expect_change", "#book", "#free", expected]
+            start = ["expect_text_exact", "#free", "10" if amount == "5" else "9"]
+            sequence = [start, enter_again, reserve, enter_again, reserve]
+            self.assertEqual(design(sequence), design(sequence, "Extend the reservation form."))
+        for other in ("demand < availability", "demand > 80", "demand >= availability",
+                      "demand > temperature", "demand > availability and confirmed"):
+            self.assertEqual(design(steps, goal.replace("demand > availability", other)), original)
+        # A score can decrease by the requested amount without being
+        # the resource that authorizes a transaction.
+        independent = ("Extend the reservation form. Availability starts at 30. On click, subtract demand "
+                       "from availability and score. Scores can go negative. "
+                       "If demand > availability, do not change the score.")
+        scored = [[("#score" if item == "#free" else item) for item in row] for row in steps]
+        for other in (independent, independent.replace(" Availability starts at 30.", ""),
+                      goal.replace("the count", "the score"), goal.replace("On click", "Quota is 30. On click"),
+                      independent.replace("score", "count").replace(" Availability starts at 30.", "")):
+            self.assertEqual(design(scored, other), design(scored, "Extend the reservation form."))
+        for measure in (["expect_text_exact", "#quota", "30"],
+                        ["click_expect_change", "#init", "#quota", "30"]):
+            for records in ([measure, *steps], [*steps, measure]):
+                self.assertEqual(design(records), design(records, "Extend the reservation form."))
+        larger = ["fill", "#group", "12"]
+        trailing = ["expect_text_exact", "#status", "Full"]
+        self.assertEqual(design([before, enter, submit, larger, submit, trailing]),
+                         [*actual[:3], {"type": "fill", "selector": "#group", "text": "12"},
+                          *actual[4:], {"type": "expect_text_exact", "selector": "#status", "text": "Full"}])
+
+        # Two independent exact subtractions and one oversize input leave
+        # the equality boundary untested. Exercise the very same controls.
+        first = [["expect_text_exact", "#free", "13"], ["fill", "#group", "4"],
+                 ["click_expect_change", "#book", "#free", "9"]]
+        extended = [*first, *steps[1:]]
+        for ending in ([submit], [["click", "#book"], ["expect_text_exact", "#free", "3"]]):
+            tested = design([*extended[:-1], *ending])
+            self.assertEqual(tested[-2:], [{"type": "fill", "selector": "#group", "text": "3"},
+                                          {"type": "click_expect_change", "selector": "#book",
+                                           "result_selector": "#free", "text": "0"}])
+            self.assertEqual(design(tested), tested)
+        self.assertEqual(design([*extended, trailing])[-1]["selector"], "#status")
+        for unchanged in (["fill", "#other", "4"], ["fill", "#group", "2"]):
+            self.assertEqual(design([first[0], unchanged, *extended[2:]])[-1], exact)
 
     def test_contrasting_submission_separates_equal_results_without_dropping_invalid_inputs(self):
         def submit(x, y, result):
@@ -1457,6 +1646,94 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(InvalidReport, "action limit"):
             design(original + first + second)
 
+        # Equal results can precede the first contrasting sample. A later
+        # repeat must prove the very same submission changes the result.
+        leading = first + second + good + second
+        checked = design(leading)
+        direct = first + second[:-1] + [["click", "#compute"], ["expect_text_exact", "#total", "Invalid"]]
+        self.assertEqual(checked, design(direct + good + second))
+        self.assertEqual(design(checked), checked)
+        self.assertEqual(len(design(first + second + good)), 9)
+        self.assertEqual(len(design(first + first + good)), 9)
+        for tail in (good[1:], [["navigate", "/"]] + good, [*good[:-1], ["click_expect_change", "#save", "#total", "5"]],
+                     [*good[:-1], ["click_expect_change", "#compute", "#other", "5"]],
+                     submit("?", "2", "5"), submit("3", "?", "5")):
+            with self.subTest(tail=tail):
+                self.assertEqual(len(design(first + second + tail + second)), 9 + len(tail))
+
+        # Typing may clear the result. The final click can lock the game.
+        # Never assume that a different sample from later can be replayed.
+        game = []
+        for value, reply in (("red", "Try again"), ("blue", "Try again"), ("teal", "Won")):
+            game.extend([["fill", "#guess", value], ["click_expect_change", "#try", "#reply", reply]])
+        self.assertEqual(len(design(game)), len(game))
+
+    async def test_conflicting_form_probe_rechecks_same_bytes_and_binds_delivery_to_the_full_proof(self):
+        goal = "Build a web page to compare the lengths of two words."
+        actions = []
+        for word, length in (("sun", "3"), ("ice", "3"), ("stone", "5"), ("it", "2")):
+            actions.extend([["fill", "#word", word], ["click_expect_change", "#show", "#size", length]])
+        contract = EngineeringRun._check_design(
+            Design(design="length", browser={"actions": actions}, source_files=["index.html"]).model_dump(), goal)
+        submitted = []
+        failures = []
+
+        async def execute(project, method, args):
+            self.assertEqual(method, "engineering.verify")
+            submitted.append(args)
+            if len(submitted) == 1:
+                views = []
+                for width in (390, 1280):
+                    checks = [{"type": "http_status", "passed": True}]
+                    for i, action in enumerate(args["browser"]["actions"]):
+                        check = {"type": action["type"], "passed": i < 3}
+                        if i == 3:
+                            check.update(failure_reason="text_unchanged", observed_text="3")
+                        elif i > 3:
+                            check["skipped"] = True
+                        checks.append(check)
+                    views.append({"width": width, "document_width": width, "status": 200, "checks": checks})
+                failures.append({"ok": False, "commands": [], "browser": {
+                    "passed": False, "error": "browser_assertion_failed", "viewports": views}})
+                return failures[-1]
+            return {"ok": True, "commands": [], "browser": {"passed": True}, "ticket": "verified",
+                    "revision": "1" * 32, "source_sha256": "d" * 64, "archive_sha256": "b" * 64,
+                    "verification_sha256": verification_digest(project, args, [])}
+
+        owner = EngineeringRun(SimpleNamespace(call=execute), None, AgentRegistry.load())
+        plan = await owner.prepare(goal, [], "engineering", RunBudget(), lambda *_: None)
+        workspace = {"base": "c" * 64, "files": [], "wheels": [], "engineering_explore": 1}
+        prior = {"design": {"design": {}, "adaptive": True, "workspace": workspace},
+                 "implementation": {"edits": [HTML], "contract": contract}}
+        result = await owner.execute_step(plan.nodes[-2], plan=plan, goal=goal, context=[], prior=prior,
+                                          budget=RunBudget(), project="one", run_id="fixture", emit=lambda *_: None,
+                                          conversation="e" * 32, intent="build")
+        original, proof = submitted
+        self.assertEqual(original["edits"], proof["edits"])
+        self.assertEqual(original["browser"], contract["browser"])
+        self.assertEqual(proof["browser"], result["contract"]["browser"])
+        before, after = (item["browser"]["actions"] for item in submitted)
+        self.assertEqual(after, before[:3] + [{"type": "click", "selector": "#show"},
+                         {"type": "expect_text_exact", "selector": "#size", "text": "3"}] + before[4:] + before[2:4])
+        owner._check_evidence("one", proof, [], result["evidence"])
+        with self.assertRaises(ExecutionError):
+            owner._check_evidence("one", original, [], result["evidence"])
+
+        from orchestration.engineering import _corroborate_unchanged_form, _repair_evidence
+        failure = _repair_evidence(failures[0], before)
+        browser = contract["browser"]
+        for request in ('Fill #word with "ice", click #show, and expect "3" in #size.',
+                        "Press #show twice.", "Save and keep the value after refreshing the page."):
+            with self.subTest(request=request):
+                self.assertIsNone(_corroborate_unchanged_form(browser, request, failure))
+        for rejected in (failure.replace("text_unchanged", "text_mismatch", 1),
+                         failure.replace("text_unchanged", "control_disabled")):
+            self.assertIsNone(_corroborate_unchanged_form(browser, goal, rejected))
+        for suffix in ([], [{"type": "navigate", "path": "/"}, *before[4:]],
+                       [dict(before[4], selector="#other"), before[5]], [before[2], before[5]],
+                       before[4:] * 4):
+            self.assertIsNone(_corroborate_unchanged_form(dict(browser, actions=before[:4] + suffix), goal, failure))
+
     def test_mixed_list_requires_nondefault_state_after_same_page_reload(self):
         goal = ("Build an interactive browser app for a recipe box. Enter a recipe name and click Add. "
                 "Allow clearing the list with Clear. Keep saved recipes after refreshing the page.")
@@ -1482,6 +1759,22 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(InvalidReport, "reload the same page"):
             check(setup + clear + [["navigate", "/"], ["expect_text_exact", "#items", "2"]])
         check(setup + [["navigate", "/"], ["expect_text_exact", "#items", "2"]] + clear)
+
+    def test_generated_reload_assertions_require_a_live_change_in_the_original_step(self):
+        from orchestration.browser_persistence import add_page_replay
+
+        click = {"type": "click", "selector": "#restore"}
+        assertion = {"type": "expect_text_exact", "selector": "#mode", "text": "Edited"}
+        page = {"type": "navigate", "path": "/work"}
+        plan = {"actions": [click, assertion, page, assertion], "path": "/work"}
+        result = add_page_replay(plan, limit=20)
+        self.assertEqual(result["actions"], [
+            dict(click, type="click_expect_change", result_selector="#mode", text="Edited"), page, assertion])
+        for steps in ([click, assertion, page, dict(assertion, text="Other")],
+                      [click, assertion, dict(page, path="/"), assertion],
+                      [assertion, *plan["actions"]]):
+            invalid = dict(plan, actions=steps)
+            self.assertEqual(add_page_replay(invalid, limit=20), invalid)
 
     def test_checked_text_submission_supplies_missing_page_replay(self):
         goal = ("Build an interactive browser app for a recipe box. Enter a recipe name and click Add. "
@@ -1765,6 +2058,20 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([e["path"] for e in edits], ["index.html", "style.css"])
         self.assertEqual(tools, [True, False, True, False])
 
+        async def closed_file(**kwargs):
+            payload = json.loads(kwargs["prompt"])
+            self.assertNotIn("workspace", payload)
+            self.assertCountEqual(payload["allowed_source_files"], design["source_files"])
+            if payload["target_file"] == "index.html":
+                self.assertEqual(payload["design"]["browser"]["actions"], [["expect_text", "h1", "Verified"]])
+            return await generate(**kwargs)
+
+        runner.gateway.generate = closed_file
+        await runner._implementation(EngineeringPlan().nodes[1],
+                                     "Deliver exactly two source files: index.html and style.css.",
+                                     design, {"files": [], "wheels": []}, RunBudget(), lambda *_: None)
+        self.assertEqual(tools[-2:], [False, False])
+
     async def test_incremental_source_resume_preserves_completed_files_and_design_binding(self):
         from copy import deepcopy
 
@@ -1878,6 +2185,19 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                          ["expect_value_exact", "fill", "click_expect_change", "expect_value_exact"])
         with self.assertRaises(InvalidReport):
             check(start + [["click", "#calculate"], ["expect_value_exact", "#units", "12"]])
+        with self.assertRaisesRegex(InvalidReport, "expect_value_exact"):
+            check(start + [click, ["click_expect_change", "#restore", "#units", "0"]])
+        reset = check(start + [click, ["click", "#restore"], ["expect_value_exact", "#units", "0"]])
+        self.assertEqual(reset["browser"]["actions"][-1]["type"], "expect_value_exact")
+        restore = ["click_expect_change", "#restore", "#units", "3"]
+        change = check(start + [click, restore])["browser"]["actions"]
+        self.assertEqual(change[-2:], [{"type": "click", "selector": "#restore"},
+                                       {"type": "expect_value_exact", "selector": "#units", "text": "3",
+                                        "require_change": True}])
+        with self.assertRaisesRegex(InvalidReport, "editable field"):
+            check(start + [click, ["fill", "#units", "8"], restore])
+        with self.assertRaisesRegex(InvalidReport, "editable field"):
+            check(start + [click, ["expect_text_exact", "#units", "3"]])
         for prompt, enabled in ((goal, True), ("בנה טופס עם שדה קלט", True), ("Build a timer.", False)):
             self.assertEqual("expect_value_exact" in json.dumps(_static_plan_schema(4, goal=prompt)), enabled)
 
@@ -1991,6 +2311,19 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         for invalid in ("../panel.htm", "https://example.invalid/panel.htm", "secret.htm", "main.js"):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(InvalidReport, "Invalid browser design"):
                 design["browser"]["actions"] = [["navigate", invalid], actions[1]]
+                check()
+
+    def test_proposed_static_root_reload_stays_local_and_unambiguous(self):
+        actions = [["expect_text_exact", "#result", "4"], ["navigate", "."], ["expect_text_exact", "#result", "4"]]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False, "build_outputs": []}
+        check = lambda: EngineeringRun._check_design(design, "Display a local page")["browser"]["actions"]
+        self.assertEqual(check()[1], {"type": "navigate", "path": "/"})
+        self.assertEqual(design["browser"]["actions"], actions)
+        for changes in ({"path": "/other"}, {"entry": "dist"}, {"server": "python", "entry": "app.py"},
+                        {"actions": [["navigate", "/archive"], *actions]},
+                        {"actions": [["navigate", "../"], actions[-1]]}):
+            design["browser"] = {**BROWSER, "actions": actions, **changes}
+            with self.subTest(changes=changes), self.assertRaises(InvalidReport):
                 check()
 
     def test_compact_change_checks_each_real_transition_after_fill(self):
@@ -2265,6 +2598,47 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(literal[1], ["click_expect_change", "#add", "#names", "Name recorded"])
         sorted_result = _scenario_browser_proposal(draft, goal + " Sort the names alphabetically.")
         self.assertEqual(sorted_result["browser"]["actions"], literal)
+
+    def test_accumulation_keeps_first_interaction_and_checks_distinct_retained_values(self):
+        from orchestration.browser_list import retained_submission
+        actions = [{"selector": "#title", "type": "fill", "text": "Orange"},
+                   {"selector": "#insert", "type": "click_expect_change", "result_selector": "#shelf",
+                    "text": "Orange"}]
+        goal = "Add each book to the list #shelf and show the counter in #size starting at zero."
+        proof = retained_submission(goal, actions, limit=12)
+        self.assertEqual(proof[:2], actions)
+        self.assertEqual([a["text"] for a in proof if a["selector"] == "#size"], ["1", "2"])
+        first, other = [a["text"] for a in proof if a["type"] == "fill"]
+        self.assertNotEqual(first, other)
+        self.assertEqual([a["text"] for a in proof if a["selector"] == "#shelf"], [first, other])
+        for brief in ("Show each book independently.", goal + " Click once.", "Do not append more titles.",
+                      goal + " No additional interactions.", goal + " Use only this sequence."):
+            self.assertIs(retained_submission(brief, actions, limit=12), actions)
+        self.assertIs(retained_submission(goal, actions, limit=6), actions)
+        self.assertIs(retained_submission(goal, proof, limit=24), proof)
+        echo = [actions[0], dict(actions[1], result_selector="#latest")]
+        self.assertIs(retained_submission(goal + " Mirror the newest addition in #latest.", echo, limit=12), echo)
+        leaf = [actions[0], dict(actions[1], result_selector="#shelf > :last-child")]
+        self.assertIs(retained_submission(goal, leaf, limit=12), leaf)
+
+    def test_corroboration_preserves_and_rechecks_the_original_operator_sequence(self):
+        from orchestration.browser_list import corroborate_append
+        from orchestration.engineering import _check_browser_behavior, _operator_browser_actions
+        goal = ('Append each entry to the list #notes and keep previous items. '
+                'Fill #entry with "Field trip", click #keep, and expect "Field trip" in #notes.')
+        expected = _operator_browser_actions(goal)
+        self.assertEqual(len(expected), 3)
+        plan = {"browser": {"server": "static", "actions": [expected[0],
+            {"type": "click_expect_change", "selector": "#keep", "result_selector": "#notes", "text": "Field trip"}]}}
+        _check_browser_behavior(goal, plan["browser"], expected)
+        probes = corroborate_append(goal, plan, limit=12)
+        self.assertEqual(probes["browser"]["actions"][:2], plan["browser"]["actions"])
+        self.assertGreater(len(probes["browser"]["actions"]), 2)
+        self.assertEqual(probes, corroborate_append(goal, plan, limit=12))
+        with self.assertRaises(InvalidReport):
+            _check_browser_behavior(goal, probes["browser"], expected)
+        service = {"browser": dict(plan["browser"], server="python")}
+        self.assertIs(corroborate_append(goal, service, limit=12), service)
 
     async def test_fresh_append_request_builds_its_checks_without_a_model_draft(self):
         async def unexpected(**_kwargs):
@@ -3825,6 +4199,73 @@ function render() { output.textContent = price.value * quantity.value; }
         with self.assertRaisesRegex(InvalidReport, "Assert a different exact result"):
             EngineeringRun._check_design(raw, "Clicking #apply updates #result.")
 
+    async def _assert_focused_page_target(self, content, actions, failure, target, *, repair_round=0):
+        previous = [dict(HTML, content=content),
+                    {"path": "widget.js", "content": "const active = false;", "expected_sha256": None}]
+        design = {"browser": dict(BROWSER, actions=actions), "single_file": False,
+                  "source_files": [row["path"] for row in previous]}
+        frozen = json.dumps(design)
+        adapter = EngineeringRun(None, SimpleNamespace(), AgentRegistry.load())
+        adapter._fits = lambda _step, _system, data, *_args, **_kwargs: "target_file" in data
+        adapter._model = AsyncMock(return_value=previous)
+        budget, emit = RunBudget(), lambda *_: None
+        goal = "Repair the dashboard widget"
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        await adapter._implementation(plan.nodes[2], goal, design, {"files": [], "wheels": []}, budget, emit,
+                                      previous=previous, failure=failure, repair_round=repair_round)
+        adapter._model.assert_awaited_once()
+        prompt = adapter._model.await_args.args[2]
+        self.assertEqual(prompt["target_file"], target)
+        self.assertEqual(prompt["failure_evidence"], failure)
+        self.assertEqual(prompt["design"]["browser"], json.loads(frozen)["browser"])
+        self.assertEqual(json.dumps(design), frozen)
+
+    async def test_focused_preview_failure_outranks_successful_script_check_and_rotates_on_stall(self):
+        from execution.delivery import preview_asset_error
+
+        commands = [{"argv": ["node", "--check", "widget.js"], "exit_code": 0}]
+        actions = BROWSER["actions"]
+        valid = '<h1>Verified</h1><script src="widget.js"></script>'
+        for broken in ('<link rel="stylesheet" href="/colors.css">' + valid,
+                       valid.replace('src="widget.js"', 'src="/widget.js"')):
+            with self.subTest(broken=broken):
+                error = preview_asset_error({"index.html": broken.encode(), "widget.js": b""}, "", ["index.html"])
+                self.assertTrue(error)
+                failure = _repair_evidence({"commands": commands, "error": error}, actions)
+                await self._assert_focused_page_target(broken, actions, failure, "index.html")
+                await self._assert_focused_page_target(valid, actions, failure, "widget.js")
+                setback = dict(json.loads(failure), rolled_back={"changes": [{"path": "index.html"}]})
+                await self._assert_focused_page_target(broken, actions, json.dumps(setback), "widget.js", repair_round=1)
+
+    async def test_focused_caption_failure_requires_observed_markup_and_frozen_click(self):
+        markup = ('<input id="name"><button id="apply"><span>Apply</span>\n  <span>+</span></button>'
+                  '<output id="result"></output><script src="widget.js"></script>')
+        actions = [{"type": "fill", "selector": "#name", "text": "Green"},
+                   {"type": "expect_text_exact", "selector": "#apply", "text": "Apply"},
+                   {"type": "click_expect_change", "selector": "#apply", "result_selector": "#result", "text": "Green"}]
+        result = {"commands": [{"argv": ["node", "--check", "widget.js"], "exit_code": 0}],
+                  "browser": {"error": "browser_assertion_failed", "viewports": [
+                      {"width": width, "document_width": width, "status": 200, "checks": [
+                          {"type": "http_status", "passed": True}, {"type": "fill", "passed": True},
+                          {"type": "expect_text_exact", "passed": False, "observed_text": "Apply\n  +",
+                           "failure_reason": "text_mismatch"},
+                          {"type": "click_expect_change", "passed": False, "skipped": True},
+                      ]} for width in (390, 1280)]}}
+        failure = _repair_evidence(result, actions)
+        await self._assert_focused_page_target(markup, actions, failure, "index.html", repair_round=2)
+        await self._assert_focused_page_target(markup.replace("<span>+</span>", ""), actions, failure, "widget.js")
+        await self._assert_focused_page_target(markup + '<i id="apply"></i>', actions, failure, "widget.js")
+        other_click = actions[:2] + [dict(actions[2], selector="#another")]
+        await self._assert_focused_page_target(markup, other_click, failure, "widget.js")
+        stale = _repair_evidence(result, [actions[0], dict(actions[1], text="App"), actions[2]])
+        await self._assert_focused_page_target(markup, actions, stale, "widget.js")
+        fault = {"path": "unresolved.js", "kind": "TypeError", "line": 3}
+        conflict = json.loads(failure)
+        conflict["browser"]["viewports"][0]["script_error"] = fault
+        await self._assert_focused_page_target(markup, actions, json.dumps(conflict), "widget.js")
+        result["browser"]["viewports"][1]["checks"][2]["observed_text"] = "Something else"
+        await self._assert_focused_page_target(markup, actions, _repair_evidence(result, actions), "widget.js")
+
     async def test_observed_static_text_failure_starts_with_a_bounded_repair(self):
         previous = [
             HTML,
@@ -3860,6 +4301,41 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertEqual(result[0], HTML)
         self.assertIn("count * 2", result[1]["content"])
         self.assertEqual(len(calls), 1)
+
+    async def test_repair_localizes_the_observed_script_error_only_to_the_rejected_draft(self):
+        from orchestration.browser_submit_repair import script_fault, script_fault_excerpt
+        source = "var label = 3;\nfunction label(){return 2}\nconst x = label();"
+        fault = {"path": "ui.js", "kind": "TypeError", "line": 3}
+        row = {"failed_checks": ["click_expect_change"], "script_error": fault}
+
+        def evidence(*rows):
+            return json.dumps({"browser": {"error": "browser_assertion_failed", "viewports": rows}})
+
+        self.assertIsNone(script_fault(evidence(row), {"other.js": source}))
+        self.assertIsNone(script_fault(evidence(row, dict(row, script_error=dict(fault, line=2))), {"ui.js": source}))
+        self.assertIsNone(script_fault(evidence(row), {"ui.js": "short"}))
+        excerpt = script_fault_excerpt(source, script_fault(evidence(row), {"ui.js": source}))
+        self.assertIn("const x", excerpt["near_failed_line"])
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertEqual(data["script_error"]["possible_redeclarations"], {"label": [1, 2]})
+            self.assertEqual(data["script_error"]["statement"], "const x = label();")
+            self.assertEqual(data["current_source"], source)
+            return SimpleNamespace(text=json.dumps({"replacements": [{"old": "var label", "new": "var count"}]}),
+                                   provider="local", model="fixture", simulated=False,
+                                   input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
+
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(), lambda *_: None
+        plan = await adapter.prepare("Repair the widget", [], "engineering", budget, emit)
+        design = {"browser": BROWSER, "source_files": ["index.html", "ui.js"], "single_file": False}
+        result = await adapter._implementation(plan.nodes[2], "Repair the widget", design,
+                                                {"files": [], "wheels": []}, budget, emit,
+                                                previous=[HTML, {"path": "ui.js", "content": source,
+                                                                 "expected_sha256": None}], failure=evidence(row))
+        self.assertEqual(result[0], HTML)
+        self.assertEqual(result[1]["content"], source.replace("var label", "var count"))
 
     async def test_rejected_focused_repair_switches_to_complete_source_edits(self):
         script = {"path": "app.js", "content": 'let status = "Pending";', "expected_sha256": None}
@@ -4069,6 +4545,18 @@ function render() { output.textContent = price.value * quantity.value; }
             with self.subTest(bad=bad), self.assertRaises(InvalidReport):
                 validate(bad)
 
+    def test_multiword_button_aliases_require_the_exact_caption_and_cannot_collide(self):
+        from orchestration.engineering import _ground_button_checks
+
+        goal = 'Button "Save copy" stores a copy. Button "Read back" restores it.'
+        for selector, label in (("#saveCopy", "Save copy"), ("#read_back", "Read back")):
+            change = ["click_expect_change", selector, "#note", "Done"]
+            raw = {"browser": {"actions": [change]}}
+            checked = _ground_button_checks(raw, goal)
+            self.assertEqual(checked["browser"]["actions"], [["expect_text_exact", selector, label], change])
+        ambiguous = {"browser": {"actions": [["click_expect_change", "#readBack", "#text", "Restored"]]}}
+        self.assertEqual(_ground_button_checks(ambiguous, goal + ' Button "Readback" checks format.'), ambiguous)
+
     def test_each_naturally_named_control_needs_its_own_bound_result(self):
         def expect(selector, value):
             return {"type": "expect_text_exact", "selector": selector, "text": value}
@@ -4138,6 +4626,20 @@ function render() { output.textContent = price.value * quantity.value; }
             )
         self.assertEqual(rejected.exception.code, "checks_failed")
         broker.call.assert_not_awaited()
+
+    def test_storage_fallback_requires_matching_proof_on_current_and_retained_checks(self):
+        check = {"require_storage_fallback": True}
+        request = {"test_only": True, "browser": check}
+        result = {"ok": True, "source_sha256": "a" * 64,
+                  "verification_sha256": verification_digest("one", request, [check])}
+        verified = {"passed": True, "storage_fallback": "verified"}
+        for current, retained in ((verified, {"passed": True}), ({"passed": True}, verified)):
+            with self.assertRaises(ExecutionError) as error:
+                EngineeringRun._check_evidence("one", request, [check],
+                                               {**result, "browser": current, "browser_replays": [retained]})
+            self.assertEqual(error.exception.code, "invalid_evidence")
+        EngineeringRun._check_evidence("one", request, [check],
+                                       {**result, "browser": verified, "browser_replays": [verified]})
 
     async def test_durable_backend_contract_follows_the_request_and_requires_broker_proof(self):
         goal = "שמור את הרשומות במסד נתונים גם לאחר הפעלה מחדש של השרת"
@@ -4219,11 +4721,28 @@ function render() { output.textContent = price.value * quantity.value; }
         malformed = '{"files": [{"path": "index.html", "content": "<input>"},'
         with self.assertRaisesRegex(InvalidReport, "valid file envelope"):
             _one_source_proposal(malformed, "index.html")
+        single = json.dumps({"type": "file", "path": "ui.mjs", "content": "export const x = 1;"})
+        self.assertEqual(_one_source_proposal(single, "ui.mjs")["edits"][0]["content"], "export const x = 1;")
+        for malformed in (single + "\n" + single, single.replace("ui.mjs", "other.mjs")):
+            with self.assertRaises(InvalidReport):
+                _one_source_proposal(malformed, "ui.mjs")
 
     def test_source_proposal_selects_only_an_unambiguous_labeled_block(self):
         page = "```html\n<p>Example</p>\n```"
         script = "```javascript\nconst total = 0;\n```"
         styles = "```css\np { margin: 0 }\n```"
+        for extra in ("\n```\n```\n```", "\n```\n\n```  \n"):
+            self.assertEqual(_one_source_proposal(styles + extra, "theme.css")["edits"][0]["content"],
+                             "p { margin: 0 }\n")
+        with self.assertRaises(InvalidReport):
+            _one_source_proposal(styles + "\n```\n.hidden { display:none }\n```", "theme.css")
+        wrapped = {"file_path": "ui.js", "content": "let n = 1;"}
+        self.assertEqual(_one_source_proposal(json.dumps(wrapped), "ui.js")["edits"][0]["content"],
+                         wrapped["content"])
+        for bad in (dict(wrapped, file_path="else.js"), dict(wrapped, path="ui.js"),
+                    dict(wrapped, action="execute")):
+            with self.assertRaises(InvalidReport):
+                _one_source_proposal(json.dumps(bad), "ui.js")
         separated = "\n\n".join((page, script, styles))
         self.assertEqual(_one_source_proposal(separated, "app.js"),
                          {"edits": [{"path": "app.js", "content": "const total = 0;\n"}]})
@@ -4232,6 +4751,17 @@ function render() { output.textContent = price.value * quantity.value; }
                 _one_source_proposal(ambiguous, "app.js")
         with self.assertRaisesRegex(InvalidReport, "one complete source block"):
             _one_source_proposal(separated, "server.py")
+        code = "const stop = false;\n"
+        labeled = "ui/start.mjs\n" + code
+        for proposed, expected in (
+            ("```\n" + labeled + "```", code),
+            ("```js\n" + labeled + "```", labeled),
+            (labeled, labeled),
+            ("```\nstart.mjs\n" + code + "```", "start.mjs\n" + code),
+        ):
+            with self.subTest(proposed=proposed):
+                edit = _one_source_proposal(proposed, "ui/start.mjs")["edits"][0]
+                self.assertEqual(edit["content"], expected)
 
     def test_source_proposal_rejects_an_html_document_in_a_stylesheet(self):
         html = "<!DOCTYPE html>\n<html><body>Example</body></html>"
@@ -4241,6 +4771,11 @@ function render() { output.textContent = price.value * quantity.value; }
                 _one_source_proposal(proposal, "app.css")
         css = 'p::before { content: "<html>"; }'
         self.assertEqual(_one_source_proposal(css, "app.css")["edits"][0]["content"], css + "\n")
+        for value in ("<style>h1 {color:blue}</style>", "<script>void 0</script>"):
+            with self.assertRaises(InvalidReport):
+                _one_source_proposal(value, "panel.js")
+        script = 'const markup = "<style></style>";'
+        self.assertEqual(_one_source_proposal(script, "panel.js")["edits"][0]["content"], script + "\n")
 
     async def test_adaptive_followup_verifier_sees_unchanged_controls_without_answers(self):
         from execution.web_builds import REACT
@@ -4569,6 +5104,37 @@ function render() { output.textContent = price.value * quantity.value; }
         self.assertEqual(edits[1], entry)
         self.assertEqual(design["browser"], BROWSER)
 
+    async def test_control_failure_uses_only_visible_anchors_when_full_source_cannot_fit(self):
+        anchor = '<input id="units" type="number">'
+        update = '<input id="units" inputmode="decimal">'
+        hidden = '/* unchanged layout */'
+        body = '<style>' + hidden + 'x' * 5000 + '</style>' + anchor + '<script>bind("units")</script>'
+        source = {"path": "index.html", "content": body, "expected_sha256": None}
+        action = {"type": "fill", "selector": "#units", "text": "invalid"}
+        design = {"browser": dict(BROWSER, actions=[action]), "single_file": False, "source_files": ["index.html"]}
+        failure = json.dumps({"browser": {"error": "browser_assertion_failed"},
+                              "failed_actions": [{"action": action, "failure_reason": "value_rejected"}]})
+        runner = EngineeringRun(None, SimpleNamespace(), AgentRegistry.load())
+        runner._fits = lambda _step, _system, data, *_args, **_kwargs: "source_excerpts" in data
+
+        async def model(_step, _system, prompt, *args, validate, **kwargs):
+            self.assertIn(anchor, "".join(prompt["source_excerpts"]))
+            self.assertNotIn(hidden, str(prompt))
+            self.assertEqual(prompt["failure_evidence"], failure)
+            with self.assertRaisesRegex(InvalidReport, "anchors"):
+                validate({"replacements": [{"old": hidden, "new": "x"}]})
+            return validate({"replacements": [{"old": anchor, "new": update}]})
+
+        runner._model = AsyncMock(side_effect=model)
+        budget = RunBudget()
+        step = (await runner.prepare("Build a local page", [], "engineering", budget, lambda *_: None)).nodes[2]
+        result = await runner._implementation(step, "Validate input and reject malformed values", design,
+                                              {"files": [], "wheels": []}, budget, lambda *_: None,
+                                              previous=[source], failure=failure)
+        self.assertEqual(result, [dict(source, content=body.replace(anchor, update))])
+        self.assertEqual(design["browser"]["actions"], [action])
+        runner._model.assert_awaited_once()
+
     async def test_rendering_channel_failure_repairs_markup_within_existing_budget(self):
         source = '<input id="estimate" readonly>'
         restored = '<output id="estimate"></output>'
@@ -4692,7 +5258,10 @@ function render() { output.textContent = price.value * quantity.value; }
             self.assertEqual(data["observed_failed_transition"], transition)
             self.assertEqual(data["siblings"][0]["path"], "index.html")
             self.assertFalse(kwargs["json_object"])
-            if transition["observed_text"] == action["text"]:
+            if transition["failure_reason"] == "text_mismatch":
+                self.assertEqual(data["current_source"], source)
+                self.assertIn("observed output", kwargs["system"])
+            elif transition["observed_text"] == action["text"]:
                 self.assertEqual(data["current_source"], source)
                 self.assertIn("already had the exact expected text before the click", kwargs["system"])
             else:
@@ -4703,7 +5272,8 @@ function render() { output.textContent = price.value * quantity.value; }
         adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
         adapter._fits = lambda *_args, **_kwargs: True
         plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
-        for observed in ("0", "1"):
+        for observed in ("0", "1", "Items 1"):
+            transition["failure_reason"] = "text_mismatch" if observed == "Items 1" else "text_unchanged"
             transition["observed_text"] = observed
             failure = json.dumps({"browser": {"error": "browser_assertion_failed"}, "failed_actions": [transition]})
             edits = await adapter._implementation(
@@ -4866,6 +5436,48 @@ function render() { output.textContent = price.value * quantity.value; }
         )
         self.assertEqual(edits, [markup, dict(script, content=fixed + "\n")])
 
+    async def test_denied_storage_keeps_large_script_in_scope_without_authorizing_unseen_edits(self):
+        from orchestration.engineering import _apply_replacements
+
+        access = "const store = window.localStorage;"
+        fixed = "let store; try { store = window.localStorage; } catch {}"
+        source = ("// unrelated\n" * 380 + access + "\n" + "// preserved\n" * 410
+                  + "showCount();\n" + "// tail\n" * 300)
+        script = {"path": "view.js", "content": source, "expected_sha256": None}
+        markup = dict(HTML, content='<output id="count"></output><script src="view.js"></script>')
+        actions = [
+            {"type": "click_expect_change", "selector": "#next", "result_selector": "#count", "text": "1"},
+            {"type": "navigate", "path": "/"},
+            {"type": "expect_text_exact", "selector": "#count", "text": "1"},
+        ]
+
+        async def generate(**kwargs):
+            data = json.loads(kwargs["prompt"])
+            self.assertEqual(data["target_file"], "view.js")
+            self.assertEqual(data["storage_fallback"]["without_storage"], "failed")
+            self.assertNotIn("current_source", data)
+            visible = data["source_excerpts"]
+            self.assertTrue(any(access in part for part in visible))
+            with self.assertRaisesRegex(InvalidReport, "provided source"):
+                _apply_replacements(source, [{"old": "showCount();", "new": "reset();"}], visible=visible)
+            return SimpleNamespace(
+                text=json.dumps({"replacements": [{"old": access, "new": fixed}]}),
+                provider="local", model="fixture", simulated=False,
+                input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1,
+            )
+
+        design = {"browser": dict(BROWSER, actions=actions, require_storage_fallback=True),
+                  "single_file": False, "source_files": ["view.js", "index.html"], "build_outputs": []}
+        adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
+        budget, emit = RunBudget(max_tokens=6400), lambda *_: None
+        goal = "Keep the counter after reload and working when storage is blocked."
+        plan = await adapter.prepare(goal, [], "engineering", budget, emit)
+        edits = await adapter._implementation(
+            plan.nodes[2], goal, design, {"files": [], "wheels": []}, budget, emit,
+            previous=[markup, script], failure=json.dumps({"browser": {"error": "storage_fallback_failed"}}),
+        )
+        self.assertEqual(edits, [markup, dict(script, content=source.replace(access, fixed))])
+
     async def test_missing_dynamic_output_after_a_verified_click_routes_to_its_script(self):
         script = {"path": "app.js", "content": "const add = document.getElementById('add');"}
         markup = {"path": "index.html", "content": (
@@ -4920,18 +5532,25 @@ function render() { output.textContent = price.value * quantity.value; }
             self.assertEqual(data["target_file"], "app.js")
             self.assertEqual(data["failure_evidence"], failure)
             self.assertEqual(data["siblings"], [{"path": "index.html", "bindings": [{"tag": "h1", "id": "result"}]}])
+            if source_fits and not retry:
+                self.assertEqual(data["current_source"], prior[0]["content"])
+            else:
+                self.assertNotIn("current_source", data)
             return SimpleNamespace(text="function render() {}", provider="local", model="fixture",
                                    simulated=False, input_tokens=1, output_tokens=1, cost_usd=0, latency_ms=1)
 
         adapter = EngineeringRun(None, SimpleNamespace(generate=generate), AgentRegistry.load())
-        adapter._fits = lambda *_args, **kwargs: kwargs.get("structured") is False
         plan = await adapter.prepare("Build a local app", [], "engineering", RunBudget(), lambda *_: None)
-        edits = await adapter._implementation(
-            plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
-            lambda *_: None, previous=prior, failure=failure,
-        )
-        self.assertEqual(edits[0]["content"], "function render() {}\n")
-        self.assertEqual(edits[1], prior[1])
+        for source_fits, retry in ((False, 0), (True, 0), (True, 1)):
+            with self.subTest(source_fits=source_fits, retry=retry):
+                adapter._fits = lambda *args, **kwargs: kwargs.get("structured") is False and (
+                    source_fits or "current_source" not in args[2])
+                edits = await adapter._implementation(
+                    plan.nodes[2], "Build a local app", design, {"files": [], "wheels": []}, RunBudget(),
+                    lambda *_: None, previous=prior, failure=failure, repair_round=retry,
+                )
+                self.assertEqual(edits[0]["content"], "function render() {}\n")
+                self.assertEqual(edits[1], prior[1])
 
     def test_backend_startup_failure_keeps_its_log_tail_and_command_status(self):
         log = "Earlier backend output\n" * 100 + "Could not start the server"
@@ -5204,6 +5823,22 @@ class EngineeringApiTests(unittest.IsolatedAsyncioTestCase):
                          [{"selector": "#item", "text": "Brush handles"}])
         self.assertEqual(evidence["failed_actions"][0]["action"], actions[4])
         self.assertEqual(len(evidence["failed_actions"]), 1)
+
+    def test_failed_result_retains_only_an_immediate_successful_input(self):
+        fill = {"type": "fill", "selector": "#measure", "text": "28"}
+        check = {"type": "expect_text", "selector": "#reading > :only-child", "text": "warm"}
+
+        def evidence(action, passed=True):
+            checks = [{"type": "http_status", "passed": True},
+                      {"type": action["type"], "passed": passed},
+                      {"type": check["type"], "passed": False, "failure_reason": "selector_missing"}]
+            result = {"browser": {"error": "browser_assertion_failed", "viewports": [
+                {"width": 390, "status": 200, "document_width": 390, "checks": checks}]}}
+            return json.loads(_repair_evidence(result, [action, check]))["failed_actions"][0]
+
+        self.assertEqual(evidence(fill)["verified_input"], fill)
+        self.assertNotIn("verified_input", evidence(fill, False))
+        self.assertNotIn("verified_input", evidence({"type": "navigate", "path": "/"}))
 
     def test_browser_failure_reports_latest_verified_checkbox_in_current_page(self):
         actions = [

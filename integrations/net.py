@@ -9,10 +9,13 @@ import logging
 import re
 import socket
 import ssl
+import unicodedata
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 import certifi
 import httpcore
+
+from .public_data import carries_private_data, private_parameter
 
 
 MAX_REQUEST_BYTES = 65_536
@@ -83,35 +86,41 @@ def host_of(url: str) -> str:
     return host
 
 
-_PRIVATE_PARAMETER = re.compile(r"auth|token|secret|passw(?:or)?d|signature|credential|session|"
-                               r"(?:^|[-_])(?:key|sig|code|sid|email|phone|mobile)(?:$|[-_])|apikey", re.I)
-_EMAIL_ADDRESS = re.compile(r"[\w.+-]+@[\w.-]+\.[a-z]{2,}", re.I)
-_KEY_VALUE = re.compile(r"(?:^|[^\w])(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|"
-                        r"github_pat_[A-Za-z0-9_]{12,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)")
-_OPAQUE_PARAMETER = re.compile(r"[a-fA-F0-9]{32,}|[A-Za-z0-9_+/=-]{48,}")
+def decoded_public_text(value: str) -> str:
+    """Inspect at most three layers of escaping. Never substitute this for the approved wire text."""
+    try:
+        value = unicodedata.normalize("NFKC", value)
+        for _ in range(3):
+            decoded = unquote(value, errors="strict")
+            if not decoded.isprintable():
+                raise NetworkDenied("Public text has ambiguous encoding")
+            if decoded == value:
+                break
+            value = unicodedata.normalize("NFKC", decoded)
+    except UnicodeError:
+        raise NetworkDenied("Public text has ambiguous encoding") from None
+    if unquote(value) != value or not value.isprintable():
+        raise NetworkDenied("Public text has ambiguous encoding")
+    return value
 
 
 def public_resource_host(url):
     """Validate a document URL before forwarding it to a public source or storing a citation."""
     host = host_of(url)
     parts = urlsplit(url)
-    path, query = parts.path, parts.query
-    # Inspect escaped parameter names/values as well as literal text. Keep the
-    # approved wire URL intact. Treat deeply nested encoding as ambiguous.
-    for _ in range(3):
-        decoded = unquote(path), unquote(query)
-        if decoded == (path, query):
-            break
-        path, query = decoded
-    if (unquote(path) != path or unquote(query) != query or not (path + query or "/").isprintable()
-            or _EMAIL_ADDRESS.search(path + " " + query) or _KEY_VALUE.search(path + " " + query)):
+    if re.search(r"%(?![0-9a-f]{2})", parts.path + " " + parts.query, re.I):
+        raise NetworkDenied("Source URL has ambiguous encoding")
+    path, query = decoded_public_text(parts.path), decoded_public_text(parts.query)
+    if (any(carries_private_data(part) for part in (host, path, query))
+            or re.search(r"//(?:Users|home|private|tmp)/", path, re.I)
+            or any(len(segment) >= 48 and segment.isascii() and segment.isalnum()
+                   and not segment.isalpha() for segment in path.split("/"))):
         raise NetworkDenied("Source URLs must not carry private data")
     try:
         parameters = parse_qsl(query.replace(";", "&"), keep_blank_values=True, max_num_fields=32)
     except ValueError:
         raise NetworkDenied("Source URL parameters exceed the reviewed limits") from None
-    if any(_PRIVATE_PARAMETER.search(name) or _OPAQUE_PARAMETER.search(value)
-           for name, value in parameters):
+    if any(private_parameter(name, value) for name, value in parameters):
         raise NetworkDenied("Source URLs must not carry private data")
     return host
 

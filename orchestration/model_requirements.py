@@ -10,14 +10,17 @@ from models import BudgetExceeded, Gateway, Generation
 from models.routing import RouteRequest
 from orchestration.auto_routing import has_task_structure, task_affinity, warrants_deliberation
 from orchestration.delivery_intent import delivery_intent
-from orchestration.exact_checks import arithmetic_result
+from orchestration.exact_checks import arithmetic_result, instruction_text
 from orchestration.web_intent import needs_topic_context
 
 
 _LANGUAGE = re.compile(
-    r"\b(?:answer|respond|reply|write|explain)\b[^.!?\n]{0,64}?\bin (Hebrew|English)\b"
-    r"|(?:ענה|עני|כתוב|כתבי|הסבר|הסבירי)[^.!?\n]{0,48}?(בעברית|באנגלית)", re.I,
+    r"(?:\b(?:answer|respond|reply|write|draft|compose|summari[sz]e|translate|explain)\b[^.!?\n]{0,64}?"
+    r"|^(?:please\s+)?)\bin(?:to)?\s+(Hebrew|English)\b"
+    r"|(?:\b(?:ת?ענה|עני|ת?כתוב|ת?כתבי|השב|השיבי|הסבר|הסבירי|תסביר\w*|ת?נסח\w*|ת?סכ(?:ם|מי))"
+    r"[^.!?\n]{0,48}?|^(?:בבקשה\s+)?)\b(בעברית|באנגלית)\b", re.I,
 )
+_NEGATED = re.compile(r"\b(?:don't|don’t|do not|never|אל|לא)\s*$", re.I)
 _DOMAINS = {"software_engineer": "software", "research": "research", "data_analyst": "data_analysis"}
 # The gateway already tried eligible routes. Revising an agent's assignment
 # cannot repair these shared service, host admission, capability or timing failures.
@@ -34,13 +37,13 @@ _CREDENTIAL = re.compile(
 
 
 async def refresh_context(gateway, budget):
-    """Refresh a stale Desktop observation before choosing how much evidence to retain."""
+    """Refresh expired resource observations before choosing how much evidence to retain."""
     if isinstance(gateway, Gateway) and gateway.resources and gateway.resources.planning_refresh_due:
         try:
             async with asyncio.timeout(budget.deadline - time.monotonic()):
                 await gateway.refresh_local_models()
         except TimeoutError:
-            raise BudgetExceeded("Task deadline reached before context selection") from None
+            raise BudgetExceeded("Task deadline reached before context selection", reason="task_time") from None
 
 
 def project_evidence(memory):
@@ -56,7 +59,14 @@ def project_evidence(memory):
             continue
         excerpt = " ".join(text.split()).encode("utf-8", "ignore")[:384].decode("utf-8", "ignore")
         if excerpt and excerpt.isprintable():
-            result.append({"reference": reference, "excerpt": excerpt})
+            row = {"reference": reference, "excerpt": excerpt}
+            # Keep only the distinction between a recorded requirement and
+            # a hypothesis. Titles, source locators and file mirrors stay out.
+            if item.get("trust") in ("user_recorded", "user_approved", "observed", "model_assumption", "untrusted"):
+                row["trust"] = item["trust"]
+                if item.get("category") in ("decision", "constraint", "requirement", "preference"):
+                    row["category"] = item["category"]
+            result.append(row)
         if len(result) == 2:
             break
     return result
@@ -76,6 +86,9 @@ def engineering_memory(memory, *, lookup=None):
                     or current["conflict"] or not current["model_context"] or current["category"] == "repository"
                     or _CREDENTIAL.search(current["content"])):
                 continue
+            if "trust" in row and (row["trust"] != current.get("trust")
+                                   or row.get("category", current["category"]) != current["category"]):
+                row = {"reference": row["reference"], "excerpt": row["excerpt"], "trust": "untrusted"}
         items.append({**row, "id": item_id, "revision": int(revision), "title": row["reference"]})
     return {"method": memory.get("method", "lexical"), "items": items}
 
@@ -90,11 +103,21 @@ def referenced_goal(goal, history):
 
 
 def language_preference(goal):
-    if language := _LANGUAGE.search(goal[:320]):
+    # An explicit instruction may follow the document. Do not route on a
+    # language request embedded in a quoted passage or code block.
+    instructions = instruction_text(goal).strip()
+    languages = [match for match in _LANGUAGE.finditer(instructions)
+                 if not _NEGATED.search(instructions[max(0, match.start() - 18):match.start()])]
+    if languages:
+        language = languages[-1]
         label = (language[1] or language[2]).casefold()
         return "he" if label in {"hebrew", "בעברית"} else "en"
-    hebrew = sum("א" <= char <= "ת" for char in goal[:320])
-    english = sum(char.isascii() and char.isalpha() for char in goal[:320])
+    sample = instructions[:320]
+    header = re.split(r"[:\n]", sample, maxsplit=1)[0]
+    if len(header.split()) >= 3:
+        sample = header
+    hebrew = sum("א" <= char <= "ת" for char in sample)
+    english = sum(char.isascii() and char.isalpha() for char in sample)
     return "he" if hebrew and hebrew * 2 >= english else "en" if english else None
 
 
@@ -142,7 +165,7 @@ def depth_receipt(reply, route):
     return {"requested_depth": route.strength, "action": route.action,
             **({"provider_ms": provider_ms} if (provider_ms := getattr(reply, "provider_ms", None)) else {}),
             **{name: value for name in ("reasoning_requested", "reasoning_applied", "reasoning_observed", "output_limit",
-                                         "response_model", "inventory_digest", "context_tokens",
+                                         "response_model", "inventory_digest", "context_tokens", "temperature",
                                          "resident_before_dispatch", "resource_wait_ms", "profile_evidence")
                if (value := getattr(reply, name, None)) is not None}}
 

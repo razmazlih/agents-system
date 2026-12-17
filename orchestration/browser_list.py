@@ -18,6 +18,68 @@ _SIMPLE_APPEND_REQUEST = re.compile(
 )
 
 
+_CUMULATIVE = re.compile(
+    r"\b(?:append(?:s|ing)?|add each|keep adding|accumulate|"
+    r"(?:keep|preserve|retain) (?:all )?(?:earlier|prior|previous|existing)|"
+    r"(?:שמור|שמרו|לשמור) (?:גם )?(?:את |על )?(?:[א-ת]+ )?הקודמ(?:ים|ות)|"
+    r"(?:הוסף|להוסיף|הוסיפו) כל)\b", re.I)
+_RESTRICT_REPEAT = re.compile(
+    r"\b(?:once|maximum|limit|unique format|replace|overwrite|clear (?:the )?list|remove|delete|reset|"
+    r"no (?:more|additional|extra)|only (?:these|this|the following)|do not repeat|exact sequence|"
+    r"(?:not|never|only|single|one|exact(?:ly)?) (?:\w+ ){0,2}(?:append|add|tap|press|click|submit|submission|entry|item|time|test)\w*|"
+    r"רק|אל|לא|בדיוק|החלף|מחק|נקה)\b", re.I)
+_EMPTY_COUNTER = re.compile(
+    r"(?:\b(?:count|counter|number of [a-z]+|מונה|מספר ה[א-ת]+)\s+(?:in |ב[-־]?)?)"
+    r"(#[\w-]+)\s+(?:that |which )?(?:start(?:s|ing)? (?:at|from)|initially|ש?מתחיל ב[-־]?)\s*(?:zero|0|אפס)\b",
+    re.I)
+_LIST_TARGET = re.compile(
+    r"\b(?:list|table|collection|ordered list|unordered list|רשימה|רשימת [א-ת]+|טבלה)"
+    r"\s+(?:(?:in|at|with id|ב)\s*)?\x60?(#[a-zA-Z][\w-]{0,63})(?![\w-])", re.I)
+
+
+def retained_submission(goal, actions, *, limit):
+    """A single free-text echo cannot establish requested accumulation.
+
+    Preserve the original sequence. Repeat only an unambiguous, unconstrained
+    append in a disposable static browser, with distinct equal-length text.
+    """
+    if not _CUMULATIVE.search(goal) or _RESTRICT_REPEAT.search(goal):
+        return actions
+    mutations = [a for a in actions if a["type"] not in {"expect_text", "expect_text_exact"}]
+    if [a["type"] for a in mutations] != ["fill", "click_expect_change"]:
+        return actions
+    field, click = mutations
+    first = field["text"]
+    target = click["result_selector"]
+    if (target not in _LIST_TARGET.findall(goal) or first != click.get("text") or not first or first != first.strip()
+            or not all(c.isalpha() or c == " " for c in first)
+            or len({field["selector"], click["selector"], target}) != 3):
+        return actions
+    second = " ".join(reversed(first.split(" "))) if " " in first else first[::-1]
+    if first.casefold() == second.casefold():
+        return actions
+    extra = [dict(field, text=second), {"type": "click", "selector": click["selector"]},
+             {"type": "expect_text", "selector": target, "text": first},
+             {"type": "expect_text", "selector": target, "text": second}]
+    counters = set(_EMPTY_COUNTER.findall(goal)) - {target, field["selector"], click["selector"]}
+    if len(counters) == 1:
+        count = counters.pop()
+        extra.insert(0, {"type": "expect_text_exact", "selector": count, "text": "1"})
+        extra.append({"type": "expect_text_exact", "selector": count, "text": "2"})
+    return actions + extra if len(actions) + len(extra) <= limit else actions
+
+
+def corroborate_append(goal, contract, *, limit):
+    """Extend the disposable probe only after validating the original operator sequence."""
+    page = contract.get("browser")
+    if not page or page.get("server") != "static":
+        return contract
+    actions = retained_submission(goal, page["actions"], limit=limit)
+    if actions is page["actions"]:
+        return contract
+    return dict(contract, browser=dict(page, actions=actions))
+
+
 def simple_append_plan(goal):
     """Construct the contract only when the entire brief is append and count."""
     if not _SIMPLE_APPEND_REQUEST.fullmatch(goal) or _CUSTOM_LIST_STATE.search(goal):

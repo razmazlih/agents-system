@@ -68,6 +68,110 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual(legacy.exception.code, "broker_upgrade_required")
         client.connect.assert_not_called()
 
+    def test_environment_hints_separate_visible_detection_from_runnable_checks(self):
+        fields = self.probe("inspect", [edit("main.go", "package main"), edit("go.mod", "module demo")])
+        self.assertEqual(fields["development"]["languages"], ["Go"])
+        self.assertEqual(fields["development"]["status"], "unsupported")
+        self.assertEqual(fields["development"]["actions"], [])
+        sources = {"tools.py": "def count(): return 1", "protected.py": "import flask", "protected.go": "package x"}
+        self.broker.dispatch("one", "files.import", {"files": sources})
+        for receipt in (self.inspect(), self.probe("inspect", scope={}, base=self.inspect()["base"]),
+                        self.broker.dispatch("one", "repository.inspect", {})):
+            info = receipt["development"]
+            self.assertEqual(info["languages"], ["Python"])
+            self.assertEqual(info["frameworks"], [])
+            self.assertEqual(info["actions"], [])
+            self.assertNotIn("image_id", info)
+        self.sandbox.image = None
+        data = self.probe("inspect", [edit("util.py", "pass")])["development"]
+        self.assertEqual(data["status"], "supported")
+        self.assertEqual(data["actions"], [])
+        self.jobs.assert_not_called()
+
+    def test_available_checks_respect_the_configured_command_policy_before_dispatch(self):
+        from execution.web_builds import REACT
+
+        # Exercise only the real argument validator, without opening an engine.
+        sandbox = object.__new__(ContainerSandbox)
+        sandbox.image = self.sandbox.image
+        sandbox._cli = Mock(side_effect=AssertionError("Inspection must not launch a command"))
+        self.broker.sandbox = sandbox
+        self.broker.dependencies = lambda _: SimpleNamespace(wheels=lambda: {"charts-3-py3-none-any.whl": b"fixture"})
+        self.broker.dispatch("one", "files.write", edit("util.py", "pass"))
+        web = [edit(path, body.decode()) for path, body in REACT.starter().items()]
+        web.append(edit("src/App.tsx", "export default function Panel(){return null}"))
+        for profile, py, app in (
+            ("web", ["build", "lint"], ["build", "test", "typecheck", "serve"]),
+            ("python", ["build", "lint"], []),
+            ("node", [], ["build", "typecheck"]),
+            ("browser", [], []),
+        ):
+            with self.subTest(profile=profile):
+                sandbox.profile = profile
+                self.assertEqual(REACT.profile in self.inspect(**FRESH)["web_builds"], "serve" in app)
+                self.assertEqual(self.probe("inspect", web)["development"]["actions"], app)
+                self.assertEqual(self.probe("inspect", [edit("sample.py", "pass")])["development"]["actions"], py)
+                self.assertEqual("project_wheels" in self.inspect()["development"], bool(py))
+                if "test" not in app:
+                    with self.assertRaises(ExecutionError) as blocked:
+                        self.probe("test", web)
+                    self.assertEqual(blocked.exception.code, "checks_unavailable")
+        sandbox.profile = "node"
+        static = [edit("index.html", "<main></main>"), edit("ui.js", "void 0")]
+        self.assertEqual(self.probe("inspect", static)["development"]["actions"], ["lint"])
+        sandbox.image = None
+        self.assertEqual(self.inspect(**FRESH)["web_builds"], [])
+        sandbox._cli.assert_not_called()
+
+    def test_toolchain_preflight_is_lazy_and_distinct_from_static_policy(self):
+        from execution.web_builds import REACT
+
+        sandbox = object.__new__(ContainerSandbox)
+        sandbox.profile = "web"
+        sandbox.image = self.sandbox.image
+        sandbox.check_available = Mock()
+        sandbox.has_web_lock = Mock(return_value=False)
+        self.broker.sandbox = sandbox
+        policy = self.inspect(**FRESH)
+        self.assertIn(REACT.profile, policy["web_builds"])
+        self.assertNotIn("web_build_preflight", policy)
+        self.assertEqual(self.inspect(**FRESH, preflight=True)["web_builds"], [])
+        sandbox.has_web_lock.assert_not_called()
+        unavailable = self.inspect(**FRESH, preflight=True, check_web_builds=True)
+        self.assertEqual(unavailable["web_builds"], [])
+        self.assertEqual(unavailable["web_build_preflight"], 1)
+        sandbox.has_web_lock.assert_called_once_with(REACT.profile, None)
+        sandbox.has_web_lock.return_value = True
+        ready = self.inspect(**FRESH, preflight=True, check_web_builds=True)
+        self.assertEqual(ready["web_builds"], [REACT.profile])
+        self.assertEqual(ready["web_build_preflight"], 1)
+
+    def test_scoped_inspection_does_not_offer_advertised_but_unverified_legacy_builds(self):
+        from execution.protocol import VERSION, WEB_BUILD_PREFLIGHT, encode
+
+        async def inspect(feature):
+            client = BrokerClient("/tmp/unused-broker.sock")
+            client.probe = AsyncMock(return_value={"scoped_engineering": 1, "web_build_preflight": feature})
+            reader, writer = asyncio.StreamReader(), Mock()
+            writer.drain = AsyncMock()
+            client.connect = AsyncMock(return_value=(reader, writer))
+            arguments = dict(FRESH, preflight=True, check_web_builds=True)
+            reader.feed_data(encode({"version": VERSION, "result": {
+                "files": [], "web_builds": ["advertised"], "web_build_preflight": WEB_BUILD_PREFLIGHT}}))
+            result = await client.call("one", "engineering.inspect", arguments)
+            sent = json.loads(writer.write.call_args.args[0])["arguments"]
+            self.assertTrue(arguments["check_web_builds"])
+            self.assertEqual(client.probe.await_count, 1)
+            if type(feature) is int and feature == WEB_BUILD_PREFLIGHT:
+                self.assertEqual(sent, arguments)
+                self.assertIn("web_builds", result)
+            else:
+                self.assertEqual(sent, dict(FRESH, preflight=True))
+                self.assertEqual(result, {"files": []})
+
+        for feature in (None, True, WEB_BUILD_PREFLIGHT + 1, WEB_BUILD_PREFLIGHT):
+            asyncio.run(inspect(feature))
+
     def test_candidate_reads_are_paged_searchable_and_not_persistent(self):
         source = "א" * 1300 + "\nreturn 123"
         edits = [edit("feature.py", source)]

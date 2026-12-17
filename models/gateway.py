@@ -12,7 +12,7 @@ from itertools import groupby
 
 from .budget import BudgetExceeded, ModelError, RunBudget, Usage
 from .hardware import Inventory, ModelDetails, OllamaInventory
-from .providers import ProviderIdentityError, ProviderUnavailable, chat_reply, mock_reply
+from .providers import STRUCTURED_TEMPERATURE, ProviderIdentityError, ProviderUnavailable, chat_reply, mock_reply
 from .resources import ResourceManager, ResourceUnavailable, inference_probe
 from .route_evidence import RouteEvidence
 from .routing import EFFORTS, MODEL_CATALOG_VERSION, LocalModelProfile, RouteRequest, load_builtin_profiles
@@ -57,6 +57,7 @@ class Generation:
     resident_before_dispatch: bool | None = None
     resource_wait_ms: int | None = None
     profile_evidence: str | None = None
+    temperature: float | None = None
 
 
 @dataclass(frozen=True)
@@ -351,6 +352,20 @@ class Gateway:
             raise ModelError("Structured response schema exceeds the byte limit")
         return size
 
+    def _output_ceiling(self, requirements):
+        if (self.uses_ollama and requirements and requirements.requires_structured
+                and requirements.software_action and requirements.action == "implementation"):
+            return max(8192, self.settings.edit_output_tokens)
+        return 8192
+
+    def edit_allowance(self, system, prompt, schema, budget, *, reserve):
+        """Spend only spare local headroom on a larger edit. Ordinary limits still apply at dispatch."""
+        if not self.uses_ollama or self.settings.edit_output_tokens <= 3600:
+            return 3600
+        size = len(system.encode()) + len(prompt.encode()) + self._schema_bytes(schema, True, ())
+        spare = budget.remaining_tokens - self._input_estimate("local", size) - reserve
+        return max(3600, min(self.settings.edit_output_tokens, spare))
+
     async def generate(self, *, agent: str, system: str, prompt: str, budget: RunBudget,
                        allow_external: bool = False, max_output_tokens: int = 256, min_output_tokens: int | None = None,
                        requirements: RouteRequest | None = None, json_object: bool = False, on_delta=None,
@@ -373,7 +388,7 @@ class Gateway:
                 tools, tool_bytes = prepare_tools(native_tools)
             except (TypeError, ValueError, RecursionError):
                 raise ModelError("Invalid or oversized native tool schema") from None
-        if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= 8192:
+        if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= self._output_ceiling(requirements):
             raise ModelError("Invalid model output limit")
         if min_output_tokens is not None and (type(min_output_tokens) is not int
                 or not 1 <= min_output_tokens <= max_output_tokens):
@@ -397,7 +412,7 @@ class Gateway:
             async with asyncio.timeout(budget.deadline - time.monotonic()):
                 await self.refresh_local_models()
         except TimeoutError:
-            raise BudgetExceeded("Task model deadline reached during local model discovery") from None
+            raise BudgetExceeded("Task model deadline reached during local model discovery", reason="task_time") from None
         return await self._generate_adaptive(
             agent, system, prompt, input_bytes, max_output_tokens, budget, requirements,
             json_object, on_delta, strengthen_after, on_status, min_output_tokens, tools, tool_bytes, on_route,
@@ -424,10 +439,30 @@ class Gateway:
                                                  profile.kv_mib_per_ktoken, execution=profile.execution)
         return full
 
-    def _admission(self, profile):
+    @property
+    def wide_local_context(self):
+        return self.uses_ollama and self.settings.hardware_policy.context_limit > 32_768
+
+    def _request_window(self, profile, tokens):
+        maximum = self._context_window(profile)
+        if not self.wide_local_context:
+            return maximum
+        # Group similar requests so a single extra token does not resize a
+        # runner. Admission still accounts for any larger resident allocation.
+        rounded = min(maximum, 262_144, max(8192, 1 << (tokens - 1).bit_length()))
+        if (self.resources is not None and tokens < rounded
+                and not self.resources.fits(profile.name, profile.memory_mib, tokens, profile.kv_mib_per_ktoken,
+                                            execution=profile.execution, context_limit=rounded)):
+            return max(512, tokens)
+        return rounded
+
+    def _admission(self, profile, tokens=512):
         options = {"execution": profile.execution}
-        if self.settings.inference_scope == "desktop_host":
-            options["context_limit"] = self._context_window(profile)
+        # Native Ollama also sends num_ctx. A profile or a caller can
+        # narrow the policy window. Only the actual request window can
+        # qualify for full credit from an already resident MLX runner.
+        if self.uses_ollama or self.settings.inference_scope == "desktop_host":
+            options["context_limit"] = self._request_window(profile, tokens)
         return options
 
     def _output_limit(self, provider, input_bytes, maximum, budget, profile=None, *, minimum=None):
@@ -501,7 +536,7 @@ class Gateway:
 
             def fits(tokens):
                 return self.resources.fits(profile.name, profile.memory_mib, estimated_input + tokens,
-                                           profile.kv_mib_per_ktoken, **self._admission(profile))
+                                           profile.kv_mib_per_ktoken, **self._admission(profile, estimated_input + tokens))
 
             if fits(output):
                 return output
@@ -613,18 +648,26 @@ class Gateway:
                 requirements.capability, requirements.language, requirements.complexity, requirements.strength,
                 applied, protocol, context or self._context_window(profile))
 
+    def _attributed_sample(self, generation: Generation) -> bool:
+        """Use only complete, attributed local calls made by the ordinary router."""
+        return bool(generation.evidence_key and generation.provider == "local"
+                    and not (self.uses_injected_transport or generation.simulated or generation.estimated
+                             or generation.truncated or generation.tool_call is not None)
+                    and generation.response_model == generation.model
+                    and generation.inventory_digest == generation.evidence_key[0])
+
     def record_verified_outcome(self, generation: Generation, *, passed: bool):
         """Only call for trusted deterministic checks, never for model judgments."""
         if type(passed) is not bool:
             raise ValueError("Verified outcome must be boolean")
-        self._evidence.verify(generation.evidence_key, passed)
+        if self._attributed_sample(generation):
+            self._evidence.verify(generation.evidence_key, passed)
 
     def record_proposal_validation(self, generation: Generation, *, accepted: bool):
-        """Called by the trusted proposal validator, separate from artifact verification."""
+        """Structural validation of a proposal or review, separate from task quality."""
         if type(accepted) is not bool:
             raise ValueError("Proposal validation outcome must be boolean")
-        if (generation.evidence_key and not generation.truncated and generation.tool_call is None
-                and generation.response_model == generation.model):
+        if self._attributed_sample(generation):
             self._evidence.proposal(generation.evidence_key, accepted)
 
     def _rank(self, eligible, preferred, prefer_quality, strengthen_after, requirements, tool_outputs, schema):
@@ -681,7 +724,11 @@ class Gateway:
 
         def startup_key(profile):
             language = requirements.language == "he" and "hebrew" in profile.capabilities
-            return (not loaded(profile), not language, profile.latency_ms or float("inf"),
+            # Among otherwise equivalent residents, keep the capability just
+            # used for reasoning instead of switching purely for smaller RAM.
+            resident = loaded(profile)
+            reuse = resident and requirements.review_digest and profile.digest == requirements.review_digest
+            return (not resident, not language, not reuse, profile.latency_ms or float("inf"),
                     profile.memory_mib, profile.name)
 
         # Compare observed timing only among peers with comparable samples.
@@ -701,7 +748,7 @@ class Gateway:
                              response_schema=None):
         """Preview the same output allocation used at dispatch, using observed inventory."""
         if (type(input_bytes) is not int or not 0 <= input_bytes <= 256_000
-                or type(max_output) is not int or not 1 <= max_output <= 8192
+                or type(max_output) is not int or not 1 <= max_output <= self._output_ceiling(requirements)
                 or native_tools and requirements is None
                 or minimum is not None and (type(minimum) is not int or not 1 <= minimum <= max_output)):
             return 0
@@ -787,7 +834,7 @@ class Gateway:
                         await self.resources.refresh()
                 except TimeoutError:
                     stage("failed", failure_reason="budget_exceeded", dispatched=False)
-                    raise BudgetExceeded("Task model deadline reached before retry dispatch") from None
+                    raise BudgetExceeded("Task model deadline reached before retry dispatch", reason="task_time") from None
                 verify_identity()
                 renewed = self.resources.recheck(lease)
                 # Retries must still fit the complete envelope agreed at dispatch.
@@ -800,7 +847,7 @@ class Gateway:
             if limitation and requirements and requirements.strength:
                 reason_codes = (*reason_codes, limitation)
             if not attempted():
-                raise BudgetExceeded("The model route attempt limit was reached")
+                raise BudgetExceeded("The model route attempt limit was reached", reason="decision_limit")
             call_bytes = input_bytes + (tool_bytes if use_tools else 0)
             admission = {}
             if native:
@@ -813,12 +860,21 @@ class Gateway:
                     admission["resident_before_dispatch"] = self.resources.loaded(route.model)
                 if profile.digest:
                     admission["inventory_digest"] = profile.digest
+                # Scoped to prose. Keep native tools, code and JSON on their own
+                # protocol settings, including when the first attempt falls back.
+                if not use_tools and json_object:
+                    admission["temperature"] = STRUCTURED_TEMPERATURE
+                elif (not use_tools and requirements and requirements.language == "he"
+                      and requirements.capability in {"conversation", "analysis"}
+                      and requirements.action in {"answer", "repair"} and not requirements.software_action):
+                    admission["temperature"] = 0.25
             attempt_trace = {"reasoning_applied": applied, "output_limit": allowance, **admission}
             if fallback_reason is not None:
                 attempt_trace["fallback_reason"] = fallback_reason
             result = await self._attempt(
                 route.provider, agent, system, prompt, call_bytes, allowance, budget, route.model,
                 reasons=reason_codes, tools=tools if use_tools else (), ollama_think=wire,
+                ollama_temperature=admission.get("temperature"),
                 reasoning_requested=requested, reasoning_applied=applied, require_tool_call=hard_tools,
                 on_dispatch=lambda: stage("dispatch", **attempt_trace),
                 on_failure=lambda **receipt: stage("failed", **attempt_trace, **receipt), **kwargs,
@@ -852,11 +908,11 @@ class Gateway:
             try:
                 lease = await stack.enter_async_context(self.resources.reserve(
                     route.model, profile.memory_mib, required, profile.kv_mib_per_ktoken,
-                    deadline=budget.deadline, **self._admission(profile)))
+                    deadline=budget.deadline, **self._admission(profile, context)))
             except ResourceUnavailable:
                 if time.monotonic() >= budget.deadline:
                     stage("failed", failure_reason="budget_exceeded", dispatched=False)
-                    raise BudgetExceeded("Task model deadline reached in the resource queue") from None
+                    raise BudgetExceeded("Task model deadline reached in the resource queue", reason="task_time") from None
                 if native:
                     verify_identity()
                 stage("failed", failure_reason="local_resources", dispatched=False)
@@ -864,9 +920,8 @@ class Gateway:
             if native:
                 verify_identity()
                 wait_ms = round((time.monotonic() - queued_at) * 1_000)
-                kwargs["ollama_context"] = self._context_window(profile)
+                kwargs["ollama_context"] = min(self._context_window(profile), lease.context_limit)
                 if self.settings.inference_scope == "desktop_host":
-                    kwargs["ollama_context"] = min(kwargs["ollama_context"], lease.context_limit)
                     if recovered and (not recovered.has_room() or kwargs["ollama_context"] != recovered.context
                                       or budget.deadline - time.monotonic() < 65
                                       or self.resources.thermal_observation(
@@ -895,6 +950,20 @@ class Gateway:
                     stage("loading")
             disable_thinking = False
             fallback_reason = None
+            # One exhausted attempt and a successful structured retry are
+            # evidence about an output ceiling, not about the model's quality.
+            # Retry at a wider allowance if there is room for recovery.
+            cutoffs = getattr(budget, "structured_cutoffs", None)
+            key = None
+            if (native and json_object and not tools and not recovered and requirements
+                    and requirements.requires_structured and requirements.software_action
+                    and requirements.strength in {"weak", "medium"} and requirements.reasoning is None
+                    and applied == "low" and False in profile.thinking_controls
+                    and _runtime_pin.get() is None and isinstance(cutoffs, dict)):
+                key = self._evidence_key(profile, requirements, applied, schema=response_schema is not None,
+                                         context=kwargs.get("ollama_context"))
+                if key in cutoffs and (output <= cutoffs[key] or not getattr(budget, "has_retry_slot", True)):
+                    return await attempt(output, reasons, disable_thinking=True)
             if tool_output:
                 try:
                     return await attempt(tool_output, (*reasons, "native_tools"), use_tools=True)
@@ -920,8 +989,12 @@ class Gateway:
                 retry_output = min(output, budget.remaining_tokens - self._input_estimate(route.provider, input_bytes))
                 if retry_output < minimum:
                     raise
-                return await attempt(retry_output, (*reasons, "thinking_exhausted"), disable_thinking=True,
-                                     fallback_reason="thinking_exhausted")
+                result = await attempt(retry_output, (*reasons, "thinking_exhausted"), disable_thinking=True,
+                                       fallback_reason="thinking_exhausted")
+                if (key and not result.truncated and result.response_model == profile.name
+                        and result.inventory_digest == profile.digest and result.reasoning_applied == "none"):
+                    cutoffs[key] = max(output, cutoffs.get(key, 0))
+                return result
 
     def _no_route(self, agent, requirements, input_bytes, fit_output, deadline):
         if self.uses_ollama:
@@ -969,7 +1042,7 @@ class Gateway:
         required_bytes = input_bytes + (tool_bytes if requirements and requirements.requires_tools else 0)
         input_estimate = self._input_estimate(self.settings.provider, required_bytes)
         if budget.remaining_tokens < input_estimate + floor:
-            raise BudgetExceeded("Task model token limit cannot fit the input and minimum output")
+            raise BudgetExceeded("Task model token limit cannot fit the input and minimum output", reason="task_tokens")
         budget.check(Usage(input_estimate, floor, Decimal(0)))
         routes = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
                                        min_output, tool_bytes, schema=response_schema is not None)
@@ -986,7 +1059,8 @@ class Gateway:
                 fresh = self._adaptive_routes(agent, requirements, input_bytes, max_output, budget, strengthen_after,
                                               min_output, tool_bytes, schema=response_schema is not None)
                 if (fresh and fresh[0].profile == recovery.previous
-                        and self._context_window(recovery.previous) == recovery.context):
+                        and self._request_window(recovery.previous, input_estimate + fresh[0].output_limit)
+                        == recovery.context):
                     routes = fresh[:1]
                     recovered = recovery
         if not routes:
@@ -1010,7 +1084,7 @@ class Gateway:
         for index in range(2):
             output = min(route.output_limit, budget.remaining_tokens - input_estimate)
             if output < floor:
-                raise BudgetExceeded("Task model token limit reached")
+                raise BudgetExceeded("Task model token limit reached", reason="task_tokens")
             try:
                 result = await self._dispatch_route(
                     route, agent, system, prompt, input_bytes, output, budget, requirements, json_object, on_delta,
@@ -1068,7 +1142,7 @@ class Gateway:
                        *, json_object=False, on_delta=None, reasoning_effort=None, reasons=(),
                        ollama_context=None, ollama_keep_alive=None, on_status=None, tools=(), ollama_think=None,
                        reasoning_requested=None, reasoning_applied=None, require_tool_call=False,
-                       on_dispatch=None, on_failure=None, response_schema=None):
+                       on_dispatch=None, on_failure=None, response_schema=None, ollama_temperature=None):
         scoped = _runtime_pin.get()
         if scoped and scoped.gateway is self and scoped.before_dispatch is not None:
             # A queued lease or a fallback can outlive the operator's approval.
@@ -1111,7 +1185,7 @@ class Gateway:
                         require_response_model=cfg.require_local_response_model or self._pin() is not None,
                         reasoning_effort=reasoning_effort,
                         ollama_context=ollama_context, ollama_keep_alive=ollama_keep_alive, on_status=on_status,
-                        tools=tools, ollama_think=ollama_think,
+                        tools=tools, ollama_think=ollama_think, ollama_temperature=ollama_temperature,
                         **({"response_schema": response_schema} if response_schema is not None else {}),
                     )
             actual = Usage(reply.input_tokens, reply.output_tokens, Decimal(0))
@@ -1119,7 +1193,7 @@ class Gateway:
             provider_ms = reply.provider_ms
             response_model = reply.response_model
             if reply.input_tokens > input_estimate or reply.output_tokens > max_output:
-                raise BudgetExceeded("Model usage exceeded the reserved allowance")
+                raise BudgetExceeded("Model usage exceeded the reserved allowance", reason="usage_reservation")
             if (reply.truncated and reply.reasoning_observed and ollama_think not in {None, False}
                     and not published):
                 raise ProviderUnavailable("The model did not finish its answer within the shared thinking allowance",
@@ -1159,7 +1233,7 @@ class Gateway:
                 provider_ms = error.provider_ms
             if actual is not None and (actual.input_tokens > input_estimate or actual.output_tokens > max_output):
                 failure = "budget_exceeded"
-                raise BudgetExceeded("Model usage exceeded the reserved allowance") from None
+                raise BudgetExceeded("Model usage exceeded the reserved allowance", reason="usage_reservation") from None
             if published:
                 raise ModelError("Model answer was interrupted") from None
             raise
@@ -1169,7 +1243,7 @@ class Gateway:
                 raise ModelError("Model answer was interrupted") from None
             if time.monotonic() >= budget.deadline:
                 failure = "budget_exceeded"
-                raise BudgetExceeded("Task model deadline reached") from None
+                raise BudgetExceeded("Task model deadline reached", reason="task_time") from None
             raise ProviderUnavailable("Model provider timed out", reason="timeout") from None
         except BudgetExceeded:
             failure = "budget_exceeded"

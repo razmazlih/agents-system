@@ -16,8 +16,10 @@ import os
 from pydantic import ValidationError
 
 from execution import delivery
+from execution.broker import Broker
 from execution.browser import MAX_BROWSER_ACTIONS, BrowserCheck, check_browser
 from execution.browser_driver import BROWSER_DRIVER
+from execution.protocol import ExecutionError
 from execution.sandbox import ContainerSandbox
 
 
@@ -63,6 +65,207 @@ class DeliveryTests(TestCase):
         self.assertNotIn("allow-same-origin", headers["Content-Security-Policy"])
         self.assertEqual(self.response(base + "content/app.js")[2]["Access-Control-Allow-Origin"], "null")
         self.assertEqual(self.response(base + "content/app.py")[0], 404)
+
+    def test_retained_preview_follows_the_checked_page_on_delivery_reopen_and_interaction(self):
+        with TemporaryDirectory() as root:
+            conversation = "7" * 32
+            browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+            broker = Broker(Path(root), SimpleNamespace(), self.service, browser=browser)
+
+            def deliver(scope, filename, text, path):
+                base = broker.dispatch("demo", "engineering.inspect", scope)["base"]
+                edit = dict(path=filename, content=f"<h1>{text}</h1>", expected_sha256=None)
+                action = dict(type="expect_text_exact", selector="h1", text=text)
+                proof = broker.dispatch("demo", "engineering.verify", dict(
+                    scope, base=base, edits=[edit], browser=dict(path=path, actions=[action]),
+                    replay_previous_browser="revision" in scope))
+                result = broker.dispatch("demo", "engineering.deliver", dict(
+                    conversation=conversation, ticket=proof["ticket"]))
+                archive = self.response(result["download_url"])[1]
+                self.assertEqual(sha256(archive).hexdigest(), proof["archive_sha256"])
+                with ZipFile(BytesIO(archive)) as files:
+                    self.assertEqual(files.read(filename), edit["content"].encode())
+                return result
+
+            old = deliver(dict(conversation=conversation, fresh=True), "index.html", "Prior", "/")
+            path = "/reports/current.html?view=totals&unit=kg"
+            updated = deliver(dict(conversation=conversation, revision=old["revision"]),
+                              "reports/current.html", "Current", path)
+            self.assertEqual([c.args[2].path for c in browser.call_args_list], ["/", "/", path])
+            retained = dict(conversation=conversation, revision=updated["revision"])
+            broker = Broker(Path(root), SimpleNamespace(), self.service, browser=browser)
+            reopened = broker.dispatch("demo", "engineering.reopen", retained)
+            self.assertEqual(reopened["sha256"], updated["sha256"])
+            self.assertIn(b'src="content/index.html"', self.response(old["preview_url"])[1])
+            for receipt in (updated, reopened):
+                wrapper = self.response(receipt["preview_url"])[1]
+                self.assertIn(b'src="content/reports/current.html?view=totals&amp;unit=kg"', wrapper)
+                self.assertEqual(self.response(receipt["preview_url"] + "content" + path,
+                                               dest="iframe")[:2], (200, b"<h1>Current</h1>"))
+            action = dict(type="fill_click_read_number", selector="#count", unchanged_selector="#limit",
+                          control_selector="#sum", result_selector="#result", text="3")
+            broker.dispatch("demo", "browser.check", dict(retained, check=dict(viewports=[1280], actions=[action])))
+            self.assertEqual(browser.call_args.args[2].path, path)
+            browser.reset_mock()
+            with self.assertRaises(ExecutionError) as denied:
+                broker.dispatch("demo", "browser.check", dict(
+                    retained, check=dict(path="/index.html", viewports=[1280], actions=[action])))
+            self.assertEqual(denied.exception.code, "page_target_required")
+            browser.assert_not_called()
+
+    def test_reverified_revision_keeps_each_tickets_own_browser_evidence(self):
+        with TemporaryDirectory() as root:
+            conversation = "9" * 32
+            browser = Mock()
+            broker = Broker(Path(root), SimpleNamespace(), self.service, browser=browser)
+            scope = dict(conversation=conversation, fresh=True)
+            base = broker.dispatch("demo", "engineering.inspect", scope)["base"]
+            edits = [dict(path="ui/index.html", content="<h1>Live</h1>", expected_sha256=None)]
+            action = dict(type="expect_text", selector="h1", text="Live")
+            args = dict(scope, base=base, edits=edits, browser=dict(entry="ui", actions=[action]))
+            first = None
+            for suffix in (b"first", b"second", None):
+                image = b"\x89PNG\r\n\x1a\n" + suffix if suffix else None
+                browser.return_value = ({"passed": True, "viewports": []}, image)
+                verified = broker.dispatch("demo", "engineering.verify", args)
+                delivery_args = dict(conversation=conversation, ticket=verified["ticket"])
+                result = broker.dispatch("demo", "engineering.deliver", delivery_args)
+                self.assertEqual(result, broker.dispatch("demo", "engineering.deliver", delivery_args))
+                first = first or result
+                self.assertEqual(first["revision"], result["revision"])
+                if image:
+                    self.assertEqual(self.response(result["screenshot"]["screenshot_url"])[1], image)
+                else:
+                    self.assertNotIn("screenshot", result)
+            retained = dict(conversation=conversation, revision=first["revision"])
+            self.assertEqual(broker.dispatch("demo", "engineering.reopen", retained), first)
+            interaction = dict(type="fill_click_read_number", selector="#n", unchanged_selector="#x",
+                               control_selector="#button", result_selector="#out", text="8")
+            check = dict(viewports=[390], actions=[interaction])
+            broker.dispatch("demo", "browser.check", dict(retained, check=check))
+            self.assertEqual(browser.call_args.args[2].entry, "ui")
+            with self.assertRaises(ExecutionError):
+                broker.dispatch("demo", "browser.check", dict(retained, check=dict(check, entry="other")))
+
+    def test_passing_browser_on_non_html_never_issues_a_ticket_for_another_page(self):
+        with TemporaryDirectory() as root:
+            browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+            broker = Broker(Path(root), SimpleNamespace(), self.service, browser=browser)
+            base = broker.dispatch("demo", "engineering.inspect", {})["base"]
+            edits = [dict(path=name, content=body, expected_sha256=None)
+                     for name, body in (("index.html", "Other"), ("status.txt", "Ready"))]
+            action = dict(type="expect_text", selector="body", text="Ready")
+            proof = broker.dispatch("demo", "engineering.verify", dict(
+                base=base, edits=edits, browser=dict(path="/status.txt", actions=[action])))
+            self.assertTrue(proof["browser"]["passed"])
+            self.assertFalse(proof["ok"])
+            self.assertEqual(proof["error"], "preview_entry_unavailable")
+            self.assertNotIn("ticket", proof)
+
+    def test_checked_directory_entry_keeps_build_scope_in_storage_and_rejects_missing_html(self):
+        source = {"index.html": b"unbuilt", "dist/index.html": b"other", "dist/views/index.htm": b"checked",
+                  "dist/app.js": b"script", "dist/debug.txt": b"not a document"}
+        result = self.service.publish("project", source, entry="dist/index.html", checked_path="/views/?filter=%22&title=<note>",
+                                      isolated_storage=True)
+        wrapper = self.response(result["preview_url"])[1]
+        child = re.search(rb'src="([^"]+)"', wrapper)[1].decode()
+        host = urlsplit(child).netloc
+        self.assertTrue(child.endswith("/content/dist/views/index.htm?filter=%22&amp;title=&lt;note&gt;"))
+        self.assertEqual(self.response(child, host=host, dest="iframe")[:2], (200, b"checked"))
+        prefix = child.partition("?")[0].removesuffix("dist/views/index.htm")
+        self.assertEqual(self.response(prefix + "dist/app.js", host=host)[0], 200)
+        self.assertEqual(self.response(prefix + "index.html", host=host, dest="iframe")[0], 404)
+        for path in ("/missing/", "/debug.txt", "/%2e%2e/index.html", "//example.org/index.html"):
+            with self.subTest(path=path):
+                receipt = self.service.publish("project", source, entry="dist/index.html", checked_path=path)
+                self.assertIsNone(receipt["preview_url"])
+
+    def test_checked_local_assets_match_the_document_directory_and_type_before_browser(self):
+        browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+        job = SimpleNamespace(exit_code=0, stdout="", stderr="", duration_ms=1, artifacts={})
+        with TemporaryDirectory() as root:
+            def verify(markup):
+                broker = Broker(Path(root), SimpleNamespace(run=Mock(return_value=job)), self.service, browser=browser)
+                scope = dict(conversation="8" * 32, fresh=True)
+                base = broker.dispatch("demo", "engineering.inspect", scope)["base"]
+                source = {"public/index.html": '<h1>Summary</h1>', "outside.js": "void 0",
+                          "public/views/report.html": '<h1>Report</h1>\n' + markup,
+                          "public/lib/view.mjs": "void 0", "public/views/ui/theme.css": "h1{color:navy}"}
+                actions = [dict(type="navigate", path="/views/report.html"),
+                           dict(type="expect_text", selector="h1", text="Report")]
+                edits = [dict(path=name, content=value, expected_sha256=None) for name, value in source.items()]
+                proof = broker.dispatch("demo", "engineering.verify", dict(
+                    scope, base=base, edits=edits, browser=dict(entry="public", actions=actions)))
+                return broker, proof
+
+            for tag, kind in (
+                ('<script src="/lib/view.mjs"></script>', "script"),
+                ('<script src="../lib/missing.js?cache=redacted"></script>', "script"),
+                ('<script src="../../outside.js"></script>', "script"),
+                ('<script src="bad.js" src="../lib/view.mjs"></script>', "script"),
+                ('<script src="../lib%2f..%2flib%2fview.mjs"></script>', "script"),
+                ('<script src="%2e%2e/%2e%2e/outside.js"></script>', "script"),
+                ('<script src="ui/theme.css"></script>', "script"),
+                ('<script src="https://example.invalid/a.js?cache=redacted"></script>', "script"),
+                ('<link rel="StyleSheet" href="/views/ui/theme.css">', "stylesheet"),
+                ('<link rel="stylesheet" href="theme.css">', "stylesheet"),
+                ('<link rel="stylesheet" href="../lib/view.mjs">', "stylesheet"),
+            ):
+                with self.subTest(tag=tag):
+                    _, proof = verify(tag)
+                    self.assertFalse(proof["ok"])
+                    self.assertNotIn("ticket", proof)
+                    self.assertIn("public/views/report.html", proof["error"])
+                    self.assertIn("line 2", proof["error"])
+                    self.assertIn(kind, proof["error"])
+                    self.assertNotIn("redacted", str(proof))
+            browser.assert_not_called()
+            broker, proof = verify('<script type="module" src="../lib/view.mjs?v=2"></script>'
+                           '<link href="./ui/%74heme.css#main" rel="StyleSheet">'
+                           '<script type="application/json" src="/ignored.json"></script>'
+                           '<script nomodule src="legacy.js"></script>'
+                           '<template><script src="/unused.js"></script></template>')
+            self.assertTrue(proof["ok"])
+            self.assertIn("ticket", proof)
+            browser.assert_called_once()
+
+            old = broker.dispatch("demo", "engineering.deliver", dict(conversation="8" * 32, ticket=proof["ticket"]))
+            scope = dict(conversation="8" * 32, revision=old["revision"])
+            retained = broker.dispatch("demo", "engineering.inspect", scope)
+            prior = next(row for row in retained["files"] if row["path"] == "public/views/report.html")
+            broken = dict(path=prior["path"], content='<script src="/missing.js"></script>',
+                          expected_sha256=prior["sha256"])
+            action = dict(type="expect_text", selector="h1", text="Summary")
+            result = broker.dispatch("demo", "engineering.verify", dict(
+                scope, base=retained["base"], edits=[broken], replay_previous_browser=True,
+                browser=dict(entry="public", actions=[action])))
+            self.assertFalse(result["ok"])
+            self.assertIn(prior["path"], result["error"])
+            self.assertNotIn("ticket", result)
+            browser.assert_called_once()
+            self.assertEqual(self.response(old["preview_url"])[0], 200)
+
+    def test_static_assets_use_built_output_and_withhold_broken_legacy_preview(self):
+        built = {"dist/index.html": b'<script src="./app.js"></script><link rel="stylesheet" href="./app.css">',
+                 "dist/app.js": b"void 0", "dist/app.css": b"body{}"}
+        job = SimpleNamespace(exit_code=0, stdout="", stderr="", duration_ms=1, artifacts=built)
+        with TemporaryDirectory() as root:
+            browser = Mock(return_value=({"passed": True, "viewports": []}, None))
+            broker = Broker(Path(root), SimpleNamespace(run=Mock(return_value=job)), self.service, browser=browser)
+            source = {"index.html": '<script src="/source.js"></script>',
+                      "package.json": '{"scripts":{"build":"fixture"}}'}
+            proof = broker.dispatch("demo", "engineering.verify", dict(
+                base=broker.dispatch("demo", "engineering.inspect", {})["base"],
+                edits=[dict(path=name, content=value, expected_sha256=None) for name, value in source.items()],
+                browser=dict(entry="dist", actions=[dict(type="expect_text", selector="body", text="App")]),
+                build_outputs=list(built)))
+            receipt = broker.dispatch("demo", "engineering.deliver", dict(ticket=proof["ticket"]))
+            self.assertEqual(self.response(receipt["preview_url"] + "content/dist/app.js")[:2], (200, b"void 0"))
+            legacy = dict(built)
+            del legacy["dist/app.js"]
+            old = self.service.publish("demo", legacy, entry="dist/index.html")
+            self.assertIsNone(old["preview_url"])
+            self.assertEqual(self.response(old["download_url"])[0], 200)
 
     def test_browser_storage_preview_has_its_own_origin_and_no_network_or_downloads(self):
         files = {"index.html": b"<h1>Stored notes</h1>", "app.js": b"void 0", "server.py": b"print(1)"}
@@ -302,6 +505,11 @@ class BrowserProtocolTests(TestCase):
                 BrowserCheck(actions=[dict(action, **update)])
         with self.assertRaises(ValidationError):
             BrowserCheck(actions=[action] * (MAX_BROWSER_ACTIONS + 1))
+        changing = dict(action, require_change=True)
+        for prefix in ([], [{"type": "click", "selector": "#amount"}], [action]):
+            with self.assertRaises(ValidationError):
+                BrowserCheck(actions=[*prefix, changing])
+        BrowserCheck(actions=[{"type": "click", "selector": "#restore"}, changing])
         plan = {"server": "static", "actions": [
             {"type": "click_expect_change", "selector": "button", "result_selector": "#amount", "text": "0"},
             {"type": "navigate", "path": "/"}, action,
@@ -322,6 +530,31 @@ class BrowserProtocolTests(TestCase):
             self.assertEqual(denied.exception.code, "checks_unavailable")
             broker.sandbox.run.assert_not_called()
             self.assertFalse(broker._tickets)
+
+    def test_repeated_click_requires_reconfirmation_before_disposable_reload(self):
+        from execution.browser import needs_disposable_storage, observes_page_reload
+
+        def sample(text):
+            return {"type": "expect_text_exact", "selector": "#level", "text": text}
+
+        step = {"type": "click", "selector": "#step"}
+        reload_page = {"type": "navigate", "path": "/"}
+        changed = [sample("high"), step, sample("low")]
+        repeat = [step, sample("low")]
+        replay = [reload_page, sample("low")]
+        for count in (1, 2):
+            plan = BrowserCheck(actions=changed + repeat * count + replay).model_dump()
+            self.assertTrue(needs_disposable_storage(plan))
+            self.assertFalse(observes_page_reload(plan))
+        for steps in ([sample("low")] + repeat * 2 + replay,
+                      changed + [step] + replay,
+                      changed + repeat + [sample("high")] + replay,
+                      changed + repeat + [reload_page, sample("high")],
+                      changed + [step, dict(sample("low"), selector="#other")] + replay,
+                      changed + [dict(step, type="fill", text="low"), sample("low")] + replay,
+                      changed + repeat + [dict(reload_page, path="/other"), sample("low")]):
+            with self.subTest(steps=steps):
+                self.assertFalse(needs_disposable_storage(BrowserCheck(actions=steps).model_dump()))
 
     def test_exact_value_failure_is_private_and_stops_dependent_actions(self):
         namespace = {"__name__": "browser_driver_fixture"}
@@ -559,6 +792,8 @@ class BrowserProtocolTests(TestCase):
         self.assertEqual(BrowserCheck(actions=[step]).actions[0].result_selector, "#selection")
         for before, after, expected in (("waiting", "ready", True),
                                         ("ready", "ready", "text_unchanged"),
+                                        (False, "ready", True),
+                                        ("waiting", False, "control_hidden"),
                                         ("waiting", "other", "text_mismatch")):
             with self.subTest(before=before, after=after):
                 namespace = {"__name__": "browser_driver_fixture"}
@@ -613,6 +848,22 @@ class BrowserProtocolTests(TestCase):
         chrome.action.side_effect = [True, True, True]
         self.assertTrue(all(item["passed"] for item in run_actions(chrome, actions)))
         self.assertEqual(chrome.action.call_count, 3)
+
+        label = {"type": "expect_text_exact", "selector": "#status", "text": "Ready"}
+        style = {"type": "expect_font_size", "selector": "#status", "pixels": 16}
+        for next_step, measured in (
+                (style, True), (dict(style, selector="#other"), False),
+                ({"type": "expect_value_exact", "selector": "#status", "text": "x"}, False),
+                ({"type": "click", "selector": "#status"}, False)):
+            with self.subTest(next_step=next_step):
+                chrome = Mock()
+                chrome.action.side_effect = ["control_hidden", True]
+                rows = run_actions(chrome, [label, next_step, style, {"type": "click"}])
+                self.assertEqual(rows[0]["failure_reason"], "control_hidden")
+                self.assertIs(rows[1]["passed"], measured)
+                self.assertTrue(all(row["skipped"] for row in rows[1 + int(measured):]))
+                self.assertEqual(chrome.action.call_count, 1 + int(measured))
+                chrome.observed_text.assert_not_called()
 
     def test_readonly_control_value_is_diagnostic_only_for_an_unchanged_result(self):
         namespace = {"__name__": "browser_driver_fixture"}
@@ -752,6 +1003,52 @@ _PREVIEW_TEST_IMAGE = os.environ.get("RELAY_TEST_PRIVATE_SERVICE_IMAGE")
 
 @skipUnless(_PREVIEW_TEST_IMAGE, "set the preinstalled OCI image to test the preview policy")
 class PreviewBrowserOCITests(TestCase):
+    def test_text_proof_needs_rendered_output_and_reachable_controls(self):
+        sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
+                                   socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
+        button = '<button id="pick">Pick</button>'
+        click = {"type": "click_expect_change", "selector": "#pick", "result_selector": "#out", "text": "Blue"}
+        exact = {"type": "expect_text_exact", "selector": "#out", "text": "Blue"}
+        script = (b"document.querySelector('#pick').onclick=()=>{const out=document.querySelector('#out');"
+                  b"out.hidden=false;out.textContent='Blue'}")
+        for source, actions, failure in (
+            ('<p id="out" hidden>Blue</p>', [exact], "control_hidden"),
+            ('<p id="out">Red<span hidden>Blue</span></p>', [dict(exact, type="expect_text")], "text_mismatch"),
+            ('<p id="out" style="height:0;overflow:hidden">Blue</p>', [exact], "text_mismatch"),
+            ('<p id="out">Bl<span style="display:contents">ue</span></p>', [exact], None),
+            ('<p id="out" style="position:fixed;inset:0;z-index:3;margin:0">Red</p>', [click], "control_hidden"),
+            ('<div inert><input id="out"></div>', [dict(exact, type="fill")], "control_hidden"),
+            ('<style>#pick{margin-top:1600px}</style><p id="out">Red</p>', [click], None),
+            ('<p id="out" style="visibility:hidden">Red</p>', [click], "control_hidden"),
+            ('<input id="out" hidden>', [dict(exact, type="fill")], "control_hidden"),
+            ('<p id="out" hidden>Blue</p>', [click, exact], None),
+            ('<p id="out"></p>', [dict(exact, text=""), click], None),
+        ):
+            with self.subTest(source=source, actions=actions):
+                files = {"index.html": (button + source + '<script src="ui.js"></script>').encode(),
+                         "ui.js": script}
+                report, _ = check_browser(sandbox, files, BrowserCheck(viewports=[390], actions=actions))
+                self.assertEqual(report["passed"], failure is None, report)
+                self.assertEqual(report["viewports"][0]["checks"][1].get("failure_reason"), failure)
+
+        # The browser can identify a throwing script even when syntax is valid.
+        # A thrown value, message or sourceURL must never enter the receipt.
+        for script_mode, annotation, found in (
+                (b' crossorigin="anonymous"', b"", True),
+                (b' crossorigin="anonymous"', b"\n//# sourceURL=https://example.org/decoy.js", False),
+                (b"", b"", False)):
+            # Chromium redacts cross-origin script errors in opaque documents.
+            files = {"nested/index.html": (b'<button id="pick">Go</button><p id="out"></p>'
+                                           b'<script src="ui.js"' + script_mode + b'></script>')}
+            files["nested/ui.js"] = (b'document.getElementById("pick").onclick = function() {\n'
+                                     b'  throw new TypeError("private-throw-value");\n};') + annotation
+            report, _ = check_browser(sandbox, files, BrowserCheck(entry="nested", viewports=[390], actions=[click]))
+            self.assertFalse(report["passed"])
+            diagnostic = report["viewports"][0].get("script_error")
+            self.assertEqual(diagnostic, {"kind": "TypeError", "path": "nested/ui.js", "line": 2} if found else None)
+            self.assertNotIn("private-throw-value", json.dumps(report))
+            self.assertNotIn("decoy", json.dumps(report))
+
     def test_expect_checked_reads_live_state_without_clicking_or_dispatching_events(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
                                    socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
@@ -870,6 +1167,25 @@ class PreviewBrowserOCITests(TestCase):
                     steps = {v["width"]: v["checks"][1] for v in receipt["viewports"]}
                     self.assertEqual(steps[390]["failure_reason"], "value_mismatch")
                     self.assertTrue(steps[1280]["passed"])
+
+        change = BrowserCheck(viewports=[390], actions=[
+            {"type": "click", "selector": ".restore"},
+            {"type": "expect_value_exact", "selector": "#saved", "text": "ready", "require_change": True},
+            {"type": "expect_text_exact", "selector": "#count", "text": "1"},
+        ])
+        for initial, result, reason in (("other", "ready", None), ("ready", "ready", "value_unchanged"),
+                                        ("other", "private-decoy", "value_mismatch")):
+            page = (f'<input id="saved" value="{initial}"><div id="count">0</div>'
+                    f'<button class="restore" onclick="count.textContent++;saved.value=\'{result}\'">Load</button>'
+                    '<button class="restore" onclick="count.textContent=99">Other</button>')
+            receipt, png = check_browser(sandbox, {"index.html": page.encode()}, change)
+            self.assertIs(receipt["passed"], reason is None, receipt)
+            if reason:
+                steps = receipt["viewports"][0]["checks"]
+                self.assertIn(reason, [row.get("failure_reason") for row in steps])
+                self.assertEqual(steps[3], {"type": "expect_text_exact", "passed": False, "skipped": True})
+                self.assertIsNone(png)
+                self.assertNotIn("private-decoy", json.dumps(receipt))
 
     def test_input_preview_with_a_failed_backend_api_check_stays_private(self):
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
@@ -991,6 +1307,14 @@ HTTPServer(("127.0.0.1",4173), Server).serve_forever()
             draft.model_dump(), goal, require_state=False, manifest=(), entry=None, compact_browser=True,
         )
         check = BrowserCheck.model_validate({**plan["browser"], "viewports": [390]})
+        self.assertFalse(check.require_storage_fallback)
+        extended = EngineeringRun._check_delivery_design(
+            draft.model_dump(), goal + " Work in memory without access to localStorage.",
+            require_state=False, manifest=(), entry=None, compact_browser=True,
+        )
+        fallback = BrowserCheck.model_validate({**extended["browser"], "viewports": [390]})
+        self.assertTrue(fallback.require_storage_fallback)
+        self.assertTrue(fallback.transient_prefix)
         sandbox = ContainerSandbox(image=_PREVIEW_TEST_IMAGE,
                                    socket_path=os.environ.get("RELAY_TEST_PRIVATE_SERVICE_SOCKET"))
         page = b"""<input id="name"><button id="add">Add</button><button id="clear">Clear</button>
@@ -1025,6 +1349,42 @@ HTTPServer(("127.0.0.1",4173), Server).serve_forever()
                 if expected is not None:
                     self.assertEqual(report["viewports"][0]["checks"][expected]["failure_reason"],
                                      "text_mismatch", report)
+
+        from execution.browser import needs_disposable_storage, observes_page_reload
+        first = {"type": "expect_text_exact", "selector": "#items", "text": "Lemon"}
+        second = dict(first, text="Lemon\nOrange")
+        sequence = [{"type": "fill", "selector": "#name", "text": "Lemon"},
+                    {"type": "click", "selector": "#add"}, first, {"type": "fill", "selector": "#name", "text": "Orange"},
+                    {"type": "click", "selector": "#add"}, second, {"type": "navigate", "path": "/"}, second]
+        plain = BrowserCheck(actions=sequence, viewports=[390])
+        self.assertFalse(observes_page_reload(plain.model_dump()))
+        self.assertTrue(needs_disposable_storage(plain.model_dump()))
+        for steps in (sequence[:3] + sequence[5:], sequence[:5] + [first, sequence[6], first],
+                      sequence[:6] + [dict(sequence[6], path="/elsewhere"), second],
+                      sequence[:6] + [first] + sequence[6:]):
+            self.assertFalse(needs_disposable_storage(BrowserCheck(actions=steps).model_dump()))
+        for suffix in ([first], [dict(second, type="expect_text")], [dict(second, selector="#different")],
+                       [{"type": "click", "selector": "#add"}, second]):
+            self.assertFalse(needs_disposable_storage(BrowserCheck(actions=sequence[:-1] + suffix).model_dump()))
+        for body, passed in ((script, True), (script.replace(b'localStorage.setItem("recipes", JSON.stringify(names));',
+                                                            b""), False)):
+            report, _ = check_browser(sandbox, {"index.html": page, "app.js": body}, plain)
+            self.assertIs(report["passed"], passed, report)
+
+        # Both versions support persistence. Only the guarded version can also
+        # interact when even the initial storage property access throws.
+        guarded = (script.replace(b"let names = JSON.parse", b"let names = []; try { names = JSON.parse")
+                   .replace(b'|| "[]");', b'|| "[]"); } catch {}')
+                   .replace(b"localStorage.setItem(", b"try { localStorage.setItem(")
+                   .replace(b"stringify(names));", b"stringify(names)); } catch {}"))
+        for source, passed in ((script, False), (guarded, True)):
+            report, png = check_browser(sandbox, {"index.html": page, "app.js": source}, fallback)
+            self.assertIs(report["passed"], passed, report)
+            if passed:
+                self.assertEqual(report.get("storage_fallback"), "verified")
+            else:
+                self.assertIsNone(png)
+                self.assertEqual(report["error"], "storage_fallback_failed")
 
     def test_sqlite_list_rejects_a_store_that_only_survives_page_reload(self):
         from orchestration.browser_server_form import parse_server_append_form

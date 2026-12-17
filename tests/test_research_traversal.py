@@ -156,19 +156,108 @@ class ResearchTraversalTests(TestCase):
         self.assertNotIn(ANSWER, chat["answer"])
 
     def test_high_relevance_link_after_directory_entries_is_included(self):
-        directory = "".join(link(f"/archive-{n}", f"Archive {n}") for n in range(12))
+        # More than the 32 retained links on a crowded directory. Visibility
+        # and the destination policy still apply to later high-scoring links.
+        directory = "".join(link(f"/archive-{n}", f"Archive {n}") for n in range(60))
+        directory += (link("https://internal.local/private", TOPIC + " publication")
+                      + link("https://inbox.example/token?session=synthetic", TOPIC + " count")
+                      + '<span hidden>' + link("https://ads.example/promo", TOPIC + " count") + '</span>')
         self.transport.pages[INDEX] = "<p>Publication directory.</p>" + directory + link(PAPER, TOPIC + " count")
         chat = self.direct(QUESTION)["result"]
         self.assertIn(PAPER, self.transport.page_requests[1:])
+        self.assertTrue(set(self.transport.page_requests).issubset({INDEX, PAPER, ANNEX}))
         self.assertLessEqual(len(self.transport.page_requests[1:]), 4)
         self.assertIn(PAPER, {row["url"] for row in chat["sources"]})
         self.assertIn(ANSWER, chat["answer"])
+
+    def test_find_the_requested_detail_before_spending_the_allowance_on_other_publishers(self):
+        self.call("POST", "/integrations/chat-search/policy", {
+            "enabled": True, "follow_links": True, "pasted_sources": True, "linked_sites": True})
+        self.transport.pages[INDEX] = (link(GUIDE, "Ambergrove harvest census")
+                                       + "".join(link(f"https://news-{i}.example.com/bulletin",
+                                                      "Archive collections report") for i in range(6)))
+        self.direct("What was the Ambergrove harvest count starting from " + INDEX + " ?")
+        self.assertEqual(self.transport.page_requests[:3], [INDEX, GUIDE, PAPER])
+
+    def test_pasted_page_links_and_redirects_cannot_transmit_private_path_fields(self):
+        self.call("POST", "/integrations/chat-search/policy", {
+            "enabled": True, "follow_links": True, "pasted_sources": True, "linked_sites": True})
+        self.transport.pages[INDEX] = (link(PAPER + "%253Faccess_key%253Ddemo", TOPIC + " count")
+                                       + link(GUIDE, TOPIC + " report"))
+        request = self.transport.request
+
+        async def read(method, url, **options):
+            if url == GUIDE:
+                self.transport.requests.append(url)
+                return HTTPResponse(302, {"location": "/archive;signature=demo"}, b"", url)
+            return await request(method, url, **options)
+
+        self.transport.request = read
+        self.direct("What was the Ambergrove harvest count starting from " + INDEX + " ?")
+        self.assertEqual(self.transport.requests, [INDEX, GUIDE])
 
     def test_existing_expanded_standing_consent_keeps_links_unvisited(self):
         self.call("POST", "/integrations/chat-search/policy", {"enabled": True, "expanded_discovery": True})
         run = self.direct(QUESTION)
         self.assertEqual(self.transport.page_requests, [INDEX])
         self.assertEqual([row["url"] for row in run["result"]["sources"]], [INDEX])
+
+    def test_local_navigation_ranks_only_validated_choices_under_the_existing_allowance(self):
+        self.call("POST", "/integrations/chat-search/policy", {
+            "enabled": True, "follow_links": True, "pasted_sources": True, "linked_sites": True})
+        self.transport.pages[INDEX] = "<p>Welcome to the archive.</p><nav>" + "".join(
+            link(f"/record/{i}", "Ambergrove harvest census preview") for i in range(5)
+        ) + link(GUIDE, "Census final results") + link("/secret?key=t", "Private census") + "</nav>"
+        self.model_for("No source has reported a confirmed total.")
+        gateway = self.app.state.integrations.gateway
+        original = gateway.generate
+        seen = []
+
+        async def choose(**args):
+            data = json.loads(args["prompt"])
+            if "navigation" not in data:
+                return await original(**args)
+            self.assertFalse(args["allow_external"])
+            self.assertNotIn("secret", args["prompt"])
+            seen.append(data["navigation"])
+            wanted = next(x["id"] for x in seen[-1] if x["title"] == "Census final results")
+            return SimpleNamespace(text=json.dumps({"id": wanted}), simulated=False, truncated=False)
+
+        gateway.generate = choose
+        self.direct("What is the final harvest count for Ambergrove starting from " + INDEX + " ?")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(self.transport.page_requests[:2], [INDEX, GUIDE])
+        self.assertLessEqual(len(self.transport.page_requests), 5)
+
+        # The strongest lead is unavailable. Take the next validated lead
+        # without a second model decision or an extra network allowance.
+        async def fallback(**args):
+            data = json.loads(args["prompt"])
+            if "navigation" not in data:
+                return await original(**args)
+            seen.append(data["navigation"])
+            alternate = next(x["id"] for x in seen[-1] if x["title"] == "Census final results")
+            missing = next(x["id"] for x in seen[-1] if x["path"] == "/record/4")
+            return SimpleNamespace(text=json.dumps({"id": missing, "alternate": alternate}),
+                                   simulated=False, truncated=False)
+
+        self.transport.requests.clear()
+        gateway.generate = fallback
+        self.direct("Find the harvest count for Ambergrove starting from " + INDEX + " ?")
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(self.transport.page_requests[:3], [INDEX, "https://archive.example.com/record/4", GUIDE])
+        self.assertLessEqual(len(self.transport.page_requests), 5)
+
+        async def invalid(**args):
+            if "navigation" in json.loads(args["prompt"]):
+                return SimpleNamespace(text='{"id":true,"url":"https://other.example"}', simulated=False)
+            return await original(**args)
+
+        self.transport.requests.clear()
+        gateway.generate = invalid
+        self.direct("Find the harvest count for Ambergrove starting from " + INDEX + " ?")
+        self.assertEqual(self.transport.page_requests[:2], [INDEX, "https://archive.example.com/record/0"])
+        self.assertNotIn("https://other.example", self.transport.requests)
 
     def test_supplied_source_approval_reads_exact_url(self):
         report, _ = self.approve("Check " + INDEX)
@@ -252,6 +341,69 @@ class ResearchTraversalTests(TestCase):
         self.assertIn(ANSWER, chat["answer"])
         self.assertNotIn(PAPER, chat["answer"])
 
+    def test_followup_rechecks_the_same_anchor_after_reprints_without_resynthesizing(self):
+        # The same publisher text at a new URL cannot justify another interpretation
+        # or an independent citation. A different account still needs a fresh verdict.
+        peer = "https://survey.example/results"
+        reprint = "https://copy.example/digest"
+        shared = (f"<title>Survey</title><p>{ANSWER}</p>" + link(reprint, TOPIC + " publication")
+                  + link(peer, TOPIC))
+        self.transport.pages[INDEX] = self.transport.pages[reprint] = shared
+        self.transport.pages[peer] = "<p>Ambergrove harvest census returns list 137 crates of fruit.</p>"
+        verdicts = self.model_for(ANSWER)
+        gateway = self.app.state.integrations.gateway
+        original = gateway.generate
+        syntheses = []
+
+        async def generate(**args):
+            if args["prompt"] != QUESTION and "evidence" in json.loads(args["prompt"]):
+                syntheses.append(args["prompt"])
+            return await original(**args)
+
+        gateway.generate = generate
+        chat = self.direct(QUESTION)["result"]
+        self.assertEqual(self.transport.page_requests, [INDEX, reprint, peer])
+        ledger = chat["research"]["assessment"]
+        self.assertEqual(ledger["status"], "supported")
+        finding, = ledger["findings"]
+        origins = {s["id"]: s["url"] for s in chat["sources"]}
+        self.assertEqual(origins[finding["source"]], INDEX)
+        self.assertEqual(origins[finding["corroboration"]["source"]], peer)
+        self.assertEqual(len(syntheses), 1)
+        self.assertEqual(verdicts, [[ANSWER], [ANSWER]])
+
+    def test_new_evidence_can_veto_a_previously_accepted_claim_with_one_call_left(self):
+        from decimal import Decimal
+        from integrations.research_plan import ResearchLimits
+        from models.budget import Usage
+
+        self.app.state.integrations.research_limits = ResearchLimits(model_calls=3)
+        self.transport.pages[INDEX] = f"<p>{ANSWER}</p>" + link(PAPER, TOPIC + " erratum")
+        self.transport.pages[PAPER] = "<p>The Ambergrove census withdrew its original harvest count.</p>"
+        self.model_for(ANSWER)
+        gateway = self.app.state.integrations.gateway
+        original = gateway.generate
+        actions = []
+
+        async def generate(**args):
+            if args["prompt"] == QUESTION:
+                return await original(**args)
+            use = Usage(12, 5, Decimal(0))
+            args["budget"].reserve(use)
+            args["budget"].settle(use, use)
+            content = json.loads(args["prompt"])
+            actions.append("review" if "claims" in content else "synthesis")
+            if "claims" in content and "withdrew" in args["prompt"]:
+                return SimpleNamespace(text='{"supported":false}', simulated=False)
+            return await original(**args)
+
+        gateway.generate = generate
+        chat = self.direct(QUESTION)["result"]
+        self.assertEqual(actions, ["synthesis", "review", "review"])
+        self.assertEqual(chat["research"]["assessment"]["status"], "partial")
+        self.assertEqual(chat["research"]["method"], "extractive")
+        self.assertIn("could not verify", chat["answer"])
+
     def test_single_citation_can_select_a_linked_publication_using_different_words(self):
         # The index matches the question word for word. Only the original publication answers it.
         passage = "Surveyors recorded 137 crates."
@@ -287,6 +439,105 @@ class ResearchTraversalTests(TestCase):
         for source in chat["sources"]:
             self.assertIn(source["url"], note["content"])
             self.assertIn(source["sha256"], note["content"])
+
+    def test_unresolved_publisher_menu_uses_one_matching_sibling_inside_depth_limit(self):
+        subject = "Willow Gardens"
+        question = f"What is the current adult admission price for {subject}?"
+        home = "https://venue.example.org/gallery"
+        portal, details, deeper = (home + path for path in ("/portal", "/details", "/deeper"))
+        sentence = f"{subject} adult admission price €18."
+        papers = [f"https://press.example.org/record-{i}" for i in range(9)]
+        website = "{{Infobox\n| website = " + home + "\n}}\n"
+        citations = [(paper, question) for paper in papers]
+        pages = {
+            home: (f"<title>{subject}</title>" + link(portal, "Quick adult admission")
+                   + link(details, "Detailed adult admission") + link(home + "/history", "History")
+                   + '<div hidden>' + link(home + "/private", question) + '</div>'),
+            portal: "<title>Portal</title><p>Sign in to continue.</p>",
+            details: f"<title>{subject}</title><p>{sentence}</p>" + link(deeper, question),
+        }
+
+        async def read(method, url, *, allowed_hosts, headers, body, **options):
+            self.transport.requests.append(url)
+            parts = urlsplit(url)
+            self.assertEqual((method, tuple(allowed_hosts), body), ("GET", (parts.hostname,), None))
+            if parts.hostname == "en.wikipedia.org":
+                self.assertEqual(headers, WIKIMEDIA_HEADERS)
+                if "list" in parse_qs(parts.query):
+                    payload = {"search": [{"title": subject, "snippet": "Public garden"}]}
+                else:
+                    markup = website + " ".join(
+                        "<ref>{{cite web|url=" + url + "|title=" + title + "}}</ref>" for url, title in citations)
+                    payload = {"pages": [{"title": subject, "pageid": 432, "ns": 0,
+                                         "extract": "A public garden.",
+                                         "extlinks": [{"url": u} for u in [home, *papers]],
+                                         "revisions": [{"slots": {"main": {"content": markup}}}]}]}
+                return HTTPResponse(200, {"content-type": "application/json"},
+                                    json.dumps({"query": payload}).encode(), url)
+            self.assertEqual(set(headers), {"Accept"})
+            if parts.hostname in {"html.duckduckgo.com", "www.bing.com"}:
+                return HTTPResponse(503, {}, b"", url)
+            self.assertTrue(url in pages or url in papers, url)
+            return HTTPResponse(200, {"content-type": "text/html"},
+                                pages.get(url, "<p>Opening ceremony.</p>").encode(), url)
+
+        self.transport.request = read
+        chat = self.direct(question)["result"]
+        self.assertEqual([u for u in self.transport.requests if u.startswith(home)], [home, portal, details])
+        page = next(row for row in chat["sources"] if row["url"] == details)
+        self.assertEqual((page["discovered_from"], page["depth"]), (home, 2))
+        assessment = chat["research"]["assessment"]
+        self.assertEqual(assessment["status"], "partial")
+        finding, = assessment["findings"]
+        self.assertEqual((finding["source"], finding["quote"]), (page["id"], sentence))
+
+        # When no literal site URL is supplied, the local model may choose a
+        # cited deep link. A separately useful publisher must remain available.
+        website = "{{Infobox\n| website = {{Official website}}\n}}\n"
+        citations = [(paper, subject + " history") for paper in papers[:-1]]
+        citations += [(home, "Gallery collection"), (papers[-1], "New admission prices")]
+        self.model_for("No confirmed offer.")
+        decisions = []
+        decline = False
+
+        async def select(**args):
+            self.assertFalse(args["allow_external"])
+            if args["prompt"] == question:
+                return SimpleNamespace(text='{"sources":3}', simulated=False)
+            data = json.loads(args["prompt"])
+            if "candidates" in data:
+                entry = next(item["id"] for item in data["candidates"] if item["publisher"] == "venue.example.org")
+                result = {"ids": [entry], "entry": entry}
+                decisions.append("entry")
+            elif "navigation" in data:
+                self.assertNotIn("private", args["prompt"])
+                result = {"id": next(row["id"] for row in data["navigation"] if row["path"].endswith("/details"))}
+                if decline:
+                    result = {"id": -1, "alternate": -1}
+                decisions.append("menu")
+            else:
+                result = {"claims": []}
+            return SimpleNamespace(text=json.dumps(result), simulated=False)
+
+        self.app.state.integrations.gateway.generate = select
+        self.transport.requests.clear()
+        result = self.direct(question)["result"]
+        self.assertEqual(decisions, ["entry", "menu"])
+        observed = [url for url in self.transport.requests if url in pages or url in papers]
+        self.assertEqual(observed[:2], [home, details])
+        self.assertIn(papers[-1], observed)
+        self.assertFalse(set(papers[:-1]) & set(observed))
+        self.assertNotIn(deeper, observed)
+        self.assertEqual(result["research"]["assessment"]["status"], "partial")
+
+        decline = True
+        decisions.clear()
+        self.transport.requests.clear()
+        rejected = self.direct(question)["result"]
+        self.assertEqual(decisions, ["entry", "menu"])
+        self.assertEqual([url for url in self.transport.requests if url in pages or url in papers],
+                         [home, papers[-1]])
+        self.assertFalse(rejected["research"]["assessment"]["findings"])
 
     def wikipedia_fixture(self, *, full_text_available):
         titles = {"Citrus trees": 14, "Ambergrove census": 27}

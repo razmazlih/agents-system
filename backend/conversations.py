@@ -5,17 +5,20 @@ import json
 import sqlite3
 from hashlib import sha256
 from typing import Annotated
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import Field
 
 from backend.extensions import repository_workspace
-from backend.schemas import Confirm, ConversationCreate, ConversationMessage, Project, ProjectCreate
+from backend.schemas import Confirm, ConversationCreate, ConversationMessage, Project, ProjectCreate, ProjectRename
 from backend.strategy_routing import EXECUTION_MODES, select_strategy
 from execution.protocol import ExecutionError
-from memory.conversations import ConversationConflict
-from orchestration.local_page_intent import local_page_intent
+from integrations.public_data import carries_private_data
+from memory.conversations import ConversationConflict, ProjectConflict, build_project
+from orchestration.delivery_intent import build_subject
+from orchestration.local_page_intent import ambiguous_source_brief, local_page_intent
 from orchestration.web_intent import conversation_web_exclusion, explicit_web_lookup, web_intent
 from security.ingress import writer
 
@@ -43,6 +46,12 @@ def create_project(request: Request, value: ProjectCreate):
 @router.get("/{project}")
 def project_details(request: Request, project: Project):
     return request.app.state.store.conversations.project(project)
+
+
+@router.post("/{project}/rename")
+def rename_project(request: Request, project: Project, value: ProjectRename):
+    return request.app.state.store.conversations.rename_project(
+        project, value.title, expected_title=value.expected_title, actor=request.state.role)
 
 
 @router.get("/{project}/conversations")
@@ -87,16 +96,41 @@ def _message_run_id(conversation, role, request_id):
     return sha256(f"{conversation}:{role}:{request_id}".encode()).hexdigest()[:32]
 
 
+def _start_key(project, conversation, role, creation_id):
+    # The creator proves ownership of the draft even if a cancelled POST
+    # forced a new message key. Existing clients reuse the creation key.
+    return (project == "default" and creation_id is not None
+            and conversation == _conversation_id(project, role, creation_id))
+
+
+def _submitted(store, project, conversation, actor, creation_id, submission):
+    saved = store.submitted_run(project, conversation, submission)
+    if saved is None and _start_key(project, conversation, actor, creation_id):
+        saved = store.submitted_run(build_project(conversation), conversation, submission)
+    return saved
+
+
 @router.get(_MESSAGE_RECEIPT)
-def message_receipt(request: Request, project: Project, conversation: RunID, request_id: RunID):
+def message_receipt(request: Request, project: Project, conversation: RunID, request_id: RunID,
+                    creation_id: RunID | None = None):
     run_id = _message_run_id(conversation, request.state.role, request_id)
-    saved = request.app.state.store.conversations.submitted_run(project, conversation, (run_id, None))
+    saved = _submitted(request.app.state.store.conversations, project, conversation, request.state.role,
+                       creation_id or request_id, (run_id, None))
+    if saved and saved["project"] != project:
+        return {"run_id": saved["id"], "project": saved["project"]}
     return {"run_id": saved["id"] if saved else None}
 
 
 @router.post("/{project}/conversations/{conversation}/messages", status_code=202)
 async def send_message(request: Request, project: Project, conversation: RunID, message: ConversationMessage):
     store = request.app.state.store.conversations
+    creation_id = message.creation_id or message.request_id
+    if message.creation_id and not message.quick_start:
+        raise HTTPException(422, "A draft creation key is only valid for Quick Start")
+    if message.quick_start and (
+            not message.request_id or not _start_key(project, conversation, request.state.role, creation_id)
+            or message.mode != "auto" or message.replies or message.editable_paths):
+        raise HTTPException(422, "Quick Start requires the creation key of a new default Auto chat")
     submission_diagnostic = {
         "request_id": request.state.relay_request_id,
         "mode": message.mode,
@@ -110,7 +144,7 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
         run_id = _message_run_id(conversation, request.state.role, message.request_id)
         digest = sha256(message.model_dump_json().encode()).hexdigest()
         submission = (run_id, digest)
-        saved = store.submitted_run(project, conversation, submission)
+        saved = _submitted(store, project, conversation, request.state.role, creation_id, submission)
         if saved is not None:
             return saved
         supervisor = request.app.state.conversation_runs
@@ -140,11 +174,12 @@ async def send_message(request: Request, project: Project, conversation: RunID, 
 
 
 @router.post(_MESSAGE_RECEIPT + "/cancel")
-async def cancel_submission(request: Request, project: Project, conversation: RunID, request_id: RunID):
+async def cancel_submission(request: Request, project: Project, conversation: RunID, request_id: RunID,
+                            creation_id: RunID | None = None):
     supervisor = request.app.state.conversation_runs
     actor = request.state.role
     run_id = _message_run_id(conversation, actor, request_id)
-    saved = supervisor.store.submitted_run(project, conversation, (run_id, None))
+    saved = _submitted(supervisor.store, project, conversation, actor, creation_id or request_id, (run_id, None))
     if saved is None:
         key = project, conversation, run_id
         _, task = supervisor.submissions.get(key, (None, None))
@@ -157,12 +192,13 @@ async def cancel_submission(request: Request, project: Project, conversation: Ru
             task.cancel()
         await asyncio.wait((task,))
         # A provider may have completed at the cancellation boundary.
-        saved = supervisor.store.submitted_run(project, conversation, (run_id, None))
+        saved = _submitted(supervisor.store, project, conversation, actor, creation_id or request_id, (run_id, None))
         if saved is None:
             return {"status": "cancelled", "run_id": None}
     if saved["status"] in _ACTIVE:
-        saved = await supervisor.cancel(project, conversation, run_id, actor=actor)
-    return {"status": saved["status"], "run_id": run_id}
+        saved = await supervisor.cancel(saved["project"], conversation, run_id, actor=actor)
+    return {"status": saved["status"], "run_id": run_id,
+            **({"project": saved["project"]} if saved["project"] != project else {})}
 
 
 async def _route_message(request, project, conversation, message, submission, submission_diagnostic):
@@ -173,6 +209,8 @@ async def _route_message(request, project, conversation, message, submission, su
 
     supervisor = request.app.state.conversation_runs
     context = store.delivery_context(project, conversation)
+    if message.quick_start and context["head"]:
+        raise ConversationConflict("Quick Start requires an empty draft")
     if context["active"]:
         raise ConversationConflict("Finish or cancel the active conversation run before sending another message")
     exclude_web = context.get("exclude_chat_web", False) and not explicit_web_lookup(message.prompt)
@@ -182,22 +220,31 @@ async def _route_message(request, project, conversation, message, submission, su
     page_action = local_page_intent(message.prompt) if (
         message.mode == "auto" and not message.replies and message.editable_paths is None
     ) else None
-    if page_action is not None:
+    selected = None
+    if page_action is None or (page_action == {} and message.quick_start and ambiguous_source_brief(message.prompt)):
+        selected = await select_strategy(
+            message, context, gateway=getattr(supervisor.orchestrator, "gateway", None), capacity=supervisor.capacity,
+            limits=supervisor.limits, model_call_limit=supervisor.model_call_limit,
+            ambiguous_page=page_action is not None)
+        if asyncio.current_task().cancelling():
+            raise asyncio.CancelledError
+    if selected is None or selected.mode == "local_page":
         source = page_action.pop("source", None)
         artifact = context["artifact"] or {}
         revision = (artifact.get("revision") if source != "import" and artifact.get("mode") == "engineering"
                     else None)
+        if (revision and context.get("project_build") and message.project_revision
+                and message.project_revision != revision):
+            raise ProjectConflict("project_changed")
         return await supervisor.submit(
             project, conversation, message.prompt, actor=request.state.role, strength=message.strength,
-            local_page={"action": page_action, "revision": revision, "source": source},
+            local_page={"action": page_action, "revision": revision, "source": source,
+                        **({"project_scope": context["project_build"]["project_scope"]}
+                           if revision and context.get("project_build") else {})},
             delivery_route={"head": context["head"], "mode": "local_page", "intent": "interact"},
+            routing_usage=selected.model_usage if selected else None,
             submission=submission, submission_diagnostic=submission_diagnostic,
         )
-    selected = await select_strategy(
-        message, context, gateway=getattr(supervisor.orchestrator, "gateway", None), capacity=supervisor.capacity,
-        limits=supervisor.limits, model_call_limit=supervisor.model_call_limit)
-    if asyncio.current_task().cancelling():
-        raise asyncio.CancelledError
     mode, blocker = selected.mode, selected.blocker
     if selected.local_answer:
         submission_diagnostic["answer_policy"] = selected.intent
@@ -212,7 +259,12 @@ async def _route_message(request, project, conversation, message, submission, su
     if blocker == "prior_delivery_unavailable":
         return routing_error(422, blocker, "Open the conversation that contains the page you want to edit.")
     route = None
+    new_title = None
     if mode in EXECUTION_MODES:
+        start = (message.quick_start and selected.intent == "build" and not blocker
+                 and mode in {"engineering", "application"})
+        if start:
+            project = build_project(conversation)
         broker = request.app.state.execution_broker
         if broker is None:
             return routing_error(503, "execution_not_configured",
@@ -243,20 +295,46 @@ async def _route_message(request, project, conversation, message, submission, su
                     422, blocker,
                     "Which repository should Relay use? Attach it or import source files into this project.",
                 )
+        if start:
+            # The broker derives its managed directory from the opaque ID.
+            # No user text, path or credentials are sent to the filesystem.
+            try:
+                inventory = await asyncio.wait_for(broker.call(project, "files.list"), timeout=6)
+            except (ExecutionError, TimeoutError):
+                return routing_error(503, "broker_unavailable", "Could not prepare a project workspace.")
+            if inventory != {"files": []}:
+                raise ConversationConflict("This workspace is not empty")
+            new_title = build_subject(message.prompt)
+            if not new_title or carries_private_data(message.prompt):
+                hebrew = any("\u0590" <= c <= "\u05ff" for c in message.prompt)
+                new_title = ("פרויקט " if hebrew else "Project ") + project[-6:]
         artifact = context["artifact"]
-        # The chat head still protects submission from concurrent changes.
-        # Only a continuation should inherit the previous source and checks.
-        new_source = mode == "engineering" and selected.intent == "build"
+        # One lineage per named project. The general inbox and pre-upgrade
+        # private revisions keep their existing conversation boundaries.
+        current = context.get("project_build") if mode == "engineering" else None
+        # Keep a named project's legacy build in its original chat. Fresh
+        # conversations use the project head, and the inbox can start anew.
+        private_build = project != "default" and artifact and artifact["mode"] == "engineering" and not current
+        new_source = mode == "engineering" and selected.intent == "build" and not current and not private_build
         base = artifact if artifact and artifact["mode"] == mode and not new_source else None
+        if current:
+            base = {"mode": "engineering", "revision": current["revision"], "base": None}
         if base is not None and mode == "engineering" and not base["revision"]:
             return routing_error(422, "prior_delivery_unavailable",
                                  "This older delivery has no retained source. Import its downloaded source into the project to continue.")
         route = {"head": context["head"], "mode": mode, "intent": selected.intent, "base": base,
                  "explicit": message.mode != "auto", "semantic": selected.model_usage is not None}
+        if mode == "engineering" and project != "default" and (current or base is None):
+            if message.project_revision and message.project_revision != (current or {}).get("revision", "empty"):
+                raise ProjectConflict("project_changed")
+            route["project_scope"] = current["project_scope"] if current else uuid4().hex
+            if current and selected.intent == "build":
+                route["intent"] = "edit"
     return await supervisor.submit(
         project, conversation, message.prompt, mode=mode, strength=message.strength, actor=request.state.role,
         editable_paths=message.editable_paths, replies=[reply.model_dump() for reply in message.replies],
         delivery_route=route, routing_usage=selected.model_usage, submission_diagnostic=submission_diagnostic,
+        **({"new_project_title": new_title} if new_title else {}),
         **({"local_answer": True} if selected.local_answer or (exclude_web and mode == "auto") else {}),
         **({"capability_report": True} if selected.intent == "capabilities" else {}),
         **({"submission": submission} if submission else {}),

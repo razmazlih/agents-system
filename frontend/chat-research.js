@@ -42,6 +42,23 @@ export function researchPlan(run, caps) {
     approval ? el("p", {class: "muted"}, el("bdi", {}, approval.integration), " · ", decisionLabel(approval.status)) : null);
 }
 
+function budgetReason(reason) {
+  switch (reason) {
+    case "task_calls": return t("This task reached its model call limit.", "המשימה הגיעה למכסת הקריאות למודל.");
+    case "task_time": return t("This task ran out of time.", "הזמן שהוקצה למשימה נגמר.");
+    case "task_tokens": return t("This task has too few tokens left for the next call.",
+      "במשימה הזו לא נשארו מספיק טוקנים לקריאה הבאה למודל.");
+    case "task_cost": return t("The next call would exceed the task cost limit.",
+      "הקריאה הבאה הייתה חורגת ממגבלת העלות של המשימה.");
+    case "context_fit": return t("The required context and evidence could not fit in one model request.",
+      "לא היה מקום לכל ההקשר והראיות הנחוצים בבקשה אחת למודל.");
+    case "decision_limit": return t("This step reached its attempt limit.", "השלב הגיע למספר הניסיונות המרבי.");
+    case "usage_reservation": return t("The model reported more usage than was reserved for this call.",
+      "המודל דיווח על שימוש שחורג מהמכסה שהוקצתה לקריאה הזו.");
+    default: return null;
+  }
+}
+
 function recoveryError(error, resumable) {
   const {checked_candidates, repair_attempts, strategy_switches} = error.recovery;
   const reasons = {
@@ -52,7 +69,8 @@ function recoveryError(error, resumable) {
     repair_limit: t("The repair limit was reached before a draft passed the required checks.",
       "מכסת התיקונים נוצלה לפני שנמצאה טיוטה שעוברת את הבדיקות הנדרשות."),
     deadline: t("The run reached its execution deadline during recovery.", "זמן הביצוע תם במהלך ההתאוששות."),
-    budget_exhausted: t("The run used its available budget during recovery.", "ההרצה ניצלה את התקציב הזמין במהלך ההתאוששות."),
+    budget_exhausted: budgetReason(error.reason) ||
+      t("The run used its available budget during recovery.", "ההרצה ניצלה את התקציב הזמין במהלך ההתאוששות."),
   };
   const reason = error.code === "checks_failed" ? error.reason : error.code;
   const counts = [checked_candidates, repair_attempts, strategy_switches].every(n => Number.isSafeInteger(n) && n >= 0)
@@ -77,6 +95,13 @@ function recoveryError(error, resumable) {
 export function chatError(error, {resumable = false} = {}) {
   if (error?.recovery && ["checks_failed", "budget_exhausted", "deadline"].includes(error.code)) {
     return recoveryError(error, resumable);
+  }
+  if (error?.code === "budget_exhausted") {
+    const reason = budgetReason(error.reason) ||
+      t("This run reached its model or time limit.", "ההרצה נעצרה במגבלת השימוש במודל או במגבלת הזמן.");
+    return reason + " " + (resumable
+      ? t("Choose Resume run to continue.", "אפשר לבחור ״המשך הרצה״ כדי להמשיך.")
+      : t("Try a smaller request in this project.", "אפשר לבקש שינוי מצומצם יותר באותו פרויקט."));
   }
   if (error?.code === "deadline" && error.retryable === false) {
     return t("This run used all its execution time. Start a new request with a smaller scope.",

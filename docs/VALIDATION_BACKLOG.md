@@ -1,5 +1,19 @@
 # Validation backlog for phases 8–14
 
+## December 17 follow-up
+
+The [pilot report](validation/relay-daily-2026-12-17.md) keeps the public regression distinct from two separate internal development cohorts (10/20 and 9/20 on different revisions). Keep the later scoped routing comparison separate from both. Preserve the original browser false success. A different draft in an incident replay cannot certify those bytes. Recheck both execution and evaluation under a protected handoff, including event bounds, localized controls, repeated actions at empty history, durable state and an already-correct parent. Keep the SQLite dynamic preview disagreement open until the check owners resolve it. No change here qualifies a runtime learning policy.
+
+## Current acceptance boundary
+
+The [December evidence](validation/relay-stabilization-2026-12-16.md) includes synthetic transport and browser controls, real local model runs and rejected candidates. Recheck project continuity with new tasks under separate custody. Preserve negative outcomes, verify the delivered archive and prior behavior outside the agent, exercise cancellation and loss of the retry receipt together, and treat a misleading claim of completion as a failed case. A separate evaluator must verify privacy, paired transfer and any future learned policy before broader use.
+
+The [engineering evidence](validation/relay-engineering-evidence-2026-12-16.md) records the public 19/20 result separately from the failed local execution, repository, SQLite and research gates. Retain the original fixtures and assertions. Check a changed repository feature against an independent behavior probe, including a broken control that still passes its old tests. Require the exact adopted revision on screen before starting a managed service.
+
+## Project continuity
+
+Use the [two-chat protocol](validation/project-continuity-2026-12-16.md). Keep the original and changed behavior checks separate. A stale write, lost parent, missing browser replay, leaked message or inaccessible old source blocks qualification. The [React continuation diagnostics](validation/project-evidence-2026-12-16.md) exercise a locked framework and revised project decisions. Repeat on the frozen revision under independent custody, including fresh names, changes to the dependency set and an actual permission revocation mid-run. Direct access to user-selected host folders requires separate containment and revocation tests.
+
 ## Adaptive regression
 
 Compare predictions with observed failures across hosted lanes. Track cold-start latency separately from total work. Reproduce [native receipt reuse](validation/adaptive-delivery.md) only after operator approval of the trusted installation. Keep independent merge-tree, enforced OCI and model claims distinct. [Restart point](validation/adaptive-regression-engine.md)

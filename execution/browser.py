@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import PurePosixPath
 import re
+from time import monotonic
 from typing import Annotated, Literal
 from urllib.parse import unquote, urlsplit
 
@@ -89,7 +90,7 @@ class _TextDirection(_SelectorAction):
 
 
 class _Text(_SelectorAction):
-    type: Literal["fill", "type_text", "expect_text", "expect_text_exact", "expect_value_exact"]
+    type: Literal["fill", "type_text", "expect_text", "expect_text_exact"]
     text: Annotated[str, Field(max_length=256)]
 
     @field_validator("text")
@@ -108,6 +109,11 @@ class _Text(_SelectorAction):
                                       self.type in {"expect_text_exact", "click_expect_change"} and self.text != ""):
             raise ValueError("Use nonempty assertion text or an exact empty string")
         return self
+
+
+class _ExpectValue(_Text):
+    type: Literal["expect_value_exact"]
+    require_change: bool = Field(default=False, exclude_if=lambda flag: not flag)
 
 
 class _ClickExpectChange(_Text):
@@ -166,7 +172,7 @@ class _Navigate(Strict):
 
 Action = Annotated[
     _Click | _SetChecked | _ExpectChecked | _ExpectHidden | _Text | _ClickExpectChange | _FillClickReadNumber |
-    _BackgroundColor | _FontSize | _TextDirection | _Navigate,
+    _BackgroundColor | _FontSize | _TextDirection | _Navigate | _ExpectValue,
     Field(discriminator="type"),
 ]
 
@@ -210,8 +216,20 @@ class BrowserCheck(Strict):
                                        exclude_if=lambda checks: not checks)
     require_responsive: bool = True
     require_service_state: bool = Field(default=False, exclude_if=lambda value: not value)
+    require_storage_fallback: bool = Field(default=False, exclude_if=lambda value: not value)
 
     _local_path = field_validator("path")(_page_path)
+
+    @property
+    def transient_prefix(self):
+        """Replay only checked interactions before the first reload, on an opaque origin."""
+        changed = False
+        for index, step in enumerate(self.actions):
+            if step.type == "click_expect_change":
+                changed = True
+            if step.type == "navigate" and changed:
+                return self.actions[:index] if step.path == self.path else []
+        return []
 
     @property
     def restore_probe(self):
@@ -236,11 +254,19 @@ class BrowserCheck(Strict):
     def valid_entry(self):
         if len(self.viewports) != len(set(self.viewports)):
             raise ValueError("Browser viewports must be distinct")
+        for index, action in enumerate(self.actions):
+            if isinstance(action, _ExpectValue) and action.require_change and (
+                    not index or self.actions[index - 1].type != "click"
+                    or self.actions[index - 1].selector == action.selector):
+                raise ValueError("An input transition needs an immediately preceding click on another control")
         if any(action.type == "fill_click_read_number" for action in self.actions) and (
                 len(self.viewports) != 1 or len(self.actions) != 1 or self.server != "static"):
             raise ValueError("A static page interaction runs once in a single viewport")
         if self.api_checks and self.server == "static":
             raise ValueError("API checks require an isolated backend")
+        if self.require_storage_fallback and not (
+                self.server == "static" and self.transient_prefix and observes_page_reload(self.model_dump())):
+            raise ValueError("Storage fallback requires a checked interaction and a same-page reload")
         if self.require_service_state and (self.server == "static" or self.restore_probe is None):
             raise PydanticCustomError("service_state_probe",
                                       "State verification requires a successful API GET, POST, and final GET "
@@ -288,7 +314,8 @@ class _BrowserAssertion(Strict):
                 "control_disabled", "control_hidden", "control_visible", "control_not_fillable", "value_rejected",
                 "page_unavailable", "text_unchanged", "selector_ambiguous", "control_not_clickable",
                 "protected_field_changed", "result_not_numeric", "observation_limit", "color_mismatch",
-                "font_size_mismatch", "direction_mismatch", "value_mismatch", "checked_mismatch"] | None,
+                "font_size_mismatch", "direction_mismatch", "value_mismatch", "checked_mismatch",
+                "value_unchanged"] | None,
         Field(exclude_if=lambda value: value is None),
     ] = None
 
@@ -299,6 +326,9 @@ class _BrowserAssertion(Strict):
         if self.failure_reason is not None and (self.passed or self.skipped):
             raise ValueError("A failure reason requires a failed action that ran")
         mismatch = _INPUT_MISMATCH.get(self.type)
+        if self.failure_reason == "value_unchanged" and (
+                self.type != "click" or self.observed_text is not None):
+            raise ValueError("A failed input precondition is a private click failure")
         if self.failure_reason in _INPUT_MISMATCH.values() and self.failure_reason != mismatch:
             raise ValueError("An input mismatch requires the corresponding assertion")
         if mismatch:
@@ -323,12 +353,19 @@ class _BrowserAssertion(Strict):
         return self
 
 
+class _ScriptError(Strict):
+    kind: Literal["Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError"]
+    line: Annotated[int, Field(ge=1, le=60000)]
+    path_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class _Viewport(Strict):
     width: Annotated[int, Field(ge=320, le=1600)]
     height: Literal[800]
     document_width: Annotated[int, Field(ge=0)] | None
     status: Annotated[int, Field(ge=100, le=599)]
     checks: list[_BrowserAssertion] = Field(min_length=1, max_length=MAX_BROWSER_ACTIONS + 2)
+    script_error: _ScriptError | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class _ApiResult(Strict):
@@ -373,12 +410,56 @@ def observes_page_reload(browser):
     return False
 
 
+def needs_disposable_storage(browser):
+    """Use the same isolated scratch origin for an explicit, contrasting reload test.
+
+    Independent checks may sample, click, and sample as separate primitives.
+    This never authorizes a published preview or changes any action or assertion.
+    """
+    if observes_page_reload(browser):
+        return True
+    if browser.get("server") != "static":
+        return False
+    readings = {}
+    clicks = 0
+    on_entry = True
+    changed = replay = reconfirm = None
+    for step in browser["actions"]:
+        kind = step["type"]
+        if kind == "navigate":
+            replay = changed if on_entry and step["path"] == browser["path"] else None
+            on_entry = step["path"] == browser["path"]
+            changed = reconfirm = None
+            readings.clear()
+        elif kind == "expect_text_exact":
+            key = step["selector"], step["text"]
+            if replay == key:
+                return True
+            if replay and replay[0] == key[0]:
+                replay = None
+            if changed and changed[0] == key[0] and changed != key:
+                changed = None
+            prior = readings.get(key[0])
+            if key == reconfirm or (prior and prior[0] < clicks and prior[1] != key[1] and key[1].strip()):
+                changed = key
+            reconfirm = None
+            readings[key[0]] = clicks, key[1]
+        elif kind in {"click", "fill", "type_text", "set_checked", "click_expect_change", "fill_click_read_number"}:
+            # A click at a limit may preserve a previously proven change. Require a new
+            # exact reading before reload. Neither the click nor a constant alone suffices.
+            reconfirm = changed if kind == "click" else None
+            clicks += int(kind == "click")
+            changed = replay = None
+    return False
+
+
 def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout=35):
     """Return actual observations and a PNG read from the isolated command scratch area."""
     if not isinstance(check, BrowserCheck):
         raise TypeError("Expected validated browser arguments")
     if wheels is not None and check.server != "python":
         raise ValueError("Approved wheels can only be attached to a Python browser scenario")
+    deadline = monotonic() + timeout
     options = {"wheels": wheels} if wheels is not None else {}
     result = sandbox.run(snapshot, ("browser", check.model_dump_json()), artifacts=("preview.png",),
                          timeout=timeout, cancel=cancel, **options)
@@ -427,6 +508,18 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
         return failure, None
     receipt = {**report.model_dump(exclude={"screenshot"}), "duration_ms": result.duration_ms,
                "screenshot_sha256": digest(bitmap) if bitmap is not None else None}
+    for row in receipt["viewports"]:
+        error = row.pop("script_error", None)
+        if not error or report.passed or check.server != "static" or all(item["passed"] for item in row["checks"]):
+            continue
+        for path, content in snapshot.items():
+            source = PurePosixPath(path)
+            if source.suffix.lower() not in {".js", ".mjs", ".cjs", ".html", ".htm"} or not source.is_relative_to(check.entry):
+                continue
+            if (digest(str(source.relative_to(check.entry)).encode()) == error["path_id"]
+                    and error["line"] <= content.count(b"\n") + 1):
+                row["script_error"] = {"kind": error["kind"], "path": path, "line": error["line"]}
+                break
     if check.require_service_state and report.passed:
         proof = getattr(result, "service_state", None)
         if proof == "restored":
@@ -437,6 +530,20 @@ def check_browser(sandbox, snapshot, check, *, wheels=None, cancel=None, timeout
                 "restore_failed": "service_state_restore_failed",
             }.get(proof, "invalid_browser_receipt")
             receipt.update(passed=False, error=reason)
+    if check.require_storage_fallback and receipt["passed"]:
+        # A separate disposable origin denies even reading window.localStorage.
+        # Share the original deadline and never return pixels from a failed probe.
+        prefix = check.model_copy(update={"actions": check.transient_prefix, "require_storage_fallback": False})
+        remaining = int(deadline - monotonic())
+        if remaining <= 0 or needs_disposable_storage(prefix.model_dump()):
+            return {**failure, "error": "storage_fallback_unverified"}, None
+        probe, _ = check_browser(sandbox, snapshot, prefix, cancel=cancel, timeout=remaining)
+        receipt["duration_ms"] += probe["duration_ms"]
+        if not probe["passed"]:
+            receipt.update(passed=False, screenshot_sha256=None, error="storage_fallback_failed"
+                           if probe["error"] == "browser_assertion_failed" else "storage_fallback_unverified")
+            return receipt, None
+        receipt["storage_fallback"] = "verified"
     if not receipt["passed"] and any(step.type in _INPUT_MISMATCH for step in check.actions):
         # A failed input assertion must not expose the live value via pixels or backend diagnostics.
         receipt["screenshot_sha256"] = None

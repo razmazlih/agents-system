@@ -66,6 +66,7 @@ async (page) => {
   const links = page.getByRole("checkbox", {name:"מעקב אחרי קישורים מתוצאות החיפוש", exact:true});
   const adaptive = page.getByRole("checkbox", {name:"עומק מחקר לפי השאלה", exact:true});
   const pasted = page.getByRole("checkbox", {name:"פתיחה אוטומטית של קישורים ציבוריים שהודבקו בצ׳אט", exact:true});
+  const linkedSites = page.getByRole("checkbox", {name:"מעבר מקישורים שהודבקו לאתרים ציבוריים נוספים", exact:true});
   await policy.waitFor();
   const overview = await page.request.get(base + "/" + project + "/integrations", {headers});
   const {research_pages: researchPages} = (await overview.json()).features;
@@ -90,6 +91,15 @@ async (page) => {
   await pasted.check();
   ensure((await grantPasted).ok(), "Independent pasted-link permission failed");
   await pasted.and(page.locator("input[checked]:enabled")).waitFor();
+  await linkedSites.waitFor();
+  ensure(await linkedSites.getAttribute("aria-describedby") === "chat-link-follow" &&
+    await page.locator("#chat-link-follow").isVisible() && await page.locator("#chat-link-read").isVisible(),
+    "The privacy and navigation limits were not shown with the permission");
+  ensure(!await linkedSites.isChecked(), "Enabling direct links silently expanded navigation to other sites");
+  const grantSites = policyWrite();
+  await linkedSites.check();
+  ensure((await grantSites).ok(), "Cross-site navigation scope was not saved");
+  await linkedSites.and(page.locator("input[checked]:enabled")).waitFor();
   await backToChat.click();
   await newChat.click();
   const prompt = "מהן התוצאות העדכניות של מפקד הציפורים?";
@@ -250,11 +260,14 @@ async (page) => {
   ensure(await policy.isChecked(), "Project search permission disappeared after reload");
   ensure(await links.isChecked(), "Link following permission disappeared after reload");
   ensure(await adaptive.isChecked(), "Adaptive research permission disappeared after reload");
+  ensure(await linkedSites.isChecked(), "Public site navigation did not survive a reload");
   const revoked = policyWrite();
   await links.uncheck();
   ensure((await revoked).ok(), "Independent link scope revocation failed");
   const saved = await page.request.get(base + "/" + project + "/integrations", {headers});
   const flags = (await saved.json()).features;
+  ensure(!flags.linked_sites, "Cross-site navigation survived revocation of link following");
+  await linkedSites.waitFor({state:"detached"});
   ensure(flags.automatic_chat_search && flags.expanded_discovery && flags.adaptive_research && flags.pasted_sources && !flags.follow_links,
     "Revoking link following changed other search permissions");
   await backToChat.click();

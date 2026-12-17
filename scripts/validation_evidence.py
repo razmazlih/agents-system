@@ -295,6 +295,16 @@ def browser_failure_metadata(data):
                 details = re.findall(rb"^Error: RELAY_CHAT_SHELL_FAILURE ([a-z_]+) (assert|timeout|runtime)$", data, re.M)
                 if len(details) == 1 and details[0][0] in phases:
                     failure["checkpoint"], failure["kind"] = (value.decode("ascii") for value in details[0])
+            if failure == {"stage": "scenario", "scenario": "chat-streaming.js"}:
+                # Only fixture checkpoints can leave the private stream. Do not send page text or stack traces.
+                phases = {b"startup", b"initial_submit", b"report", b"report_context", b"report_privacy",
+                          b"reconnect", b"live", b"bubble", b"prior_watcher", b"overlap", b"correct_stream",
+                          b"correct_done", b"cancel", b"continue_turn", b"exact", b"stop_receipt", b"after_stop",
+                          b"format", b"watch_again", b"watch_late", b"correct_name", b"semantic", b"reopen", b"bundle"}
+                details = re.findall(
+                    rb"^Error: RELAY_CHAT_STREAMING_FAILURE ([a-z_]+) (timeout|assert_or_runtime)$", data, re.M)
+                if len(details) == 1 and details[0][0] in phases:
+                    failure["checkpoint"], failure["kind"] = (value.decode("ascii") for value in details[0])
             result["browser_failure"] = failure
             break  # A cleanup error must not replace the original failed stage.
     return result

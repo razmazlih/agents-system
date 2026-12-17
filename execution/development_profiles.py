@@ -11,7 +11,7 @@ import re
 import sys
 from typing import Callable
 
-from .development_lock import resolve
+from .development_lock import resolve, staged_requirements
 from .web_builds import BUILDS, claims_web_build
 from .protocol import ExecutionError, MAX_FILES, MAX_FILE_BYTES, MAX_PROJECT_BYTES, validate_tree_paths
 
@@ -45,6 +45,14 @@ OTHER_LOCKS = {"yarn.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml", "bun.lock",
                "npm-shrinkwrap.json", "deno.json", "deno.jsonc", "deno.lock", "lerna.json", "nx.json"}
 FOREIGN_MANIFESTS = {"Cargo.toml": "Rust", "Cargo.lock": "Rust", "go.mod": "Go", "go.sum": "Go",
                      "pom.xml": "Java", "Gemfile": "Ruby", "composer.json": "PHP", "Package.swift": "Swift"}
+PROFILE_CHECKS = ("build", "test", "lint", "typecheck")
+PYTHON_BUILD = ("python", "-m", "compileall", "-q", ".")
+ENVIRONMENT_LABELS = {
+    "languages": frozenset(SUFFIX_LANGUAGES.values()) | frozenset(FOREIGN_MANIFESTS.values()),
+    "frameworks": (frozenset(FRAMEWORKS.values()) | frozenset(CONFIG_SIGNALS.values())
+                   | frozenset(name for web in BUILDS.values() for name in web.frameworks)),
+    "actions": frozenset((*PROFILE_CHECKS, "serve")),
+}
 NODE_BUILTINS = set("""
     assert assert/strict async_hooks buffer child_process cluster console constants crypto
     dgram diagnostics_channel dns domain events fs http http2 https module net os path
@@ -186,6 +194,26 @@ def _packages(s):
         s.languages.add("JavaScript")
 
 
+def changed_dependency_failure(original, files, wheels):
+    """A successful page or CLI check cannot attest to an unavailable package."""
+    if ("requirements.txt" in files and "requirements.lock" not in files
+            and original.get("requirements.txt") != files["requirements.txt"]
+            and not staged_requirements(files["requirements.txt"], wheels)):
+        return "unstaged_python_requirements"
+    if (any(files.get(key) != original.get(key) for key in ("package.json", "package-lock.json"))
+            and not claims_web_build(files)):
+        # Registry builds have their own complete lock verification. Keep
+        # dependency-free project scripts and unchanged imports on their existing path.
+        source = Sources(files)
+        try:
+            _packages(source)
+        except ExecutionError as error:
+            return error.code
+        if blocked := source.issues & {"unsupported_npm_dependencies", "unsupported_npm_lock", "invalid_manifest"}:
+            return min(blocked)
+    return None
+
+
 def _imports(s):
     local_python = {PurePosixPath(path).stem for path in s.py}
     local_python.update(PurePosixPath(path).parts[0] for path in s.py if "/" in path)
@@ -246,28 +274,70 @@ def _test_layout(s):
 
 class _HTMLAssets(HTMLParser):
     external = False
+    inert_tags = {"template", "noscript", "textarea", "title"}
+
+    def __init__(self):
+        super().__init__()
+        self.references = []
+        self.module_sources = set()
+        self.inline_modules = []
+        self._inline_module = False
+        self.inert = 0
+
+    def handle_data(self, data):
+        if self._inline_module:
+            self.inline_modules.append(data[:8192])
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self._inline_module = False
+        if tag in self.inert_tags and self.inert:
+            self.inert -= 1
 
     def handle_starttag(self, tag, attrs):
-        attributes = dict(attrs)
+        if tag in self.inert_tags:
+            self.inert += 1
+            return
+        attributes = dict(reversed(attrs))  # HTML keeps the first duplicate.
         if tag == "script":
-            value = attributes.get("src")
-        elif tag == "link" and "stylesheet" in (attributes.get("rel") or "").lower().split():
-            value = attributes.get("href")
+            key, kind = "src", "script"
+            if not self.inert and (attributes.get("type") or "").strip().lower() == "module":
+                if key in attributes:
+                    self.module_sources.add(attributes[key])
+                else:
+                    self._inline_module = True
+        elif tag == "link" and any(
+                k == "rel" and "stylesheet" in (v or "").lower().split() for k, v in attrs):
+            key, kind = "href", "stylesheet"
         else:
             return
-        if value and re.match(r"^(?:[a-z][a-z0-9+.-]*:|//)", value.strip(), re.I):
+        if any(k == key and v and re.match(r"^(?:[a-z][a-z0-9+.-]*:|//)", v.strip(), re.I) for k, v in attrs):
             self.external = True
+        if key not in attributes or self.inert:
+            return
+        if tag == "link" and "stylesheet" not in (attributes.get("rel") or "").lower().split():
+            return
+        if tag == "script":
+            mime = (attributes.get("type") or "").partition(";")[0].strip().lower()
+            if mime != "module" and ("nomodule" in attributes or mime and not re.fullmatch(
+                    r"(?:text|application)/(?:x-)?(?:javascript|ecmascript)(?:1\.\d)?", mime)):
+                return
+        self.references.append((self.getpos()[0], kind, attributes[key] or ""))
+
+
+def html_assets(data):
+    parser = _HTMLAssets()
+    try:
+        parser.feed(data.decode("utf-8"))
+        parser.close()
+    except (ValueError, AssertionError):
+        _problem("invalid_source_text")
+    return parser
 
 
 def _assets(s):
     for path in s.html:
-        parser = _HTMLAssets()
-        try:
-            parser.feed(s.files[path].decode("utf-8"))
-            parser.close()
-        except (ValueError, AssertionError):
-            _problem("invalid_source_text")
-        if parser.external:
+        if html_assets(s.files[path]).external:
             s.issues.add("external_web_asset")
 
 
@@ -325,7 +395,7 @@ def _typescript(s):
 
 
 def _python_build(s):
-    return [("python", "-m", "compileall", "-q", ".")]
+    return [PYTHON_BUILD]
 
 
 def _javascript_build(s):
@@ -424,11 +494,29 @@ def _inspect(files):
     return s, adapter
 
 
-def detect(files: dict[str, bytes]) -> dict:
+def allows_browser(allow, server):
+    if allow is None:
+        return True
+    from .browser import BrowserCheck
+    kind, entry = server
+    return allow(("browser", BrowserCheck(server=kind, entry=entry).model_dump_json()))
+
+
+def detect(files: dict[str, bytes], *, allow=None) -> dict:
     source, adapter = _inspect(files)
-    actions = [op for op in ("build", "test", "lint", "typecheck") if adapter and adapter.plan(op, source)]
-    if adapter and adapter.server:
-        actions.append("serve")
+    actions = []
+    if adapter:
+        planned = {op: steps for op in PROFILE_CHECKS if (steps := adapter.plan(op, source))}
+        actions = [op for op, steps in planned.items() if allow is None or all(map(allow, steps))]
+        if adapter.server:
+            web = adapter.profile in BUILDS
+            if (not web or "build" in actions) and allows_browser(allow, adapter.server):
+                actions.append("serve")
+            elif web and "test" in actions:
+                # A registered web test builds and then checks the mount in a browser.
+                actions.remove("test")
+        if planned.keys() - set(actions) or adapter.server and "serve" not in actions:
+            source.notes.add("execution_profile_limited")
     return {"profile": adapter.profile if adapter else None, "status": "supported" if adapter else "unsupported",
             "languages": sorted(source.languages), "frameworks": sorted(source.frameworks),
             "diagnostics": sorted(source.issues | source.notes), "actions": actions}

@@ -10,6 +10,7 @@ BROWSER_DRIVER = f"STATIC_PREVIEW_POLICY = {_STATIC_POLICY!r}\n" + r'''
 import base64
 import ctypes
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -27,17 +28,75 @@ import time
 ORIGIN = "http://127.0.0.1:4173"
 HEIGHT = 800
 PRIVATE_INPUT_CHECKS = ("expect_value_exact", "expect_checked")
+
+
+def script_diagnostic(details):
+    # Never copy an exception message, URL, stack, argument or field into
+    # the receipt. The host can match the path digest only to staged source.
+    kind = (details.get("exception") or {}).get("className")
+    if kind not in ("Error", "TypeError", "ReferenceError", "RangeError", "SyntaxError"):
+        return None
+    frame = ((details.get("stackTrace") or {}).get("callFrames") or [{}])[0]
+    url = frame.get("url") or details.get("url") or ""
+    line = frame.get("lineNumber", details.get("lineNumber"))
+    if not url.startswith(ORIGIN + "/") or type(line) is not int or not 0 <= line < 60000:
+        return None
+    path = url[len(ORIGIN) + 1:] or "index.html"
+    if (not re.fullmatch(r"[a-zA-Z0-9_./-]{1,160}", path)
+            or any(part in {"", ".", ".."} for part in path.split("/"))):
+        return None
+    return {"kind": kind, "line": line + 1, "path_id": hashlib.sha256(path.encode()).hexdigest()}
 EVIDENCE = Path("/tmp/relay-controller/browser-evidence")
 EXACT_TEXT = r"""
+var visible = element => element && element.checkVisibility({
+    opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true
+});
+var reachable = element => {
+    if (!visible(element) || element.closest('[inert]')) return false;
+    element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    const {x, y, width, height} = element.getBoundingClientRect();
+    return width > 0 && height > 0 && element.contains(document.elementFromPoint(
+        (Math.max(0, x) + Math.min(innerWidth, x + width)) / 2,
+        (Math.max(0, y) + Math.min(innerHeight, y + height)) / 2));
+};
+var renderedText = element => {
+    // Keep DOM whitespace and the existing list contract, but never count
+    // script source, hidden descendants or an opacity-zero decoy as output.
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const parts = [];
+    for (let node; (node = walker.nextNode());) {
+        let box = node.parentElement;
+        while (box && getComputedStyle(box).display === 'contents') box = box.parentElement;
+        if (!visible(box)) continue;
+        if (node.data.trim()) {
+            range.selectNodeContents(node);
+            const rect = range.getBoundingClientRect();
+            if (!rect.width || !rect.height) continue;
+            for (; box; box = box.parentElement) {
+                const style = getComputedStyle(box);
+                const clipped = axis => ['hidden', 'clip'].includes(style[axis]);
+                if (!clipped('overflowX') && !clipped('overflowY')) continue;
+                const bounds = box.getBoundingClientRect();
+                if ((clipped('overflowY') && (!bounds.height || rect.bottom <= bounds.top || rect.top >= bounds.bottom)) ||
+                    (clipped('overflowX') && (!bounds.width || rect.right <= bounds.left || rect.left >= bounds.right)))
+                    break;
+            }
+            if (box) continue;
+        }
+        parts.push(node.data);
+    }
+    return parts.join('');
+};
 var exactText = (element, expected) => {
-    if (!element) return null;
-    const raw = element.textContent.trim();
+    if (!visible(element)) return null;
+    const raw = renderedText(element).trim();
     if (!expected.includes('\n') || !element.matches('ul, ol')) return raw;
     const nodes = Array.from(element.childNodes).filter(node =>
-        node.nodeType === Node.ELEMENT_NODE ||
+        (node.nodeType === Node.ELEMENT_NODE && visible(node)) ||
         (node.nodeType === Node.TEXT_NODE && node.textContent.trim()));
     if (!nodes.every(node => node.nodeName === 'LI')) return raw;
-    const rows = nodes.map(node => node.textContent.trim()).join('\n');
+    const rows = nodes.map(node => renderedText(node).trim()).join('\n');
     return raw === expected ? raw : rows;
 };
 """
@@ -95,6 +154,7 @@ class Chrome:
         self.buffer = b""
         self.sequence = 0
         self.documents = {}
+        self.script_error = None
         self.page = None
         self.frame = None
         self.context = None
@@ -174,6 +234,9 @@ class Chrome:
                         return {}
                     raise BrowserError("browser_command_failed")
                 return reply.get("result", {})
+            if (reply.get("method") == "Runtime.exceptionThrown" and reply.get("sessionId") == self.page
+                    and self.script_error is None):
+                self.script_error = script_diagnostic(reply.get("params", {}).get("exceptionDetails", {}))
             if reply.get("method") == "Network.responseReceived":
                 item = reply.get("params", {})
                 if item.get("type") == "Document" and len(self.documents) < 128:
@@ -225,7 +288,7 @@ class Chrome:
             time.sleep(.05)
         raise BrowserError("navigation_failed")
 
-    def action(self, step):
+    def action(self, step, *, before_click=None):
         if step["type"] == "navigate":
             return True if 200 <= self.navigate(step["path"]) < 400 else "http_status"
         if step["type"] == "click_expect_change":
@@ -267,6 +330,21 @@ class Chrome:
                         if (checkbox) {
                             return (!read('indeterminate') && read('checked') === ACTION.checked) || 'checked_mismatch';
                         }
+                        if (BEFORE_CLICK !== null) {
+                            // Preserve the original click's first-match semantics
+                            // for repeated row controls. The field stays unique.
+                            const control = document.querySelector(BEFORE_CLICK);
+                            if (!control) return 'selector_missing';
+                            if (control === target) return 'control_not_clickable';
+                            if (control.matches(':disabled') || control.closest('[aria-disabled="true" i]'))
+                                return 'control_disabled';
+                            if (!reachable(control)) return 'control_hidden';
+                            // Sample and dispatch in one isolated evaluation. Only the
+                            // boolean result or a reason code crosses the boundary.
+                            if (read('value') === ACTION.text) return 'value_unchanged';
+                            control.click();
+                            return true;
+                        }
                         return read('value') === ACTION.text || 'value_mismatch';
                     }
                     if (ACTION.type === 'expect_font_size') {
@@ -287,23 +365,22 @@ class Chrome:
                 ) || 'control_visible';
             }
             if (!element) return 'selector_missing';
+            if (!visible(element)) return 'control_hidden';
             if (ACTION.type === 'expect_direction') {
                 return getComputedStyle(element).direction === ACTION.direction || 'direction_mismatch';
             }
-            if (ACTION.type === 'expect_text') return element.textContent.includes(ACTION.text) || 'text_mismatch';
+            if (ACTION.type === 'expect_text') return renderedText(element).includes(ACTION.text) || 'text_mismatch';
             if (ACTION.type === 'expect_text_exact') return exactText(element, ACTION.text) === ACTION.text || 'text_mismatch';
+            if (element.matches(':disabled') || element.closest('[aria-disabled="true" i]')) return 'control_disabled';
+            if (!reachable(element)) return 'control_hidden';
             if (ACTION.type === 'set_checked') {
                 if (document.querySelectorAll(ACTION.selector).length !== 1) return 'selector_ambiguous';
                 if (!(element instanceof HTMLInputElement) || element.type !== 'checkbox')
                     return 'control_not_fillable';
-                if (element.matches(':disabled')) return 'control_disabled';
-                if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return 'control_hidden';
                 if (element.checked !== ACTION.checked) element.click();
                 return element.checked === ACTION.checked || 'value_rejected';
             }
             if (ACTION.type === 'click') {
-                if (element.disabled) return 'control_disabled';
-                if (!element.getClientRects().length) return 'control_hidden';
                 element.click();
                 return true;
             }
@@ -328,12 +405,15 @@ class Chrome:
             return true;
         })()"""
         prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; "
+        prefix += "var BEFORE_CLICK = " + json.dumps(before_click) + "; "
         end = min(self.deadline, time.monotonic() + 1.5)
         observed = None
         while time.monotonic() < end:
             observed = self.evaluate(prefix + EXACT_TEXT + script)
             if observed is True:
                 return True
+            if before_click is not None and observed not in ("selector_missing", "control_hidden", "control_disabled"):
+                return observed if isinstance(observed, str) else "page_unavailable"
             if step["type"] in PRIVATE_INPUT_CHECKS and observed in (
                     "control_disabled", "control_hidden", "control_not_fillable", "selector_ambiguous",
                     "selector_invalid", "wrong_document"):
@@ -347,13 +427,13 @@ class Chrome:
         prefix += """
         function sampleResult() {
             const element = document.querySelector(ACTION.result_selector);
+            if (!element) return null;
+            if (!visible(element)) return false;
             if (!ACTION.text_parts?.length) {
                 return exactText(element, ACTION.text)?.slice(0, ACTION.text.length + 1) ?? null;
             }
-            if (!element) return null;
-            if (!element.checkVisibility({opacityProperty: true, visibilityProperty: true})) return false;
-            const text = element.innerText ?? '';
-            return ACTION.text_parts.every(part => text.includes(part));
+            const text = renderedText(element);
+            return ACTION.text_parts.every(part => text.includes(part)) ? true : 'mismatch';
         }
         """
         click = """(() => {
@@ -361,8 +441,8 @@ class Chrome:
             try {
                 const control = document.querySelector(ACTION.selector);
                 if (!control) return 'selector_missing';
-                if (control.disabled) return 'control_disabled';
-                if (!control.getClientRects().length) return 'control_hidden';
+                if (control.matches(':disabled') || control.closest('[aria-disabled="true" i]')) return 'control_disabled';
+                if (!reachable(control)) return 'control_hidden';
                 const before = sampleResult();
                 control.click();
                 return [before];
@@ -390,6 +470,8 @@ class Chrome:
             if isinstance(after, list) and len(after) == 1:
                 if after[0] is None:
                     outcome = "selector_missing"
+                elif after[0] is False:
+                    outcome = "control_hidden"
                 elif step.get("text_parts"):
                     if after[0] is True and before[0] is not True:
                         return True
@@ -407,7 +489,7 @@ class Chrome:
 
     def fill_click_read_number(self, step):
         """Validate one form interaction and measure its DOM result in this viewport."""
-        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; "
+        prefix = "var ORIGIN = " + json.dumps(ORIGIN) + "; var ACTION = " + json.dumps(step, ensure_ascii=True) + "; " + EXACT_TEXT
         find = r"""const select = key => {
             const selector = ACTION[key];
             if (!selector.startsWith('label:')) return document.querySelectorAll(selector);
@@ -445,7 +527,7 @@ class Chrome:
             if (matches.some(nodes => nodes.length === 0)) return 'selector_missing';
             const nodes = matches.map(found => found[0]);
             if (new Set(nodes).size !== nodes.length) return 'selector_ambiguous';
-            if (nodes.some(node => !node.getClientRects().length || getComputedStyle(node).visibility !== 'visible'))
+            if (nodes.some(node => !visible(node) || !node.getClientRects().length))
                 return 'control_hidden';
             const [field, preserved, control, result] = nodes;
             const fieldPrototype = node => {
@@ -465,13 +547,14 @@ class Chrome:
             if (control.matches(':disabled') || control.getAttribute('aria-disabled') === 'true')
                 return 'control_disabled';
             const snapshot = () => {
-                const value = result.textContent.trim();
+                const value = renderedText(result).trim();
                 if (value.length > 160 || preserved.value.length > 256) return 'observation_limit';
                 return [value, preserved.value];
             };
             """
         fill_and_click = """const initial = snapshot();
             if (typeof initial === 'string') return initial;
+            if (!reachable(field)) return 'control_hidden';
             if (field instanceof HTMLSelectElement &&
                     !Array.from(field.options).some(option => option.value === ACTION.text && !option.matches(':disabled')))
                 return 'value_rejected';
@@ -485,8 +568,7 @@ class Chrome:
             })) return 'wrong_document';
             if (control.matches(':disabled') || control.getAttribute('aria-disabled') === 'true')
                 return 'control_disabled';
-            if (!control.getClientRects().length || getComputedStyle(control).visibility !== 'visible')
-                return 'control_hidden';
+            if (!reachable(control)) return 'control_hidden';
             const before = snapshot();
             if (typeof before === 'string') return before;
             if (before[1] !== initial[1]) return 'protected_field_changed';
@@ -506,11 +588,11 @@ class Chrome:
             if (results.length > 1 || preserved.length > 1) return 'selector_ambiguous';
             if (results.length !== 1 || preserved.length !== 1) return 'selector_missing';
             if (results[0] === preserved[0]) return 'selector_ambiguous';
-            if (!results[0].getClientRects().length || getComputedStyle(results[0]).visibility !== 'visible')
+            if (!visible(results[0]) || !results[0].getClientRects().length)
                 return 'control_hidden';
             if (typeof preserved[0].value !== 'string' || ['password', 'hidden'].includes(preserved[0].type))
                 return 'control_not_fillable';
-            const value = results[0].textContent.trim();
+            const value = renderedText(results[0]).trim();
             if (value.length > 160 || preserved[0].value.length > 256) return 'observation_limit';
             return [value, preserved[0].value];
         })()"""
@@ -542,8 +624,8 @@ class Chrome:
         return {"observation": observation, "failure_reason": outcome} if observation is not None else outcome
 
     def observed_text(self, selector):
-        return self.evaluate("document.querySelector(" + json.dumps(selector, ensure_ascii=True)
-                             + ")?.textContent?.trim().slice(0, 160) ?? null")
+        return self.evaluate(EXACT_TEXT + "(node => visible(node) ? renderedText(node).trim().slice(0, 160) : null)"
+                             + "(document.querySelector(" + json.dumps(selector, ensure_ascii=True) + "))")
 
     def probe_text(self, selector):
         # Read rendered text only in the isolated world. Never inspect control values or page JS.
@@ -612,9 +694,26 @@ def wait_for_server(process, deadline):
 
 def run_actions(chrome, actions, *, ready=True):
     checks = []
-    for step in actions:
-        if ready:
+    hidden_target = None
+    for index, step in enumerate(actions):
+        # Appearance can be checked independently on the same node. Never
+        # resume the sequence, read field values or infer a CSS result.
+        if (hidden_target is not None and step.get("selector") == hidden_target
+                and step["type"] in {"expect_background_color", "expect_font_size"}):
             outcome = chrome.action(step)
+            check = {"type": step["type"], "passed": outcome is True}
+            if outcome is not True:
+                check["failure_reason"] = outcome
+            checks.append(check)
+            hidden_target = None
+            continue
+        if ready:
+            after = actions[index + 1] if index + 1 < len(actions) else {}
+            if (step["type"] == "click" and after.get("type") == "expect_value_exact"
+                    and after.get("require_change")):
+                outcome = chrome.action(after, before_click=step["selector"])
+            else:
+                outcome = chrome.action(step)
             if step["type"] == "fill_click_read_number" and isinstance(outcome, dict):
                 ready = "failure_reason" not in outcome
                 checks.append({"type": step["type"], "passed": ready, **outcome})
@@ -623,6 +722,8 @@ def run_actions(chrome, actions, *, ready=True):
             check = {"type": step["type"], "passed": ready}
             if not ready:
                 check["failure_reason"] = outcome
+                if outcome == "control_hidden" and step["type"] in {"expect_text", "expect_text_exact"}:
+                    hidden_target = step.get("selector")
                 if step["type"] not in PRIVATE_INPUT_CHECKS and outcome in {"text_mismatch", "text_unchanged"}:
                     observed = chrome.observed_text(step.get("result_selector", step["selector"]))
                     if isinstance(observed, str):
@@ -631,6 +732,7 @@ def run_actions(chrome, actions, *, ready=True):
                         check["expected_in_control_value"] = True
             checks.append(check)
         else:
+            hidden_target = None
             checks.append({"type": step["type"], "passed": False, "skipped": True})
     return checks
 
@@ -641,6 +743,8 @@ def run_viewport(executable, width, spec, deadline, *, screenshot, save=save_pre
         try:
             chrome.attach()
             chrome.viewport(width)
+            if spec.get("server") == "static":
+                chrome.call("Runtime.enable")
             status = chrome.navigate(spec["path"])
             checks = [{"type": "http_status", "passed": 200 <= status < 400}]
             checks.extend(run_actions(chrome, spec["actions"], ready=checks[0]["passed"]))
@@ -651,6 +755,8 @@ def run_viewport(executable, width, spec, deadline, *, screenshot, save=save_pre
                                or not any(step["type"] in PRIVATE_INPUT_CHECKS for step in spec["actions"])):
                 chrome.screenshot(save)
             row = {"width": width, "height": HEIGHT, "document_width": width_css, "status": status, "checks": checks}
+            if not all(item["passed"] for item in checks) and isinstance(chrome.script_error, dict):
+                row["script_error"] = chrome.script_error
             if "observe_selector" in spec and all(check["passed"] for check in checks):
                 text = chrome.probe_text(spec["observe_selector"])
                 if isinstance(text, str):

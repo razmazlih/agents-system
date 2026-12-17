@@ -74,6 +74,74 @@ def _safe_path(value):
             and not any(unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} for char in value))
 
 
+def checked_document(files, index, path):
+    """Resolve a checked local path under its original static mount, never a listing."""
+    if not index or not isinstance(path, str) or not path.startswith("/") or path.startswith("//"):
+        return None
+    try:
+        parsed = urlsplit(path)
+        relative = unquote(parsed.path[1:], errors="strict")
+    except (UnicodeError, ValueError):
+        return None
+    if parsed.fragment or any(ord(c) < 32 or ord(c) == 127 for c in path):
+        return None
+    directory, slash, _ = index.rpartition("/")
+    name = directory + slash + relative
+    if name not in files:
+        # SimpleHTTPRequestHandler redirects directories before trying either index.
+        folder = name + "/" if name and not name.endswith("/") else name
+        name = next((folder + leaf for leaf in ("index.html", "index.htm") if folder + leaf in files), "")
+    if (not _safe_path(name) or any(part.startswith(".") for part in name.split("/"))
+            or PurePosixPath(name).suffix.lower() not in {".html", ".htm"}):
+        return None
+    return name
+
+
+def resolve_preview_asset(files, directory, document, kind, reference):
+    """Return the exact supported local source or its existing preview error."""
+    # The browser sandbox serves /, but preview mounts beneath a per-publication capability.
+    try:
+        url = urlsplit(reference.strip())
+        parts = [unquote(segment, errors="strict") for segment in url.path.split("/")]
+    except (ValueError, UnicodeError):
+        return None, "Use a valid local file path."
+    if url.scheme or url.netloc or url.path.startswith("/") or parts[-1] in {"", ".", ".."}:
+        return None, "Use a path relative to this HTML document inside the preview."
+    folder = list(PurePosixPath(document.removeprefix(directory)).parent.parts)
+    for part in parts:
+        if part == "..":
+            if not folder:
+                return None, "Keep the relative path inside the preview directory."
+            folder.pop()
+        elif part != ".":
+            folder.append(part)
+    target = directory + "/".join(folder)
+    if target not in files or not _safe_path(target) or any(p.startswith(".") for p in target.split("/")):
+        return None, "Include the missing file in the preview directory or fix the relative path."
+    required = "text/javascript" if kind == "script" else "text/css"
+    if not _PREVIEW_TYPES.get(PurePosixPath(target).suffix.lower(), "").startswith(required):
+        return None, "Link a JavaScript file (.js or .mjs)." if kind == "script" else "Link a stylesheet (.css)."
+    return target, None
+
+
+def preview_asset_error(files, directory, documents):
+    """Check explicit script and stylesheet links only in the served, checked documents."""
+    from .development_profiles import html_assets
+
+    for document in dict.fromkeys(documents):
+        if not document:
+            continue
+        try:
+            assets = html_assets(files[document])
+        except ExecutionError:
+            return f"Static preview cannot read {document} as UTF-8 HTML."
+        for line, kind, value in assets.references:
+            _, error = resolve_preview_asset(files, directory, document, kind, value)
+            if error:
+                return f"Static preview cannot load the {kind} in {document} at line {line}. {error}"
+    return None
+
+
 def _snapshot_files(snapshot):
     if type(snapshot) is not dict or not 1 <= len(snapshot) <= MAX_SNAPSHOT_FILES:
         raise ValueError("Project delivery requires a bounded, nonempty source snapshot")
@@ -106,6 +174,7 @@ class _Publication:
     payload: bytes
     preview: dict[str, bytes]
     entry: str | None
+    query_suffix: str = ""
     screenshot: bool = False
     service: PrivateService | DeferredService | None = None
     service_browser: bool = False
@@ -343,15 +412,20 @@ class DeliveryService:
                 "sha256": sha256(publication.payload).hexdigest(), "expires_seconds": PREVIEW_SECONDS}
 
     def publish(self, project, snapshot, entry="index.html", *, screenshot=None, service=None,
-                service_browser=False, isolated_storage=False, storage_scope=None):
+                service_browser=False, isolated_storage=False, storage_scope=None, checked_path=None):
         files = _snapshot_files(snapshot)
         if entry is not None and (not _safe_path(entry) or PurePosixPath(entry).suffix.lower() not in {".html", ".htm"}):
             raise ValueError("Preview entry must name a relative HTML document")
         # If the build entry is in dist/, limit the visible preview tree to that directory.
         prefix = entry.rpartition("/")[0] if entry else ""
         directory = prefix + "/" if prefix else ""
+        query_suffix = ""
+        if checked_path is not None:
+            entry = checked_document(files, entry, checked_path)
+            if entry and (query := urlsplit(checked_path).query):
+                query_suffix = "?" + query
         preview = {}
-        if entry in files:
+        if entry in files and not preview_asset_error(files, directory, [entry]):
             for name, data in files.items():
                 if (name.startswith(directory) and not any(part.startswith(".") for part in name.split("/"))
                         and PurePosixPath(name).suffix.lower() in _PREVIEW_TYPES):
@@ -363,7 +437,7 @@ class DeliveryService:
             expires = min(expires, service.deadline)
         image = self._image(project, screenshot, expires, attached=True) if screenshot is not None else None
         publication = _Publication(project, secrets.token_hex(16), expires,
-                                   _zip(files), preview, entry if entry in preview else None,
+                                   _zip(files), preview, entry if entry in preview else None, query_suffix=query_suffix,
                                    service=service, service_browser=service_browser,
                                    isolated_storage=isolated_storage and service is None, storage_scope=storage_scope)
         try:
@@ -556,15 +630,14 @@ class DeliveryService:
             return self._service_response(service, origin, headers, method, target, body, missing)
         if kind != "p" or item.entry is None or method == "POST":
             return missing
+        entry = escape(quote(item.entry, safe="/") + item.query_suffix, quote=True)
         if item.isolated_storage:
             if name:
                 return missing
             allowed = f"http://{_service_host(item.storage_scope or token, port)}/{token}/content/"
-            entry = escape(quote(item.entry, safe="/"), quote=True)
             return self._preview_frame(allowed + entry, allowed, "allow-scripts allow-same-origin")
         allowed = f"{origin}/p/{token}/content/"
         if name == "":
-            entry = escape(quote(item.entry, safe="/"), quote=True)
             return self._preview_frame(f"content/{entry}", allowed, "allow-scripts")
         if not name.startswith("content/"):
             return missing

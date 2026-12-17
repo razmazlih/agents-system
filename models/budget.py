@@ -11,7 +11,11 @@ class ModelError(Exception):
 
 
 class BudgetExceeded(ModelError):
-    pass
+    """Carry the local admission decision separately from exception text."""
+
+    def __init__(self, message="", *, reason=None):
+        super().__init__(message)
+        self.reason = reason
 
 
 def usd(value: float | str | Decimal) -> Decimal:
@@ -52,6 +56,9 @@ class RunBudget:
         self.cost = self.reserved_cost = Decimal(0)
         self.reserved_tokens = 0
         self.max_calls = None
+        # Transient, model-bound evidence for this task only. Never serialized
+        # into a receipt, checkpoint or cross-conversation routing policy.
+        self.structured_cutoffs: dict[tuple, int] = {}
         self.provider_usage = dict(measured_calls=0, input_tokens=0, output_tokens=0,
                                    duration_calls=0, elapsed_ms=0)
 
@@ -64,13 +71,13 @@ class RunBudget:
 
     def check(self, estimate: Usage):
         if self.max_calls is not None and self.calls >= self.max_calls:
-            raise BudgetExceeded("Task model call limit reached")
+            raise BudgetExceeded("Task model call limit reached", reason="task_calls")
         if time.monotonic() >= self.deadline:
-            raise BudgetExceeded("Task model deadline reached")
+            raise BudgetExceeded("Task model deadline reached", reason="task_time")
         if self.input_tokens + self.output_tokens + self.reserved_tokens + estimate.tokens > self.max_tokens:
-            raise BudgetExceeded("Task model token limit reached")
+            raise BudgetExceeded("Task model token limit reached", reason="task_tokens")
         if self.cost + self.reserved_cost + estimate.cost > self.max_cost_usd:
-            raise BudgetExceeded("Task model cost limit reached")
+            raise BudgetExceeded("Task model cost limit reached", reason="task_cost")
 
     def reserve(self, estimate: Usage):
         self.check(estimate)

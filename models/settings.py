@@ -89,6 +89,7 @@ class Settings:
     inference_execution: str = "auto"
     fixed_engine: bool = False
     desktop_telemetry: bool = False
+    edit_output_tokens: int = 3600
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, *, workbench=False):
@@ -164,4 +165,5 @@ class Settings:
         return cls(provider, local_url, local_model, timeout, delay, local_models=local_models,
                    local_catalog=catalog, local_memory_mib=memory, require_local_response_model=strict_identity == "1",
                    hardware_policy=hardware_policy, inference_scope=scope, inference_memory_mib=inference_memory,
-                   inference_execution=execution, fixed_engine=fixed, desktop_telemetry=telemetry == "1")
+                   inference_execution=execution, fixed_engine=fixed, desktop_telemetry=telemetry == "1",
+                   edit_output_tokens=_integer(int(env.get("MODEL_EDIT_OUTPUT_TOKENS") or 3600), 3600, 24_576))

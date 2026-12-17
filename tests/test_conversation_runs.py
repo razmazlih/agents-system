@@ -10,7 +10,8 @@ from pathlib import Path
 
 from agents import AgentRegistry
 from backend.conversation_runs import ConversationRuns
-from memory.conversations import ConversationConflict
+from memory.conversations import ConversationConflict, ProjectConflict
+from memory.knowledge import Knowledge
 from memory.store import SCHEMA, SCHEMA_VERSION, Store
 from models import ProviderUnavailable
 from models.budget import Usage
@@ -21,6 +22,63 @@ from scripts.archive import DATABASE, MANIFEST, backup, restore, verify
 
 
 class ConversationStorageTests(unittest.TestCase):
+    def test_only_a_verified_current_writer_can_advance_the_project(self):
+        with closing(Store(":memory:")) as store:
+            chats = store.conversations
+            project, scope = "gallery", "d" * 32
+            chats.create_project(project, "Gallery", actor="operator")
+            route = {"head": None, "mode": "engineering", "intent": "build", "project_scope": scope}
+            delivery = {"source_sha256": "a" * 64, "sha256": "b" * 64, "revision": "c" * 32,
+                        "status": "waiting_for_delivery", "download_url": None}
+            result = ConversationRuns._engineering_completion({
+                "answer": "A candidate", "simulated": False,
+                "engineering": {"source_sha256": "a" * 64, "archive_sha256": "b" * 64, "revision": "c" * 32},
+                "delivery": delivery, "verification": {"status": "passed"},
+            }, route)
+
+            def writer():
+                conversation = chats.create_conversation(project, "Trial", actor="operator")["id"]
+                run = chats.create_run(project, conversation, "Create a gallery", "auto", 512, actor="operator",
+                                       delivery_route=route, engineering=True)
+                chats.start(run["id"])
+                return conversation, run["id"]
+
+            _, fixture = writer()
+            chats.finish(fixture, "completed", result=dict(result, simulated=True))
+            self.assertEqual(chats.builds(project), [])
+            # A second writer can revise a consulted decision after the last
+            # node check, before the transaction that advances the project.
+            knowledge = Knowledge(store)
+            fields = dict(title="Gallery order", content="Newest first", evidence_key="order",
+                          model_context=True, actor="operator")
+            entry = knowledge.create(project, category="decision", trust="user_recorded", **fields)
+            stale_chat, stale_run = writer()
+            selected = {"items": [{"id": entry["id"], "revision": entry["revision"]}]}
+            updated = knowledge.update(project, entry["id"], expected_revision=entry["revision"],
+                                       status="active", **dict(fields, content="Oldest first"))
+            with self.assertRaises(ProjectConflict):
+                chats.finish(stale_run, "completed", result=dict(result, memory=selected))
+            self.assertEqual(chats.run(project, stale_chat, stale_run)["status"], "running")
+            self.assertEqual(chats.builds(project), [])
+            chats.finish(stale_run, "failed", error={"code": "conflict", "retryable": False})
+            result["memory"] = {"items": [{"id": entry["id"], "revision": updated["revision"]}]}
+            chat, run_id = writer()
+            with self.assertRaises(ValueError):
+                chats.finish(run_id, "completed", result=dict(result, delivery=dict(delivery, sha256="1" * 64)))
+            self.assertEqual(chats.builds(project), [])
+            # Inject a head change between admission and finish. Completion
+            # must retain the losing revision without replacing the winner.
+            with store._write():
+                store._db.execute("INSERT INTO project_revisions VALUES(NULL,?,?,?,?,?,?,?,?)",
+                                  (project, scope, "e" * 32, "", "a" * 64, "b" * 64, "f" * 32, "2026-12-16"))
+            chats.finish(run_id, "completed", result=result)
+            chats.resolve_delivery(project, chat, run_id, dict(delivery, download_url="/d/other"))
+            saved = chats.run(project, chat, run_id)["result"]
+            self.assertEqual(saved["completion"]["status"], "project_conflict")
+            self.assertEqual(saved["delivery"]["revision"], "c" * 32)
+            self.assertEqual([r["revision"] for r in chats.builds(project)], ["e" * 32])
+            self.assertEqual(chats.delivery_context(project, chat)["artifact"]["revision"], "e" * 32)
+
     def test_immediate_and_pending_archives_must_match_the_verified_revision_and_parent(self):
         from execution.protocol import ExecutionError
 
@@ -612,8 +670,31 @@ os._exit(0)
         outcome = await self.wait(service, run["id"])
         self.assertEqual(outcome["status"], "failed")
         self.assertEqual(outcome["error"]["code"], "budget_exhausted")
+        self.assertEqual(outcome["error"]["reason"], "task_time")
         self.assertEqual(outcome["usage"]["elapsed_ms"], 1_000)
         self.assertEqual(fixture.executed, [])
+
+    def test_budget_reports_only_the_limit_that_blocked_admission(self):
+        from backend.conversation_runs import _failure
+        from models import BudgetExceeded, RunBudget
+
+        for expected in ("task_calls", "task_tokens", "task_cost"):
+            budget = RunBudget(max_tokens=100)
+            if expected == "task_calls":
+                budget.limit_calls(1)
+                budget.calls = 1
+            estimate = Usage(5, 96 if expected == "task_tokens" else 12,
+                             budget.cost + int(expected == "task_cost"))
+            with self.assertRaises(BudgetExceeded) as blocked:
+                budget.reserve(estimate)
+            error = _failure(blocked.exception)
+            self.assertEqual((error["code"], error.get("reason")), ("budget_exhausted", expected))
+            self.assertEqual(budget.remaining_tokens, 100)
+        for reason in ("context_fit", "private prompt", None):
+            error = _failure(ExceptionGroup("private prompt", [BudgetExceeded("private prompt", reason=reason)]))
+            self.assertEqual(error.get("reason"), "context_fit" if reason == "context_fit" else None)
+            self.assertNotIn("private prompt", str(error))
+            self.assertFalse(error["retryable"])
 
     async def test_retries_are_bounded_and_failed_turn_can_have_a_followup(self):
         async def failing(step):

@@ -6,7 +6,7 @@ import secrets
 import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 
@@ -33,6 +33,7 @@ class APITests(unittest.IsolatedAsyncioTestCase):
     async def server(self):
         app = create_app(self.env)
         async with app.router.lifespan_context(app):
+            self.app = app
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://test"
             ) as client:
@@ -262,6 +263,329 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(transcript["runs"]), 1)
             self.assertEqual([msg["content"] for msg in transcript["messages"] if msg["role"] == "user"],
                              ["A durable turn"])
+
+    async def test_first_auto_build_names_a_managed_project_once_and_keeps_both_receipts(self):
+        from execution.broker import Broker
+        from execution.protocol import digest
+
+        headers = self.auth()
+        chats = "/api/projects/default/conversations"
+        key = secrets.token_hex(16)
+        create = {"request_id": key, "title": "First chat"}
+        message = {"request_id": key, "quick_start": True, "prompt": "תבנה לי אתר למעקב הוצאות"}
+        root = Path(self.directory.name) / "broker"
+        broker = Broker(root, None, None)
+        async with self.server() as client:
+            state = self.app.state
+            api = state.execution_broker = AsyncMock()
+            api.strategies.return_value = {"engineering"}
+            api.call.side_effect = lambda project, op: broker.dispatch(project, op, {})
+            state.conversation_runs.engineering = object()
+            chat = (await client.post(chats, headers=headers, json=create)).raise_for_status().json()["id"]
+            url = f"{chats}/{chat}/messages"
+            # Exercise the actual admission transaction without launching a worker.
+            with patch.object(state.conversation_runs, "_dispatch", side_effect=lambda run: run) as dispatch:
+                results = await asyncio.gather(*(client.post(url, headers=headers, json=message) for _ in range(2)))
+                first, second = (result.raise_for_status().json() for result in results)
+                self.assertEqual(first, second)
+                dispatch.assert_called_once()
+            project = first["project"]
+            self.assertNotEqual(project, "default")
+            self.assertEqual(first["strategy"], "engineering")
+            api.call.assert_awaited_once_with(project, "files.list")
+            directory = root / "projects" / digest(project.encode()) / "source"
+            self.assertEqual(list(directory.iterdir()), [])
+            self.assertEqual((await client.get(chats, headers=headers)).json(), [])
+            base = "/api/projects/" + project
+            rename = {"expected_title": "אתר למעקב הוצאות", "title": "חשבון נסיעות"}
+            denied = await client.post(base + "/rename", json=rename, headers=self.auth("viewer"))
+            self.assertEqual(denied.status_code, 403)
+            for _ in range(2):
+                result = (await client.post(base + "/rename", json=rename, headers=headers)).raise_for_status()
+                self.assertEqual(result.json()["id"], project)
+            stale = await client.post(base + "/rename", json=dict(rename, title="Stale"), headers=headers)
+            self.assertEqual(stale.status_code, 409)
+        async with self.server() as client:
+            self.assertEqual((await client.get(base, headers=headers)).json()["title"], rename["title"])
+            self.assertTrue(directory.is_dir())
+            recovered = (await client.post(chats, headers=headers, json=create)).raise_for_status().json()
+            self.assertEqual((recovered["id"], recovered["project"]), (chat, project))
+            receipt = f"{chats}/receipts/{key}"
+            self.assertEqual((await client.get(receipt, headers=headers)).json(), {"conversation": recovered})
+            self.assertEqual((await client.get(receipt, headers=self.auth("admin"))).json(), {"conversation": None})
+            retry = (await client.post(url, headers=headers, json=message)).raise_for_status().json()
+            self.assertEqual(retry["id"], first["id"])
+            changed = await client.post(url, headers=headers, json=dict(message, prompt="Another build"))
+            self.assertEqual(changed.status_code, 409)
+            receipt = f"{url}/receipts/{key}"
+            self.assertEqual((await client.get(receipt, headers=headers)).json(),
+                             {"run_id": first["id"], "project": project})
+            self.assertEqual((await client.get(receipt, headers=self.auth("admin"))).json(), {"run_id": None})
+            self.assertEqual((await client.get(chats + "/" + chat, headers=headers)).status_code, 404)
+            loaded = (await client.get(f"{base}/conversations/{chat}", headers=headers)).raise_for_status().json()
+            self.assertEqual([row["content"] for row in loaded["messages"]], [message["prompt"]])
+
+    async def test_stopped_quick_start_allows_a_fresh_attempt_in_the_same_draft(self):
+        headers = self.auth()
+        chats = "/api/projects/default/conversations"
+        key, attempt = secrets.token_hex(16), secrets.token_hex(16)
+        async with self.server() as client:
+            state = self.app.state
+            broker = state.execution_broker = AsyncMock()
+            broker.strategies.return_value = {"engineering"}
+            broker.call.return_value = {"files": []}
+            state.conversation_runs.engineering = object()
+            created = await client.post(chats, headers=headers, json={"title": "Draft", "request_id": key})
+            chat = created.raise_for_status().json()["id"]
+            path = f"{chats}/{chat}/messages"
+            message = {"prompt": "Build an orchard website.", "request_id": key, "quick_start": True}
+            started = asyncio.Event()
+
+            async def pending(*args, **kwargs):
+                started.set()
+                await asyncio.Event().wait()
+
+            with patch("backend.conversations.select_strategy", side_effect=pending):
+                first = asyncio.create_task(client.post(path, headers=headers, json=message))
+                await asyncio.wait_for(started.wait(), 3)
+                cancelled = await client.post(f"{path}/receipts/{key}/cancel", headers=headers)
+                self.assertEqual(cancelled.json(), {"status": "cancelled", "run_id": None})
+                self.assertEqual((await first).json()["code"], "submission_cancelled")
+            replay = await client.post(path, headers=headers, json=message)
+            self.assertEqual(replay.json()["code"], "submission_cancelled")
+            retry = dict(message, request_id=attempt, creation_id=key, prompt="Build a website for a bookstore.")
+            for invalid in (dict(retry, creation_id=attempt), dict(retry, request_id=None),
+                            dict(retry, quick_start=False)):
+                self.assertEqual((await client.post(path, headers=headers, json=invalid)).status_code, 422)
+            self.assertEqual((await client.post(path, headers=self.auth("admin"), json=retry)).status_code, 422)
+            broker.strategies.assert_not_awaited()
+            with patch.object(state.conversation_runs, "_drive", side_effect=pending) as worker:
+                result = (await client.post(path, headers=headers, json=retry)).raise_for_status().json()
+                self.assertEqual(result["project"], "quick-" + chat)
+                self.assertEqual((await client.post(path, headers=headers, json=retry)).json(), result)
+                worker.assert_awaited_once()
+            receipt = f"{path}/receipts/{attempt}"
+            self.assertEqual((await client.get(receipt, headers=headers)).json(), {"run_id": None})
+            recovered = await client.get(receipt, headers=headers, params={"creation_id": key})
+            self.assertEqual(recovered.json(), {"run_id": result["id"], "project": result["project"]})
+            self.assertEqual((await client.get(chats, headers=headers)).json(), [])
+            # A delayed stop for the old attempt must not cancel the new writer.
+            old = await client.post(f"{path}/receipts/{key}/cancel", headers=headers)
+            self.assertIsNone(old.json()["run_id"])
+            stop = await client.post(receipt + "/cancel", headers=headers, params={"creation_id": key})
+            self.assertEqual(stop.json(), {"run_id": result["id"], "status": "cancelled", "project": result["project"]})
+
+    async def test_quick_start_does_not_promote_questions_or_claim_existing_work(self):
+        headers = self.auth()
+        chats = "/api/projects/default/conversations"
+        async with self.server() as client:
+            state = self.app.state
+            broker = state.execution_broker = AsyncMock()
+            broker.strategies.return_value = {"engineering"}
+            state.conversation_runs.engineering = object()
+
+            async def draft():
+                key = secrets.token_hex(16)
+                result = await client.post(chats, headers=headers, json={"request_id": key, "title": "Draft"})
+                return key, result.raise_for_status().json()["id"]
+
+            key, chat = await draft()
+            path = f"{chats}/{chat}/messages"
+            start = {"request_id": key, "quick_start": True}
+            build = dict(start, prompt="Build a website for an orchard.")
+            for invalid in (dict(build, request_id=secrets.token_hex(16)), dict(build, mode="engineering"),
+                            dict(build, replies=[{"quote": "Build", "comment": "Please explain"}])):
+                self.assertEqual((await client.post(path, headers=headers, json=invalid)).status_code, 422)
+            with patch.object(state.conversation_runs, "_dispatch", side_effect=lambda run: run):
+                query = dict(start, prompt="What is the difference between creating a website and a web app?")
+                reply = (await client.post(path, headers=headers, json=query)).raise_for_status().json()
+                self.assertEqual(reply["project"], "default")
+            broker.call.assert_not_awaited()
+            key, chat = await draft()
+            path = f"{chats}/{chat}/messages"
+            build["request_id"] = key
+            state.execution_broker = None
+            unavailable = await client.post(path, headers=headers, json=build)
+            self.assertEqual(unavailable.status_code, 503)
+            self.assertEqual(unavailable.json()["code"], "execution_not_configured")
+            self.assertEqual([p["id"] for p in (await client.get("/api/projects", headers=headers)).json()], ["default"])
+            state.execution_broker = broker
+            broker.call.return_value = {"files": [{"path": "existing"}]}
+            self.assertEqual((await client.post(path, headers=headers, json=build)).status_code, 409)
+            broker.call.return_value = {"files": []}
+            existing = {"id": "quick-" + chat, "title": "Pre-existing"}
+            (await client.post("/api/projects", headers=headers, json=existing)).raise_for_status()
+            self.assertEqual((await client.post(path, headers=headers, json=build)).status_code, 409)
+            projects = (await client.get("/api/projects", headers=headers)).json()
+            self.assertEqual([p["id"] for p in projects], ["default", existing["id"]])
+            self.assertEqual((await client.get(f"{chats}/{chat}", headers=headers)).json()["messages"], [])
+
+    async def test_quick_start_disambiguates_page_behavior_without_authorizing_existing_actions(self):
+        headers = self.auth()
+        chats = "/api/projects/default/conversations"
+        briefs = (
+            "A keyboard practice tool would help. Save it as index.html. Press a key to start.",
+            "חסר לי כלי לתרגול. בקובץ index.html יהיה אפשר ללחוץ על כרטיס כדי להפוך אותו.",
+            "Build an interactive notebook as index.html. Click a row to expand.",
+            "תבנה לי אפליקציה ב-index.html. אפשר ללחוץ על מספר.",
+        )
+        async with self.server() as client:
+            state = self.app.state
+            broker = state.execution_broker = AsyncMock()
+            broker.strategies.return_value = {"engineering"}
+            broker.call.return_value = {"files": []}
+            state.conversation_runs.engineering = object()
+
+            async def submit(prompt, decision, *, classify=True):
+                key = secrets.token_hex(16)
+                created = await client.post(chats, headers=headers, json={"request_id": key, "title": "Draft"})
+                chat = created.raise_for_status().json()["id"]
+                path = f"{chats}/{chat}/messages"
+                message = {"request_id": key, "quick_start": True, "prompt": prompt}
+                with patch.object(state.conversation_runs, "_dispatch", side_effect=lambda run: run), \
+                        patch("backend.strategy_routing._classify", return_value=(decision, {"calls": 1}, None)) as infer:
+                    response = await client.post(path, headers=headers, json=message)
+                    result = response.raise_for_status().json()
+                self.assertEqual(infer.await_count, int(classify))
+                if classify:
+                    self.assertTrue(infer.await_args.kwargs["complete"])
+                    self.assertEqual(infer.await_args.args[4], prompt)
+                if classify and decision == ("build", "source"):
+                    self.assertEqual((result["strategy"], result["project"]), ("engineering", "quick-" + chat))
+                else:
+                    self.assertEqual((result["strategy"], result["project"]), ("local_page", "default"))
+
+            for decision in (None, ("other", "none"), ("edit", "current"), ("build", "managed")):
+                await submit(briefs[0], decision)
+            for prompt in (
+                "On index.html, press #go.",
+                "From an earlier step. Click #go on the imported page.",
+                "The preview is ready. On index.html, press the green control.",
+                "The worksheet is ready. Open index.html. Press #go.",
+                "My request follows. Please click #add in index.html.",
+                "Enter the value. Set #rate to 5 in index.html and click #run.",
+                "Click a button. The target is index.html.",
+                "Run the test on index.html. Press #start.",
+                "פתח את index.html. לחץ על הכפתור.",
+            ):
+                await submit(prompt, ("build", "source"), classify=False)
+            broker.strategies.assert_not_awaited()
+            for prompt in briefs:
+                await submit(prompt, ("build", "source"))
+            self.assertEqual(broker.call.await_count, len(briefs))
+
+    async def test_project_builds_survive_chats_and_serialize_writers_without_sharing_turns(self):
+        # Inject verified receipt fields at the worker boundary. No model is evaluated here.
+        from backend.conversation_runs import ConversationRuns
+        from memory.conversations import ProjectConflict
+
+        project = "shared-work"
+        base = "/api/projects/" + project
+        headers = self.auth()
+        async with self.server() as client:
+            state = self.app.state
+            broker = state.execution_broker = AsyncMock()
+            broker.strategies.return_value = {"engineering"}
+            state.conversation_runs.engineering = object()
+            store = state.store.conversations
+            store.create_project(project, project, actor="operator")
+            chats = [store.create_conversation(project, title, actor="operator")["id"]
+                     for title in ("first", "second", "third")]
+            first, second, third = [base + "/conversations/" + chat for chat in chats]
+
+            def complete(run, revision):
+                delivery = {"revision": revision, "source_sha256": "a" * 64, "sha256": "b" * 64,
+                            "parent_revision": (run["delivery_route"]["base"] or {}).get("revision"),
+                            "download_url": "/d/fixture"}
+                evidence = {"source_sha256": "a" * 64, "archive_sha256": "b" * 64, "revision": revision}
+                result = {"answer": "done", "simulated": False, "verification": {"status": "passed"},
+                          "engineering": evidence, "delivery": delivery}
+                store.start(run["id"])
+                store.finish(run["id"], "completed", result=ConversationRuns._engineering_completion(
+                    result, run["delivery_route"]))
+
+            async def submit(path, parent, mode="auto", prompt="Build a website for tracking packages."):
+                return await client.post(path + "/messages", headers=headers, json={
+                    "prompt": prompt, "project_revision": parent, "mode": mode})
+
+            with patch.object(state.conversation_runs, "_dispatch", side_effect=lambda run: run):
+                # A pre-upgrade delivery belongs to its own thread, even in a
+                # named project that subsequently adopts a shared build.
+                legacy_chat = store.create_conversation(project, "Old gallery", actor="operator")["id"]
+                legacy = store.create_run(project, legacy_chat, "Build an art gallery website", "auto",
+                                          512, actor="operator", engineering=True, delivery_route={
+                                              "head": None, "intent": "build", "mode": "engineering", "base": None})
+                complete(legacy, "4" * 32)
+                run = (await submit(first, "empty")).raise_for_status().json()
+                scope = run["delivery_route"]["project_scope"]
+                self.assertNotIn(scope, chats)
+                denied = await submit(second, "empty")
+                self.assertEqual((denied.status_code, denied.json()["code"]), (409, "project_busy"))
+                complete(run, "1" * 32)
+                self.assertEqual(store.delivery_context(project, chats[1])["turns"], [])
+                stale = await submit(second, "empty")
+                self.assertEqual((stale.status_code, stale.json()["code"]), (409, "project_changed"))
+                self.assertEqual(store.conversation(project, chats[1])["messages"], [])
+                interrupted = (await submit(third, "1" * 32, "engineering")).raise_for_status().json()
+                store.start(interrupted["id"])
+                for mode in ("auto", "engineering"):
+                    denied = await submit(second, "1" * 32, mode)
+                    self.assertEqual((denied.status_code, denied.json().get("code")), (409, "project_busy"))
+                reader = (await submit(first, "1" * 32, "engineering",
+                                       "Run the tests without changing anything.")).raise_for_status().json()
+                self.assertEqual(reader["delivery_route"]["intent"], "test")
+                store.finish(interrupted["id"], "interrupted", error={"code": "interrupted"})
+                followup = (await submit(second, "1" * 32)).raise_for_status().json()
+                store.finish(reader["id"], "interrupted", error={"code": "interrupted"})
+                self.assertEqual(followup["delivery_route"]["project_scope"], scope)
+                self.assertEqual(followup["delivery_route"]["base"]["revision"], "1" * 32)
+                with self.assertRaisesRegex(ProjectConflict, "in progress"):
+                    store.resume(project, chats[2], interrupted["id"], actor="operator")
+                complete(followup, "2" * 32)
+                with self.assertRaisesRegex(ProjectConflict, "changed"):
+                    store.resume(project, chats[2], interrupted["id"], actor="operator")
+                # A selector that observed the old version before a commit also loses inside _write.
+                old = dict(interrupted["delivery_route"], head=interrupted["id"])
+                with self.assertRaisesRegex(ProjectConflict, "changed"):
+                    store.create_run(project, chats[2], "stale selection", "auto", 100, actor="operator",
+                                     engineering=True, delivery_route=old)
+                self.assertEqual(store.delivery_context(project, chats[0])["artifact"]["revision"], "2" * 32)
+                private = await submit(base + "/conversations/" + legacy_chat, "2" * 32,
+                                       prompt="Update the website you just made to use purple text.")
+                route = private.raise_for_status().json()["delivery_route"]
+                self.assertEqual(route["base"]["revision"], "4" * 32)
+                self.assertNotIn("project_scope", route)
+                self.assertIsNone(store.delivery_context(project, legacy_chat)["project_build"])
+                complete(private.json(), "5" * 32)
+                self.assertEqual(store.delivery_context(project, legacy_chat)["artifact"]["revision"], "5" * 32)
+                preview = ("On the preview page, set #quantity to 7, leave #rate unchanged, "
+                           "click #apply once, and report the number shown in #total.")
+                stale = await submit(first, "1" * 32, prompt=preview)
+                self.assertEqual((stale.status_code, stale.json().get("code")), (409, "project_changed"))
+                for path, prompt, version, revision, target_scope in (
+                    (first, preview, "2", "2" * 32, scope),
+                    (third, preview.replace("preview", "imported"), "1", None, None),
+                    (base + "/conversations/" + legacy_chat, preview, "1", "5" * 32, None),
+                ):
+                    response = await submit(path, version * 32, prompt=prompt)
+                    inspected = response.raise_for_status().json()
+                    target = inspected["plan"]["target"]
+                    self.assertEqual((target["revision"], target.get("project_scope")), (revision, target_scope))
+                    store.finish(inspected["id"], "interrupted", error={"code": "interrupted"})
+            self.assertEqual(store.conversation(project, chats[0])["project_revision"], "2" * 32)
+            store.delete_conversation(project, chats[1], actor="operator")
+            history = (await client.get(base + "/engineering/builds", headers=headers)).raise_for_status().json()
+            self.assertEqual([entry["revision"] for entry in history["builds"]], ["2" * 32, "1" * 32])
+            self.assertNotIn(scope, str(history))
+            suffix = "/engineering/builds/" + "2" * 32
+            for url, auth, expected in ((base, self.auth("viewer"), 403), ("/api/projects/default", headers, 404)):
+                self.assertEqual((await client.get(url + suffix + "/files", headers=auth)).status_code, expected)
+                self.assertEqual((await client.post(url + suffix + "/links", headers=auth)).status_code, expected)
+            broker.call.assert_not_awaited()
+            broker.call.return_value = {"files": []}
+            (await client.get(base + suffix + "/files", headers=headers)).raise_for_status()
+            broker.call.assert_awaited_once_with(project, "engineering.source", {
+                "conversation": scope, "revision": "2" * 32, "paths": []})
 
     async def test_conversation_creation_receipt_survives_restart(self):
         credentials = self.auth()
@@ -554,6 +878,35 @@ class APITests(unittest.IsolatedAsyncioTestCase):
                 messages = (await client.get(path, headers=headers)).raise_for_status().json()["messages"]
                 self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], [corrected])
 
+    async def test_invalid_streamed_text_is_retracted_before_retry_and_never_restored(self):
+        bad = "הטקסט הזabcה שגוי."
+        fixed = "ההודעה הגיעה."
+        calls = 0
+
+        def answer(request):
+            nonlocal calls
+            calls += 1
+            self.assertTrue(json.loads(request.content)["stream"])
+            fragment = bad if calls == 1 else fixed
+            frame = {"choices": [{"index": 0, "delta": {"content": fragment}, "finish_reason": "stop"}]}
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  content=("data: " + json.dumps(frame) + "\n\ndata: [DONE]\n\n").encode())
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(answer))
+        with patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with self.server() as client:
+                path = await self.new_conversation(client)
+                sent = await client.post(path + "/messages", headers=self.auth(),
+                                         json={"prompt": "כתוב הודעה קצרה בעברית", "mode": "auto"})
+                run_path = path + "/runs/" + sent.json()["id"]
+                await client.get(run_path + "/stream", headers=self.auth())
+                events = (await client.get(run_path + "/events", headers=self.auth())).json()
+                self.assertEqual([e["kind"] for e in events if e["kind"] in ("answer_reset", "answer_delta")],
+                                 ["answer_delta", "answer_reset"])
+                messages = (await client.get(path, headers=self.auth())).json()["messages"]
+                self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], [fixed])
+
     async def test_local_route_outage_records_an_actionable_failed_run_and_recovers(self):
         # Reported failure: an Auto chat run on the local provider failed with the
         # generic model_unavailable record. The run must keep a retryable, actionable
@@ -751,6 +1104,40 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([{"prompt": user["content"], "replies": user["replies"]} for user in messages[::2]],
                              submitted)
             self.assertTrue(all("replies" not in assistant for assistant in messages[1::2]))
+
+    async def test_auto_reviews_the_paired_excerpt_before_streaming_and_saving_only_the_repair(self):
+        pairs = [{"quote": "A translation was proposed. No funds were committed.",
+                  "comment": "What was approved?"}]
+        bad, fixed = "Translation funded.", "No funding was approved."
+        calls = []
+
+        def answer(request):
+            wire = json.loads(request.content)
+            data = json.loads(wire["messages"][-1]["content"])
+            self.assertEqual(data["replies"], pairs)
+            self.assertFalse(wire["stream"])
+            calls.append(data)
+            if "candidate" in data:
+                text = json.dumps({"grounding": "fail" if data["candidate"] == bad else "pass"})
+            else:
+                text = fixed if "correction" in data else bad
+            return httpx.Response(200, json={"choices": [{"message": {"content": text}}],
+                                             "usage": {"prompt_tokens": 30, "completion_tokens": 5}})
+
+        gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                   transport=httpx.MockTransport(answer))
+        with patch("backend.app.Gateway.from_env", return_value=gateway):
+            async with self.server() as client:
+                path = await self.new_conversation(client)
+                sent = await client.post(path + "/messages", headers=self.auth(),
+                                         json={"prompt": "", "mode": "auto", "strength": "medium", "replies": pairs})
+                run_path = path + "/runs/" + sent.json()["id"]
+                stream = await client.get(run_path + "/stream", headers=self.auth())
+                self.assertNotIn(bad, stream.text)
+                self.assertIn(fixed, stream.text)
+                self.assertEqual([call.get("candidate") for call in calls], [None, bad, None, fixed])
+                messages = (await client.get(path, headers=self.auth())).json()["messages"]
+                self.assertEqual([m["content"] for m in messages if m["role"] == "assistant"], [fixed])
 
     async def test_excerpt_limits_and_comments_are_validated_before_appending_a_turn(self):
         valid = {"quote": "fragment", "comment": "comment"}

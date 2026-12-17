@@ -24,6 +24,168 @@ STRONG = [*START, DISABLE, observe("Third")]
 
 
 class ReverseChecks(unittest.TestCase):
+    def test_verified_spacing_exposes_only_differences_and_requires_repeated_consistent_transitions(self):
+        from orchestration.browser_persistence import observed_form_spacing
+
+        form = {"fields": ["#score"], "submit": "#grade", "result": "#rank"}
+
+        def estimate(pairs, extra=()):
+            steps = []
+            for score, rank in pairs:
+                steps.extend([{"type": "fill", "selector": "#score", "text": str(score)},
+                              {"type": "click_expect_change", "selector": "#grade",
+                               "result_selector": "#rank", "text": str(rank)}])
+            return observed_form_spacing({"actions": steps + list(extra)}, form)
+
+        measured = [(144, 32), (138, 31), (143, 31), (137, 30)]
+        hints = estimate(measured + [("private input", "unknown")])
+        self.assertEqual(hints, {"input": "#score", "output": "#rank",
+                                 "ordered_input_output_deltas": [[1, 1], [5, 0], [1, 1]],
+                                 "input_distance_between_unit_increases": 6})
+        self.assertEqual(hints, estimate([(x + 40, y + 8) for x, y in measured]))
+        for points in (measured[:3], measured + [(144, 33)], measured + [(142, 28)],
+                       measured + [(150, 32), (151, 33)], [(i, i) for i in range(6)]):
+            self.assertIsNone(estimate(points))
+        for action in ({"type": "navigate", "path": "/"}, {"type": "click", "selector": "#reset"},
+                       {"type": "fill", "selector": "#other", "text": "100"}):
+            self.assertIsNone(estimate(measured, [action]))
+
+    def test_generated_collection_sample_must_follow_an_unambiguous_user_assertion(self):
+        from orchestration.browser_state_checks import bind_input_transitions
+
+        def samples(field, letters, first, second, root, child):
+            return _design_actions([["expect_text", root, first], ["expect_text", root, second],
+                                    ["fill", field, letters], ["expect_text", root + " > " + child, first]])
+
+        goal = 'Add #needle. After entering "ice", verify "Spiced tea" appears in #results > li:first-child.'
+        actions = samples("#needle", "ice", "Mint", "Spiced tea", "#results", "li:first-child")
+        self.assertEqual(bind_input_transitions(actions, goal=goal),
+                         [*actions[:-1], dict(actions[-1], text="Spiced tea")])
+        self.assertEqual(actions[-1]["text"], "Mint")
+        he = samples("#part", "אב", "עץ", "אבן", "#grid", ".cell")
+        self.assertEqual(bind_input_transitions(he, goal="הוסף #part. לאחר הקלדת אב בדוק שאבן מופיעה ב־#grid > .cell"),
+                         [*he[:-1], dict(he[-1], text="אבן")])
+        for spec in ("", goal.replace("After entering", "Do not enter"), goal.replace("appears", "is hidden"),
+                     goal.replace("verify", "do not verify"), goal.replace("#needle", "#needles"),
+                     goal.replace("#results", "#other"), goal.replace("ice\"", "ICE\""),
+                     goal.replace("first-child.", "first-child > a."), goal.replace("first-child.", "first-child and Mint too.")):
+            with self.subTest(spec=spec):
+                self.assertEqual(bind_input_transitions(actions, goal=spec), actions)
+        for plan in (actions[1:], [*actions[:-1], dict(actions[-1], type="expect_text_exact")],
+                     [dict(actions[0], text="Ice cream"), *actions], [*actions[:-1], {"type": "navigate"}, actions[-1]]):
+            self.assertEqual(bind_input_transitions(plan, goal=goal), plan)
+
+    def test_a_single_visible_match_and_its_container_share_the_same_sample_until_reset(self):
+        from orchestration.browser_state_checks import bind_input_transitions
+
+        goal = 'Add #query. Type "ap", verify Maple in #trees > :only-child. Clearing restores the list.'
+        full = [["expect_text", "#trees", name] for name in ("Ash", "Maple")]
+        plan = _design_actions([*full, ["fill", "#query", "ap"],
+                                ["expect_text", "#trees > :only-child", "Ash"], full[0],
+                                ["fill", "#query", ""], *full])
+        actual = bind_input_transitions(plan, goal=goal)
+        self.assertEqual(actual, [*plan[:3], dict(plan[3], text="Maple"), plan[1], *plan[5:]])
+        self.assertEqual(bind_input_transitions(actual, goal=goal), actual)
+        self.assertEqual(plan[4]["text"], "Ash")
+        for idx, fields in ((4, {"type": "expect_text_exact"}), (4, {"selector": "#snapshot"}),
+                            (5, {"text": "ash"}), (5, {"selector": "#different"}), (7, {"text": "Cedar"})):
+            control = [*plan[:idx], dict(plan[idx], **fields), *plan[idx + 1:]]
+            self.assertEqual(bind_input_transitions(control, goal=goal)[4:], control[4:])
+        alternate = "#trees > :first-child"
+        shared = [*plan[:3], dict(plan[3], selector=alternate), *plan[4:]]
+        free = goal.replace(plan[3]["selector"], alternate)
+        self.assertEqual(bind_input_transitions(shared, goal=free)[4:], shared[4:])
+        self.assertEqual(bind_input_transitions(plan, goal=goal.replace("Maple", "Ash")), plan)
+
+    def test_operator_flow_is_never_rebound_to_a_generated_sample(self):
+        from orchestration.engineering import Design
+        explicit = 'Fill #who with "ed", click #go, and expect "Cedar" in #list.'
+        goal = explicit + ' After typing ed, verify Cedar appears in #list > span.'
+        plan = Design.model_validate({"design": "Show labels", "browser": {"actions": [
+            ["expect_text", "#list", "Cedar"], ["expect_text", "#list", "Oak"],
+            ["fill", "#who", "ed"], ["expect_text", "#list > span", "Oak"],
+            ["click", "#go"], ["expect_text", "#list", "Cedar"],
+        ]}}).model_dump()
+        actions = EngineeringRun._check_design(plan, goal)["browser"]["actions"]
+        self.assertEqual(actions, _design_actions(plan["browser"]["actions"]))
+
+    def test_repeated_form_reuses_only_stable_control_ids_from_the_same_page(self):
+        from orchestration.browser_state_checks import form_locators, repeated_form
+
+        def row(value, button="#post"):
+            return [{"type": "fill", "selector": "#label", "text": value},
+                    {"type": "fill", "selector": "#weight", "text": "3"},
+                    {"type": "click_expect_change", "selector": button,
+                     "result_selector": "#summary", "text": "confidential"}]
+
+        first, second = row("private first"), row("private second")
+        self.assertEqual(repeated_form(first + second),
+                         {"fields": ["#label", "#weight"], "submit": "#post", "result": "#summary"})
+        self.assertIsNone(repeated_form(first))
+        self.assertIsNone(repeated_form(first + row("next", "#change")))
+        self.assertIsNone(repeated_form(first + [{"type": "navigate", "path": "/"}] + second))
+        self.assertIsNone(repeated_form(first + [{"type": "click", "selector": "#clear"}] + second))
+        self.assertIsNone(repeated_form([dict(a, selector="body .name") for a in first + second]))
+        setup = repeated_form(first + second)
+        self.assertEqual(form_locators("Inspect #shelf > li:first-child after a change", setup),
+                         {"prior_form": setup, "container_to_restricted_selector":
+                          {"#shelf": "#shelf > li:first-child"}})
+        self.assertEqual(form_locators("Keep #shelf unchanged.", setup), {"prior_form": setup})
+
+        # An exact aggregate does not imply that a label is the entire text
+        # of a row. Keep row locators separate and never copy submitted data.
+        def locate(tag, selector="#shelf > li:first-child", *, duplicate=False, form=setup):
+            nodes = [{"tag": tag, "id": "shelf"}] * (2 if duplicate else 1)
+            return form_locators("Inspect " + selector, form, first + second, interface={"x.html": nodes})
+
+        for tag, target in (("ol", "li:first-child"), ("ul", ".match"), ("tbody", "tr:last-child")):
+            selector = "#shelf > " + target
+            hints = locate(tag, selector)
+            self.assertEqual(hints["prior_form"], setup)
+            self.assertEqual(hints["record_label_checks"][0]["under_requested_condition"],
+                             ["expect_text", selector, "matching label"])
+            self.assertNotIn("private", str(hints))
+            self.assertNotIn("confidential", str(hints))
+        for hints in (locate("output"), locate("ul", duplicate=True), locate("ul", "#shelf > li > .value"),
+                      locate("ul", form=dict(setup, result="#shelf")),
+                      locate("ul", form=dict(setup, fields=["#topic"]))):
+            self.assertNotIn("record_label_checks", hints)
+
+    def test_prior_submit_comparisons_disclose_only_stable_ids_and_preserve_match_kind(self):
+        from orchestration.browser_state_checks import form_locators, repeated_form
+
+        def saved(text):
+            return [{"type": "fill", "selector": "#location", "text": text},
+                    {"type": "click", "selector": "#add"},
+                    {"type": "expect_text", "selector": "#rows", "text": text}]
+        actions = [*saved("private input"),
+                   {"type": "expect_text_exact", "selector": "#size", "text": "previous value"},
+                   *saved("another private value"),
+                   {"type": "expect_text_exact", "selector": "#size", "text": "private count"},
+                   {"type": "expect_text", "selector": "div.user-info", "text": "private"},
+                   {"type": "navigate", "path": "/"},
+                   {"type": "expect_text_exact", "selector": "#name", "text": "secret"}]
+        setup = repeated_form(actions)
+        self.assertEqual(form_locators("Add ordering", setup, actions), {
+            "prior_form": {"fields": ["#location"], "submit": "#add", "result": "#size"},
+            "prior_submit_observations": {"expect_text": ["#rows"], "expect_text_exact": ["#size"]},
+        })
+        self.assertNotIn("prior_submit_observations", form_locators("Reorder", dict(setup, result="#size"), actions))
+        self.assertEqual(form_locators("Check #rows > .row", setup, actions)["record_label_checks"],
+                         [{"under_requested_condition": ["expect_text", "#rows > .row", "matching label"],
+                           "whole_collection": ["expect_text", "#rows", "each visible label"]}])
+        unchanged = [dict(a, text="same heading") if a.get("selector") == "#size" else a for a in actions]
+        self.assertNotIn("result", form_locators("Reorder", setup, unchanged)["prior_form"])
+        self.assertNotIn("result", form_locators("Reorder", setup, actions[:4])["prior_form"])
+        changed = {"type": "click_expect_change", "selector": "#add", "result_selector": "#size", "text": "another"}
+        for step in (dict(changed, selector="#clear"), dict(changed, text_parts=["x", "y"]), changed):
+            evidence = form_locators("Reorder", setup, actions[:4] + [step])
+            self.assertEqual("result" in evidence["prior_form"], step == changed)
+        for kind, target in (("expect_text_exact", "#other"), ("expect_text", "#size")):
+            extra = {"type": kind, "selector": target, "text": "private"}
+            ambiguous = form_locators("Reorder", setup, actions[:-2] + [extra, dict(extra, text="changed")])
+            self.assertNotIn("result", ambiguous["prior_form"])
+
     def test_unambiguous_one_named_checkbox(self):
         field = {"id": "local", "tag": "input", "type": "checkbox"}
         self.assertEqual(requested_checkbox({"a": [field]}, {"#local"}), "#local")
@@ -142,6 +304,14 @@ class NativeStateTests(unittest.IsolatedAsyncioTestCase):
                    "b": [{"tag": "div", "id": "mail"}, dict(box, id="")]}
         self.assertEqual(native_checkboxes(entries), {"#tag-2"})
         self.assertIsNone(with_checkbox_reads(None))
+        from orchestration.browser_state_checks import with_control_read
+        from orchestration.engineering import _static_plan_schema
+        initial = _static_plan_schema(4)
+        amended = with_control_read(with_checkbox_reads(initial), "expect_value_exact")
+        self.assertEqual(with_control_read(amended, "expect_value_exact"), amended)
+        self.assertNotIn("expect_value_exact", str(initial))
+        self.assertIn("expect_value_exact", str(amended))
+        self.assertIn("expect_checked", str(amended))
 
     def test_checkbox_read_does_not_hide_a_vacuous_reverse_check(self):
         actions = _design_actions([["expect_checked", "#filter", False], *WEAK[:-1],
@@ -211,6 +381,248 @@ class NativeStateTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RevisionCheckTests(unittest.IsolatedAsyncioTestCase):
+    async def test_new_chat_check_designer_can_use_only_the_pinned_parents_relative_changes(self):
+        actions = []
+        for score, rank in ((416, 38), (417, 39), (421, 39), (422, 40)):
+            actions.extend([["fill", "#score", str(score)],
+                            ["click_expect_change", "#grade", "#rank", str(rank)]])
+        parent = {"server": "static", "entry": ".", "actions": _design_actions(actions)}
+        work = {"files": [{"path": "index.html"}], "base": "b" * 64, "revision": "a" * 32,
+                "verification": {"browser": parent}}
+        draft = {"path": "index.html", "content": '<input id="score"><output id="rank">private</output>'}
+        for revision, history, expect in ((work["revision"], [], True), ("c" * 32, [], False),
+                                          (work["revision"], [{"role": "user", "content": "Use a new scale"}], False)):
+            runner = EngineeringRun(None, SimpleNamespace(), AgentRegistry.load())
+            runner._model = AsyncMock(return_value={"steps": []})
+            with (patch("orchestration.engineering.develop", AsyncMock(return_value=[draft])),
+                  patch.object(runner, "_fits", return_value=True)):
+                await runner._work(EngineeringPlan(adaptive=True).nodes[1], "Add a result to the current page", work,
+                                   {"revision": revision}, "home", "run", RunBudget(24000), lambda *_: None,
+                                   context=history, replies=None, memory=None, state=None, persist=None)
+            data = runner._model.await_args.args[2]
+            self.assertEqual("parent_numeric_observations" in data, expect)
+            for value in ("416", "417", "421", "422", "private"):
+                self.assertNotIn(value, json.dumps(data.get("parent_numeric_observations")))
+
+    async def test_step_reference_binds_every_output_to_the_verified_parent_without_disclosing_it(self):
+        runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        advance, restore = ["click", "#advance"], ["click", "#home"]
+        start = [observe("Stage 8"), ["expect_text_exact", "#zone", "Coast"]]
+        second = [observe("Stage 9"), ["expect_text_exact", "#zone", "Ridge"]]
+        prior = {"server": "static", "entry": ".", "actions": _design_actions(
+            [*start, advance, *second, advance, observe("Stage 10"), ["expect_text_exact", "#zone", "Dune"]])}
+        workspace = {"base": "a" * 64, "files": [{"path": "index.html", "sha256": "b" * 64}],
+                     "revision": "b" * 32, "verification": {"browser": prior}}
+        proposal = [advance, observe("A"), restore, observe("B"), restore, observe("B")]
+        replan = {"initial": "0", "sequence": [["#advance", "1"], ["#home", "0"], ["#home", "0"]]}
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(text=json.dumps(raw),
+            model="local", output_tokens=90) for raw in (
+                {"design": "Check transitions", "browser": {"actions": proposal}}, replan)])
+        with patch("orchestration.engineering.develop", AsyncMock(
+                return_value=[{"path": "index.html", "content": '<button id="home">Home</button>'}])):
+            result = await runner._work(EngineeringPlan(adaptive=True).nodes[1],
+                                        "Add a #home button to reset both fields to the opening state.",
+                                        workspace, {"conversation": "a" * 32, "revision": "b" * 32},
+                                        "home", "run", RunBudget(24000), lambda *_: None,
+                                        context=[], replies=None, memory=None, state=None, persist=None)
+        self.assertTrue(result["contract"]["replay_previous_browser"])
+        self.assertEqual(result["contract"]["browser"]["actions"],
+                         _design_actions([advance, *second, restore, *start, restore, *start]))
+        prompt = runner._generate.await_args.args[1:3]
+        self.assertIn("prior_control", str(prompt))
+        for value in ("Stage 8", "Coast", "Stage 9", "Ridge", "Stage 10", "Dune"):
+            self.assertNotIn(value, str(prompt))
+
+        from orchestration.browser_persistence import prior_click_states
+        from orchestration.browser_state_checks import expand_button_sequence, state_retry
+
+        states = prior_click_states([prior], ["#advance"])
+        rejected = dict(prior, actions=_design_actions(proposal))
+        scope = state_retry(rejected, states, "#advance")
+        for invalid in (dict(replan, initial="1"), dict(replan, sequence=replan["sequence"][:-1]),
+                        dict(replan, sequence=[["#advance", "1"], ["#home", "1"], ["#home", "1"]]),
+                        dict(replan, sequence=[["#advance", "3"], *replan["sequence"][1:]])):
+            with self.assertRaises(InvalidReport):
+                expand_button_sequence(invalid, scope, scope["required_buttons"], states=states)
+        self.assertIsNone(state_retry(dict(rejected, path="/different"), states, "#advance"))
+        self.assertIsNone(state_retry(dict(rejected, actions=_design_actions([*proposal, ["click", "#other"]])),
+                                      states, "#advance"))
+        for other in (dict(prior, path="/other"), dict(prior, entry="elsewhere"), dict(prior, server="node"),
+                      dict(prior, actions=_design_actions([observe("Changed")])),
+                      dict(prior, actions=_design_actions([["fill", "#name", "private"]]))):
+            self.assertFalse(prior_click_states([prior, other], ["#advance"]))
+        self.assertFalse(prior_click_states([dict(prior, actions=prior["actions"][:-1])], ["#advance"]))
+        self.assertFalse(prior_click_states([prior], ["#advance", "#other"]))
+
+    def test_effect_hints_are_relations_between_repeated_isolated_checks(self):
+        from orchestration.browser_persistence import repeated_effects
+
+        def history(control, start, *after):
+            return {"actions": _design_actions([observe(start), *(
+                ["click_expect_change", control, "#item", text] for text in after)])}
+
+        old = history("#turn", "110", "97", "84")
+        swap = history("#flip", "Internal status", "Second status", "Internal status")
+        form = history("#apply", "10", "20", "30")
+        form["actions"].insert(0, {"type": "fill", "selector": "#account", "text": "Private input"})
+        focus = {"#turn", "#flip", "#apply"}
+        self.assertEqual(repeated_effects([old, swap, form], focus), [
+            {"control": "#turn", "output": "#item", "observed_change_per_click": -13},
+            {"control": "#flip", "output": "#item", "reversed_after_second_click": True},
+        ])
+        for previous in ([history("#turn", "110", "97")], [old, history("#turn", "60", "40")],
+                         [history("#flip", "Private A", "Private B", "Private C")],
+                         [history("#apply", "100002", "100008", "100014")], [form]):
+            self.assertEqual(repeated_effects(previous, focus), [])
+        self.assertEqual(repeated_effects([old], {"#other"}), [])
+
+        from orchestration.browser_persistence import stable_results, restore_results
+
+        def bind(*checks):
+            return stable_results(checks, ["#lock"])
+
+        saved = {"server": "static", "entry": "dist", "actions": _design_actions([
+            observe("Original"), ["click_expect_change", "#lock", "#item", "Private"],
+            ["click", "#lock"], observe("Private")])}
+        refs = bind(saved)
+        self.assertEqual(refs, {("#lock", "#item"): "Private"})
+        value = {"actions": [["click_expect_change", "#other", "#item", "Else"],
+                             ["click_expect_previous", "#lock", "#item"]]}
+        required = {("#other", "#item")}
+        bound = restore_results(value, refs, required)
+        self.assertEqual(bound["actions"], [value["actions"][0], ["click_expect_change", "#lock", "#item", "Private"]])
+        self.assertNotIn("Private", str(value))
+        for other in (["click_expect_previous", "#other", "#item"], ["click_expect_previous", "#lock"],
+                      ["click_expect_previous", "#lock", "#other"], ["click_expect_previous", [], "#item"]):
+            with self.subTest(other=other), self.assertRaises(InvalidReport):
+                restore_results({"actions": [value["actions"][0], other]}, refs, required)
+        sentence = {"category": "decision", "trust": "user_recorded", "excerpt": "Use the label On call."}
+        literal = dict(sentence, excerpt='Use the label "On call."')
+        ambiguous = {"actions": [["click_expect_change", "#other", "#item", "On call."], value["actions"][1]]}
+        with self.assertRaisesRegex(InvalidReport, "sentence delimiter"):
+            restore_results(ambiguous, refs, required, evidence=[sentence])
+        for data in ({"evidence": [literal]}, {"evidence": [sentence], "goal": 'Set it to "On call."'},
+                     {"evidence": [dict(sentence, trust="model_assumption")]}, {}):
+            checked = restore_results(ambiguous, refs, required, **data)
+            self.assertEqual(checked["actions"][0][-1], "On call.")
+        for controls in ([old], [form], [dict(saved, path="/page")],
+                         [dict(saved, actions=saved["actions"][:2])],
+                         # Two one-off checks with different openings do
+                         # not establish a repeat on the same page.
+                         [dict(saved, actions=saved["actions"][:2]),
+                          dict(saved, actions=history("#lock", "Different", "Private")["actions"])],
+                         [dict(saved, actions=saved["actions"][1:])],
+                         [dict(saved, actions=_design_actions([
+                             ["expect_text_exact", "#lock", "Original"],
+                             ["click_expect_change", "#lock", "#lock", "Private"],
+                             ["click", "#lock"], ["expect_text_exact", "#lock", "Private"]]))],
+                         [saved, dict(saved, actions=history("#lock", "One", "Two", "Two")["actions"])],
+                         [dict(saved, actions=[{"type": "fill", "selector": "#name", "text": "Hi"},
+                                               *saved["actions"]])]):
+            self.assertEqual(bind(*controls), {})
+
+    def test_replay_conflict_requires_the_same_page_inputs_action_prefix_and_exact_target(self):
+        from orchestration.browser_persistence import replay_conflict
+
+        def page(actions):
+            return {"server": "static", "entry": ".", "path": "/", "actions": _design_actions(actions)}
+
+        first = ["fill", "#title", "first"]
+        second = ["fill", "#title", "second"]
+        save = ["click", "#store"]
+        saved = page([first, save, observe("Saved"), save, observe("Already exists")])
+        fresh = [["navigate", "/"], first, ["click_expect_change", "#store", "#item", "Rejected"]]
+        self.assertEqual(replay_conflict(page(fresh), [saved]), "interaction")
+        self.assertEqual(replay_conflict(page([first, save, save, observe("Saved")]), [saved]), "interaction")
+        self.assertEqual(replay_conflict(page([observe("A")]), [page([observe("B")])]), "opening")
+        for different in (
+                [second, save, observe("Rejected")],
+                [first, save, ["expect_text_exact", "#other", "Rejected"]],
+                [first, save, observe("Saved"), save, observe("Already exists")],
+                [first, save, ["navigate", "/"], observe("Reset")],
+                [first, save, ["expect_text", "#item", "Save"]],
+        ):
+            self.assertIsNone(replay_conflict(page(different), [saved]))
+        self.assertIsNone(replay_conflict(page(fresh), [dict(saved, path="/other")]))
+
+    async def test_compatible_replan_keeps_the_original_checks_and_never_discloses_earlier_text(self):
+        runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        prior = {"server": "static", "entry": ".", "actions": _design_actions([
+            ["click", "#archive"], observe("Prior project text")])}
+        workspace = {"base": "a" * 64, "files": [{"path": "index.html", "sha256": "b" * 64}],
+                     "revision": "b" * 32, "verification": {"browser": prior}}
+        change = ["click_expect_change", "#restore", "#item", "Ready"]
+        runner._generate = AsyncMock(side_effect=[SimpleNamespace(
+            text=json.dumps({"design": "verify", "browser": {"actions": proposal}}),
+            model="local", output_tokens=60) for proposal in
+            ([["click_expect_change", "#archive", "#item", "Assumed"], change], [change])])
+        events = []
+        with patch("orchestration.engineering.develop", AsyncMock(
+                return_value=[{"path": "index.html", "content": '<button id="restore">Restore</button>'}])):
+            result = await runner._work(EngineeringPlan(adaptive=True).nodes[1],
+                                        "Add a restore control that returns the status to Ready",
+                                        workspace, {"conversation": "a" * 32, "revision": "b" * 32},
+                                        "home", "run", RunBudget(24000), lambda k, d: events.append((k, d)),
+                                        context=[], replies=None, memory=None, state=None, persist=None)
+        self.assertEqual([d["category"] for k, d in events if k == "engineering.proposal_rejected"],
+                         ["browser_state_conflict"])
+        self.assertEqual(result["contract"]["browser"]["actions"], _design_actions([change]))
+        self.assertTrue(result["contract"]["replay_previous_browser"])
+        self.assertNotIn("Prior project text", str([call.args[1:3] for call in runner._generate.await_args_list]))
+
+        # A retained, verified, idempotent effect can be used in a new
+        # interaction without sending the old assertion to the planner.
+        from execution.web_builds import REACT, starter
+
+        workspace["selected_web_build"] = REACT.profile
+        workspace["files"] = [{"path": path, "sha256": "b" * 64} for path in starter()]
+        prior.update(entry="dist", actions=_design_actions([
+            observe("Opening label"), ["click_expect_change", "#archive", "#item", "Prior project text"],
+            ["click", "#archive"], observe("Prior project text")]))
+        source = {"path": "src/App.tsx", "content": (
+            '<button id="archive">Store</button><button id="restore">Restore</button>'
+            '<output id="item">Draft output</output>')}
+        binding = ["click_expect_previous", "#archive", "#item"]
+        proposed = json.dumps({"design": "Check both effects", "browser": {"actions": [change, binding]}})
+        goal = "Add button #restore setting #item to Ready. Check #archive works afterwards."
+
+        async def update(revision):
+            replies = [proposed] * 2 if isinstance(proposed, str) else proposed
+            runner._generate = AsyncMock(side_effect=[
+                SimpleNamespace(text=text, model="local", output_tokens=80) for text in replies])
+            with patch("orchestration.engineering.develop", AsyncMock(return_value=[source])):
+                return await runner._work(EngineeringPlan(adaptive=True).nodes[1], goal,
+                    workspace, {"conversation": "a" * 32, "revision": revision},
+                    "home", "run", RunBudget(24000), lambda *_: None,
+                    context=[], replies=None, memory=None, state=None, persist=None)
+
+        planned = await update(workspace["revision"])
+        self.assertTrue(planned["contract"]["replay_previous_browser"])
+        self.assertEqual(planned["contract"]["browser"]["actions"], _design_actions([
+            change, ["click_expect_change", "#archive", "#item", "Prior project text"]]))
+        request = runner._generate.await_args.args[2]
+        self.assertEqual(json.loads(request)["unchanged_actions"], [binding])
+        for untrusted in ("Prior project text", "Opening label", "Draft output"):
+            self.assertNotIn(untrusted, request)
+        with self.assertRaises(InvalidReport):
+            await update("c" * 32)
+        # Replaying only an old button cannot prove the newly requested effect.
+        proposed = json.dumps({"design": "Check old only", "browser": {"actions": [binding]}})
+        with self.assertRaises(InvalidReport):
+            await update(workspace["revision"])
+        # A change can disable old controls only in the new state. Running
+        # the parent in a fresh browser does not exercise that transition.
+        guess = ["click_expect_change", "#archive", "#item", "Invented"]
+        for actions in ([change], [binding, change], [change, guess]):
+            proposed = json.dumps({"design": "Incomplete return", "browser": {"actions": actions}})
+            with self.assertRaises(InvalidReport):
+                await update(workspace["revision"])
+        # A generic scenario cannot express the parent's verified effect.
+        proposed = [proposed, json.dumps({"design": "Check both effects", "browser": {"actions": [change, binding]}})]
+        recovered = await update(workspace["revision"])
+        self.assertEqual(recovered["contract"], planned["contract"])
+        self.assertEqual(json.loads(runner._generate.await_args.args[2])["unchanged_actions"], [binding])
+
     async def verify(self, second, *, explicit=False, no_revision=False, replies=None):
         self.runner = runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())
         runner._generate = AsyncMock(side_effect=[SimpleNamespace(
@@ -264,6 +676,50 @@ class RevisionCheckTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ButtonSequenceRetryTests(unittest.IsolatedAsyncioTestCase):
+    def test_ordered_returns_use_the_actual_prior_field_and_keep_every_other_assertion(self):
+        from orchestration.browser_state_checks import bind_reverse_history
+
+        def see(name, text):
+            return dict(type="expect_text_exact", selector=name, text=text)
+
+        def change(control, name, text):
+            return dict(type="click_expect_change", selector=control, result_selector=name, text=text)
+
+        forward = [see("#card", "open"), see("#room", "A"), change("#close", "#card", "closed"),
+                   change("#move", "#room", "B"), change("#send", "#card", "sent")]
+        first = change("#back", "#card", "closed")
+        second = change("#back", "#room", "A")
+        tail = [see("#room", "A"), see("#card", "open"), change("#move", "#room", "B")]
+        back = dict(type="click", selector="#back")
+        plan = forward + [first, second, back] + tail
+        request = "#back reverts the last edit until history is empty, then it has no effect."
+        result = bind_reverse_history(plan, request)
+        self.assertEqual(result, forward + [first, second, change("#back", "#card", "open"),
+                                           *tail[:2], back, *forward[:2], tail[-1]])
+        self.assertEqual(bind_reverse_history(result, request), result)
+        # A later field was predicted one click too early. Restore the intermediate
+        # state first, then check that both fields return to their starting values.
+        more = forward + [change("#move", "#room", "C")]
+        twice = [change("#back", "#room", "B"), first]
+        early = change("#back", "#card", "open")
+        repaired = bind_reverse_history(more + twice + [early, back], request)
+        self.assertEqual(repaired[:len(more) + 4], more + twice + [second, early])
+        self.assertEqual(bind_reverse_history(plan, "#back מבטל את הפעולה האחרונה עד שההיסטוריה ריקה."),
+                         forward + [first, second, change("#back", "#card", "open")] + tail)
+        for suffix in ("disables itself with no effect on the score", "it has no effect unless Shift is held",
+                       "there is no change to the label", "no change is allowed"):
+            goal = request.replace("it has no effect", suffix)
+            self.assertEqual(bind_reverse_history(plan, goal),
+                             forward + [first, second, change("#back", "#card", "open")] + tail, suffix)
+        for other in ("#back reverts the last edit once.", "Never " + request,
+                      request.replace("#back", "#else"), request.replace("last", "first")):
+            self.assertEqual(bind_reverse_history(plan, other), plan)
+        for seq in (plan[1:], forward + [second, first, back], forward + [first, second],
+                    forward + [first, second, dict(back, selector="#clear")],
+                    forward + [first, second, change("#back", "#card", "unknown")],
+                    forward + [first, second, back, see("#room", "C")]):
+            self.assertEqual(bind_reverse_history(seq, request), seq)
+
     def test_only_unambiguous_button_plans_replan_as_sequences(self):
         from orchestration.browser_state_checks import button_retry
         data = {"button_captions": {"#arm": "Arm"}, "required_control_labels": ["Arm"]}
@@ -299,6 +755,32 @@ class ButtonSequenceRetryTests(unittest.IsolatedAsyncioTestCase):
         for rows in ([add, clear, clear], [clear, add, clear], [clear, clear, add, clear]):
             with self.subTest(rows=rows), self.assertRaises(InvalidReport):
                 expand_button_sequence({"initial": "Zero", "sequence": rows}, scope, buttons)
+
+    def test_requested_ids_preserve_real_change_and_repeat_without_captions(self):
+        from orchestration.browser_state_checks import button_retry, expand_button_sequence
+        controls = [{"id": "open", "tag": "button"}, {"id": "lock", "tag": "button"}]
+        interface = {"a.tsx": controls, "b.tsx": [{"id": "item", "tag": "output"}]}
+        data = {"interface": interface, "requested_ids": ["#item", "#open", "#lock"]}
+        cycle = [["#open", "Unlocked"], ["#open", "Unlocked"], ["#lock", "Locked"]]
+        bad = [observe("Locked"), *[["click_expect_change", button, "#item", text] for button, text in cycle]]
+        scope = button_retry(data, bad)
+        self.assertEqual(scope["repeated_buttons"], ["#open"])
+        self.assertEqual(scope["required_buttons"], ["#lock", "#open"])
+        self.assertNotIn("Unlocked", json.dumps(scope))
+        def expand(rows):
+            return expand_button_sequence({"initial": "Locked", "sequence": rows}, scope, scope["required_buttons"])
+        self.assertEqual(expand(cycle)["browser"]["actions"],
+                         [*bad[:2], ["click", "#open"], observe("Unlocked"), bad[-1]])
+        for rows in (cycle[1:], cycle[:-1], [["#open", "Locked"], ["#lock", "Other"]]):
+            with self.subTest(rows=rows), self.assertRaises(InvalidReport):
+                expand(rows)
+        for other in ({"operator_checks": [{}]}, {"replies": [{}]}, {"input_selectors": ["#query"]},
+                      {"required_control_labels": ["Close"]}, {"requested_ids": ["#open", "#lock"]},
+                      {"requested_ids": ["#item", "#open"]}, {"interface": {"a": controls}},
+                      {"interface": dict(interface, dup=controls)},
+                      {"interface": dict(interface, field=[{"tag": "input", "id": "query"}])}):
+            with self.subTest(other=other):
+                self.assertIsNone(button_retry({**data, **other}, bad))
 
     def test_selector_and_caption_can_each_require_their_own_repeat(self):
         from orchestration.browser_state_checks import button_retry, expand_button_sequence

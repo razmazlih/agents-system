@@ -20,13 +20,13 @@ from backend.pending_delivery import publish_pending_deliveries
 from backend.schemas import valid_runtime_route
 from memory.conversation_research import cancel_review
 from execution.protocol import ExecutionError, source_path
-from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, AttemptLimit, ConversationConflict
+from memory.conversations import ACTIVE, INTERRUPTED, MAX_NODE_ATTEMPTS, AttemptLimit, ConversationConflict, ProjectConflict
 from memory.continuity import compact
 from memory.store import packed
 from models import BudgetExceeded, ModelError, ProviderIdentityError, ProviderUnavailable, RunBudget
 from models.thermal_recovery import ThermalRecovery
 from orchestration.capacity import EngineUnavailable, JobCapacity
-from orchestration.adaptive import DYNAMIC_MODEL_CALLS, TruncatedAnswer, auto_graph_requested, history_scope
+from orchestration.adaptive import DYNAMIC_MODEL_CALLS, TruncatedAnswer, auto_graph_requested, history_scope, uses_prior_topic
 from orchestration.candidate_loop import CandidateRecoveryExhausted
 from orchestration.dynamic_workflow import DynamicGoalPlan, checkpoint_outcome, terminal_checkpoint
 from orchestration.exact_checks import arithmetic_result
@@ -84,8 +84,13 @@ class DurableBudget(RunBudget):
         self.previous_elapsed_ms = usage.get("elapsed_ms", 0)
         self.pending_calls = self.reserved_input_tokens = self.reserved_output_tokens = 0
         self.persist = persist
+        self.check_project_context = None
 
     def reserve(self, estimate):
+        # Every provider attempt reserves after queueing, including retries
+        # within one node. Revocation must take effect before that dispatch.
+        if self.check_project_context:
+            self.check_project_context()
         super().reserve(estimate)
         self.pending_calls += 1
         self.reserved_input_tokens += estimate.input_tokens
@@ -135,6 +140,8 @@ def _failure(error):
         return {"code": error.code, "reason": error.reason, "message": str(error), "retryable": False,
                 "recovery": {"checked_candidates": error.checked_candidates, "repair_attempts": error.repair_attempts,
                              "strategy_switches": error.strategy_switches}}
+    if isinstance(error, ProjectConflict):
+        return {"code": "conflict", "message": str(error), "retryable": False}
     if isinstance(error, ExecutionError):
         return {"code": error.code, "message": str(error),
                 "retryable": error.code in {"broker_unavailable", "sandbox_unavailable", "sandbox_timeout", "review_expired",
@@ -155,10 +162,16 @@ def _failure(error):
     if isinstance(error, AnswerLanguageError):
         return {"code": "verification_failed", "reason": "response_language", "retryable": True,
                 "message": "The model could not answer in the requested language"}
+    if isinstance(error, BudgetExceeded):
+        detail = {"code": "budget_exhausted", "message": "Run reached its model budget or deadline",
+                  "retryable": False}
+        if error.reason in ("task_calls", "task_tokens", "task_cost", "task_time", "context_fit",
+                            "decision_limit", "usage_reservation"):
+            detail["reason"] = error.reason
+        return detail
     failures = (
         (ProviderUnavailable, "model_unavailable", "Requested model route is unavailable", True),
         (ProviderIdentityError, "model_identity_unconfirmed", "The local provider did not confirm the requested model", False),
-        (BudgetExceeded, "budget_exhausted", "Run reached its model budget or deadline", False),
         (TimeoutError, "deadline", "Run reached its execution deadline", True),
         (AttemptLimit, "attempt_limit", "A step reached its lifetime attempt limit", False),
         (InvalidReport, "verification_failed", "The model response could not be verified", True),
@@ -264,7 +277,8 @@ class ConversationRuns:
 
     async def submit(self, project, conversation, prompt, *, mode="auto", actor, editable_paths=None, replies=None,
                      strength=None, runtime_route=None, submission=None, delivery_route=None, routing_usage=None,
-                     capability_report=False, local_page=None, submission_diagnostic=None, local_answer=False):
+                     capability_report=False, local_page=None, submission_diagnostic=None, local_answer=False,
+                     new_project_title=None):
         if asyncio.current_task().cancelling():
             raise asyncio.CancelledError
         if not isinstance(prompt, str) or len(prompt) > self.limits.max_prompt_chars:
@@ -361,6 +375,7 @@ class ConversationRuns:
             self.limits.max_tokens,
             actor=actor, engineering=engineering, plan=plan, replies=replies, strength=strength,
             delivery_route=delivery_route, routing_usage=routing_usage, submission_diagnostic=submission_diagnostic,
+            **({"new_project_title": new_project_title} if new_project_title else {}),
             **({"submission": submission} if submission else {})))
 
     async def resume(self, project, conversation, run_id, *, actor, max_additional_tokens=None, timeout_seconds=None):
@@ -435,7 +450,7 @@ class ConversationRuns:
                         or dynamic or tagged):
                     remaining = lifetime - record["usage"].get("elapsed_ms", 0) / 1000
                     if remaining <= 0:
-                        raise BudgetExceeded("The run used its cumulative execution time")
+                        raise BudgetExceeded("The run used its cumulative execution time", reason="task_time")
                     timeout = min(timeout, remaining)
                 # Give the scheduler priority when the shared time limit expires,
                 # even if a provider call also uses the remaining budget as its timeout.
@@ -455,7 +470,8 @@ class ConversationRuns:
                 if job.stop_status is not None:
                     raise asyncio.CancelledError
                 self.store.finish(run_id, "completed", result=result, usage=budget.snapshot())
-                self._learn(record, result=result)
+                if (result.get("completion") or {}).get("status") != "project_conflict":
+                    self._learn(record, result=result)
         except asyncio.CancelledError:
             if job.running:
                 status = job.stop_status or "interrupted"
@@ -610,7 +626,13 @@ class ConversationRuns:
         correcting_answer = False
 
         def emit(kind, detail):
-            nonlocal correcting_answer
+            nonlocal correcting_answer, visible_partial
+            if kind == "answer.rejected" and visible_partial:
+                # Retract a known-invalid preview, even if repair fails or is
+                # cancelled. A length retry may keep its incomplete preview.
+                self.store.event(run_id, "answer_reset", {})
+                visible_partial = False
+                correcting_answer = True
             if kind == "node.retry" and visible_partial:
                 correcting_answer = True
             self.store.event(run_id, kind, detail)
@@ -636,8 +658,16 @@ class ConversationRuns:
                        if data["checkpoint"] is not None}
         memory = None
         compaction = None
+
+        def project_context(evidence, *, pinned):
+            selected = engineering_memory(evidence, lookup=lambda key: self.memory.knowledge.get(record["project"], key))
+            if pinned and selected["items"] != evidence["items"]:
+                raise ExecutionError("conflict", "The project context changed. Start again with the current records.")
+            return selected
+
         if self.memory and exact is None and not read_only:
-            compaction = compact(self.database, conversation, run_id) if history_policy != "fresh" else None
+            if history_policy != "fresh":
+                compaction = compact(self.database, conversation, run_id, user_only=history_policy == "user")
             if compaction:
                 context.insert(0, {"role": "compacted", "content": packed(compaction, 8192)})
                 emit("context.compacted", {"before_message": compaction["before_message"],
@@ -647,13 +677,19 @@ class ConversationRuns:
             elif retrieve_memory:
                 previous = next((row["content"] for row in reversed(context) if row["role"] == "user"), "")
                 # Prior text is a search hint for a continuing thread only.
-                query = goal[:390] + (" " + previous[:100] if previous and history_policy == "thread" else "")
+                prior_hint = engineering or replies or uses_prior_topic(goal)
+                query = goal[:390] + (" " + previous[:100] if previous and prior_hint else "")
                 remaining = budget.max_tokens - budget.input_tokens - budget.output_tokens
                 memory = await self.memory.evidence(
                     record["project"], query, (remaining - len(goal)) // 5, shared_query=goal[:390],
                 )
+                if history_policy in {"user", "fresh"}:
+                    memory = {**memory, "items": [item for item in memory["items"]
+                                                 if item.get("trust") != "model_assumption"]}
             if engineering and memory:
-                memory = engineering_memory(memory, lookup=lambda key: self.memory.knowledge.get(record["project"], key))
+                memory = project_context(memory, pinned="design" in checkpoints)
+                if memory["items"]:
+                    budget.check_project_context = lambda: project_context(memory, pinned=True)
             if memory and memory["items"]:
                 emit("memory.retrieved", {"method": memory["method"], "sources": [
                     {"id": row["id"], "revision": row["revision"]} for row in memory["items"]
@@ -690,6 +726,10 @@ class ConversationRuns:
                 raise InactiveRuntimePolicy()
 
         async def check_assignment():
+            if engineering and memory and memory["items"]:
+                # Changes to a consulted record can invalidate the draft or its
+                # checks. A different project's records never join this run.
+                project_context(memory, pinned=True)
             if not assignment:
                 return
             if not await asyncio.to_thread(self.runtime_policies.identity_current, runner.gateway, assignment):
@@ -875,7 +915,8 @@ class ConversationRuns:
                     retrieved = {"memory": memory} if memory and memory["items"] else {}
                     delivery = record.get("delivery_route")
                     if runner is self.engineering and delivery:
-                        retrieved.update(conversation=record["conversation"], intent=delivery.get("intent"),
+                        retrieved.update(conversation=delivery.get("project_scope") or record["conversation"],
+                                         intent=delivery.get("intent"),
                                          revision=(delivery.get("base") or {}).get("revision"))
                     if runner is self.engineering and step.id == "implementation":
                         retrieved["construction_state"] = self.store.engineering_progress(run_id, "engineering_build")

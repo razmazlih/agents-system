@@ -593,6 +593,9 @@ def run_flow(args, browser, cli_path, completed):
             secondary_news = ["mwmbl.org", "/api/v1/search/", {"s": ["תספר לי חדשות מהיום"]}]
             news_calls = requests[requests.index(news):requests.index(following)]
             wider = ["www.bing.com", "/search", {"q": ["תספר לי חדשות מהיום"], "cc": ["il"], "setlang": ["he"]}]
+            missing = ["www.bing.com", "/search", {"q": ["current ferry prices travel times between Northport Harbor Point"]}]
+            if [request for request in requests if request[0] == "www.bing.com"] != [missing, wider]:
+                raise RuntimeError("Unexpected order, count or scope of public index queries")
             if news_calls != [news, wider, secondary_news]:
                 raise RuntimeError("Challenged current news reached an unexpected fallback destination")
             if requests[requests.index(following):] != [following, following]:

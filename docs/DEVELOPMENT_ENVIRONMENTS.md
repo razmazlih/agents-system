@@ -2,7 +2,7 @@
 
 ## React with Vite and TypeScript
 
-In **Auto**, ask Relay to build an interactive React app. For example, ask for a searchable reading list with a filter and separate list and form components. In the same conversation, request a second filter, then ask to run the tests without changing anything. Use a new conversation to create a separate project. This path requires the current full broker and a rebuilt, pinned [execution image](ENGINEERING.md). An older image lacks the reviewed toolchain.
+In **Auto**, ask Relay to build an interactive React app. For example, ask for a searchable reading list with a filter and separate list and form components. Open another chat in the same named project to request a second filter, then ask to run the tests without changing anything. Start a separate project through Quick Start in the project picker. This path requires the current full broker and a rebuilt, pinned [execution image](ENGINEERING.md). An older image lacks the reviewed toolchain.
 
 Relay stages the starter through ordinary revision-bound source edits. It includes a root HTML document, a strict compiler configuration, an npm manifest and lock, and a small `src/main.tsx` that mounts the default export of `src/App.tsx`. The worker can read, search, write and patch modules, probe the project, then submit it to the existing verifier. The lock consumes about 29 KB of the initial 60 KB draft allowance. Later edits only include changed files. Existing project quotas, per-command limits and replay budgets apply.
 

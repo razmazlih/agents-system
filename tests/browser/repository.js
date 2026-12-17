@@ -56,6 +56,8 @@ async (page) => {
   ensure((await page.getByText("· Failed", { exact: false }).count()) > 0, "Original test failure missing from action receipts");
   await button("Review candidate diff").click();
   await page.getByText("Verified", { exact: true }).waitFor();
+  await page.getByText("Repository checks", { exact: true }).waitFor();
+  await page.getByText("Check the requested behavior before adoption.", { exact: false }).waitFor();
   ensure(!(await button("Approve adoption").count()), "Operator saw the administrative adoption control");
   ensure((await source("invoice.py")).sha256 === original.sha256, "Submission or review changed the primary source");
 

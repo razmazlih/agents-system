@@ -1,5 +1,45 @@
 # Task ledger
 
+## December 17 pilot
+
+- [x] Exercise [Quick Start and continuation](docs/validation/relay-daily-2026-12-17.md) with two real chats, separate restarts, old and new downloads, concurrent and stale writes and project isolation.
+- [x] Evaluate a fresh internal sample and keep false deliveries, unmeasured completions and failed controls in the record.
+- [ ] Preserve failing internal artifact evidence under disposable storage for exact replay. Improve coverage of repeated changes, independent intent and localized controls on unrelated projects.
+- [ ] Resolve dynamic preview acceptance separately from actual service state, SQLite and browser behavior. Keep the original failed result.
+- [ ] Run the independent acceptance set with its custodian before any general capability claim.
+
+## Workspace continuity
+
+- [x] Preserve the first draft through a pre-admission cancellation, separate deliberate retries from accidental duplicates and reject stale shared previews.
+- [ ] Test revocation during a real multi-chat build in the independent evaluation environment.
+
+- [x] Give the development and verification steps the same bounded project evidence. Reject a stale decision on resume or promotion.
+- [ ] Qualify new multi-state interactions across unrelated applications, ambiguous decision text and larger repositories.
+
+- [x] Preserve named engineering revisions across new chats and application restarts. Bind stale drafts and block competing writers. Keep each transcript private to its chat.
+- [x] Exercise cold recovery of a retained revision after deleting the source chat, with project and role denials.
+- [ ] Qualify [host-selected folders](docs/ENGINEERING.md#project-continuity), independent per-root grants, revocation and conflict-safe synchronization.
+- [ ] Qualify cross-chat updates to pending managed applications and service-state migration without implicit adoption.
+
+## Adaptive conversation intelligence
+
+- [x] Bind automatic search to the originating turn. Replay nested records, follow-ups, user exclusions, redirects and public controls through a synthetic transport.
+- [x] Return uncovered research details to the approved search loop and failed development probes to the current draft.
+- [x] Score the 48-task internal conversation comparison, run the software comparisons with the restricted SDK and record the controlled learning rejection. [Stabilization evidence](docs/validation/relay-stabilization-2026-12-16.md)
+- [ ] Extend new-requirement evidence beyond supported Python examples. Block any claim of new coverage when the same checks also pass on counterexamples.
+- [ ] Verify passage selection beyond the tested reference pages and grade the coverage of the final answer.
+- [x] Reproduce the original SQLite and two-turn expenses failures, separating check failures from model limitations.
+- [ ] Distinguish state conflicts in browser plans by the affected step. Check legitimate no-ops and reverse transitions together on fresh projects, with a negative control that cannot change state.
+- [ ] Disable stale managed-application controls while adoption is pending and test rejection recovery with a delayed response.
+- [ ] Qualify outbound data minimization and public reachability independently. Four public comparison tasks lacked supporting sources.
+- [ ] Measure remaining ambiguities between product constraints and write prohibitions beyond the numeric and multi-file controls. Keep ambiguous writes blocked and offer a scoped clarification.
+- [ ] Derive the generated title from the accepted first message after a cancelled send. Preserve user-specified titles and creation receipt replay.
+- [ ] Measure pre-dispatch resource recovery with conflicting resident windows under cancellation, workload changes and project revocation.
+
+- [x] Trace the evidence reaching the writer and reviewer. Exercise repair failure, invalidated streaming, restart, stale observations, source conflicts and context corrections. [Experiment record](docs/validation/adaptive-conversation-2026-12-16.md)
+- [ ] Establish generalization with a separate evaluator in control of the original ledger, unseen inputs and rubric. Retain all failed and interrupted outcomes.
+- [ ] Show transfer of a qualified learning candidate to ordinary Auto after scoped operator review. Keep model training, policy activation and deployment outside this experiment.
+
 - [x] Verify sequential instructions and short explanation requests, including replay of a local expression proposal.
 - [x] Check exact powers, operator grouping and follow-up explanations in Hebrew and English via Auto. [Evidence](docs/validation/relay-math.md)
 - [x] Exercise contextual calculations, cancellation during routing and research, late approvals, and mobile RTL review. [Local evidence](docs/validation/relay-intent-local.md)

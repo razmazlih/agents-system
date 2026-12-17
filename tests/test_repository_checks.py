@@ -55,6 +55,68 @@ class RepositoryChecks(unittest.TestCase):
     def call(self, name, **args):
         return self.broker.dispatch("sample", "repository." + name, args)
 
+    def test_example_observations_do_not_alias_mutable_function_results(self):
+        # Only this test-owned fixture runs on the unit test interpreter.
+        import json
+        import subprocess
+        import sys
+        from execution.request_examples import _DRIVER
+
+        files = self.root / "display"
+        files.mkdir()
+        (files / "relay_probe.py").write_bytes(_DRIVER)
+        (files / "display.py").write_text("def collect(n, cache=[]):\n    cache += [n]\n    return cache\n")
+        (files / "relay_cases.json").write_text('[["display","collect",[1]],["display","collect",[2]]]')
+        run = subprocess.run([sys.executable, "-B", "-E", "-s", "relay_probe.py"], cwd=files,
+                             text=True, capture_output=True, check=True, timeout=5)
+        self.assertEqual(json.loads(run.stdout), [[1], [1, 2]])
+
+    def test_request_examples_measure_the_parent_and_candidate_separately(self):
+        import json
+        examples = [{"symbol": "midpoint", "args": [1, 8], "expected": 4.5},
+                    {"symbol": "midpoint", "args": [2, 2], "expected": 2.0}]
+        observed = []
+
+        def command(files, argv, **options):
+            if argv[1] == "-m":
+                return self.result
+            self.assertEqual(argv, ("python", "relay_probe.py"))
+            self.assertFalse(any("test" in name for name in files))
+            self.assertNotIn(b"4.5", b"".join(files.values()))
+            observed.append(files["arithmetic.py"])
+            return next(self.outputs)
+
+        def sample(stdout, code=0):
+            return SimpleNamespace(exit_code=code, stdout=stdout, stderr="", duration_ms=1)
+
+        self.broker.sandbox.run = command
+        for parent, candidate, passed, matched in (
+                ("[9,4]", "[4.5,2.0]", True, 0),
+                ("[4.5,2.0]", "[4.5,2.0]", True, 2),
+                ("[9,4]", "[9,4]", False, 0),
+                ("[9,4]", "[4,2.0]", False, 0),
+                ("[9,4]", "[4.5]", False, 0),
+                ("[9,4]", "", False, 0)):
+            with self.subTest(parent=parent, candidate=candidate):
+                observed.clear()
+                self.outputs = iter([sample(parent), sample(candidate, 1 if not candidate else 0)])
+                response = self.call("verify", **self.args, examples=examples)
+                self.assertEqual(observed, [SOURCE.encode(), SOURCE.replace(EDIT["search"], EDIT["replacement"]).encode()])
+                self.assertEqual(response["ok"], passed)
+                self.assertEqual(bool(response.get("adoption")), passed)
+                proof = response["examples"]
+                self.assertEqual(proof["parent_passed"], matched)
+                self.assertEqual(proof["candidate_revision"], response["candidate_revision"])
+                self.assertEqual(proof["base_revision"], self.args["base"])
+                self.assertNotIn("4.5", json.dumps(proof))
+                self.assertEqual(proof["passed"] == 2, passed)
+
+    def test_request_example_rejects_unsafe_or_unresolved_targets(self):
+        for name in ("__import__", "unknown", "arithmetic.midpoint", "test_midpoint"):
+            with self.subTest(name=name), self.assertRaises((ExecutionError, ValidationError)):
+                self.call("verify", **self.args, examples=[{"symbol": name, "args": [], "expected": 1}])
+        self.assertFalse(any(call[1][1] == "relay_probe.py" for call in self.calls))
+
     def test_execution_honors_a_narrower_function_body_even_if_another_edit_is_safe_python(self):
         scope = dict(self.args, editable_paths=["arithmetic.py"], body_only="midpoint")
         for other in (

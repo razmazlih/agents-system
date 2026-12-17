@@ -24,13 +24,15 @@ from .browser import observes_page_reload
 from .web_builds import BUILDS, claims_web_build
 from .dependencies import ApprovedDependencies
 from .development_cache import DevelopmentCache
-from .delivery import DeferredService, DeliveryCapacityError, PREVIEW_SECONDS, _zip
+from .development_profiles import PYTHON_BUILD, changed_dependency_failure
+from .delivery import DeferredService, DeliveryCapacityError, PREVIEW_SECONDS, _zip, checked_document, preview_asset_error
 from .engineering_revisions import EngineeringRevision, EngineeringRevisions
 from .engineering_checks import CliCheck, verification_digest
-from .engineering_explore import ProbeAction, explore, require_visible, visible_sources
+from .engineering_explore import ProbeAction, engineering_environment, explore, require_visible, visible_sources
 from .source_index import dependencies as inspect_dependencies, search
 from .protocol import (
-    Candidate, ENGINEERING_EXPLORE, Envelope, ExecutionError, FRAME_LIMIT, MAX_PROJECT_BYTES, SCOPED_ENGINEERING, Strict, VERSION,
+    Candidate, ENGINEERING_EXPLORE, Envelope, ExecutionError, FRAME_LIMIT, MAX_PROJECT_BYTES, SCOPED_ENGINEERING, Strict,
+    VERSION, WEB_BUILD_PREFLIGHT,
     apply_edits, digest, encode, fingerprint, source_path, source_revision,
 )
 
@@ -59,6 +61,7 @@ class InspectEngineering(EngineeringScope):
     worktree: str | None = None
     preflight: bool = False
     fresh: bool = False
+    check_web_builds: bool = False
 
 
 class ReadEngineering(EngineeringScope):
@@ -181,7 +184,8 @@ class Broker:
             return {"version": VERSION, "profile": "managed_apps_only" if self.managed_apps_only else "full",
                     "strategies": ["application"] if self.managed_apps_only else ["engineering", "repository", "application"],
                     **({} if self.managed_apps_only else {"scoped_engineering": SCOPED_ENGINEERING,
-                                                         "engineering_explore": ENGINEERING_EXPLORE})}
+                                                         "engineering_explore": ENGINEERING_EXPLORE,
+                                                         "web_build_preflight": WEB_BUILD_PREFLIGHT})}
         if operation == "checkout.status":
             if args:
                 raise ExecutionError("invalid_arguments", "Checkout availability takes no arguments")
@@ -267,8 +271,10 @@ class Broker:
             plan = development.inspect(original, cache, self.sandbox)
             from .repository_checks import inspect as inspect_repository
             wheels = development.selected_wheels(original, cache, self.sandbox, deps, inspection=plan)
-            result = dict(inspect_repository(original, source_revision(original, wheels), args, framework=checkout.framework()),
-                          development=development.agent_summary(plan))
+            result = inspect_repository(original, source_revision(original, wheels), args, framework=checkout.framework())
+            visible = visible_sources({row["path"]: original[row["path"]] for row in result["files"]})
+            result["development"] = development.agent_summary(
+                plan, restricted_to=visible if len(visible) != len(original) else None)
             if pinned := checkout.context():
                 result["checkout"] = pinned
             return result
@@ -309,10 +315,14 @@ class Broker:
                 snapshot = self._engineering_revisions.read(project, value.conversation, value.revision)
                 files = snapshot.delivered
                 if snapshot.checks.get("web_build"):
-                    check = check.model_copy(update={"entry": snapshot.checks["browser"]["entry"]})
                     files = {path: files[path] for path in snapshot.checks["build_outputs"]}
-                elif snapshot.entry != "index.html" or snapshot.checks.get("service") is not None:
-                    raise ExecutionError("page_target_required", "Select a static index.html preview")
+                target = snapshot.checks.get("browser") or {}
+                path = target.get("path", "/")
+                if (target.get("server") != "static" or snapshot.checks.get("service") is not None
+                        or not checked_document(files, snapshot.entry, path)
+                        or check.entry not in {".", target["entry"]} or check.path not in {"/", path}):
+                    raise ExecutionError("page_target_required", "Choose the page checked for this preview")
+                check = check.model_copy(update={"entry": target["entry"], "path": path})
             else:
                 files = workspace.snapshot(worktree=value.worktree)
                 if action and "index.html" not in files:
@@ -356,10 +366,19 @@ class Broker:
             files = {} if value.fresh else snapshot.sources if snapshot else workspace.snapshot(worktree=value.worktree)
             plan = development.inspect(files, cache, self.sandbox)
             wheels = {} if value.fresh else development.selected_wheels(files, cache, self.sandbox, deps, inspection=plan)
-            result = dict(self._inspect(files, wheels), development=development.agent_summary(plan))
+            visible = visible_sources(files)
+            result = self._inspect(files, wheels, visible)
+            result["development"] = engineering_environment(files, visible, plan, wheels, self.sandbox)
             if value.worktree is None:
                 result["engineering_explore"] = ENGINEERING_EXPLORE
-                result["web_builds"] = sorted(BUILDS)
+                needs_web = value.check_web_builds or bool(claims_web_build(files))
+                if value.preflight and not needs_web:
+                    result["web_builds"] = []
+                else:
+                    result["web_builds"] = development.available_web_builds(
+                        self.sandbox, preflight=value.preflight, cancel=cancel)
+                    if value.preflight:
+                        result["web_build_preflight"] = WEB_BUILD_PREFLIGHT
             if claims_web_build(files) and plan["status"] != "supported":
                 result["unsupported_web_build"] = True
             if snapshot:
@@ -396,6 +415,8 @@ class Broker:
                 raise ExecutionError("unchanged_source", "The proposed changes did not modify the source.")
             if "requirements.lock" in candidate:
                 wheels = development.selected_wheels(candidate, cache, self.sandbox, deps)
+            if issue := changed_dependency_failure(files, candidate, wheels):
+                return {"ok": False, "commands": [], "browser": None, "error": issue}
             browser, cli, build_outputs = value.browser, value.cli, value.build_outputs
             expected_delivery = None
             browser_replays = list(snapshot.checks.get("browser_replays", ())) if snapshot else []
@@ -463,9 +484,8 @@ class Broker:
             rows.append(row)
         return {"files": rows}
 
-    def _inspect(self, files, wheels):
+    def _inspect(self, files, wheels, visible):
         manifest = []
-        visible = visible_sources(files)
         remaining = 6000
         for name, data in sorted(visible.items()):
             row = {"path": name, "sha256": digest(data), "bytes": len(data)}
@@ -492,7 +512,7 @@ class Broker:
     def _source_commands(files, outputs, *, require_tests):
         commands, test_commands = [], []
         if any(path.endswith(".py") for path in files):
-            commands.append(("python", "-m", "compileall", "-q", "."))
+            commands.append(PYTHON_BUILD)
             python_tests = [path for path in files if Path(path).name.startswith("test") and path.endswith(".py")]
             if python_tests:
                 discover = ("python", "-m", "unittest", "discover")
@@ -601,6 +621,14 @@ class Broker:
         prior_results = []
         if browser:
             served = {path: files[path] for path in outputs} if web else files
+            if browser.server == "static":
+                directory = "" if browser.entry == "." else f"{browser.entry}/"
+                entry = directory + "index.html"
+                paths = (path for plan in [browser, *replays]
+                         for path in [plan.path, *(step.path for step in plan.actions if step.type == "navigate")])
+                documents = (checked_document(served, entry, path) for path in paths)
+                if error := preview_asset_error(served, directory, documents):
+                    return dict(response, ok=False, error=error)
             for prior in replays:
                 result, _ = self.browser(self.sandbox, served, prior, wheels=None, cancel=cancel,
                                          timeout=self._check_timeout(deadline, 35))
@@ -616,8 +644,9 @@ class Broker:
                 cancel=cancel, timeout=self._check_timeout(deadline, 35),
             )
             response.update(ok=browser_result["passed"], browser=browser_result)
-            if browser.server == "static":
-                entry = "index.html" if browser.entry == "." else f"{browser.entry}/index.html"
+            if browser.server == "static" and response["ok"] and not test_only and not checked_document(
+                    served, entry, browser.path):
+                return dict(response, ok=False, error="preview_entry_unavailable")
         elif cli:
             response.update(self._verify_cli(files, cli, wheels, cancel, receipts, deadline))
         if not response["ok"]:
@@ -757,17 +786,21 @@ class Broker:
                 if error.code != "service_capacity":
                     raise
                 service = defer()
-        storage = {}
+        preview_options = {}
+        if snapshot.entry:
+            path = snapshot.checks["browser"].get("path", "/")
+            if path != "/" or snapshot.entry not in snapshot.delivered:
+                preview_options["checked_path"] = path
         if any(observes_page_reload(check) for check in
                [snapshot.checks.get("browser"), *snapshot.checks.get("browser_replays", [])]):
-            storage["isolated_storage"] = True
+            preview_options["isolated_storage"] = True
             if revision_scope is not None:
                 conversation, revision = revision_scope
                 binding = json.dumps([project, conversation, revision], separators=(",", ":"), ensure_ascii=True)
-                storage["storage_scope"] = digest(binding.encode("ascii"))
+                preview_options["storage_scope"] = digest(binding.encode("ascii"))
         try:
             result = self.delivery.publish(project, snapshot.delivered, entry=snapshot.entry,
-                                           screenshot=snapshot.screenshot, **storage,
+                                           screenshot=snapshot.screenshot, **preview_options,
                                            **({"service": service, "service_browser": browser_preview or getattr(service, "browser_page", False)}
                                               if service else {}))
         except BaseException as error:
@@ -822,6 +855,16 @@ class Broker:
                 revision = self._engineering_revisions.retain(project, value.conversation, snapshot)
                 retained = self._engineering_revisions.read(project, value.conversation, revision)
                 result = self._publish_revision(project, value.conversation, revision, retained, cancel, allow_wait=True)
+                if snapshot.screenshot != retained.screenshot:
+                    # Re-verifying identical sources and checks reuses the immutable
+                    # revision. Never present its older image as this ticket's proof.
+                    result = dict(result)
+                    result.pop("screenshot", None)
+                    if snapshot.screenshot and result.get("download_url"):
+                        try:
+                            result["screenshot"] = self.delivery.publish_screenshot(project, snapshot.screenshot)
+                        except DeliveryCapacityError:
+                            pass  # Optional evidence cannot displace an active delivery.
             record.result = result
             record.snapshot = None
             return record.result

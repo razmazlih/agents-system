@@ -17,7 +17,7 @@ function previewLink(record) {
   return brokerLink(record.preview_url, "p", label);
 }
 
-function downloadLink(record) {
+export function downloadLink(record) {
   return brokerLink(record.download_url, "d", t("Download project ZIP", "הורדת הפרויקט כ־ZIP"));
 }
 
@@ -38,7 +38,7 @@ function serviceDescription(service) {
     : t("The running app is available for a limited session.", "האפליקציה זמינה לזמן מוגבל."));
 }
 
-function workspaceFiles(path, signal, verified) {
+export function workspaceFiles(path, signal, verified) {
   const label = verified ? t("Open verified project files", "פתיחת קובצי הפרויקט המאומתים")
     : t("Open project files", "פתיחת קובצי הפרויקט");
   const name = t("Source file", "קובץ מקור");

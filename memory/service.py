@@ -91,11 +91,15 @@ class MemoryService:
         local_query = PassageQuery(goal)
         shared_passage_query = PassageQuery(shared_query or goal)
 
-        def append(item, excerpt, query):
+        def append(item, excerpt, query, *, complete=True):
             overhead = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) + 2
             if remaining - overhead < 80:
                 return 0
             item["excerpt"] = query.excerpt(excerpt, min(520, (remaining - overhead) // 2))
+            # An indexed chunk or a budgeted window can end inside a value.
+            # Keep the passage as context, without certifying it as a whole record.
+            if not complete or item["excerpt"].strip() != excerpt.strip():
+                item["truncated"] = True
             size = len(json.dumps(item, ensure_ascii=False, separators=(",", ":")).encode()) + 2
             if size > remaining:
                 return 0
@@ -111,7 +115,13 @@ class MemoryService:
                     "source": {"kind": "shared_knowledge", "locator": row["provenance"]["source_id"]}}
             remaining -= append(item, row["body"], shared_passage_query)
 
-        for hit in search["items"]:
+        # Repeated saved guesses can occupy every slot before the original
+        # user record is visited. Make room for matching primary evidence,
+        # preserving search order within each group and for model recall.
+        hits = search["items"]
+        if shared_passage_query.role != "assistant":
+            hits = sorted(hits, key=lambda hit: hit["trust"] == "model_assumption")
+        for hit in hits:
             if hit["id"] in seen:
                 continue
             if len(items) == 4 or remaining < 240:
@@ -125,8 +135,14 @@ class MemoryService:
                     or live["conflict"] or not live["model_context"]):
                 continue
             item = {key: hit[key] for key in ("id", "title", "revision", "category", "trust", "source", "score", "label")}
+            # Quick Save records who saved the whole message. A passage quoted
+            # inside it is not a user assertion, even when the label is omitted
+            # from the downstream model projection.
+            if item["source"]["kind"] == "conversation" and item["label"] == "quoted passage":
+                item["trust"] = "untrusted"
             item.update(reference=f"memory:{hit['id']}@{hit['revision']}", excerpt="")
-            remaining -= append(item, hit["excerpt"], local_query)
+            remaining -= append(item, hit["excerpt"], local_query,
+                                complete=hit["excerpt"].strip() == live["content"].strip())
 
         result = {"method": search["method"], "items": items}
         if shared_status and shared_status["state"] == "degraded":

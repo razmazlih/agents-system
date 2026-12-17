@@ -21,6 +21,20 @@
   margin:0;
 }
 .chat-welcome h1:lang(he) { letter-spacing:-.02em; }
+.chat-current-build {
+  display:inline-flex;
+  align-items:center;
+  gap:.35rem;
+  margin-block-start:.3rem;
+  padding:.3rem 0;
+  font-size:.875rem;
+  font-weight:500;
+  color:var(--sea);
+  background:transparent;
+  border:none;
+}
+.chat-current-build:hover { text-decoration:underline; }
+.chat-current-build bdi { font-variant-numeric:tabular-nums; }
 .relay-symbol {
   position:relative;
   flex:none;

@@ -19,6 +19,695 @@ def model_claim(source, text, quote):
 
 
 class ResearchEvidenceTests(unittest.TestCase):
+    def test_a_valid_time_cannot_be_reassigned_to_a_different_operating_state(self):
+        query = "What are the Tuesday opening hours of Apex?"
+        page = source(1, "As of 2025-02-14, Apex opens Tuesday at 8am and closes at 5pm.")
+        opening = model_claim(page, "Apex opens Tuesday at 8am.", "Apex opens Tuesday at 8am")
+        closing = model_claim(page, "Apex closes Tuesday at 5pm.", page["excerpt"])
+        for claims in ([opening], [closing]):
+            self.assertEqual(assess(query, [page], claims, as_of=DAY)["status"], "partial")
+        self.assertEqual(assess(query, [page], [opening, closing], as_of=DAY)["status"], "supported")
+        endpoint = "When does Apex close on Tuesday?"
+        self.assertEqual(assess(endpoint, [page], [opening], as_of=DAY)["status"], "partial")
+        self.assertEqual(assess(endpoint, [page], [closing], as_of=DAY)["status"], "supported")
+        for schedule in ("Apex opens Tuesday at 8am and closes at 5pm.", "Apex is open 8am–5pm Tuesday."):
+            page = source(1, "As of 2025-02-14, " + schedule)
+            for answer, ok in (
+                ("Apex opens Tuesday at 08:00 and closes at 17:00.", True),
+                ("Apex closes at 5pm and opens at 8am Tuesday.", True),
+                ("Apex ביום שלישי נפתח בשעה 08:00 ונסגר בשעה 17:00.", True),
+                ("Apex opens Tuesday at 5pm and closes at 8am.", False),
+                ("Apex is open 17:00–08:00 Tuesday.", False),
+                ("Apex is closed Tuesday at 8am.", False),
+                ("Apex does not open at 8am Tuesday.", False),
+            ):
+                with self.subTest(schedule=schedule, answer=answer):
+                    row = model_claim(page, answer, page["excerpt"])
+                    result = assess(query, [page], [row], as_of=DAY)
+                    self.assertEqual(result["status"] == "supported", ok)
+                    if not ok:
+                        self.assertFalse(any(f.get("text") == answer for f in result["findings"]))
+
+    def test_compact_clocks_preserve_meridiem_day_and_observation_scope(self):
+        from integrations.research_evidence import figures
+
+        self.assertEqual(figures("12am, 12 PM, 3:25p.m., 8 AM"), {"00:00", "12:00", "15:25", "08:00"})
+        self.assertEqual(figures("A 12 amp fuse and 10 items"), {"12", "10"})
+        query = "What are the visiting hours of Apex on Tuesday?"
+        sentence = "Apex closes Tuesday at 8pm."
+        page = source(1, "As of 2025-02-14, " + sentence)
+        for clock, supported in (("8 PM", True), ("20:00", True), ("8am", False), ("8", False), ("08:00", False)):
+            with self.subTest(clock=clock):
+                row = model_claim(page, sentence.replace("8pm", clock), page["excerpt"])
+                verdict = assess(query, [page], [row], as_of=DAY)
+                self.assertEqual(verdict["status"] == "supported", supported)
+        schedule = "Open daily 11am–5pm, Wednesday until 8pm (closed on public holidays)."
+        page = source(1, schedule)
+        query = f"לפי {page['url']} מהן שעות הפעילות ביום רביעי?"
+        ledger = assess(query, [page], [], as_of=DAY)
+        self.assertEqual(ledger["status"], "partial")
+        self.assertEqual([item["quote"] for item in ledger["findings"]], [schedule])
+        self.assertEqual(ledger["findings"][0]["kind"], "excerpt")
+        self.assertIn("current_observation_missing", {g["reason"] for g in ledger["gaps"]})
+        for other in (query.replace("רביעי", "חמישי"), query.replace(page["url"], "https://other.example/"),
+                      query.replace(page["url"], page["url"] + "/different")):
+            self.assertFalse(assess(other, [page], [], as_of=DAY)["findings"])
+        unrelated = source(1, "The Wednesday talk begins at 4pm.")
+        self.assertFalse(assess(query, [unrelated], [], as_of=DAY)["findings"])
+
+    def test_plain_quantities_keep_units_and_scales_in_claim_and_peer(self):
+        from integrations.research import _anchored_claim
+        from integrations.research_evidence import peer_anchor
+
+        question = "What did the report find?"
+        for original, stated, supported in (
+            ("11 kilometres", "11 km", True), ("11 kilometres", "11 מטרים", False),
+            ("11 metres", "11 מטרים", True), ("11 metres", "11 קילומטרים", False),
+            ("11 million", "11 מיליון", True), ("11 million", "11 billion", False),
+            ("11 million", "11", False), ("11", "11 m", False),
+            ("11 Mb/s", "11 MB/s", False), ("11 km/h", "11 km", False),
+            ("11 m and 12 km", "11 km and 12 m", False),
+            ("11 days", "11 ימים", True), ("11 days", "11 hours", False),
+        ):
+            with self.subTest(original=original, stated=stated):
+                quote = f"The report states {original}."
+                text = f"The result is {stated}."
+                page, peer = source(1, text), source(2, quote, url="https://independent.example/news")
+                claim = model_claim(peer, text, quote)
+                self.assertEqual(bool(_anchored_claim(claim, question, {"S2": quote})), supported)
+                self.assertEqual(bool(peer_anchor(page, peer, text, text, quote, question=question)), supported)
+                ledger = assess(question, [peer], [claim], as_of=DAY)
+                self.assertEqual(ledger["status"] == "supported", supported)
+        page = source(1, "The report states 11 million.")
+        for cut in ("The report states 11", "The report states 11 m"):
+            self.assertIsNone(_anchored_claim(model_claim(page, cut, cut), question, {"S1": page["excerpt"]}))
+
+    def test_conflicting_quantities_require_matching_context_and_units(self):
+        question = "What is the current output from Iris?"
+        base = "As of 2025-02-14, the output from Iris is 14 MW."
+        first = source(1, base)
+        for modified, conflict in (
+            ("17 MW", True), ("14.0 MW", False), ("17 mW", False),
+            ("17 MW during testing", False), ("17 MW at night", False),
+        ):
+            with self.subTest(modified=modified):
+                second = source(2, base.replace("14 MW", modified))
+                ledger = assess(question, [first, second], [model_claim(first, base, base)], as_of=DAY)
+                self.assertEqual(bool(ledger["conflicts"]), conflict)
+                self.assertEqual(ledger["status"] == "partial", conflict)
+                if conflict:
+                    self.assertTrue(all(item["kind"] == "excerpt" for item in ledger["findings"]))
+        old = source(2, base.replace("14 MW", "17 MW").replace("02-14", "02-10"))
+        self.assertFalse(assess(question, [first, old], [], as_of=DAY)["conflicts"])
+
+    def test_current_lookup_recovers_matching_observation_beyond_lexical_window(self):
+        from datetime import datetime, timezone
+        from integrations.research import extract_excerpt
+
+        today = datetime.now(timezone.utc).date().isoformat()
+        query = "What is the current flow of the north channel?"
+        old = "As of 2019-03-03, north channel flow was 14 liters."
+        fresh = f"As of {today}, north channel flow was 27 liters."
+        intro = "The current flow of the north channel. " + old + "\n" + "Introduction. " * 90
+        for sentence, expected in (
+            (fresh, fresh),
+            (fresh.replace("north", "south"), old),
+            (fresh.replace("flow", "capacity"), old),
+            (fresh.replace("As of", "Page updated"), old),
+            (fresh.replace("27", "27 or 31"), old),
+            (fresh.replace(today, "2018-01-04"), old),
+            (fresh + " " + fresh.replace("27", "31"), old),
+        ):
+            with self.subTest(sentence=sentence):
+                source_text = intro + "\n" + sentence
+                result, _ = extract_excerpt({"text": source_text}, query, 170)
+                self.assertIn(expected, result)
+                self.assertIn(result, source_text)
+                self.assertLessEqual(len(result), 170)
+        unrelated = intro.replace(old, old.replace("north", "east")) + fresh.replace("north", "east")
+        result, _ = extract_excerpt({"text": unrelated}, query, 170)
+        self.assertNotIn(today, result)
+        result, _ = extract_excerpt({"text": intro + "\n" + fresh}, query + " Compare with March 2019.", 170)
+        self.assertIn(old, result)
+
+    def test_named_weekdays_remain_bound_to_their_claim_and_coverage(self):
+        tue = "As of 2025-02-14, Luma opens on Tuesday at 08:15."
+        fri = "As of 2025-02-14, Luma opens on Friday at 12:30."
+        page = source(1, tue + "\n" + fri)
+        correct = [model_claim(page, quote, quote) for quote in (tue, fri)]
+        unscoped = "מה שעות הפתיחה ביום שלישי וביום שישי?"
+        self.assertEqual(assess(unscoped, [page], correct, as_of=DAY)["status"], "partial")
+        for language, question in (
+            ("en", "What are the opening hours of Luma on Tuesday and Friday?"),
+            ("he", "מה שעות הפתיחה של Luma ביום שלישי וביום שישי?"),
+        ):
+            with self.subTest(question=question):
+                both = assess(question, [page], correct, as_of=DAY)
+                self.assertEqual(both["status"], "supported")
+                partial = assess(question, [page], correct[:1], as_of=DAY)
+                self.assertEqual(partial["status"], "partial")
+                self.assertIn("Friday" if language == "en" else "שישי", render_answer(question, [page], partial))
+                wrong = model_claim(page, tue.replace("Tuesday", "Friday"), tue)
+                swapped = assess(question, [page], [wrong, correct[0]], as_of=DAY)
+                self.assertEqual(swapped["status"], "partial")
+                self.assertNotIn(wrong["text"], [r.get("text") for r in swapped["findings"]])
+        combined = "As of 2025-02-14, Luma opens Tuesday at 08:15 and Friday at 12:30."
+        page = source(1, combined)
+        query = "What are the opening hours of Luma on Tuesday and Friday?"
+        for text, success in (
+            ("Luma opens at 12:30 Friday and 08:15 Tuesday.", True),
+            ("Luma opens Tuesday at 12:30 and Friday at 08:15.", False),
+            ("Luma opens Tuesday and Friday at 08:15.", False),
+        ):
+            row = model_claim(page, text, combined)
+            self.assertEqual(assess(query, [page], [row], as_of=DAY)["status"] == "supported", success)
+        page = source(1, tue)
+        single = "What are the opening hours of Luma on Tuesday?"
+        implicit = model_claim(page, "Luma opens at 08:15.", tue)
+        self.assertEqual(assess(single, [page], [implicit], as_of=DAY)["status"], "supported")
+
+    def test_named_dates_and_versions_conflict_only_with_the_same_observation_and_scope(self):
+        for field, query, report, different in (
+            ("deadline", "What is the current deadline for Harbor permits?",
+             "The deadline for Harbor permits is 2026-05-13.", "2026-05-20"),
+            ("effective", "What is the current effective date of the Harbor rules?",
+             "The effective date of the Harbor rules is 2026-05-13.", "2026-05-20"),
+            ("release", "What is the latest stable release of Harbor?",
+             "The latest stable release of Harbor is 3.10.1.", "3.1.1"),
+            ("release", "What is the latest stable release of Harbor?",
+             "The latest stable release of Harbor is 3.10.1.", "3.10.2"),
+        ):
+            with self.subTest(question=query, different=different):
+                statement = "As of 2025-02-14, " + report
+                other = statement.rsplit(" ", 1)[0] + " " + different + "."
+                page = source(1, statement)
+                claim = model_claim(page, statement, statement)
+                for text, conflict in ((other, True), (statement, False),
+                                       (other.replace("2025-02-14", "2025-01-21"), False),
+                                       (other.replace("Harbor", "Forest"), False)):
+                    ledger = assess(query, [page, source(2, text)], [claim], as_of=DAY)
+                    self.assertEqual([c["field"] for c in ledger["conflicts"]], [field] if conflict else [])
+                    self.assertEqual(ledger["status"] == "partial", conflict)
+                    if conflict:
+                        self.assertFalse(any(row.get("text") for row in ledger["findings"]))
+
+    def test_measurement_qualifiers_bind_to_the_value_and_its_original_clause(self):
+        from integrations.research import _anchored_claim
+        from integrations.research_evidence import peer_anchor
+
+        question = "According to https://rates.example/peak/2027 what is the average transfer rate?"
+        claim = "The average transfer rate is 13 MB/s."
+        origin = source(1, "A trial recorded a mean transfer rate of 13 MB/s.", url="https://rates.example/peak/2027")
+        for passage, supported in (
+            ("Transfer rate\n13 MB/s", False),
+            ("The peak transfer rate is 13 MB/s. The average transfer rate is 9 MB/s.", False),
+            ("The peak transfer rate was 13 MB/s, and the average rate was 9 MB/s.", False),
+            ("The median transfer rate is 13 MB/s.", False),
+            ("The average transfer rate is 13 Mb/s.", False),
+            ("The projected average transfer rate is 13 MB/s.", False),
+            ("The average transfer rate will be 13 MB/s if the upgrade succeeds.", False),
+            ("The average transfer rate is 13–21 MB/s.", False),
+            ("The average transfer rate is estimated at 13 MB/s.", False),
+            ("The average transfer rate of 13 MB/s is not confirmed.", False),
+            ("The average transfer rate was 14 MB/s and the setup rate was 13 MB/s.", False),
+            ("The average transfer rate was 18 MB/s (13 MB/s after throttling).", False),
+            ("Average transfer rate\n13 MB/s", True),
+            ("The mean transfer rate was 13 MB/s.", True),
+            ("The peak transfer rate is 20 MB/s; the average transfer rate is 13 MB/s.", True),
+        ):
+            with self.subTest(passage=passage):
+                peer = source(2, passage)
+                row = model_claim(peer, claim, passage)
+                self.assertEqual(bool(_anchored_claim(row, question, {"S2": passage})), supported)
+                anchor = peer_anchor(origin, peer, claim, origin["excerpt"], passage, question=question)
+                self.assertEqual(bool(anchor), supported)
+                result = assess(question, [peer], [row], as_of=DAY)
+                self.assertEqual(result["status"] == "supported", supported)
+                if not supported:
+                    self.assertFalse(any("text" in item for item in result["findings"]))
+        # Cropping off the projection or deleting the qualifier in the proposed
+        # answer cannot turn a conditional or unlabelled number into a fact.
+        for passage, answer, excerpt in (
+            ("Projected average transfer rate: 13 MB/s.", claim, "average transfer rate: 13 MB/s."),
+            ("Transfer rate: 13 MB/s.", "13 MB/s.", "Transfer rate: 13 MB/s."),
+        ):
+            page = source(1, passage)
+            result = assess(question, [page], [model_claim(page, answer, excerpt)], as_of=DAY)
+            self.assertEqual(result["status"], "partial")
+        page = source(1, "Transfer rate: 13 MB/s. The average is not available.")
+        result = assess(question, [page], [], as_of=DAY)
+        self.assertFalse(result["findings"])
+        self.assertIn("average", render_answer(question, [page], result).casefold())
+
+    def test_measurements_preserve_precision_scale_period_and_subject(self):
+        for question, passage, answer, supported in (
+            ("What was the average volume?", "Average volume was approximately 12 million liters.",
+             "Average volume was exactly 12 million liters.", False),
+            ("What was the average volume?", "Average volume was 12 million liters using exactly three tanks.",
+             "Average volume was exactly 12 million liters.", False),
+            ("What was the average volume?", "Average volume was exactly 12 million liters.",
+             "Average volume was exactly 12 million liters.", True),
+            ("What was the average volume?", "Average volume was 12 million liters.",
+             "Average volume was 12 liters.", False),
+            ("What is the median delay?", "The median delay is 18 seconds.", "Median delay is 18 hours.", False),
+            ("What is the mean thickness?", "Mean thickness: 3 mm.", "Mean thickness: 3 cm.", False),
+            ("What is the mean thickness in mm?", "Mean thickness: 3 cm.", "Mean thickness: 3 cm.", False),
+            ("What is the mean thickness in mm?", "Mean thickness: 3 mm.", "Mean thickness: 3 mm.", True),
+            ("What is the peak power?", "Peak power: 90 kW.", "Peak power: 90 W.", False),
+            ("What is the current median delay?", "As of 2024-02-14, the median delay is 16 minutes.",
+             "The median delay is 16 minutes.", False),
+            ("What is the current median delay?", "As of 2025-02-14, the median delay is 16 minutes.",
+             "The median delay is 16 minutes.", True),
+            ("What is the median delay?", "The median delay was not recorded in 2019.", "Median delay is 2019.", False),
+            ("What is the median delay?", "Projected median delay is 8 hours.", "Projected median delay is 8 hours.", False),
+            ("What is the projected median delay?", "Projected median delay is 8 hours.",
+             "Projected median delay is 8 hours.", True),
+            ("What does peak mean?", "A peak is a high point.", "A peak is a high point.", True),
+            ("What is the mean depth?", "Mean depth: 15 meters.", "Mean depth is 15 m.", True),
+            ("What is the median annual income?", "Median monthly income is EUR 4200.",
+             "Median annual income is EUR 4200.", False),
+            ("What was the median annual income in 2022?", "Median annual income in 2020 was EUR 4200.",
+             "Median annual income was EUR 4200.", False),
+            ("What was the median annual income in 2022?", "Median annual income in 2022 was EUR 4200.",
+             "Median annual income was EUR 4200.", True),
+            ("What is the average depth at Blue Pool?", "The average depth at East Lake is 16 meters.",
+             "The average depth at Blue Pool is 16 meters.", False),
+            ("מהו זמן ההמתנה הממוצע?", "זמן ההמתנה המרבי הוא 25 דקות.", "זמן ההמתנה הממוצע הוא 25 דקות.", False),
+            ("מהו זמן ההמתנה הממוצע?", "זמן ההמתנה הממוצע הוא 25 דקות.", "זמן ההמתנה הממוצע הוא 25 דקות.", True),
+        ):
+            with self.subTest(passage=passage):
+                page = source(1, passage)
+                result = assess(question, [page], [model_claim(page, answer, passage)], as_of=DAY)
+                self.assertEqual(result["status"] == "supported", supported)
+        # A heading can identify the measured subject if it is implicit, but
+        # cannot replace the other subject or erase a year in the actual value.
+        question = "What is the average depth at Blue Pool?"
+        answer = "The average depth at Blue Pool is 15 meters."
+        for passage, supported in (
+            ("The average depth is 15 meters.", True),
+            ("The average depth at East Lake is 15 meters.", False),
+            ("The average depth in 2022 was 15 meters.", False),
+        ):
+            with self.subTest(passage=passage):
+                page = source(1, passage, title="Blue Pool")
+                result = assess(question, [page], [model_claim(page, answer, passage)], as_of=DAY)
+                self.assertEqual(result["status"] == "supported", supported)
+        quote = "average depth is 15 meters"
+        for passage, supported in (
+            (f"At Blue Pool, the {quote}.", True),
+            (f"At East Lake, the {quote}. Blue Pool is nearby.", False),
+            (f"At Blue Pool, the projected {quote}.", False),
+        ):
+            with self.subTest(passage=passage):
+                page = source(1, passage)
+                result = assess(question, [page], [model_claim(page, answer, quote)], as_of=DAY)
+                self.assertEqual(result["status"] == "supported", supported)
+
+    def test_qualified_window_preserves_the_requested_measurement_on_a_long_page(self):
+        from integrations.research import extract_excerpt
+        from integrations.research_evidence import qualified_passage
+
+        query = "According to https://water.example/median/2090 what is the average depth at Pine Lake?"
+        wrong = "Pine Lake depth: 441 m. The average depth at Salt Pond is 3 m. Pine Lake's average width is 900 m. "
+        target = "The mean depth at Pine Lake is 53 m during the dry season."
+        text = wrong * 30 + target + " Water levels are monitored monthly." * 20
+        excerpt, relevance = qualified_passage(text, query, 120)
+        self.assertIn(target, excerpt)
+        self.assertIn(excerpt, text)
+        self.assertLessEqual(len(excerpt), 120)
+        self.assertGreater(relevance, 0)
+        self.assertEqual(extract_excerpt({"text": text}, query, limit=120), (excerpt, relevance))
+        self.assertIsNone(qualified_passage(wrong * 30, query, 120))
+        self.assertIsNone(qualified_passage(text, query, 30))
+        self.assertIsNone(qualified_passage(text, "What is the depth at Pine Lake?", 120))
+        # Terms inside product identifiers belong to the product, not the metric.
+        for name in ("Peak-47", "High Peak"):
+            query = f'What is the price of "{name}" today?'
+            page = source(1, f"As of 2025-02-14, {name} costs EUR 35.")
+            claim = model_claim(page, f"{name} costs EUR 35.", page["excerpt"])
+            self.assertEqual(assess(query, [page], [claim], as_of=DAY)["status"], "supported")
+
+    def test_explicit_page_price_rows_keep_their_heading_and_all_conditions(self):
+        url = "https://portal.example/facilities/2031"
+        question = f"According to {url}, what are student ticket prices?"
+        heading = "Entry fees"
+        row = "Students: £8 (from 2032: £10.50)"
+        text = f"Overview\n{heading}\n{row}\nGroups: £36\nVisitor information"
+        page = source(1, text, url=url)
+        ledger = assess(question, [page], [], as_of=DAY)
+        finding, = ledger["findings"]
+        self.assertEqual(ledger["status"], "partial")
+        self.assertEqual(finding["kind"], "excerpt")
+        self.assertEqual(finding["quote"], heading + "\n" + row)
+        self.assertEqual(text[finding["start"]:finding["end"]], finding["quote"])
+        self.assertEqual(finding["observation_scope"], "undated")
+        self.assertFalse(ledger["observation_dates"])
+        self.assertIn({"reason": "current_observation_missing", "date": DAY.isoformat()}, ledger["gaps"])
+        self.assertEqual(ledger["constraints"][0]["mentions"], ["S1"])
+        for wrong in (
+            text.replace(heading, "Locker fees"),
+            text.replace("Students", "Members"),
+            text.replace("Students", "Non-students"),
+            text.replace("Students", "Student lockers"),
+            text.replace(heading, heading + "\nEquipment hire"),
+            text.replace(row, "Students: not available\nMembers: £8"),
+            text.replace(row, "Students: not available; storage costs £8"),
+        ):
+            with self.subTest(text=wrong):
+                self.assertFalse(assess(question, [dict(page, excerpt=wrong)], [], as_of=DAY)["findings"])
+        self.assertFalse(assess(question.replace(url, url + "0"), [page], [], as_of=DAY)["findings"])
+        self.assertFalse(assess(question.replace("student", '"evening" student'), [page], [], as_of=DAY)["findings"])
+        clipped = dict(page, excerpt=text.split(" (from")[0], complete_excerpt=False)
+        self.assertFalse(assess(question, [clipped], [], as_of=DAY)["findings"])
+        he = "מחירי כניסה\nסטודנט: ₪22 (החל ב־2030: ₪24)"
+        result = assess(f"לפי {url} מה מחיר כרטיס לסטודנט?", [dict(page, excerpt=he)], [], as_of=DAY)
+        self.assertEqual([item["quote"] for item in result["findings"]], [he])
+        self.assertEqual(result["status"], "partial")
+
+    def test_partial_prices_need_the_requested_subject_and_value_in_one_clause(self):
+        query = "What is the current adult ticket price at Juniper Center?"
+        for text in (
+            "The Juniper Center restoration cost EUR 820000 in 2016.",
+            "Juniper Center child tickets cost EUR 8.",
+            "Juniper Center sells adult tickets. The new roof cost EUR 24000.",
+            "Adult tickets at Juniper Center are pending review; parking costs EUR 8.",
+            "At Cypress Center an adult ticket costs EUR 16.",
+            "Au Juniper Center, les travaux ont coûté 40000 €.",
+        ):
+            with self.subTest(text=text):
+                page = source(1, text)
+                ledger = assess(query, [page], [], as_of=DAY)
+                self.assertEqual(ledger["status"], "partial")
+                self.assertFalse(ledger["findings"])
+                self.assertEqual(ledger["constraints"][0]["mentions"], [])
+                answer = render_answer(query, [page], ledger)
+                self.assertIn("price and currency", answer)
+                self.assertNotIn("Source excerpts", answer)
+                self.assertIn("[S1]", answer)
+                self.assertIn(page["url"], answer)
+        quote = "Juniper Center adult tickets cost EUR 16, excluding special exhibits."
+        page = source(1, "As of 2025-02-14, parking is closed. " + quote + " A roof cost EUR 24000.")
+        ledger = assess(query, [page], [], as_of=DAY)
+        finding, = ledger["findings"]
+        self.assertEqual((ledger["status"], finding["kind"], finding["quote"]), ("partial", "excerpt", quote))
+        self.assertEqual(page["excerpt"][finding["start"]:finding["end"]], quote)
+        self.assertIn({"reason": "current_observation_missing", "date": DAY.isoformat()}, ledger["gaps"])
+        answer = render_answer(query, [page], ledger)
+        self.assertIn(quote, answer)
+        self.assertNotIn("24000", answer)
+        self.assertIn("undated", answer.casefold())
+        self.assertEqual(ledger["observation_dates"], {})
+
+        for text, retain in (
+            ("Cypress Center adult tickets cost EUR 16.", False),
+            ("Juniper Center offers adult tickets, parking costs EUR 16.", False),
+            ("Adult tickets cost EUR 16.", True),
+        ):
+            with self.subTest(text=text):
+                page = source(1, text, title="Juniper Center prices")
+                self.assertEqual(bool(assess(query, [page], [], as_of=DAY)["findings"]), retain)
+
+        query = "Search for the published admission price at Quartz Hall"
+        page = source(1, "Quartz Hall admission price was GBP 4 in 1994.")
+        ledger = assess(query, [page], [], as_of=DAY)
+        self.assertEqual(ledger["constraints"][0]["mentions"], ["S1"])
+        self.assertIn("Historical", render_answer(query, [page], ledger))
+        self.assertNotEqual(ledger["status"], "supported")
+
+    def test_partial_lookup_preserves_scope_across_languages_dates_and_conflicts(self):
+        query = 'מה המחיר של "River-04" היום?'
+        quote = "River-04 costs CHF 19."  # Currency alone must not establish the date.
+        page = source(1, "As of 2025-02-14, River-40 costs EUR 20. " + quote)
+        ledger = assess(query, [page], [], as_of=DAY)
+        self.assertEqual(ledger["status"], "partial")
+        self.assertEqual([row["quote"] for row in ledger["findings"]], [quote])
+        answer = render_answer(query, [page], ledger)
+        self.assertNotIn("River-40", answer)
+        self.assertIn("תאריך", answer)
+        for role, retain in (("לילד", False), ("למבוגר", True)):
+            page = source(1, f"גן הפרחים מציע כרטיס {role} ב־20 ש״ח.")
+            result = assess("מה מחיר כרטיס למבוגר בגן הפרחים?", [page], [], as_of=DAY)
+            self.assertEqual(bool(result["findings"]), retain)
+            self.assertEqual(result["status"], "partial")
+        for day in ("2020-02-01", DAY.isoformat()):
+            rows = [source(i, f"As of {day}, River-04 costs EUR {amount}.")
+                    for i, amount in enumerate((13, 15), 1)]
+            assessment = assess(query, rows, [], as_of=DAY)
+            self.assertTrue(assessment["conflicts"])
+            self.assertEqual([r["quote"] for r in assessment["findings"]], [s["excerpt"] for s in rows])
+            self.assertEqual(assessment["status"], "partial")
+            answer = render_answer(query, rows, assessment)
+            self.assertIn("ערכים סותרים", answer)
+            self.assertEqual("היסטורי" in answer, day != DAY.isoformat())
+
+    def test_partial_time_and_unscoped_fallback_do_not_fill_missing_facts_with_navigation(self):
+        query = "What are the current opening hours of Marlin Workshop?"
+        rows = [source(1, "Marlin Workshop press briefing as of 2025-02-14T13:15:00Z."),
+                source(2, "A concert at Marlin Workshop begins at 20:30.")]
+        ledger = assess(query, rows, [], as_of=DAY)
+        self.assertEqual(ledger["status"], "partial")
+        self.assertFalse(ledger["findings"])
+        self.assertIn("opening hours", render_answer(query, rows, ledger))
+        self.assertIn("שעות", render_answer("מהן שעות הפתיחה של המקום?", [], assess("מהן שעות הפתיחה של המקום?", [], [])))
+        quote = "Marlin Workshop opens at 11:00 and closes at 16:30."
+        rows.append(source(3, quote))
+        ledger = assess(query, rows, [], as_of=DAY)
+        self.assertEqual([r["quote"] for r in ledger["findings"]], [quote])
+        self.assertEqual(ledger["status"], "partial")
+        for weekday, retain in (("Wednesday", False), ("Thursday", True)):
+            page = source(1, f"Marlin Workshop opens every {weekday} at 11:00.")
+            result = assess("מהן שעות הפעילות של Marlin Workshop ביום חמישי?", [page], [], as_of=DAY)
+            self.assertEqual(bool(result["findings"]), retain)
+
+        query = "How far is it from Stone Beach to King Island starting from https://harbor.example/guide?"
+        rows = [source(1, "Publisher headline: Stone Beach. Navigation and privacy. Stone Beach is 300 years old."),
+                source(2, "The distance from Stone Beach to King Island is 32 km.")]
+        ledger = assess(query, rows, [], as_of=DAY)
+        self.assertEqual([r["quote"] for r in ledger["findings"]], [rows[1]["excerpt"]])
+        self.assertNotIn("Navigation", render_answer(query, rows, ledger))
+        query = "Find the tariff for the lower district."
+        for heading in ("Columns", "First record"):
+            prefix = f'[{heading}: "District" | "Tariff"]\n'
+            expected = prefix + '"Lower" | "8 EUR"'
+            page = source(1, prefix + '"Upper" | "12 EUR"\n' + expected)
+            ledger = assess(query, [page], [], as_of=DAY)
+            self.assertEqual([r["quote"] for r in ledger["findings"]], [expected])
+        first = "Marlin Workshop fees are EUR 24."
+        second = "Marlin Workshop registration deadline is 14 June."
+        page = source(1, first + " An unrelated newsletter. " + second)
+        query = "What is the price and deadline at Marlin Workshop?"
+        ledger = assess(query, [page], [], as_of=DAY)
+        self.assertCountEqual([r["quote"] for r in ledger["findings"]], [first, second])
+
+    def test_a_neighbouring_clause_cannot_lend_a_price_or_observation_to_a_claim(self):
+        query = 'What is the price of "Cloud-47" today?'
+        claim = "Cloud-47 costs EUR 35."
+        for passage, supported in (
+            ("As of 2025-02-14, Cloud-47 is being tested; Cloud-70 costs EUR 35.", False),
+            ("As of 2025-02-14, Cloud-70 is available; Cloud-47 costs EUR 35.", False),
+            ("As of 2025-02-14, Cloud-47 costs EUR 35; delivery is extra.", True),
+        ):
+            with self.subTest(passage=passage):
+                page = source(1, passage)
+                ledger = assess(query, [page], [model_claim(page, claim, passage)], as_of=DAY)
+                self.assertEqual(ledger["status"] == "supported", supported)
+                if not supported:
+                    self.assertFalse(any(r["kind"] != "excerpt" for r in ledger["findings"]))
+        for question, claim, good, bad in (
+            ("What is the current adult ticket price at Juniper Center?", "Juniper Center adult tickets cost EUR 180.",
+             "Admission at Juniper Center is EUR 180 per adult.", "The Juniper Center renovation cost EUR 180."),
+            ("What is the current student pass price at Briar House?", "Student passes cost EUR 22 at Briar House.",
+             "At Briar House the student pass costs EUR 22.", "At Briar House the family pass costs EUR 22."),
+            ("What is the current student pass price at Briar House?", "A student pass costs EUR 22 at Briar House.",
+             "At Briar House the student pass costs EUR 22.", "At Briar House the family pass costs EUR 22."),
+            ("What are the opening hours of Quartz Hall?", "Quartz Hall opens at 14:30.",
+             "Quartz Hall opens at 14:30.", "The concert at Quartz Hall begins at 14:30."),
+            ("מהן שעות הפעילות של Marlin Workshop ביום חמישי?", "Marlin Workshop נפתח ביום חמישי בשעה 14:30.",
+             "Marlin Workshop opens on Thursdays at 14:30.", "Marlin Workshop opens on Wednesdays at 14:30."),
+        ):
+            for text, expected in ((good, "supported"), (bad, "partial")):
+                with self.subTest(question=question, text=text):
+                    page = source(1, "As of 2025-02-14, " + text)
+                    ledger = assess(question, [page], [model_claim(page, claim, page["excerpt"])], as_of=DAY)
+                    self.assertEqual(ledger["status"], expected)
+
+    def test_compound_values_cannot_be_reassembled_from_digits_in_a_quote(self):
+        from integrations.research import _anchored_claim
+        from integrations.research_evidence import peer_anchor
+
+        for passage, wrong, right in (
+            ("Doors open at 09:45, last admission at 17:30.", "09:30", "09:45"),
+            ("Doors open at 9:45, last admission at 17:30.", "09:30", "09:45"),
+            ("הנסיעה תתקיים ב־2025-11-03.", "2025-03-11", "2025-11-03"),
+            ("The opening date was 2014-03-19.", "2015", "2014"),
+            ("The appointment was 29/06/2018 in hall 21.", "21/06/2018", "29/06/2018"),
+            ("Retention was 2.6% after 7 months.", "2.7%", "2.6 percent"),
+            ("Of 60 sites, 30 replied.", "30%", "30"),
+            ("The change was −3 per day.", "3", "-3"),
+        ):
+            origin = source(1, "Details from the original report.", url="https://first.example/table")
+            peer = source(2, passage)
+            for value, accepted in ((wrong, False), (right, True)):
+                with self.subTest(value=value):
+                    claim = model_claim(peer, value, passage)
+                    self.assertEqual(bool(_anchored_claim(claim, "What was reported?", {"S2": passage})), accepted)
+                    self.assertEqual(bool(peer_anchor(origin, peer, value, origin["excerpt"], passage)), accepted)
+
+    def test_each_publisher_must_date_its_own_current_observation(self):
+        origin = source(1, "As of 2025-02-14, Meadow costs USD 13.", url="https://first.example/admission")
+        question = 'What is the price of "Meadow" today?'
+        for day, expected in (("2019-01-02", "partial"), ("2025-02-14", "supported")):
+            quote = "Records confirm that Meadow costs USD 13 as of " + day + "."
+            peer = source(2, quote, updated_at=DAY.isoformat())
+            claim = model_claim(origin, "Meadow costs USD 13.", origin["excerpt"])
+            claim["corroboration"] = {"source": "S2", "quote": quote}
+            ledger = assess(question, [origin, peer], [claim], as_of=DAY, require_corroboration=True)
+            self.assertEqual(ledger["status"], expected)
+            self.assertEqual("corroboration" in ledger["findings"][0], expected == "supported")
+
+        query = "What is the current release of the Transit client?"
+        old = source(1, "As of 2019-01-02, Transit runs version 7.1.", updated_at=DAY.isoformat())
+        claim = model_claim(old, "The current Transit release is 7.1.", old["excerpt"])
+        ledger = assess(query, [old], [claim], as_of=DAY)
+        self.assertEqual(ledger["status"], "partial")
+        self.assertNotIn(claim["text"], render_answer(query, [old], ledger))
+
+    def test_a_detail_in_the_quote_does_not_complete_an_omitted_answer(self):
+        question = "What was the price and deadline for the meeting?"
+        page = source(1, "The price was USD 70 and the deadline was May 1.")
+        claim = model_claim(page, "The price was USD 70.", page["excerpt"])
+        ledger = assess(question, [page], [claim], as_of=DAY)
+        self.assertEqual(ledger["status"], "partial")
+        self.assertIn({"reason": "unconfirmed", "field": "deadline"}, ledger["gaps"])
+        claim["text"] = page["excerpt"]
+        self.assertEqual(assess(question, [page], [claim], as_of=DAY)["status"], "supported")
+        question = 'Compare the historical prices of "Birch" and "Pine".'
+        page = source(1, "Birch cost EUR 20 and Pine cost EUR 42.")
+        claim = model_claim(page, "Birch cost EUR 20.", page["excerpt"])
+        ledger = assess(question, [page], [claim], as_of=DAY)
+        self.assertIn({"reason": "unconfirmed", "literal": "Pine"}, ledger["gaps"])
+        claim["text"] = page["excerpt"]
+        self.assertEqual(assess(question, [page], [claim], as_of=DAY)["status"], "supported")
+
+    def test_disagreement_in_one_time_or_rate_keeps_qualifiers_and_scope(self):
+        for first, second, other in (
+            ("East garden gates open Monday at 09:45.", "East garden gates open Monday at 09:15.",
+             "East garden gates open Tuesday at 09:15."),
+            ("East garden hours Monday 09:45–17:30.", "East garden hours Monday 09:45–16:30.",
+             "East garden hours Monday 9:45–17:30."),
+            ("Transit delays at 2025-01-01T09:30:00Z reached 12%.", "Transit delays at 2025-01-01T09:30:00Z reached 15%.",
+             "Transit delays at 2025-01-01T09:31:00Z reached 12%."),
+            ("בסקר האחרון נמדדה עלייה של 12%.", "בסקר האחרון נמדדה עלייה של 16%.",
+             "בסקר הקודם נמדדה עלייה של 16%."),
+        ):
+            question = "What was reported?"
+            origin = source(1, first)
+            claim = model_claim(origin, first, first)
+            result = assess(question, [origin, source(2, second)], [claim], as_of=DAY)
+            self.assertEqual(result["status"], "partial")
+            self.assertTrue(result["conflicts"])
+            self.assertTrue(all(row["kind"] == "excerpt" for row in result["findings"]))
+            control = assess(question, [origin, source(2, other)], [claim], as_of=DAY)
+            self.assertEqual(control["status"], "supported")
+
+    def test_equivalent_rates_and_distinct_subjects_do_not_conflict(self):
+        for question, first, second in (
+            ("What was reported?", source(1, "Annual membership discount is 12%."),
+             source(2, "Annual membership discount is 12.0%.")),
+            ("What was reported?", source(1, "Attendance at 2025-01-01T09:30:00+02:00 reached 12%."),
+             source(2, "Attendance at 2025-01-01T09:30:00+05:00 reached 12%.")),
+            ("Compare Redwood and Prairie.", source(1, "The venue opens at 08:00 every weekday.", title="Redwood"),
+             source(2, "The venue opens at 09:00 every weekday.", title="Prairie")),
+        ):
+            with self.subTest(question=question):
+                result = assess(question, [first, second], [], as_of=DAY)
+                self.assertFalse(result["conflicts"])
+        hours = [source(1, "Redwood opens at 08:00 each Monday.", title="Redwood hours"),
+                 source(2, "Redwood opens at 09:00 each Monday.", title="Redwood update")]
+        self.assertTrue(assess("Compare the hours at Redwood and Prairie.", hours, [], as_of=DAY)["conflicts"])
+
+    def test_clock_meridiem_and_monetary_units_are_part_of_the_value(self):
+        from integrations.research import _anchored_claim
+
+        for text, wrong in [("The guided walk begins at 09:00 AM.", "The guided walk begins at 09:00 PM."),
+                            ("Basic admission costs USD 25.", "Basic admission costs EUR 25."),
+                            ("Children pay EUR 8, adults pay GBP 15.", "Children pay GBP 8, adults pay EUR 15.")]:
+            with self.subTest(text=text):
+                record = source(1, text)
+                claim = model_claim(record, wrong, text)
+                self.assertIsNone(_anchored_claim(claim, "What was reported?", {"S1": text}))
+                result = assess("What was reported?", [record], [claim], as_of=DAY)
+                self.assertNotEqual(result["status"], "supported")
+                valid = assess("What was reported?", [record], [model_claim(record, text, text)], as_of=DAY)
+                self.assertEqual(valid["status"], "supported")
+        walk = source(1, "The guided walk begins at 09:00 AM.")
+        for time, conflict in (("09:00 PM", True), ("9:00 am", False), ("09:00", False)):
+            peer = source(2, f"The guided walk begins at {time}.")
+            self.assertEqual(bool(assess("What was reported?", [walk, peer], [], as_of=DAY)["conflicts"]), conflict)
+
+    def test_naming_a_required_measure_does_not_establish_its_value(self):
+        page = source(1, "As of 2025-02-14, Teal costs USD 17.")
+        question = "What is the current price of Teal?"
+        claim = model_claim(page, "The price is unverified.", page["excerpt"])
+        ledger = assess(question, [page], [claim], as_of=DAY)
+        self.assertNotEqual(ledger["status"], "supported")
+        self.assertIn({"reason": "unconfirmed", "field": "price"}, ledger["gaps"])
+
+    def test_an_accepted_claim_does_not_erase_a_missing_detail(self):
+        price = "Copper Theater tickets cost €17."
+        schedule = "Copper Theater opens at 10:00."
+        address = "Copper Theater is in Denver."
+        hebrew = "מה מחיר הכרטיס ושעות הפתיחה של Copper Theater?"
+        he_price = "מחיר הכרטיס של Copper Theater הוא €17"
+        hours = "What are the opening hours at Copper Theater?"
+        for question, text, missing in (
+            (hebrew, he_price + ".", "opening_hours_missing"),
+            (hebrew, he_price + " ושעות הפתיחה הן 10:00 עד 17:00.", None),
+            (hours, address, "opening_hours_missing"),
+            (hours, "Copper Theater publishes opening hours on page 13.", "opening_hours_missing"),
+            (hours, "Copper Theater opens at 9 am.", None),
+            (hours, "Copper Theater is closed.", None),
+            (hours, "Copper Theater is open 24/7.", None),
+            ("What are the opening hours on Sunday?", "Copper Theater is closed Saturday.", "opening_hours_missing"),
+            ("What is the current ticket price, preferably including opening hours?", price, None),
+        ):
+            with self.subTest(question=question, text=text):
+                page = source(1, "As of 2025-02-14, " + text)
+                verdict = assess(question, [page], [model_claim(page, text, page["excerpt"])], as_of=DAY)
+                self.assertEqual(verdict["status"], "partial" if missing else "supported")
+                if missing:
+                    self.assertIn(missing, {gap["reason"] for gap in verdict["gaps"]})
+
+        question = "What are the ticket price and opening hours at Copper Theater?"
+        pages = [source(i, "As of 2025-02-14, " + text) for i, text in enumerate((price, schedule), 1)]
+        answers = [model_claim(page, text, page["excerpt"]) for page, text in zip(pages, (price, schedule))]
+        self.assertEqual(assess(question, pages, answers[:1], as_of=DAY)["status"], "partial")
+        self.assertEqual(assess(question, pages, answers, as_of=DAY)["status"], "supported")
+
+        for question, text, expected in (
+            ("What is the median waiting time at Copper Theater?", address, "partial"),
+            ("What is the average wait in minutes?", address, "partial"),
+            ("Which mountain is highest in Norway?", "Galdhøpiggen is Norway's tallest mountain.", "supported"),
+            ("What does bandwidth mean in computing?", "Bandwidth is channel capacity.", "supported"),
+        ):
+            with self.subTest(question=question):
+                page = source(1, text)
+                result = assess(question, [page], [model_claim(page, text, text)], as_of=DAY)
+                self.assertEqual(result["status"], expected)
+
+    def test_old_schedule_does_not_establish_present_hours(self):
+        first = source(1, "As of 2021-01-05, Redwood opens at 09:00.", url="https://redwood.example/visit")
+        second = source(2, "Redwood opens weekdays at 09:00 as of 2020-04-07.", url="https://local.example/calendar")
+        claim = model_claim(first, "Redwood opens at 09:00.", first["excerpt"])
+        claim["corroboration"] = {"source": second["id"], "quote": second["excerpt"]}
+        for question in ("What are the opening hours of Redwood?", "מהן שעות הפעילות של Redwood?"):
+            with self.subTest(question=question):
+                ledger = assess(question, [first, second], [claim], as_of=DAY, require_corroboration=True)
+                self.assertNotEqual(ledger["status"], "supported")
+                self.assertIn({"reason": "current_observation_missing", "date": DAY.isoformat()}, ledger["gaps"])
+        old = assess("What were the historical opening hours of Redwood?", [first], [claim], as_of=DAY)
+        self.assertNotIn("current_observation_missing", {gap["reason"] for gap in old["gaps"]})
+
     def test_corroboration_keeps_exact_peer_span_and_rejects_wrong_or_copied_evidence(self):
         question = "When did the Northport bridge open?"
         a = source(1, "Northport Bridge opened in 1984.", url="https://local.example/bridge")
@@ -95,6 +784,24 @@ class ResearchEvidenceTests(unittest.TestCase):
         self.assertIn(statement, passage)
         self.assertIn(passage, body)
         self.assertEqual(2, relevance)  # only the two literal terms count
+
+    def test_bilingual_navigation_preserves_literals_and_never_creates_evidence(self):
+        from integrations.research import extract_excerpt
+        from integrations.research_plan import rank_results
+
+        for query, statement, exact in (
+            ("מהי מגבלת האחסון של Atlas בתיעוד?", "The Atlas storage limit is 26 GB per project.", 1),
+            ("What is the storage limit in Atlas documentation?", "Atlas מאפשרת אחסון של עד 26 GB.", 1),
+            ("מה נדרש עבור הגירת מסד נתונים וגיבוי?", "Database migration requires a backup.", 0),
+        ):
+            body = "Atlas. " + "Navigation. " * 80 + statement + " Footer." * 90
+            passage, relevance = extract_excerpt({"text": body}, query, limit=145)
+            self.assertIn(statement, passage)
+            self.assertIn(passage, body)
+            self.assertEqual(relevance, exact)
+            pages = [{"title": "Atlas index", "url": "https://a.example/index"},
+                     {"title": statement, "url": "https://b.example/manual"}]
+            self.assertEqual(rank_results(pages, query)[0], pages[1]["url"])
 
     def test_excerpt_does_not_infer_relevance_from_a_suffix_or_expand_identifiers(self):
         from integrations.research import extract_excerpt
@@ -281,7 +988,8 @@ class ResearchEvidenceTests(unittest.TestCase):
         row = source(1, "As of 2025-02-14, Lake-81 costs USD 27. Lake-18 costs USD 16.")
         query = "What is the price of Lake-18 today?"
         claim = model_claim(row, "Lake-18 costs USD 16.", "Lake-18 costs USD 16.")
-        self.assertEqual(assess(query, [row], [claim], as_of=DAY)["status"], "partial")
+        for proposal in (claim, dict(claim, quote=row["excerpt"])):
+            self.assertEqual(assess(query, [row], [proposal], as_of=DAY)["status"], "partial")
 
     def test_preorder_does_not_verify_orderability_even_with_fresh_date(self):
         row = source(1, "As of 2025-02-14, Lake-81 can be pre-ordered. General release date is unknown.")

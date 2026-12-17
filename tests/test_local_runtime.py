@@ -2,7 +2,8 @@ import asyncio
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 import re
 import secrets
@@ -63,6 +64,104 @@ class OllamaFixture(BaseHTTPRequestHandler):
 
 
 class RuntimeConfigurationTests(unittest.TestCase):
+    def test_local_pilot_is_private_reusable_and_cannot_inherit_production_settings(self):
+        from scripts import try_local
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "pilot"
+            self.assertEqual(try_local.workspace(root), root)
+            keys = (root / ".env").read_bytes()
+            self.assertEqual(try_local.workspace(root), root)
+            self.assertEqual((root / ".env").read_bytes(), keys)
+            for path in (root, root / "state", root / "broker", root / ".env"):
+                self.assertFalse(path.stat().st_mode & 0o077)
+            overrides = {"MODEL_PROVIDER": "remote", "MODEL_LOCAL_URL": "https://example.invalid",
+                         "RELAY_ENV_FILE": "unrelated", "DATA_DIR": "elsewhere", "ADMIN_TOKEN": "other",
+                         "RELAY_LOCAL_REQUIRE_KEY": "0", "RELAY_AUTOMATIONS_DISABLED": "0"}
+            with patch.dict(os.environ, overrides):
+                env = try_local.environment(root, root / "socket")
+                self.assertFalse(set(env) & {"ADMIN_TOKEN", "MODEL_LOCAL_URL", "MODEL_PROVIDER"})
+                config, _ = runtime_environment(environ=env)
+                self.assertEqual(config["DATA_DIR"], str((root / "state").resolve()))
+                self.assertEqual(config["MODEL_PROVIDER"], "local")
+                self.assertEqual(config["RELAY_LOCAL_REQUIRE_KEY"], "1")
+                self.assertEqual(config["RELAY_AUTOMATIONS_DISABLED"], "1")
+                self.assertNotIn("MODEL_EDIT_OUTPUT_TOKENS", env)
+                large = try_local.environment(root, root / "socket", large_projects=True)
+                self.assertEqual({k for k in env.keys() | large if env.get(k) != large.get(k)}, {
+                    "MODEL_HARDWARE_MODE", "MODEL_EDIT_OUTPUT_TOKENS", "MODEL_TIMEOUT_SECONDS",
+                    "TASK_TIMEOUT_SECONDS", "TASK_TOKENS", "RELAY_CHAT_MODEL_CALL_LIMIT",
+                })
+                self.assertEqual(large["MODEL_EDIT_OUTPUT_TOKENS"], "24576")
+                self.assertEqual(env["MODEL_CONTEXT_TOKENS"], "262144")
+                self.assertEqual(large["RELAY_CHAT_MODEL_CALL_LIMIT"], "48")
+                from orchestration.planning import EngineLimits
+                EngineLimits(max_tokens=int(large["TASK_TOKENS"]), timeout_seconds=float(large["TASK_TIMEOUT_SECONDS"]))
+            with self.assertRaises(ValueError):
+                try_local.workspace(ROOT)
+            with self.assertRaises(ValueError):
+                try_local.workspace(Path(directory))
+            alias = Path(directory) / "alias"
+            alias.symlink_to(root)
+            with self.assertRaises(OSError):
+                try_local.workspace(alias)
+            (root / ".env").write_bytes(keys + b"MODEL_LOCAL_URL=https://example.invalid\n")
+            with self.assertRaises(ValueError):
+                try_local.workspace(root)
+
+    def test_restart_rejects_invalid_configuration_before_stopping_and_redacts_values(self):
+        from scripts import local_runtime as runtime
+
+        keys = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
+        self.addCleanup(os.umask, os.umask(0o077))
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for overrides in ({"OPERATOR_TOKEN": "private-sentinel"}, {"MODEL_LOCAL_MAX_MEMORY_MIB": "private-sentinel"},
+                          {"TASK_ACTIVE": "private-sentinel"}, {"RELAY_CHAT_MODEL_CALL_LIMIT": "0"},
+                          {"RELAY_PORT": "private-sentinel"}, {}):
+            env = {**keys, "DATA_DIR": str(root), "RELAY_PORT": "8780", **overrides}
+            with (self.subTest(fields=list(overrides)), patch.object(runtime, "runtime_environment", return_value=(env, None)),
+                  patch.object(runtime, "control_home", return_value=root),
+                  patch.object(runtime, "stop") as stop, patch.object(runtime, "start") as start,
+                  redirect_stderr(StringIO()) as error, redirect_stdout(StringIO())):
+                if overrides:
+                    with self.assertRaises(SystemExit) as stopped:
+                        runtime.main(["restart"])
+                    self.assertEqual(stopped.exception.code, 1)
+                    self.assertNotIn("private-sentinel", error.getvalue())
+                    stop.assert_not_called()
+                    start.assert_not_called()
+                else:
+                    self.assertEqual(runtime.main(["restart"]), 0)
+                    stop.assert_called_once()
+                    start.assert_called_once()
+
+    def test_status_distinguishes_control_socket_readiness_and_model_admission(self):
+        from scripts import local_runtime as runtime
+
+        env = {role + "_TOKEN": secrets.token_urlsafe(32) for role in ("ADMIN", "OPERATOR", "VIEWER")}
+        running = {"port": 8780, "ready": True, "stopping": False}
+        ready = {"database": "readable", "scheduler": {"ready": True}}
+        model = {"selection_mode": "auto", "installed": ["fixture"], "service_ready": True, "inference_verified": False}
+        for code, body, state in (
+            (503, {"detail": "private-sentinel"}, None), (200, {}, None),
+            (200, {**ready, "models": {**model, "available": []}}, "unavailable"),
+            (200, {**ready, "models": {**model, "installed": [], "available": []}}, "missing"),
+            (200, {**ready, "models": {**model, "service_ready": False, "available": []}}, "unknown"),
+            (200, {**ready, "models": {**model, "available": ["fixture"]}}, "installed"),
+        ):
+            with (self.subTest(code=code, state=state), patch.object(runtime, "control", return_value=running),
+                  patch.object(httpx, "Client") as client, redirect_stdout(StringIO()) as output):
+                client.return_value.__enter__.return_value.get.return_value = httpx.Response(code, json=body)
+                if state is None:
+                    with self.assertRaises(RuntimeError) as failed:
+                        runtime.status(env, Path("fixture"))
+                    self.assertNotIn("launcher: ready", output.getvalue())
+                    self.assertNotIn("private-sentinel", str(failed.exception))
+                else:
+                    self.assertEqual(runtime.status(env, Path("fixture")), 0 if state == "installed" else 1)
+                    self.assertIn("launcher: ready", output.getvalue())
+                    self.assertIn(f"Routing: automatic ({state})", output.getvalue())
+
     def test_automatic_preflight_supplies_an_installed_candidate_for_verification(self):
         from scripts import local_runtime
 

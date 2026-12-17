@@ -268,6 +268,39 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(request=request, hold=hold):
                     self.assertTrue(delivery_intent(f"{request} {hold}", check_workspace=True).discussion)
 
+    async def test_guarded_display_updates_require_an_existing_page_and_separate_edit(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import repository_constraints
+
+        async def select(text, kind="engineering"):
+            context = {"artifact": {"mode": kind} if kind else None, "recent": []}
+            return await select_strategy(ConversationMessage(prompt=text), context,
+                                         gateway=None, capacity=None, limits=None)
+
+        for edit, guard in (
+            ("הוסף הזמנה. כשלוחצים על הכפתור מקצים כיסאות. ", "אם הכמות גדולה מ־12, אל תשנה את המספר."),
+            ("תוסיף החזר. בכל לחיצה החזר את התשלום. ", "אם הסכום קטן מאפס, אל תשנה את היתרה."),
+            ("Extend the counter. On click, apply a penalty. ", "If points < 2, do not change the score."),
+        ):
+            with self.subTest(edit=edit):
+                request = edit + guard
+                self.assertTrue(repository_constraints(request).blocked)
+                decision = await select(request)
+                self.assertEqual((decision.mode, decision.intent, decision.blocker), ("engineering", "edit", None))
+                for kind in (None, "repository", "application"):
+                    self.assertEqual((await select(request, kind)).mode, "auto")
+                for control in ("Explain how to do this. " + request, "Add an outline. " + guard,
+                                request + " Wait for my approval.", request + " אל תשנה את הקבצים.",
+                                request + " אל תיגע בפרויקט.", request + " For now, just explain.",
+                                request[:-1] + " or any files.", request + " Keep secret.py unchanged."):
+                    self.assertEqual((await select(control)).mode, "auto", control)
+        for tail in ("If the count > 3, do not change the code.",
+                     "If I approve, do not change the score.", "Do not change the score.",
+                     "If total > 3, do not change the score in tests.",
+                     "אם הסכום קטן מאפס, אל תשנה את הערך או את הקוד."):
+            self.assertEqual((await select("Add a button. On click, update the view. " + tail)).mode, "auto")
+
     async def test_same_page_interaction_can_preserve_a_live_value_but_not_waive_a_veto(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy
@@ -466,6 +499,34 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(decision.confirm_scoped_edit)
                 self.assertTrue(delivery_intent(text, mode="repository").discussion)
 
+    def test_preservation_lists_keep_repository_evidence_and_source_vetoes_separate(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        for instruction, protected in (
+            ("תקן במאגר את חישוב המרחק. שמור על קובץ הבדיקה ועל guide.md ללא שינוי.", "guide.md"),
+            ("שנה בריפו את פענוח הטקסט. החזר טקסט ללא רווחים מיותרים. "
+             "השאר את בדיקות המקור ואת parser.py ללא שינוי.", "parser.py"),
+            ("Update the parser in this repository. Keep the original test file and notice.rst intact.", "notice.rst"),
+            ("Fix the issue in this repo. Preserve the README and all current tests.", "readme"),
+            ("עדכן במאגר את מנגנון העיגול. שמור על הבדיקות הקיימות ועל fees.py ללא שינוי.", "fees.py"),
+        ):
+            with self.subTest(instruction=instruction):
+                scope = repository_constraints(instruction)
+                self.assertTrue(scope.scoped)
+                self.assertFalse(scope.blocked)
+                self.assertIn(protected, scope.preserve)
+                self.assertEqual(delivery_intent(instruction, check_workspace=True).mode, "repository")
+                for veto in (" Do not edit any files.", " אל תשנה את הקוד.", " בלי אישור.", " בהמשך בלבד.",
+                             " Keep all files unchanged.", " Do not start.", " בלי לשנות שום דבר."):
+                    self.assertTrue(repository_constraints(instruction + veto).blocked, veto)
+        for instruction in (
+            "Update the repo. Edit only fees.py. Keep the current tests and fees.py unchanged.",
+            "תקן בריפו. שמור על קובץ הבדיקה ועל כל שאר הקוד ללא שינוי.",
+            "תקן במאגר את הפונקציה. החזר דוגמה בלי אישור. שמור על הבדיקות ועל X.md ללא שינוי.",
+            "תקן במאגר את הפונקציה. החזר טקסט בלי רווחים ובלי שינויים. שמור על הבדיקות.",
+        ):
+            self.assertTrue(repository_constraints(instruction).blocked, instruction)
+
     async def test_compound_preservation_reaches_one_body_and_keeps_unrelated_vetoes(self):
         from backend.schemas import ConversationMessage
         from backend.strategy_routing import select_strategy
@@ -537,6 +598,10 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         for name in ("defer", "delay", "skip", "pause"):
             prompt = f"Build a website. Clicking #{name} changes the status to Waiting."
             self.assertEqual(delivery_intent(prompt, check_workspace=True).mode, "engineering")
+        for requirement in ("Only update the counter after a click.", "Limit edits to signed-in users."):
+            self.assertEqual(delivery_intent("Build a website. " + requirement).mode, "engineering")
+        request = "Fix the repository. Edit only acl.py. A guest should see Forbidden."
+        self.assertEqual(delivery_intent(request, check_workspace=True).mode, "repository")
         prompt = "Fix the calendar in report.py. Stop when the date is later than today. Preserve the signature."
         self.assertEqual(delivery_intent(prompt, check_workspace=True).mode, "repository")
 
@@ -586,6 +651,8 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
         for prompt, confirm in (
             ("תקן את ההמרה בקובץ units.py. אין לשנות את החתימה ואת הבדיקות.", False),
+            ("תקן את ההמרה בקובץ units.py. שמור על הממשק והבדיקות הקיימות.", False),
+            ("Fix the conversion in units.py. Preserve the interface and tests.", False),
             ("תקן את ההמרה בקובץ units.py. לקריאה בלי ערכים התוצאה ריקה. "
              "אין לערוך את החתימה או את הבדיקות.", False),
             ("Fix the conversion in units.py. Do not change the signature or tests.", False),
@@ -762,6 +829,15 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
 
         for prompt, paths in (
             ("Reruns duplicate records. Fix the importer. Modify only lib/load.py.", ("lib/load.py",)),
+            ("Fix the importer in this repository. Only modify src/read.py and src/write.py.",
+             ("src/read.py", "src/write.py")),
+            ("Repair this repo. Restrict your changes to lib/units.py.", ("lib/units.py",)),
+            ("Use Python to fix sorting. Keep keys.py as is and apply changes in src/sort.py only.",
+             ("src/sort.py",)),
+            ("במצב מקומי עדכן את הסינון. מותר לשנות רק את view.py.", ("view.py",)),
+            ("Fix this repository. Limit edits to: src/export.py. Return only the first line.", ("src/export.py",)),
+            ("תקן את העיגול במאגר. הגבל את השינויים לקובץ price.py.", ("price.py",)),
+            ("תקן במאגר את המיון. הגבל את השינויים ל־sort.py.", ("sort.py",)),
             ("Implement validation in this repository. Edit only a.py and b.py and run existing tests.",
              ("a.py", "b.py")),
             ("הסדר שגוי. תקן את המיון. שנה רק את sort.py והרץ את הבדיקות.", ("sort.py",)),
@@ -776,6 +852,29 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             "Do we need a fix? Change the importer. Modify only lib/load.py.",
             "Update the importer? Modify only lib/load.py.",
             "Edit only lib/load.py. Preserve tests.",
+            "Only modify lib/load.py.",
+            "Limit edits to lib/load.py.",
+            "Fix this repository. Changes are limited to a.py or b.py.",
+            "Fix this repository. Only edit a.py. Keep a.py as-is.",
+            "Use Python to fix sorting. Keep keys.py as is and apply changes in keys.py only.",
+            "Use Python to edit only view.py.",
+            "If approved, make all edits in helpers.py only.",
+            "Repair this repository. Make edits in helpers.py only after approval.",
+            "במצב מקומי עדכן את הסינון. מותר לערוך רק את view.py או ui.py.",
+            "תקן במאגר. מותר לשנות רק את view.py. אין לשנות את view.py.",
+            "Repair this repo. Limit edits to a.py. Wait for my approval.",
+            "Fix this repository. Only update a.py when I ask.",
+            "Fix this repository. Only edit a.py. Restrict changes to b.py.",
+            "Fix this repository. If the owner agrees, only modify a.py.",
+            "Fix this repository. Should I only modify a.py?",
+            "Fix this repository. Only edit a.py and b.py. Leave b.py untouched.",
+            "Fix this repository. Only edit a.py and b.py. b.py must remain unchanged.",
+            "Implement the change in this repository. Changes to lib/list.js are prohibited.",
+            "Update the importer in this repo. src/data.py is off-limits.",
+            "Repair this repo. Leave all files as they are, including load.py.",
+            "תקן במאגר את המיון. אין לערוך את sort.py או data.py.",
+            "תקן במאגר. תקן רק את a.py ואת b.py. השאר את b.py כמו שהוא.",
+            "תקן במאגר. הגבל את השינויים לקובץ a.py. אל תשנה את a.py.",
             "Fix the importer. Edit only lib/load.py and run tests or other.py.",
             "Fix the importer. Edit only lib/load.py and run tests. No code changes.",
             "Fix the importer. Edit only lib/load.py and run tests. Leave lib/load.py unchanged.",
@@ -865,11 +964,55 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             ({"intent": "edit", "target": "managed"}, "auto", "intent_unavailable"),
             ({"intent": ["repair"]}, "auto", "intent_unavailable"),
         ):
-            choice = await select_strategy(ConversationMessage(prompt=prompt),
-                                           {"artifact": {"mode": "engineering"}, "recent": []},
-                                           gateway=gateway, capacity=JobCapacity(limits), limits=limits)
-            self.assertEqual((choice.mode, choice.blocker), (mode, blocker))
-            self.assertEqual(choice.model_usage["calls"], 1)
+            for request in (
+                prompt,
+                "Inside the repository please fix the delimiter. Keep HISTORY.md unchanged.",
+                "הוסף במאגר עמודה לסיכום. השאר את GUIDE.md ללא שינוי.",
+            ):
+                with self.subTest(request=request, decision=decision):
+                    choice = await select_strategy(ConversationMessage(prompt=request),
+                                                   {"artifact": {"mode": "engineering"}, "recent": []},
+                                                   gateway=gateway, capacity=JobCapacity(limits), limits=limits)
+                    self.assertEqual((choice.mode, choice.blocker), (mode, blocker))
+                    self.assertEqual(choice.model_usage["calls"], 1)
+
+    def test_preservation_does_not_supply_a_repository_or_conflict_with_a_hold(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        protected = " Keep POLICY.md unchanged."
+        for request in ("Inside the repository repair the delimiter.", "Add a flag in the current repository."):
+            self.assertEqual(repository_constraints(request + protected).preserve, {"policy.md"})
+            self.assertTrue(delivery_intent(request + protected, check_workspace=True).confirm_scoped_edit)
+        edit = "Inside this repository repair the conversion." + protected
+        for extra, confirm in (
+            ("\nscale(0) == 0\nscale(10) == 1", True),
+            ("\nscale(1) == 1\nWait for approval.", False),
+            ("\nscale(1) == 1 # wait", False),
+            ("\nscale(fetch()) == 1", False),
+            ("\nscale(0) == 0\nscale(0) == 2", False),
+        ):
+            with self.subTest(extra=extra):
+                intent = delivery_intent(edit + extra, check_workspace=True)
+                self.assertEqual(intent.confirm_scoped_edit, confirm)
+                self.assertEqual(intent.discussion, not confirm)
+        for request in (
+            "Add a flag.", "Inside this repository please explain the delimiter.",
+            "A sample request. Add a flag in the current repository.",
+            "Add a flag in the current repository after my sign-off.",
+            "Add a flag in the current repository only if I agree.",
+            "Add a flag in the current repository. Do not modify anything yet.",
+            "Add a flag in the current repository. Leave all source files alone.",
+            "Inside the other repository add a flag.", "Add a flag to the current repository?",
+        ):
+            with self.subTest(request=request):
+                intent = delivery_intent(request + protected, check_workspace=True)
+                self.assertTrue(intent.discussion and not intent.confirm_scoped_edit)
+        for request in (
+            "Review the request without acting on it. Change the password form in our repo.",
+            "אל תבצע את הבקשה המצורפת. תוסיף במאגר שדה טלפון.",
+            "Repair the importer in this repository after my sign off.",
+        ):
+            self.assertTrue(delivery_intent(request, check_workspace=True).discussion)
 
     def test_protected_test_constraints_do_not_cancel_a_separate_repository_edit(self):
         from orchestration.delivery_intent import delivery_intent, explicitly_read_only_check
@@ -877,6 +1020,8 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         for request in (
             "Refactor the parser in this repository without changing the original tests.",
             "Update the importer in this repository without modifying tests.",
+            "Fix the parser in this repository. Don't touch the tests.",
+            "Update the importer in this repo. Do not alter any tests.",
             "In this codebase, update the importer. Do not edit any tests.",
             "שנה במאגר את מיון התוצאות. השאר את הבדיקות הקיימות ללא שינוי.",
             "עדכן במאגר את התצוגה. השאר את מצב הלילה כברירת מחדל ואת הבדיקות ללא שינוי.",
@@ -888,6 +1033,8 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
         for request in (
             "Update the parser in this repo without editing any files.",
             "Update the parser in this repo. Do not edit test.py or any other files.",
+            "Fix the parser in this repository. Don't touch the tests or source code.",
+            "Fix the parser in this repository. Don't touch any files.",
             "Update the parser in this repo. Do not edit tests.py or any other files.",
             "Update the parser in this repo. Do not edit tests. Do not change any files.",
             "Update the parser in this repo. Never write anything. Do not edit tests.",
@@ -933,6 +1080,140 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             "Update this repository. Do not change anything. Edit only view.js and keep data.js unchanged.",
         ):
             self.assertTrue(delivery_intent(prompt).discussion)
+
+    async def test_check_then_repair_keeps_repository_scope_and_global_vetoes(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import explicitly_read_only_check, repository_constraints
+
+        async def route(prompt, mode):
+            with patch("backend.strategy_routing._classify", return_value=(("repair", "repository"), None, None)):
+                return await select_strategy(ConversationMessage(prompt=prompt, mode=mode),
+                                             {"artifact": None, "recent": []},
+                                             gateway=None, capacity=None, limits=None)
+
+        for mode in ("auto", "repository"):
+            for prompt, paths in (
+                ("Please run tests on the current repo and fix any failures without modifying the tests. "
+                 "Show me a diff.", ()),
+                ("תריץ את הבדיקות בריפו ותתקן את מה שנכשל, בלי לשנות את הבדיקות. תראה לי את הדיף.", ()),
+                ("Run the original tests in this repository first, then repair lib/items.py. Never edit tests.",
+                 ("lib/items.py",)),
+                ("Run tests in the repository before editing, then fix the parser. Do not modify the tests.", ()),
+                ("הרץ את הבדיקות המקוריות במאגר לפני השינוי ואז תקן את שגיאת העיגול. אל תשנה בדיקות.", ()),
+                ("תריצי את הבדיקות בריפו לפני העריכה. תקני את הטעות בדוח. אל תשני את הבדיקות.", ()),
+                ("הרץ את הבדיקות במאגר הזה. תקן את החישוב בקובץ amounts.py. אל תשנה את הבדיקות.",
+                 ("amounts.py",)),
+            ):
+                with self.subTest(prompt=prompt, mode=mode):
+                    selected = await route(prompt, mode)
+                    self.assertFalse(explicitly_read_only_check(prompt))
+                    self.assertEqual((selected.mode, selected.intent, selected.blocker),
+                                     ("repository", "edit" if mode == "auto" else None,
+                                      "workspace_required" if mode == "auto" else None))
+                    scope = repository_constraints(prompt)
+                    self.assertTrue(scope.baseline)
+                    self.assertEqual(scope.only, paths)
+                    self.assertFalse(scope.blocked)
+
+            for prompt in (
+                "Run tests in this repo without modifying the tests.",
+                "Run the tests in this repo before editing. Do not change anything.",
+                "Run tests in this repo before editing, then review the report. Never edit the tests.",
+                "הרץ את הבדיקות במאגר לפני התיקון ואז תקן את החישוב. אל תשנה את הקוד.",
+                "Run tests on the current repo and fix any failures. Do not change anything.",
+                "Run tests in this repo and fix the issue. Tests only.",
+                "Run the tests in this repo and fix the bug. Only run tests. Do not modify tests.",
+                "Run the tests in this repo. Do not change tests or source files.",
+                "הרץ את הבדיקות במאגר הזה בלי לשנות שום דבר.",
+                "תריץ את הבדיקות בריפו ותתקן את התקלה. רק בדיקות.",
+                "תריץ את הבדיקות בריפו ותתקן את החישוב. בדיקות בלבד. אל תשנה את הבדיקות.",
+                "תריץ את הבדיקות בריפו ותתקן את מה שנכשל. אל תשנה את הקוד.",
+            ):
+                with self.subTest(prompt=prompt, mode=mode):
+                    self.assertTrue(explicitly_read_only_check(prompt))
+                    self.assertEqual((await route(prompt, mode)).intent, "test")
+
+            for prompt in (
+                "Run the tests in this repo and fix only the tests. Never edit tests.",
+                "Run tests in this repository. Fix the parser if I approve. Do not edit tests.",
+                "Run tests in this repository and fix the parser after the review. Do not edit tests.",
+                "Run tests in this repository and repair tests/test_data.py. Preserve tests.",
+                "Run tests in this repository and repair ../outside.py.",
+                "Run tests in this repository and repair a.py or b.py. Preserve tests.",
+                "Run tests in this repository and fix lib/items.py. Leave lib/items.py unchanged.",
+                "Run tests in this repo. Fix the counter? Without modifying tests.",
+                "Run tests on this repo. Fix the parser in another repository. Do not edit tests.",
+                'Run tests in this repo and explain "fix the parser". Do not edit tests.',
+                "הרץ את הבדיקות במאגר הזה ותקן את הקוד. המתן לאישור שלי. אל תשנה את הבדיקות.",
+            ):
+                with self.subTest(prompt=prompt, mode=mode):
+                    selected = await route(prompt, mode)
+                    self.assertTrue(selected.mode == "auto" or selected.intent == "test" or
+                                    selected.blocker == "discussion_requested", selected)
+
+    async def test_numeric_result_bounds_do_not_cancel_a_scoped_repository_edit(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+        from orchestration.delivery_intent import repository_constraints
+
+        context = {"artifact": None, "recent": ["Only acknowledge the proposed rule for now."]}
+        for prompt, paths, body in (
+            ("עדכן את החיוב במאגר. הפחת את הזיכוי ואל תרד מתחת לאפס. שמור על הבדיקות.", (), None),
+            ("תקן את המאזן בריפו. התוצאה לא תרד מתחת ל־5. שמור על הבדיקות.", (), None),
+            ("תקן את מדד האיכות בריפו. הערך לא יעלה מעל 100. שמור על הבדיקות.", (), None),
+            ("תקן את החישוב במאגר. הפונקציה מקבלת מספר שלם לא שלילי. שמור על הבדיקות.", (), None),
+            ("עדכן את המדד בריפו. הקלטים שלמים ולא שליליים. השאר את הבדיקות ללא שינוי.", (), None),
+            ("Repair the score in this repository. Deduct the penalty but don't go below zero. Preserve tests.", (), None),
+            ("Fix the average in stats.py. Never let the result rise above 8.5. Preserve tests.", ("stats.py",), None),
+            ("Fix only scale in plot.py. Do not go below 0.25. Keep tests unchanged.", ("plot.py",), "scale"),
+        ):
+            with self.subTest(prompt=prompt), patch("backend.strategy_routing._classify") as classify:
+                choice = await select_strategy(ConversationMessage(prompt=prompt), context,
+                                               gateway=None, capacity=None, limits=None)
+                classify.assert_not_called()
+                self.assertEqual((choice.mode, choice.intent, choice.blocker),
+                                 ("repository", "edit", "workspace_required"))
+                scope = repository_constraints(prompt)
+                self.assertTrue(scope.scoped)
+                self.assertFalse(scope.blocked)
+                self.assertEqual((scope.only, scope.body_only), (paths, body))
+
+    async def test_numeric_bounds_cannot_grant_edit_authority_or_hide_another_veto(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+
+        context = {"artifact": {"mode": "repository"}, "recent": ["Update the calculation in this repository."]}
+        he = "עדכן את המאזן בריפו. שמור על הבדיקות. "
+        en = "Update the score in this repository. Preserve tests. "
+        for prompt in (
+            "אל תרד מתחת לאפס. שמור על הבדיקות.",
+            '"Update the score in this repository." Do not go below zero. Preserve tests.',
+            "הסבר איך לתקן את הסכום במאגר. התוצאה לא תרד מתחת ל־5. שמור על הבדיקות.",
+            he + "אל תרד מתחת לאפס. אל תשנה קבצים.",
+            he + "התוצאה לא תרד מתחת ל־5. רק הסבר.",
+            he + "מספר הקבצים לא יעלה מעל 2.",
+            he + "מבחינת קבצים, אל תעלה מעל 5.",
+            he + "אל תרד מתחת למגבלה.",
+            he + "הקלט הוא מספר לא שלילי, לא לערוך את הקובץ.",
+            he + "הקלטים שלמים ולא שליליים. לא לשנות.",
+            he + "הקלטים לא שליליים. בלי אישור.",
+            he + "הקלטים לא לעריכה.",
+            "הקלט הוא מספר לא שלילי. שמור על הבדיקות.",
+            en + "Never go below zero. Wait for my confirmation.",
+            en + "Do not change any files. Never let the result rise above 8.5.",
+            en + "Never go above 2 files.",
+            en + "For the number of changes: never go above 3.",
+            en + 'Do not go below "5".',
+            en + "Do not go below 4 or edit the adapter.",
+        ):
+            with self.subTest(prompt=prompt), patch("backend.strategy_routing._classify",
+                                                    return_value=(("edit", "current"), None, None)):
+                for mode in ("auto", "repository"):
+                    choice = await select_strategy(ConversationMessage(prompt=prompt, mode=mode), context,
+                                                   gateway=None, capacity=None, limits=None)
+                    self.assertEqual(choice.mode, mode)
+                    self.assertEqual(choice.blocker, "discussion_requested" if mode == "repository" else None)
 
     async def test_repository_constraints_resolve_only_local_unambiguous_test_references(self):
         from backend.schemas import ConversationMessage
@@ -1177,6 +1458,35 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
                     if answer in ("122", None):
                         self.assertEqual(sum(event["kind"] == "browser.observed" for event in events), 1)
                 self.assertEqual([call["expected"] for call in calls], [None, "123"])
+
+    async def test_standalone_answer_format_needs_no_software_classification(self):
+        from backend.schemas import ConversationMessage
+        from backend.strategy_routing import select_strategy
+
+        async def strategy(prompt):
+            return await select_strategy(ConversationMessage(prompt=prompt),
+                                         {"artifact": None, "recent": []},
+                                         gateway=None, capacity=None, limits=None)
+
+        with patch("backend.strategy_routing._classify", return_value=(("other", "none"), None, None)) as classify:
+            for prompt in ("Which planet has the largest radius? One short sentence.",
+                           "מה מגדיר משולש? בשורה אחת.",
+                           "The team had a rough week. Write a warm message of at most 21 words.",
+                           "החבר שלי עובר דירה. נסח לו הודעה קצרה שתשמח אותו."):
+                with self.subTest(prompt=prompt):
+                    classify.reset_mock()
+                    self.assertEqual((await strategy(prompt)).mode, "auto")
+                    classify.assert_not_called()
+            # An answer-length request cannot suppress an actual work order.
+            for prompt in ("Which language is this? Build a web app and answer in one sentence.",
+                           "Write a text editor.",
+                           "I have no existing project. Write an email parser for our clients.",
+                           "Compose a message scheduler.",
+                           "תבנה לי אתר לסדנה. נסח לי תשובה קצרה."):
+                with self.subTest(prompt=prompt):
+                    classify.reset_mock()
+                    choice = await strategy(prompt)
+                    self.assertTrue(classify.called or choice.mode in {"application", "engineering", "repository"})
 
     async def test_invalid_intent_response_has_a_separate_inference_receipt(self):
         candidates = iter(["{}", "The fictional task stays in chat."])

@@ -678,6 +678,44 @@ details.plan-criteria > summary,
   color: var(--sea);
   background: var(--soft);
 }
+.chat-step-strip:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  gap: .4rem;
+  max-width: 100%;
+  font-size: .79rem;
+  color: var(--muted);
+}
+.chat-step {
+  display: inline-flex;
+  align-items: center;
+  gap: .22rem;
+  min-width: 0;
+  white-space: nowrap;
+}
+.chat-step .visually-hidden { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+.chat-step bdi { overflow: hidden; text-overflow: ellipsis; }
+.chat-step + .chat-step::before {
+  content: "";
+  flex: 0 0 .8rem;
+  border-block-start: 1px solid var(--line);
+  margin-inline-end: .15rem;
+}
+.chat-step[data-state="completed"] { color: var(--success); }
+.chat-step:is([data-state="failed"],[data-state="blocked"]) { color: var(--danger); }
+.chat-step[aria-current] { color: var(--sea); font-weight: 700; }
+.chat-step[aria-current] bdi {
+  padding: .1rem .38rem;
+  background: var(--soft);
+  border-radius: .45rem;
+}
+@media (max-width: 600px) {
+  .chat-step-strip:not([hidden]) { flex-basis: 100%; gap: .32rem; font-size: .75rem; }
+  .chat-step { gap: .12rem; }
+  .chat-step + .chat-step::before { display:none; }
+}
 details.plan-criteria .plan-check-title {
   display: inline-flex;
   align-items: center;
@@ -738,13 +776,13 @@ details.plan-criteria .plan-check-title::after,
 .chat-run-details[open] > summary { border-end-start-radius: 0; border-end-end-radius: 0; }
 .chat-plan-body {
   border-block-start: 1px solid var(--line);
-  max-block-size: min(19rem, 38dvh);
+  max-block-size: min(15rem, 29dvh);
   overflow: auto;
   scrollbar-gutter: stable;
   padding: .6rem clamp(.65rem, 2vw, .9rem);
 }
 .chat-plan-body:focus-visible { outline-offset: -2px; }
-.chat-plan-body .plan-content { gap: .65rem; }
+.chat-plan-body .plan-content { gap: .45rem; }
 .chat-plan-body .plan-steps > li:not(:last-child) { padding-block-end: .55rem; }
 .chat-plan-body :is(.plan-run-metadata, .plan-step-metadata) {
   margin-block-start: .25rem;

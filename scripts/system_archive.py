@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+import fcntl
 from hashlib import sha256
 import json
 import os
@@ -15,7 +16,7 @@ from backend.runtime import InstanceLock
 from execution.app_runtime import CATALOG
 from execution.app_schema import AppStore
 from execution.broker import broker_lease
-from execution.engineering_revisions import DATABASE as ENGINEERING_REVISIONS
+from execution.engineering_revisions import DATABASE as ENGINEERING_REVISIONS, MAX_REVISIONS, service_lease_name
 from execution.protocol import SHA
 from execution.workspace_git import worktree_name
 from scripts import archive
@@ -233,8 +234,53 @@ def _clear_pending_candidates(projects):
             _sync(index)
 
 
+def _marker_identity(info):
+    return info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+def _broker_markers(source, target):
+    """Check service activity before copying SQLite, under the exclusive broker lease."""
+    markers = {}
+    parent = os.open(source, archive.DIR)
+    try:
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                port = entry.name == "preview-port"
+                if not port and not re.fullmatch(r"service-lease-[0-9a-f]{64}", entry.name):
+                    continue
+                if len(markers) >= MAX_REVISIONS + 1:  # At most one lock per revision and one port.
+                    raise ValueError("Too many broker markers")
+                original = entry.stat(follow_symlinks=False)
+                archive._regular(original)
+                with archive._read_member(parent, entry.name) as (stream, info):
+                    if _marker_identity(info) != _marker_identity(original):
+                        raise ValueError("Broker marker changed during snapshot")
+                    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+                        raise PermissionError("Broker markers must be private owner files")
+                    if port:
+                        data = stream.read(7)
+                        if len(data) != info.st_size or not re.fullmatch(rb"[1-9][0-9]{0,4}\n", data) or int(data) > 65535:
+                            raise ValueError("Invalid retained preview port")
+                        _write(target / entry.name, data)
+                    else:
+                        if info.st_size:
+                            raise ValueError("Invalid service lease storage")
+                        # New claims need a shared broker lock. Once this probe
+                        # succeeds no service can start until recovery is done.
+                        try:
+                            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            raise RuntimeError("Stop every live private service before taking a cold backup") from None
+                    markers[entry.name] = _marker_identity(info)
+    finally:
+        os.close(parent)
+    return markers
+
+
 def _broker_copy(source, target):
     target.mkdir(mode=0o700)
+    markers = _broker_markers(source, target)
+    leases = markers.keys() - {"preview-port"}
     revisions = {ENGINEERING_REVISIONS + suffix for suffix in ("", *SIDECARS)}
     if os.path.lexists(source / ENGINEERING_REVISIONS):
         database = source / ENGINEERING_REVISIONS
@@ -242,13 +288,23 @@ def _broker_copy(source, target):
         destination = target / ENGINEERING_REVISIONS
         destination.touch(mode=0o600, exist_ok=False)
         with closing(_db(database, "ro")) as src, closing(sqlite3.connect(destination)) as dst:
+            if leases:
+                rows = src.execute("SELECT project, conversation, revision FROM engineering_revisions LIMIT ?",
+                                   (MAX_REVISIONS,))
+                leases.difference_update(service_lease_name(*row) for row in rows)
             src.backup(dst)
             dst.execute("PRAGMA journal_mode=DELETE")
         _sync(destination)
     else:
         revisions.clear()
+    if leases:
+        raise ValueError("Unrecognized service lease for a missing revision")
     for part in source.iterdir():
         if part.name in revisions:
+            continue
+        if part.name in markers:
+            if _marker_identity(part.lstat()) != markers.pop(part.name):
+                raise ValueError("Broker marker changed during snapshot")
             continue
         if part.name not in COMPONENTS:
             raise ValueError("Unrecognized broker root entry; select the dedicated broker state directory")
@@ -256,6 +312,8 @@ def _broker_copy(source, target):
             _app_databases(part, target / part.name)
         else:
             archive._workspace(part, target / part.name, keep_executable=True)
+    if markers:
+        raise ValueError("Broker marker disappeared during snapshot")
     _clear_pending_candidates(target / "projects")
     _git_refs(target / "projects", source)
     archive._sync_directory(target)

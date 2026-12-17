@@ -145,6 +145,53 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertEqual(items[0]["reference"], f"memory:{record['id']}@1")
         self.assertLessEqual(len(items[0]["excerpt"].encode()), 520)
         self.assertIn(fact, run["result"]["sources"][0]["text"])
+        self.assertTrue(items[0]["truncated"])
+        self.assertTrue(run["result"]["sources"][0]["truncated"])
+
+    def test_clipped_identifiers_stay_passages_in_both_project_and_shared_memory(self):
+        field = "Northwest greenhouse humidity sensor calibration label"
+        prefix = f"The {field} is "
+        identifier = "GR-" + "da37be80" * 10
+        body = prefix + identifier
+        title = "Calibration sheet for the greenhouse monitoring network"
+        self.create(title=title, content=body, key="")
+        service = self.app.state.memory
+        evidence = service.evidence
+        with patch.object(service, "shared_knowledge") as shared:
+            shared.includes.side_effect = lambda project: project == "two"
+            shared.lookup.return_value = ([dict(id="calibration", version=1, kind="document", title=title,
+                                                body=body, provenance={"source_id": "technical-manual"})], None)
+            for project, scope in (("one", "project"), ("two", "shared")):
+                with self.subTest(scope=scope):
+                    goal = f"Search the {scope} notes for the {field}. Return only the identifier."
+                    _, _, full = self.finished_turn(project, goal, mode="auto")
+                    result = full["result"]
+                    self.assertEqual(result["answer"], identifier)
+                    self.assertEqual(result["verification"]["basis"], "recorded_evidence")
+                    self.assertNotIn("truncated", result["sources"][0])
+                    item, = result["memory"]["items"]
+                    self.assertNotIn("truncated", item)
+
+                    # Give the service room for the field and part of its value.
+                    limit = max(450, len(json.dumps(item).encode()) + len(prefix))
+
+                    async def restricted(project, goal, allowance, *, shared_query):
+                        return await evidence(project, goal, min(allowance, limit), shared_query=shared_query)
+
+                    with patch.object(service, "evidence", restricted):
+                        _, _, limited = self.finished_turn(project, goal, mode="auto")
+                    result = limited["result"]
+                    item, = result["memory"]["items"]
+                    source, = result["sources"]
+                    self.assertTrue(item["excerpt"].startswith(prefix))
+                    self.assertGreater(len(item["excerpt"]), len(prefix))
+                    self.assertLess(len(item["excerpt"]), len(body))
+                    self.assertLessEqual(len(json.dumps([item], separators=(",", ":")).encode()), limit)
+                    self.assertEqual(source["text"], item["excerpt"])
+                    self.assertNotEqual(result["answer"], item["excerpt"][len(prefix):])
+                    self.assertNotIn("basis", result["verification"])
+                    self.assertTrue(item["truncated"])
+                    self.assertTrue(source["truncated"])
 
     def test_quick_save_quote_only_message_preserves_passage_and_comment(self):
         path, messages, _ = self.finished_turn("one", "", replies=[{"quote": "First paragraph", "comment": "Keep it"}])
@@ -154,6 +201,79 @@ class ProjectMemoryTests(unittest.TestCase):
         self.assertEqual(saved["content"], "First paragraph\n\nKeep it")
         hits = self.call("GET", self.base + "?q=paragraph")["items"]
         self.assertEqual(hits[0]["label"], "quoted passage")
+        _, _, run = self.finished_turn("one", "What was the first paragraph?")
+        item, = run["result"]["memory"]["items"]
+        self.assertEqual((item["label"], item["trust"]), ("quoted passage", "untrusted"))
+        # A complete indexed section can still omit part of the saved message.
+        self.assertEqual(item["excerpt"], "First paragraph")
+        self.assertTrue(item["truncated"])
+        self.assertEqual(run["result"]["sources"][0]["trust"], "untrusted")
+        self.assertEqual(self.call("GET", self.base + "/" + saved["id"])["trust"], "user_recorded")
+
+    def test_repeated_model_assumptions_do_not_crowd_out_matching_user_input(self):
+        source = self.create(title="Dispatch", content="The Baltic dispatch frequency is 23 kHz.", key="")
+        for index in range(5):
+            self.app.state.memory.knowledge.create(
+                "one", category="decision", trust="model_assumption", title="Baltic dispatch target frequency",
+                content=f"The target dispatch frequency for Baltic is {170 + index} kHz.",
+                evidence_key="", model_context=True, actor="operator")
+        _, _, run = self.finished_turn("one", "What is the Baltic dispatch target frequency?")
+        items = run["result"]["memory"]["items"]
+        self.assertEqual(items[0]["id"], source["id"])
+        self.assertLessEqual(len(items), 4)
+        _, _, previous = self.finished_turn("one", "What did you suggest for the Baltic dispatch target frequency?")
+        self.assertEqual(previous["result"]["memory"]["items"][0]["trust"], "model_assumption")
+
+    def test_auto_limits_prior_project_search_hints_and_drops_stale_assumptions_on_reassessment(self):
+        self.create(title="Saffron", content="Saffron has four wings.", key="")
+        self.app.state.memory.knowledge.create(
+            "one", category="decision", trust="model_assumption", title="Saffron",
+            content="Saffron has twenty wings.", evidence_key="", model_context=True, actor="operator")
+        for prompt, expected in (("Tell me more.", {"user_recorded", "model_assumption"}),
+                                 ("Explain refraction.", set()),
+                                 ("Correction: Saffron has seven wings.", {"user_recorded"}),
+                                 ("New topic: describe Saffron.", {"user_recorded"})):
+            with self.subTest(prompt=prompt):
+                path, _, _ = self.finished_turn("one", "Our topic is Saffron.", mode="auto")
+                run = self.call("POST", path + "/messages", {"prompt": prompt, "mode": "auto"}, status=202)
+                route = path + "/runs/" + run["id"]
+                self.client.get(route + "/stream", headers=self.headers["OPERATOR"]).raise_for_status()
+                result = self.call("GET", route)
+                self.assertEqual(result["status"], "completed", result.get("error"))
+                items = result["result"].get("memory", {}).get("items", [])
+                self.assertEqual({item["trust"] for item in items}, expected)
+
+    def test_auto_retains_a_recent_fact_among_many_earlier_topic_matches(self):
+        gateway = self.app.state.integrations.gateway
+        original = gateway.generate
+        for earlier, change, question in (
+            ("The Linden exhibit fabric is cotton.", "Linden now uses linen.",
+             "What is the fabric for the Linden exhibit?"),
+            ("החומר לפסל בנחלון הוא עץ.", "תיקון: בנחלון משתמשים בזכוכית.",
+             "מה החומר לפסל בנחלון?"),
+        ):
+            with self.subTest(question=question):
+                prompts = [f"{earlier} ({i})" for i in range(17)]
+                prompts += ["The lobby opens at noon.", change, *(f"Sketch {i}." for i in range(8))]
+                path, _, _ = self.finished_turn("one", prompts[0], mode="auto")
+                observed = []
+
+                async def capture(**kwargs):
+                    if kwargs["prompt"].startswith("{"):
+                        data = json.loads(kwargs["prompt"])
+                        if data.get("task") == question:
+                            observed.extend(row["content"] for row in data["conversation"])
+                    return await original(**kwargs)
+
+                with patch.object(gateway, "generate", capture):
+                    for prompt in [*prompts[1:], question]:
+                        run = self.call("POST", path + "/messages", {"mode": "auto", "prompt": prompt}, status=202)
+                        route = path + "/runs/" + run["id"]
+                        self.client.get(route + "/stream", headers=self.headers["OPERATOR"]).raise_for_status()
+                        self.assertEqual(self.call("GET", route)["status"], "completed")
+                self.assertIn(change, observed)
+                self.assertIn(prompts[16], observed)
+                self.assertLess(observed.index(prompts[16]), observed.index(change))
 
     def edit(self, row, **changes):
         payload = {key: row[key] for key in ("title", "content", "key", "status", "model_context")}
@@ -396,6 +516,138 @@ class ProjectMemoryTests(unittest.TestCase):
 
 
 class ContinuityTransportTests(unittest.TestCase):
+    def test_reassessment_and_continuation_scope_use_the_current_request(self):
+        from orchestration.adaptive import _context, history_scope, uses_prior_topic
+
+        rows = [{"role": "user", "content": "Keep my annual budget private."},
+                {"role": "assistant", "content": "Use quarterly installments."},
+                {"role": "user", "content": "יש באולם 20 מקומות."},
+                {"role": "assistant", "content": "יש 32 מקומות."}]
+        for goal in ("New unrelated question: do identical twins have the same fingerprints?",
+                     "נושא חדש: איך מזהים אותו צבע במסכים שונים?"):
+            self.assertEqual(history_scope(goal), "fresh")
+            self.assertEqual(_context(rows, goal), [])
+            self.assertFalse(uses_prior_topic(goal))
+        for goal in ("תיקון: יש 15 מקומות.", "Recalculate that."):
+            context = _context(rows, goal)
+            self.assertIn(rows[-2], context)
+            self.assertTrue(all(row["role"] == "user" for row in context))
+            self.assertFalse(uses_prior_topic(goal))
+        for goal in ("Continue.", "אפשר להסביר את זה?", "Translate your previous answer."):
+            self.assertTrue(uses_prior_topic(goal))
+            self.assertEqual(_context(rows, goal), rows[-2:])
+        self.assertNotIn(rows[0], _context(rows, "Explain lunar eclipses."))
+        self.assertIn(rows[0], _context(rows, "What was my annual budget?"))
+
+    def test_short_updates_and_replies_keep_the_matching_parent_topic(self):
+        from orchestration.adaptive import _context
+        from memory.passages import PassageQuery
+
+        history = [{"role": "user", "content": "הספרייה פתוחה משמונה עד עשר."},
+                   {"role": "assistant", "content": "רשמתי."},
+                   {"role": "user", "content": "תיקון: עד שבע."},
+                   {"role": "assistant", "content": "הבנתי."},
+                   {"role": "user", "content": "Which paint should we use in the Arco room?"},
+                   {"role": "assistant", "content": "Light blue."},
+                   {"role": "user", "content": "We need 26 chairs."},
+                   {"role": "assistant", "content": "OK."},
+                   {"role": "user", "content": "Correction: 21."},
+                   {"role": "assistant", "content": "Understood."},
+                   {"role": "user", "content": "Other topic."},
+                   {"role": "assistant", "content": "What would you like to discuss?"}]
+        goal = "מה שעות הפתיחה לספרייה?"
+        context = _context(history, goal)
+        self.assertIn(history[0], context)
+        self.assertIn(history[2], context)
+        self.assertNotIn(history[8], context)
+        self.assertEqual(PassageQuery(goal).priority(history)[0], 2)
+        goal = "What did you recommend for the Arco room?"
+        self.assertIn(history[5], _context(history, goal))
+        self.assertEqual(PassageQuery(goal).priority(history)[0], 5)
+        self.assertIn(history[0], _context(history, "מה כתבתי קודם?"))
+        sequence = [*history[4:6], {"role": "user", "content": "Tell me more."},
+                    {"role": "assistant", "content": "It would look good."}]
+        self.assertEqual(_context(sequence, "Can you explain this?"), sequence)
+        self.assertEqual(_context(sequence, "Remind me what we discussed about the Arco room."), sequence)
+
+    def test_only_completed_turns_bind_current_and_compacted_context_with_scoped_first_reference(self):
+        from orchestration.adaptive import _context
+
+        with closing(Store(":memory:")) as db:
+            chats = db.conversations
+            chat, other = [chats.create_conversation("default", title, actor="operator")["id"]
+                           for title in ("Thread", "Separate")]
+
+            def turn(prompt, answer=None, conversation=chat):
+                run = chats.create_run("default", conversation, prompt, "auto", 6000, actor="operator")["id"]
+                chats.start(run)
+                if answer:
+                    chats.finish(run, "completed", result={"answer": answer})
+                else:
+                    chats.finish(run, "cancelled")
+                return run
+
+            turn("Room", "Unrelated private reply", other)
+            turn("Room is Iris.", "First reply in scope.")
+            turn("Correction: Room is Rose.")
+            check = turn("What is the room?", "Iris.")
+            self.assertEqual([r["content"] for r in chats.context(chat, check)],
+                             ["Room is Iris.", "First reply in scope."])
+            for i in range(12):
+                turn(f"Item {i}", f"Reply {i}.")
+            target = turn("What is the corrected room?", "Iris.")
+            archived = compact(db, chat, target)
+            self.assertIn("Room is Iris.", [row["text"] for row in archived["excerpts"]])
+            self.assertNotIn("Rose", json.dumps(archived))
+            for i in range(80):
+                turn(f"Topic {i}", f"Comment {i}.")
+            for goal, role, expected in (("Repeat your first answer.", "assistant", "First reply in scope."),
+                                         ("מה הייתה ההודעה הראשונה שלי?", "user", "Room is Iris.")):
+                current = turn(goal, "Done.")
+                history = [{"role": "compacted", "content": json.dumps(compact(db, chat, current))},
+                           *chats.context(chat, current)]
+                context = _context(history, goal)
+                self.assertIn((role, expected), [(r["role"], r["content"]) for r in context])
+                self.assertNotIn("Unrelated private reply", json.dumps(history))
+                self.assertNotIn("Done.", json.dumps(_context(
+                    [{"role": "compacted", "content": json.dumps(compact(db, chat, target))}], goal)))
+
+    def test_long_thread_recovers_user_and_short_correction_among_repeated_model_guesses(self):
+        from orchestration.adaptive import _context, history_scope
+
+        with closing(Store(":memory:")) as db:
+            chats = db.conversations
+            chat = chats.create_conversation("default", "Thread", actor="operator")["id"]
+
+            def turn(prompt, answer):
+                run = chats.create_run("default", chat, prompt, "auto", 6000, actor="operator")["id"]
+                chats.start(run)
+                chats.finish(run, "completed", result={"answer": answer})
+                return run
+
+            def history(goal):
+                current = turn(goal, "Done.")
+                user_only = history_scope(goal) == "user"
+                digest = compact(db, chat, current, user_only=user_only)
+                recent = chats.context(chat, current, user_only=user_only)
+                if user_only:
+                    self.assertTrue(all(item["role"] == "user" for item in digest["excerpts"]))
+                rows = _context([{"role": "compacted", "content": json.dumps(digest)}, *recent], goal)
+                return [row["content"] for row in rows]
+
+            turn("The Baltic dispatch frequency is 23 kHz.", "OK.")
+            turn("Correction: 24 kHz.", "OK.")
+            turn("What paint should we use in the Arco room?", "Light blue.")
+            for i in range(22):
+                turn(f"Record {i}.", f"The project target dispatch frequency for Baltic is {170 + i} kHz.")
+            selected = history("What is the project target dispatch frequency for Baltic?")
+            self.assertIn("The Baltic dispatch frequency is 23 kHz.", selected)
+            self.assertIn("Correction: 24 kHz.", selected)
+            self.assertIn("Light blue.", history("What did you recommend for the Arco room?"))
+            recalled = history("Which Baltic dispatch frequency did I specify?")
+            self.assertIn("Correction: 24 kHz.", recalled)
+            self.assertFalse(any("target dispatch frequency for Baltic is" in value for value in recalled))
+
     def test_chat_retains_old_bilingual_requirements_and_scoped_correction(self):
         for first, correction, question in (
             ("Appendix. " * 173 + "Requirement: the Alpha artifact is alpha-old.js. " + "Appendix. " * 30

@@ -333,6 +333,24 @@
 .integration-layout label:has(> input[type="checkbox"]) + .muted {
   margin-block-start: .65rem;
 }
+.integration-layout .chat-link-policy {
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+  background: var(--surface);
+}
+.chat-link-policy legend {
+  color: var(--heading);
+  font-weight: 700;
+  padding-inline: var(--space-2);
+}
+.chat-link-policy p.muted {
+  margin: 0 var(--space-2);
+}
+.chat-link-policy p + label {
+  margin-block-start: var(--space-4);
+}
 .schedule-confirm,
 .memory-confirmation {
   background: var(--danger-bg);

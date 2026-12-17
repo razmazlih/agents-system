@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -321,6 +323,7 @@ class ContainerSandbox:
         self.image, self.engine, self.profile = image, engine, profile
         self.memory_mib = 768 if profile in {"web", "browser"} else 512
         self.pids = 128 if profile in {"web", "browser"} else 64
+        self._observed_locks = {}
         self.socket_path = None
         if engine == "docker":
             if socket_path is None:
@@ -352,12 +355,12 @@ class ContainerSandbox:
             raise _fail("invalid_command", "Command is outside the configured execution profile")
         if program == "browser" and len(args) == 1:
             try:
-                from .browser import observes_page_reload
+                from .browser import needs_disposable_storage
                 from .browser_driver import BROWSER_DRIVER, STORAGE_BROWSER_DRIVER
             except ImportError:
                 raise _fail("sandbox_unavailable", "The browser runner is unavailable") from None
             check = self._browser_spec(args[0])
-            driver = STORAGE_BROWSER_DRIVER if observes_page_reload(check.model_dump()) else BROWSER_DRIVER
+            driver = STORAGE_BROWSER_DRIVER if needs_disposable_storage(check.model_dump()) else BROWSER_DRIVER
             return ("python3", "-I", "-S", "-B", "-c", driver, args[0])
         if program == "document-parser" and args in (["pdf"], ["docx"]):
             from .document_parser import DRIVER_NAME
@@ -386,6 +389,14 @@ class ContainerSandbox:
         if program == "tsc" and args == ["--noEmit"]:
             return ("tsc", "--noEmit")
         raise _fail("invalid_command", "Command arguments are outside the execution policy")
+
+    def allows_development(self, argv):
+        """Consult the dispatch policy without staging files or starting a job."""
+        try:
+            self._development_command(argv)
+        except (SandboxError, OSError):
+            return False
+        return True
 
     def _development_command(self, argv):
         if (not isinstance(argv, tuple) or not 1 <= len(argv) <= 8
@@ -541,6 +552,52 @@ class ContainerSandbox:
         """Verify the local engine policy and installed image without starting a container."""
         with tempfile.TemporaryDirectory(prefix="relay-engine-") as config:
             self._preflight(self._engine_env(config), time.monotonic() + 10, None)
+
+    def has_web_lock(self, profile, cancel=None):
+        """Check one application-owned file in the pinned image before offering its toolchain.
+
+        No container start, user files, caller-defined paths, mounts or archive extraction.
+        Successful checks on immutable images can be reused. The build still checks its lock.
+        """
+        from .web_builds import BUILDS, ROOT
+        spec = BUILDS.get(profile)
+        if not spec or not self.allows_development(spec.build):
+            return False
+        expected = (ROOT / spec.lockfile).read_bytes()
+        key = (self.image, spec.image_lock)
+        if self._observed_locks.get(key) == expected:
+            return True
+        name = "relay-exec-" + uuid.uuid4().hex
+        with tempfile.TemporaryDirectory(prefix="relay-engine-") as config:
+            deadline = time.monotonic() + 10
+            env = self._engine_env(config)
+            image_env = self._preflight(env, deadline, cancel)
+            try:
+                self._checked(self._cli(env, self._container_args(name, 1), deadline, cancel),
+                              "Could not inspect the web toolchain")
+                self._require_container(env, name, deadline, cancel, image_env, stopped_image=True)
+                try:
+                    code, payload, _ = self._cli(env, ("cp", name + ":" + spec.image_lock, "-"),
+                                                 deadline, cancel, limit=128 * 1024)
+                except SandboxError as exc:
+                    if exc.code in {"sandbox_output_limit", "sandbox_timeout"}:
+                        return False
+                    raise
+            finally:
+                self._cleanup(env, name)
+        if code:
+            return False
+        try:
+            with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
+                item, = archive.getmembers()
+                if (item.name not in (spec.lockfile, "./" + spec.lockfile) or item.type != tarfile.REGTYPE
+                        or item.sparse is not None
+                        or item.size != len(expected) or archive.extractfile(item).read() != expected):
+                    return False
+        except (tarfile.TarError, ValueError, OSError, OverflowError):
+            return False
+        self._observed_locks[key] = expected
+        return True
 
     def _engine_env(self, config):
         if self.engine == "docker":
@@ -737,11 +794,14 @@ class ContainerSandbox:
             return b""
         return heading + output[-(remaining - len(heading)):]
 
-    def _require_container(self, env, name, deadline, cancel, image_env):
+    def _require_container(self, env, name, deadline, cancel, image_env, *, stopped_image=False):
         data = self._checked(self._cli(env, ("container", "inspect", name), deadline, cancel),
                              "Could not inspect the execution sandbox")
         try:
             info, = json.loads(data)
+            if stopped_image and (info["State"]["Running"] is not False
+                                  or info["Image"].removeprefix("sha256:") != self.image.removeprefix("sha256:")):
+                raise ValueError
             mounts = info["Mounts"] or []
             config = info["HostConfig"]
             if (sorted(info["Config"].get("Env") or []) != image_env

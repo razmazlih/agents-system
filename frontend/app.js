@@ -400,12 +400,12 @@ function returnToChat() {
   }
   choose("conversations");
 }
-function chooseProject(next) {
+function chooseProject(next, replace = false) {
   if (next === project) return;
   project = next;
   selected = null;
   routeSubview = page === "intelligence" ? intelligenceState.get(project)?.subview ?? null : null;
-  writeRoute(currentRoute());
+  writeRoute(currentRoute(), replace);
   render();
   focusDestination();
 }
@@ -471,6 +471,26 @@ function render() {
       chooseProject, rail, titleSlot, historyRail, closeDrawer, openSidebar, isSessionCurrent: () => session === state.session,
       routeConversation: (replace = false) => { if (session === state.session && project === state.project && page === "conversations") writeRoute(currentRoute(),replace); },
       saved: conversationState.get(project),
+      projectLabel: shell.querySelector(".header-project bdi"),
+      openQuickStart() {
+        const inbox = conversationState.get("default") ?? {};
+        inbox.conversation = null;
+        conversationState.set("default", inbox);
+        chooseProject("default");
+      },
+      openStartedProject(next, id, draft) {
+        if (session !== state.session || state.project !== "default" || next !== "quick-" + id) return;
+        const prior = conversationState.get(state.project);
+        const selected = page === "conversations" && project === state.project && prior?.conversation === id;
+        const target = conversationState.get(next) ?? {};
+        const drafts = target.drafts ??= new Map();
+        if (!drafts.has(id)) drafts.set(id, draft);
+        if (selected || target.conversation === undefined) target.conversation = id;
+        conversationState.set(next, target);
+        if (prior) forgetHistoryEntry(prior, id);
+        // A late server receipt must not take over an unrelated project or chat.
+        if (selected) chooseProject(next, true);
+      },
     });
   }
   if (page === "agents") agentsPage(view, preferences);

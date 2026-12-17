@@ -90,6 +90,20 @@ def distinct_specialists(registry: AgentRegistry, objectives: tuple[str, ...], c
     return bool(matched)
 
 
+def shared_brief(goal: str, registry: AgentRegistry, objectives: tuple[str, ...]) -> bool:
+    """Keep related short deliverables together unless independent roles are useful.
+
+    The caller excludes memory work. A request to *write* a note never by
+    itself creates a second specialty for retrieving project notes.
+    """
+    if (not 2 <= len(objectives) <= 5 or _PARALLEL.search(goal)
+            or any(len(item) > 300 or item not in goal for item in objectives)):
+        return False
+    specialties = {agent.id for agent in registry.ranked(goal) if agent.id != "memory"
+                   and any(task_affinity(agent, item) for item in objectives)}
+    return len(specialties) < 2
+
+
 def _clause(text: str) -> str:
     cleaned = _LEAD.sub("", text.strip(" \t\r\n,;:."))
     return cleaned.removeprefix("אני רוצה ש").removeprefix("אשמח ש")

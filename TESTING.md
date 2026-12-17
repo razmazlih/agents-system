@@ -113,6 +113,11 @@ Install the locked JavaScript dependencies with `npm ci --prefix tests/browser`.
 
 The test types each request into the authenticated chat UI. It exercises automatic engineering routing, the production broker protocol and browser driver, file-by-file generation, truncation fallback, correction after a failed total check, and delivery links. It independently checks the preview and unedited ZIP contents at 390 and 1280 px. The fixture uses Codex-authored synthetic site bytes and scripted local HTTP responses. Its browser runs on the host against allowlisted fixture bytes. The installed-model gate uses an enforcing OCI engine and evaluates the model's own output. [Installed-model setup and commands](docs/ENGINEERING.md#acceptance)
 
+For the shift tracker the test also checks the revision-bound storage origin and a second opaque
+preview published from the exact ZIP bytes. The stored version must survive reload. Both frames
+must deny access to the parent document. The opaque frame must reject local storage and keep
+the editing, deletion and error paths working in memory.
+
 ## Software delivery and follow-up through Auto
 
 The action engine tests cover interrupted pending work, repeat detection by evidence revision and refusal of unknown operations. Provider tests cover closed native action schemas and structured fallback. Direct broker tests exercise the separate private service lease with an opt-in preinstalled OCI image.
@@ -125,13 +130,13 @@ RELAY_TEST_PRIVATE_SERVICE_IMAGE="$(docker image inspect --format '{{.Id}}' rela
 
 The Relay Next cohort exercises 20 public bilingual tasks through authenticated Auto. It pins a local model digest and an already installed execution image, then grades the exact browser artifact or reviewed repository revision. Each case uses a disposable project and records independent checks, resource blockers and unverified completions. [Commands and matched baseline protocol](docs/validation/relay-next-acceptance.md)
 
-Run the authenticated routing regression and the two-turn scripted expense app. The second command uses an installed Chromium and Node. It sends two Hebrew messages through the normal HTTP endpoint, verifies a calculation failure and its repair through the Unix broker, and independently grades add, edit, delete, totals, reload and search over the downloaded versions at two widths. The host browser runs reviewed fixture bytes only.
+Run the authenticated routing regression and the two-turn scripted expense app. The second command uses installed Chromium and Node. It sends two Hebrew messages through the normal HTTP endpoint, verifies a calculation failure and its repair through the Unix broker, and independently grades add, edit, delete, totals, reload and search over the downloaded versions at two widths. The host browser runs reviewed fixture bytes only. The additional delivery policy checks for storage-isolated previews require the existing networkless execution image. Supply `--socket` if Docker uses another local socket.
 
 The authenticated routing regression also reads the original engineering submission receipt before replaying the same request ID. It checks that the conversation contains one user message and one run before verifying the delivered artifact.
 
 ```sh
 .venv/bin/python -m unittest -v tests.test_auto_delivery_acceptance
-.venv/bin/python -m tests.expenses_delivery_replay --output output/expenses-delivery-replay.json
+.venv/bin/python -m tests.expenses_delivery_replay --image "$RELAY_EXECUTION_IMAGE" --output output/expenses-delivery-replay.json
 ```
 
 On a Mac with Ollama running and the [execution image already installed](docs/ENGINEERING.md#start-the-private-runtime), run this from a clean checkout while the workbench is stopped. It detects the native Relay model selection or first available local chat model. Supply `--model` for a specific installed tag and `--expected-digest` to repeat a run with the same weights.

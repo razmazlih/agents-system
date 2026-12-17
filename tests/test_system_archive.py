@@ -13,7 +13,8 @@ import unittest
 from unittest.mock import patch
 
 from execution.app_runtime import CATALOG
-from execution.broker import Broker
+from execution.broker import Broker, broker_lease
+from execution.delivery import DeliveryService
 from execution.engineering_revisions import EngineeringRevision, EngineeringRevisions
 from execution.protocol import ExecutionError, digest
 from execution.repository_adoption import _SCHEMA, _PENDING_SCHEMA
@@ -118,6 +119,131 @@ class SystemRecoveryTests(unittest.TestCase):
         restored = EngineeringRevisions(self.target / "broker")
         self.assertEqual(restored.read("inventory", chat, revision), release)
         self.assertEqual(restored.database.stat().st_mode & 0o777, 0o600)
+
+    def _service_fixture(self):
+        history = EngineeringRevisions(self.broker)
+        files = {"main.py": b"print('fixture')\n"}
+        identity = ("inventory", "1" * 32)
+        revision = history.retain(*identity, EngineeringRevision(
+            files, files, None, None, {"build_outputs": []}, None))
+        return history, (*identity, revision)
+
+    def test_preserves_port_and_checkpoint_but_never_transfers_a_service_lease(self):
+        history, keys = self._service_fixture()
+        port = self.broker / "preview-port"
+        with patch("execution.delivery._Listener") as listener:
+            listener.return_value.server_port = 41234
+            DeliveryService(port_file=port)._start_listener()
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE items(value TEXT)")
+            checkpoint = db.serialize()
+        lease = history.claim_service(*keys)
+        try:
+            history.save_service_state(*keys, checkpoint)
+            with self.assertRaisesRegex(RuntimeError, "live private service"):
+                self.backup()
+            self.assertFalse(self.bundle.exists())
+        finally:
+            os.close(lease)
+        pin = self.backup()
+        self.assertEqual(system_archive.restore(self.bundle, self.target, pin)["services"], "stopped")
+        self.assertEqual(len(list(self.broker.glob("service-lease-*"))), 1)
+        self.assertEqual(port.read_bytes(), b"41234\n")
+        for broker in (self.bundle / "broker", self.target / "broker"):
+            self.assertEqual(list(broker.glob("service-lease-*")), [])
+            self.assertEqual((broker / port.name).read_bytes(), port.read_bytes())
+            self.assertEqual((broker / port.name).stat().st_mode & 0o777, 0o600)
+        restored = EngineeringRevisions(self.target / "broker")
+        self.assertEqual(restored.read_service_state(*keys), checkpoint)
+        os.close(restored.claim_service(*keys))
+        with patch("execution.delivery._Listener") as listener:
+            reopened = DeliveryService(port_file=self.target / "broker" / port.name)
+            reopened._start_listener()
+            listener.assert_called_once_with(reopened, 41234)
+
+    def test_cold_recovery_excludes_even_a_first_deferred_service_claim(self):
+        history, keys = self._service_fixture()
+        with broker_lease(self.broker, offline=True):
+            with self.assertRaisesRegex(ExecutionError, "cold recovery"):
+                os.close(history.claim_service(*keys))
+            self.assertFalse(list(self.broker.glob("service-lease-*")))
+        with broker_lease(self.broker):
+            lease = history.claim_service(*keys)
+            try:
+                with self.assertRaisesRegex(ExecutionError, "already has a live service"):
+                    os.close(history.claim_service(*keys))
+            finally:
+                os.close(lease)
+            with self.assertRaisesRegex(RuntimeError, "storage is in use"):
+                self.backup()
+
+    def test_refuses_malformed_ports_and_unrecognized_or_nonempty_leases(self):
+        history, keys = self._service_fixture()
+        os.close(history.claim_service(*keys))
+        lease = next(self.broker.glob("service-lease-*"))
+        for name, values in (
+            ("preview-port", (b"", b"0\n", b"01\n", b"65536\n", b"42", b"42\nextra")),
+            ("service-lease-" + "f" * 64, (b"",)),
+            (lease.name + ".tmp", (b"",)),
+            (lease.name, (b"data",)),
+        ):
+            for content in values:
+                with self.subTest(name=name, content=content):
+                    path = self.broker / name
+                    path.touch(mode=0o600)
+                    path.write_bytes(content)
+                    with self.assertRaises(ValueError):
+                        self.backup()
+                    self.assertFalse(self.bundle.exists())
+                    path.unlink()
+
+    def test_rejects_special_linked_or_nonprivate_broker_markers(self):
+        history, keys = self._service_fixture()
+        os.close(history.claim_service(*keys))
+        lease = next(self.broker.glob("service-lease-*"))
+        lease.unlink()
+        for path, content in ((self.broker / "preview-port", b"41234\n"), (lease, b"")):
+            original = self.root / path.name
+            original.touch(mode=0o600)
+            original.write_bytes(content)
+            for kind in ("symlink", "hardlink", "fifo", "mode"):
+                with self.subTest(marker=path.name, kind=kind):
+                    if kind == "symlink":
+                        path.symlink_to(original)
+                    elif kind == "hardlink":
+                        os.link(original, path)
+                    elif kind == "fifo":
+                        os.mkfifo(path, 0o600)
+                    else:
+                        path.touch(mode=0o700)
+                        path.write_bytes(content)
+                    with self.assertRaises((ValueError, OSError)):
+                        self.backup()
+                    self.assertFalse(self.bundle.exists())
+                    self.assertEqual(original.read_bytes(), content)
+                    path.unlink()
+
+    def test_rejects_foreign_owner_and_marker_replacement_during_backup(self):
+        port = self.broker / "preview-port"
+        port.touch(mode=0o600)
+        port.write_bytes(b"41234\n")
+        read_markers = system_archive._broker_markers
+        with patch("scripts.system_archive.os.getuid", return_value=os.getuid() + 1):
+            with self.assertRaisesRegex(PermissionError, "private owner"):
+                read_markers(self.broker, self.root)
+
+        def replace_port(source, target):
+            markers = read_markers(source, target)
+            replacement = self.root / "replacement"
+            replacement.touch(mode=0o600)
+            replacement.write_bytes(b"41235\n")
+            replacement.replace(port)
+            return markers
+
+        with patch.object(system_archive, "_broker_markers", replace_port):
+            with self.assertRaisesRegex(ValueError, "marker changed"):
+                self.backup()
+        self.assertFalse(self.bundle.exists())
 
     def test_orphan_session_refuses_backup_and_pending_review_is_not_transferred(self):
         apps = self.broker / "applications"

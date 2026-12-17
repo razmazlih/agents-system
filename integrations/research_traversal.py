@@ -52,26 +52,32 @@ class Candidate:
 
 class LinkFrontier:
     def __init__(self, query):
-        self.words = discovery_terms(query)
+        # A supplied URL is an address. Its domain and path should not make
+        # otherwise unrelated links on a directory look like strong matches.
+        self.words = discovery_terms(re.sub(r"https?://\S+", " ", query, flags=re.I))
         self.pending = {}
+
+    def score(self, parent, url, label, *, citation_order=None):
+        """Use one navigation score both while collecting a page and before visiting it."""
+        target = urlsplit(url)
+        path = unquote(target.path).replace("-", " ").replace("_", " ")
+        if _NAVIGATION.search(label + " " + path):
+            return 0
+        score = (3 * len(self.words & discovery_terms(label)) + len(self.words & discovery_terms(path))
+                 + bool(_REFERENCE.search(label + " " + path) or re.fullmatch(r"\[?\d{1,3}\]?", label)))
+        if citation_order and url in citation_order:
+            # These references occur in the retrieved article, ordered by their
+            # citation title and the surrounding text of their use in the article.
+            score += max(0, 28 - 4 * citation_order[url])
+        if score and target.hostname == urlsplit(parent).hostname and path.strip("/"):
+            score += 1
+        return score
 
     def offer(self, parent, depth, links, *, citation_order=None):
         if depth >= MAX_LINK_DEPTH:
             return
         for link in links:
-            label = link["title"]
-            target = urlsplit(link["url"])
-            path = unquote(target.path).replace("-", " ").replace("_", " ")
-            if _NAVIGATION.search(label + " " + path):
-                continue
-            score = (3 * len(self.words & discovery_terms(label)) + len(self.words & discovery_terms(path))
-                     + bool(_REFERENCE.search(label + " " + path) or re.fullmatch(r"\[?\d{1,3}\]?", label)))
-            if citation_order and link["url"] in citation_order:
-                # These references occur in the retrieved article, ordered by their
-                # citation title and the surrounding text of their use in the article.
-                score += max(0, 28 - 4 * citation_order[link["url"]])
-            if score and target.hostname == urlsplit(parent).hostname and path.strip("/"):
-                score += 1
+            score = self.score(parent, link["url"], link["title"], citation_order=citation_order)
             if not score:
                 continue
             candidate = Candidate(link["url"], parent, depth + 1, score)
@@ -79,7 +85,7 @@ class LinkFrontier:
             if previous is None or (candidate.score, -candidate.depth) > (previous.score, -previous.depth):
                 self.pending[candidate.url] = candidate
 
-    def pop(self, attempted, *, independent=False, allowed=None):
+    def pop(self, attempted, *, independent=False, allowed=None, preferred=None):
         choices = (item for url, item in self.pending.items() if url not in attempted
                    and (allowed is None or url in allowed and item.depth == 1))
         attempted_hosts = {urlsplit(url).hostname for url in attempted} if independent else set()
@@ -95,7 +101,7 @@ class LinkFrontier:
                 explicit_years = set(re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", target.path))
                 if years and explicit_years and not years.intersection(explicit_years):
                     score -= 18
-            return score, -item.depth
+            return not independent and item.url == preferred, score, -item.depth
         best = max(choices, key=priority, default=None)
         if best:
             del self.pending[best.url]

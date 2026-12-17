@@ -235,6 +235,37 @@ class ExecutionStrengthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record["plan"]["mode"], "direct")
         self.assertEqual(record["usage"]["calls"], 1)
 
+    async def test_medium_uses_the_budget_for_reasoning_in_the_answer_not_short_routing_json(self):
+        for goal, strength, expected in (
+            (EXHIBIT_GOAL, "medium", [("answer", "low")]),
+            (EXHIBIT_GOAL + "\nConsider the available time.", "medium", [("plan", "none"), ("answer", "low")]),
+            (EXHIBIT_GOAL, "deep", [("plan", "medium"), ("answer", "medium")]),
+        ):
+            with self.subTest(strength=strength, goal=goal):
+                def reply(request):
+                    wire = json.loads(request.content)
+                    if wire["messages"][0]["content"].startswith("Return one JSON object with mode"):
+                        return response('{"mode":"direct","rationale":"One assessment.","work":[]}')
+                    return response("Add captions alongside the audio.")
+
+                gateway = Gateway.from_env({"MODEL_PROVIDER": "local", "MODEL_LOCAL_NAME": "fixture:local"},
+                                           transport=httpx.MockTransport(reply))
+                calls = []
+                generate = gateway.generate
+
+                async def observe(**kwargs):
+                    route = kwargs["requirements"]
+                    calls.append((route.action, route.requested_effort("auto")))
+                    return await generate(**kwargs)
+
+                gateway.generate = observe
+                adapter = AdaptiveRun(self.registry, gateway, None, self.limits)
+                budget = RunBudget()
+                plan = await adapter.prepare(goal, [], "auto", budget, lambda *_: None, strength=strength)
+                await adapter.execute_step(plan.nodes[0], plan=plan, goal=goal, context=[], prior={}, budget=budget,
+                                           project="example", run_id="abc", emit=lambda *_: None, strength=strength)
+                self.assertEqual(calls, expected)
+
     async def test_hebrew_constraint_can_plan_one_direct_stream_without_delegation(self):
         goal = "איך אפשר לתכנן תערוכת סאונד נגישה תוך שמירה על התקציב ועל החוויה המקורית?"
         answer = "אפשר לשמור על הצליל המקורי ולהוסיף תמלול לצד התצוגה."

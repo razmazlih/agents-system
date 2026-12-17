@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 import tomllib
 from pathlib import PurePosixPath
-
-from .protocol import digest
 
 
 _MAX_HITS = 40
@@ -24,7 +23,7 @@ _PYTHON_REQUIREMENT = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(.*)$")
 
 def source_excerpt(path, text, offset, limit):
     end = min(len(text), offset + limit)
-    return {"path": path, "content": text[offset:end], "sha256": digest(text.encode("utf-8")),
+    return {"path": path, "content": text[offset:end], "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
             "offset": offset, "end_offset": max(offset, end),
             "next_offset": end if end < len(text) else None}
 
@@ -49,6 +48,22 @@ def _symbols(path, text):
         match = pattern.match(line)
         if match:
             yield number, match[1], True
+
+
+def symbol_offsets(path, text):
+    """Offer bounded character positions for a current draft, preferring outer declarations."""
+    lines = text.splitlines(keepends=True)
+    offsets = []
+    start = 0
+    for line in lines:
+        offsets.append(start)
+        start += len(line)
+    candidates = []
+    for number, name, _ in _symbols(path, text):
+        if 0 < number <= len(lines) and len(name) <= 48:
+            line = lines[number - 1]
+            candidates.append((len(line) - len(line.lstrip()), offsets[number - 1], name))
+    return [[name, offset] for _, offset, name in sorted(candidates)[:_MAX_HITS]]
 
 
 def search(files, query, kind):

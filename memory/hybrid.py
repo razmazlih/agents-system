@@ -10,32 +10,19 @@ import sqlite3
 from dataclasses import dataclass
 
 from .embeddings import BATCH_SIZE, EmbeddingSettings, EmbeddingUnavailable, OllamaEmbeddings, decode_vector, encode_vector
-from .retrieval import QUESTION_WORDS, search_words
+from .retrieval import QUESTION_WORDS, search_words, term_variant
 from . import bilingual as terminology
 
 MAX_CANDIDATES = 384
 MAX_COLD_VECTORS = 64
 _FINGERPRINT = re.compile(r"[0-9a-f]{64}")
-_HEBREW_WORD = re.compile(r"[\u05d0-\u05ea]+")
-_HEBREW_PREFIXES = frozenset("והבכלמש")
-
-
-def _variant(word):
-    if len(word) >= 5 and word[0] in _HEBREW_PREFIXES and _HEBREW_WORD.fullmatch(word):
-        return word[1:]
-    if len(word) >= 5 and word.isascii() and word.isalpha():
-        if word.endswith("ies"):
-            return word[:-3] + "y"
-        if word.endswith("s") and not word.endswith(("ss", "us", "is")):
-            return word[:-1]
-    return None
 
 
 def _counts(words, title_weight):
     exact = Counter(words)
     approximate = {word: float(value) * title_weight for word, value in exact.items()}
     for word, value in exact.items():
-        alternate = _variant(word)
+        alternate = term_variant(word)
         if alternate is not None:
             approximate[alternate] = max(approximate.get(alternate, 0), 0.6 * value * title_weight)
     return approximate
@@ -43,7 +30,7 @@ def _counts(words, title_weight):
 
 def _frequency(term, counts):
     primary = counts.get(term, 0)
-    similar = counts.get(_variant(term), 0)
+    similar = counts.get(term_variant(term), 0)
     return max(primary, 0.6 * similar)
 
 

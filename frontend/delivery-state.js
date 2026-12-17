@@ -8,6 +8,8 @@ export function deliveryState(run, t) {
   if (status === "running" || status === "queued")
     return ["running", t("Preparing deliverable", "מכין תוצר")];
   if (status !== "completed") return ["inactive", t("No deliverable available", "אין תוצר זמין")];
+  if (completion === "project_conflict")
+    return ["waiting", t("Saved separately. The project changed.", "נשמר בנפרד עקב שינוי בפרויקט.")];
   if (completion === "partial") return ["waiting", t("Partially completed", "הביצוע הושלם חלקית")];
   if (completion === "unverified") return ["waiting", t("Work unverified", "הביצוע טרם אומת")];
   if (result?.repository?.adoption?.candidate_id || result?.application?.candidate_revision)

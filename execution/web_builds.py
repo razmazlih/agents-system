@@ -28,7 +28,9 @@ class WebBuild:
     typecheck: tuple[str, ...]
     outputs: tuple[str, ...]
     frameworks: tuple[str, ...]
+    languages: tuple[str, ...]
     lockfile: str
+    image_lock: str
     mount: str
     matches: Callable
     validate: Callable
@@ -140,7 +142,8 @@ def validate_react(files, parse):
 REACT = WebBuild(
     profile=PROFILE, build=("dev-react-vite", "build"), typecheck=("dev-react-vite", "typecheck"),
     outputs=("dist/index.html", "dist/app.js", "dist/app.css"), frameworks=("React", "Vite"),
-    lockfile="package-lock.json", mount="#root",
+    languages=("TypeScript", "TSX", "CSS"),
+    lockfile="package-lock.json", image_lock="/opt/relay-web/package-lock.json", mount="#root",
     matches=_react_sources, validate=validate_react, requested=_react_request, starter=starter,
     required=("src/App.tsx",), editable=_react_edit,
     instructions=(
