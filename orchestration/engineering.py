@@ -4964,7 +4964,7 @@ class EngineeringRun:
                 return {"action": "read", "path": path, "offset": len(current["partial"].get(path, "")),
                         "limit": MAX_READ_CHARS}
             last = current["observation"] or {}
-            if page := next_read_page(current, sizes):
+            if page := next_read_page(current, sizes, draft=bool(inspect_page or starter) and not failure):
                 return page
             # A rejected range cannot supply evidence. If the broker already
             # covered the entire single-page draft, use that prior observation

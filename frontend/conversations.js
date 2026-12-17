@@ -7,7 +7,7 @@ import { messageMemory } from "./message-memory.js";
 import { depthLabel, depthSlider } from "./strength.js";
 import { actions, button, el, field, statusMessage } from "./dom.js";
 import { api, apiResponse, badge, notify, safe, t } from "./app.js";
-import { chatModeChoices, currentStage, executionPlan, modeLabels, verificationSummary } from "./plan.js";
+import { chatModeChoices, currentStage, executionPlan, modeLabels, updatePlanStrip, verificationSummary } from "./plan.js";
 import { memorySources } from "./knowledge-memory.js";
 import { projectInstructions, repositoryProgress, repositoryReview } from "./repository.js";
 import { engineeringDeliveryLinks } from "./engineering.js";
@@ -1365,10 +1365,11 @@ export function conversationsPage(
       const plan = el("div", { class: "run-plan" });
       const candidatePanel = el("div", {});
       const reviewHint = el("span", { class: "chat-plan-review-hint", hidden: true });
+      const strip = el("span", {class:"chat-step-strip", hidden:true});
       const planSummary = el("summary", { class: "chat-plan-toggle" },
         el("span", { class: "chat-plan-title" }, lineIcon("M5 5h3v3H5z M12 6.5h7 M5 12h3v3H5z M12 13.5h7 M6.5 18.5h12.5"),
           t("Thinking process", "תהליך החשיבה")),
-        reviewHint,
+        reviewHint, strip,
       );
       const planBody = el("section", { class: "chat-plan-body", tabindex: "0",
         "aria-label": t("Run details", "פרטי ההרצה") }, plan, candidatePanel);
@@ -1521,6 +1522,7 @@ export function conversationsPage(
           reviewHint.hidden = !hint;
           reviewNotice.hidden = runRecord.status !== "completed" ||
             !(runRecord.result?.repository?.adoption?.candidate_id || runRecord.result?.application);
+          updatePlanStrip(strip, runRecord, events, agents);
           const stage = executing ? currentStage(events) : null;
           const web = runRecord.plan?.web_search ?? approval;
           const activity = executing && web?.status === "executing" ? lastWebActivity : null;

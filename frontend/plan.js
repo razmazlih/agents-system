@@ -7,6 +7,8 @@ import { engineeringDelivery, engineeringFailure } from "./engineering.js";
 
 // These strings are emitted by the planner and verifier. Free-form text remains verbatim.
 const builtInText = new Map([
+  ["Inspect the project and choose the next safe action.", "סקירת הפרויקט ובחירת הפעולה הבאה."],
+  ["Explore and revise a disposable candidate.", "הכנה ועריכה של טיוטה מבודדת."],
   ["Select the next repository action from observed evidence.", "פעולת הקוד הבאה תיבחר לפי הממצאים שנאספו במאגר."],
   ["Execute the enabled local workflow selected for this request.", "הפעלת המיומנות המקומית שנבחרה לבקשה."],
   ["Design and verify a managed application for administrator review.", "תכנון ובדיקה של יישום מנוהל לקראת סקירת מנהל המערכת."],
@@ -196,6 +198,72 @@ function nodeStates(run, events) {
       states.set(id, step.checkpoint.workflow_outcome || "completed");
   }
   return states;
+}
+
+function stepStatusLabels() {
+  return {
+    started: t("Running", "בביצוע"),
+    completed: t("Done", "הושלם"),
+    retry: t("Retrying", "מנסה שוב"),
+    failed: t("Failed", "נכשל"),
+    skipped: t("Skipped", "דולג"),
+    blocked: t("Blocked", "חסום"),
+    cancelled: t("Stopped", "נעצר"),
+    interrupted: t("Interrupted", "נקטע"),
+    unrecorded: t("No end recorded", "סיום השלב לא תועד"),
+  };
+}
+
+function stepState(run, status) {
+  if (["started", "retry"].includes(status) && !["queued", "running"].includes(run.status))
+    return "unrecorded";
+  return status ?? (run.plan.mode === "dynamic" && run.error?.code === "workflow_stalled" ? "blocked" : null);
+}
+
+// Derive the compact view from the same events and checkpoints as the full plan.
+// A checkpoint records work on a step, never independent proof of delivery.
+export function updatePlanStrip(strip, run, events, agents) {
+  const nodes = run.plan?.nodes ?? [];
+  const active = ["queued", "running"].includes(run.status);
+  strip.hidden = !nodes.length || (nodes.length === 1 && !active);
+  if (strip.hidden) return;
+  const states = nodeStates(run, events);
+  const phases = new Map([
+    ["design", t("Inspect", "סקירה")], ["implementation", t("Build", "פיתוח")],
+    ["verification", t("Test", "בדיקה")], ["delivery", t("Deliver", "מסירה")],
+  ]);
+  const labels = stepStatusLabels();
+  const steps = nodes.map(node => {
+    const state = stepState(run, states.get(node.id)) ?? (active ? "pending" : "unrecorded");
+    const phase = run.strategy === "engineering" && phases.get(node.id);
+    const label = phase || node.assigned_role || agentName(node.agent, agents, t);
+    return {state, label};
+  });
+  // Keep long and parallel plans readable without implying serial dependencies.
+  const rows = [];
+  if (steps.length <= 4) rows.push(...steps);
+  else {
+    const groups = new Map();
+    for (const {state, label} of steps) {
+      if (!groups.has(state)) groups.set(state, []);
+      groups.get(state).push(label);
+    }
+    for (const [state, names] of groups)
+      rows.push({state, label: names.length === 1 ? names[0] : names.length + " " + (labels[state] || t("planned", "בתכנון"))});
+  }
+  const key = JSON.stringify(rows);
+  if (strip.dataset.steps === key) return;
+  strip.dataset.steps = key;
+  strip.replaceChildren(...rows.map(({label, state}) => {
+    const current = ["started", "retry"].includes(state);
+    const symbol = state === "completed" ? "✓" : state === "failed" ? "×" : state === "skipped" ? "–"
+      : state === "blocked" ? "!" : current ? "●" : state === "pending" ? "○" : "·";
+    const description = label + " · " + (labels[state] || t("Planned", "מתוכנן"));
+    return el("span", {class:"chat-step", "data-state":state, title:description,
+      "aria-current":current ? "step" : null},
+      el("span", {"aria-hidden":true}, symbol), el("bdi", {}, label),
+      el("span", {class:"visually-hidden"}, " " + (labels[state] || t("Planned", "מתוכנן"))));
+  }));
 }
 
 // Earlier receipts used the model's opinion as the criterion status.
@@ -404,17 +472,7 @@ export function executionPlan(run, events, agents, caps, {compact = false} = {})
     fallback ? el("p", { class: "plan-rationale" }, localizeBuiltIn(fallback)) : null,
     plan.rationale ? el("p", { class: "plan-rationale", dir: "auto" }, rationaleText(plan.rationale)) : null,
   ];
-  const stepLabels = {
-    started: t("Running", "בביצוע"),
-    completed: t("Done", "הושלם"),
-    retry: t("Retrying", "מנסה שוב"),
-    failed: t("Failed", "נכשל"),
-    skipped: t("Skipped", "דולג"),
-    blocked: t("Blocked", "חסום"),
-    cancelled: t("Stopped", "נעצר"),
-    interrupted: t("Interrupted", "נקטע"),
-    unrecorded: t("No end recorded", "סיום השלב לא תועד"),
-  };
+  const stepLabels = stepStatusLabels();
   return el(
     "div",
     { class: "plan-content" },
@@ -440,10 +498,7 @@ export function executionPlan(run, events, agents, caps, {compact = false} = {})
       plan.nodes.map((node, index) => {
         const agent = title.get(node.id);
         const activity = trace.get(node.id) ?? [];
-        const status = states.get(node.id);
-        const isActive = ["queued", "running"].includes(run.status);
-        const state = ["started", "retry"].includes(status) && !isActive
-          ? "unrecorded" : status ?? (dynamic && run.error?.code === "workflow_stalled" ? "blocked" : null);
+        const state = stepState(run, states.get(node.id));
         const metadata = [
           node.dependencies.length
             ? el(

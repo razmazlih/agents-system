@@ -1632,6 +1632,45 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(candidate["edits"][0]["content"], source)
                 runner._model.assert_awaited_once()
 
+    async def test_long_authored_file_keeps_broker_coverage_without_repeating_model_calls(self):
+        path = "index.html"
+        source = "<main>" + "אa" * 6400 + "</main>"
+        read = {"action": "read", "path": path}
+        for mode in ("sequential", "stale", "continue", "probe", "gap"):
+            with self.subTest(mode=mode):
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._model = AsyncMock(return_value={"steps": []})
+                write = {"action": "write", "path": path, "content": source, "continue": mode == "continue"}
+                first = dict(read, offset=3 if mode == "gap" else 0, limit=32 if mode == "probe" else 4000)
+                choices = [write, first, read if mode == "sequential" else {"action": "submit"}]
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(action), model="fixture") for action in choices])
+                offsets = []
+
+                async def observe(project, op, args):
+                    result = await self.probe(project, op, args)
+                    if result["action"] == "read":
+                        action = args["action"]
+                        offsets.append(action["offset"])
+                        result.update(source_excerpt(path, source, action["offset"], action["limit"]))
+                        if mode == "stale":
+                            result["sha256"] = "a" * 64
+                    return result
+
+                self.broker.call.side_effect = observe
+                events = []
+                candidate = await runner._work(
+                    EngineeringPlan().nodes[1], "Build a static website", {"base": BASE, "files": []},
+                    SCOPE, "home", "run", RunBudget(75000), lambda _, row: events.append(row),
+                    context=[], replies=None, memory=None, state=None, persist=None)
+                self.assertEqual(offsets, [0, 4000, 8000, 12000] if mode == "sequential" else [first["offset"]])
+                self.assertEqual(runner._generate.await_count, 3)
+                self.assertEqual(candidate["edits"][0]["content"], source)
+                self.assertEqual(any(row.get("reason") == "verify_inspected_draft" for row in events),
+                                 mode == "sequential")
+                runner._model.assert_awaited_once()
+
     async def test_invalid_optional_reread_can_only_hand_a_fully_observed_page_to_check_design(self):
         path = "index.html"
         source = "<main>" + "אב" * 2200 + "</main>"

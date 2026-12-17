@@ -192,13 +192,34 @@ def fit_work_sources(data, sources, *, preferred, fits):
     return data
 
 
-def next_read_page(current, sizes):
-    """Finish a selected immutable file while coverage, space and decisions permit."""
+def next_read_page(current, sizes, *, draft=False):
+    """Finish an observed sequential read within the action and history limits."""
     last = current.get("observation") or {}
     path = last.get("path")
-    if (last.get("action") != "read" or not last.get("ok") or path in current["files"]
+    if (last.get("action") != "read" or not last.get("ok")
             or current["action_engine"]["feedback"] or not last.get("next_offset")):
         return None
+    if path in current["files"]:
+        # A long edit can exceed one tool window. Keep the model's choice
+        # of file. Only advance a contiguous, digest-bound read of this
+        # revision. Short probes, gaps and explicit unfinished edits stay
+        # under the author's control. This never submits the draft.
+        if not draft or (end := _observed_boundary(current, path)) is None or end < MAX_READ_CHARS:
+            return None
+        source = current["files"][path]
+        if last.get("sha256") != digest(source.encode()):
+            return None
+        remaining = len(source) - end
+        history = current["history"]
+        consecutive = 0
+        for entry in reversed(history):
+            if entry.get("path") != path or entry["action"] != "read":
+                break
+            consecutive += 1
+        pages = min(MAX_DECISIONS - current["action_engine"]["decisions"] - 3, _HISTORY_SIZE - consecutive)
+        if not consecutive or remaining > pages * MAX_READ_CHARS:
+            return None
+        return {"action": "read", "path": path, "offset": end, "limit": min(remaining, MAX_READ_CHARS)}
     prefix, size = current["partial"].get(path, ""), sizes.get(path)
     if (not prefix or len(prefix) != last["next_offset"] or type(size) is not int
             or path in current["read"]):

@@ -29,7 +29,8 @@ async (page) => {
       id: "source", agent: "research", objective: "בדיקת מועד העדכון מול המקור",
       capabilities: [], dependencies: [step.id],
     }]}, error: {message: "The source was unavailable."}};
-  const running = {...failed, id: "e".repeat(32), status: "running", error: null};
+  const running = {...failed, id: "e".repeat(32), status: "running", error: null,
+    plan: {...failed.plan, nodes: [...failed.plan.nodes, {...step, id: "last", assigned_role: "בדיקה סופית"}]}};
   const reason = "The available source did not provide an observation time.";
   const reviewed = {...completed, id: "c".repeat(32), result: {verification: {status: "needs_review", criteria: [
     {...criteria[3], status: "failed", detail: reason},
@@ -332,6 +333,8 @@ async (page) => {
   const failedPlan = panelFor(failed).locator(".chat-run-details");
   await keyboardOpen(failedPlan, failedPlan.locator(":scope > summary"));
   await failedPlan.locator('.plan-steps > li[data-state="failed"]').getByText("Failed", {exact: true}).waitFor();
+  await failedPlan.locator('.chat-step[data-state="failed"]').waitFor();
+  ensure(!await failedPlan.locator(".chat-step[aria-current]").count(), "A stopped plan still claims live work");
   const count = failedPlan.getByRole("progressbar", {name: "Plan completion"});
   ensure(await count.getAttribute("aria-valuenow") === "1" && await count.getAttribute("aria-valuemax") === "2",
     "Failed second step incorrectly counted as completed");
@@ -487,6 +490,15 @@ async (page) => {
   await page.locator('.chat-live-row .badge.running').waitFor();
   await page.locator('.chat-live-row').getByText("אימות", {exact:true}).waitFor();
   ensure(!await isOpen(runningPlan), "An active plan should stay collapsed while progress is visible");
+  const strip = runningPlan.locator("summary .chat-step-strip");
+  await strip.locator('[data-state="completed"]').waitFor();
+  await strip.locator('[aria-current="step"][data-state="started"]').waitFor();
+  await strip.locator('[data-state="pending"]').getByText("בדיקה סופית", {exact:true}).waitFor();
+  for (const width of [1024, 390, 320]) {
+    await page.setViewportSize({width, height:760});
+    ensure(await runningPlan.evaluate(node => node.clientHeight <= 72 && node.scrollWidth <= node.clientWidth + 1),
+      "Collapsed progress obscured the conversation at " + width);
+  }
   await shell.account("יציאה");
   ensure(!errors.length, "Execution plan raised JavaScript errors: " + errors.join(" | "));
   return "RELAY_PLAN_BROWSER_PASS";
