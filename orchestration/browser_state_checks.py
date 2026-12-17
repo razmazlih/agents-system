@@ -490,6 +490,33 @@ def named_buttons(data, result):
         return sorted(buttons)
 
 
+def unchecked_button(interface, replay):
+    """Locate a single untested button on a previously verified one-output panel."""
+    if set(interface) != {"index.html"} or not replay:
+        return None
+    used, targets = set(), set()
+    for browser in replay:
+        if (browser.get("server") != "static" or browser.get("entry") != "."
+                or browser.get("path", "/") != "/"):
+            return None
+        for action in browser.get("actions", ()):
+            if action["type"] == "click_expect_change":
+                used.add(action["selector"])
+                targets.add(action["result_selector"])
+            elif action["type"] not in {"expect_text_exact", "navigate"}:
+                return None
+            elif action["type"] == "navigate" and action.get("path") != "/":
+                return None
+    if len(targets) != 1:
+        return None
+    target, = targets
+    ids = {"#" + field["id"] for field in interface["index.html"] if field["tag"] == "button"}
+    if not used < ids or len(ids) != len(used) + 1:
+        return None
+    if named_buttons({"interface": interface, "requested_ids": ids | targets}, target):
+        return next(iter(ids - used))
+
+
 def retained_button_plan(data, references):
     """Offer exact parent comparisons only on a named, single-output button panel."""
     outputs = {target for _, target in references}

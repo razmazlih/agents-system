@@ -1295,6 +1295,50 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidReport):
             await submit("#k2", "Paused")
 
+    async def test_pinned_panel_distinguishes_one_unchecked_button_from_editable_inputs(self):
+        runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        scope = {"conversation": "e" * 32, "revision": "b" * 32}
+        workspace = {"base": BASE, "files": [{"path": "index.html", "sha256": "a" * 64}],
+                     "revision": scope["revision"], "verification": {"browser": {
+                         "server": "static", "entry": ".", "actions": [
+                             {"type": "expect_text_exact", "selector": "#out", "text": "private opening"},
+                             {"type": "click_expect_change", "selector": "#old", "result_selector": "#out",
+                              "text": "private result"}]}}}
+        markup = ('<button id="next">דילוג</button><button id="old">Go</button>'
+                  '<output id="out">untrusted result</output><script>init()</script>')
+        goal = 'Add a button labeled "דילוג" to skip a frame. Keep all previous behavior.'
+        proposal = {"design": "Check the new action", "browser": {"actions": [
+            ["click_expect_change", "#next", "#out", "Skipped"]]}}
+
+        async def submit(extra="", pinned=True):
+            source = {"path": "index.html", "content": markup + extra}
+            with (patch("orchestration.engineering.develop", AsyncMock(return_value=[source])),
+                  patch.object(runner, "_fits", return_value=True),
+                  patch.object(runner, "_model", side_effect=lambda *a, **k: k["validate"](
+                      Design.model_validate(proposal).model_dump())) as model):
+                result = await runner._work(
+                    EngineeringPlan(adaptive=True).nodes[1], goal, workspace,
+                    scope if pinned else dict(scope, revision="c" * 32), "home", "run", RunBudget(24000),
+                    lambda *args: None, context=[], replies=None, memory=None, state=None, persist=None)
+                return result["contract"], model.await_args
+
+        contract, call = await submit()
+        self.assertTrue(contract["replay_previous_browser"])
+        self.assertEqual(contract["browser"]["actions"][0],
+                         {"type": "expect_text_exact", "selector": "#next", "text": "דילוג"})
+        self.assertEqual(call.args[2]["button_captions"], {"#next": "דילוג"})
+        self.assertNotIn("private", json.dumps(call.args[2]))
+        self.assertNotIn("untrusted result", json.dumps(call.args[2]))
+        schema = json.dumps(call.kwargs["response_schema"])
+        self.assertNotIn('"fill"', schema)
+        self.assertNotIn('"type_text"', schema)
+        for extra in ('<button id="next">Another</button>', '<button id="other">More</button>',
+                      '<input id="field">', '<div id="out">Shadow</div>'):
+            with self.subTest(extra=extra), self.assertRaises(InvalidReport):
+                await submit(extra)
+        with self.assertRaises(InvalidReport):
+            await submit(pinned=False)
+
     async def test_initial_draft_checks_bind_user_captions_but_keep_outcomes_independent(self):
         runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
         goal = 'בנה אתר לתור המתנה. כפתור ״הבא״ מקדם את התור. לחצן ״חזרה״ חוזר לאחור.'

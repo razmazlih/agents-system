@@ -35,7 +35,7 @@ from orchestration.delivery_intent import guarded_page_edit
 from orchestration.browser_state_checks import (
     bind_input_transitions, bind_reverse_history, button_retry, button_sequence_schema, expand_button_sequence,
     form_locators, native_checkboxes, pending_checkbox_reads, repeated_form, retained_button_plan,
-    requested_checkbox, state_retry, weak_reverse_check, with_checkbox_reads, with_control_read,
+    requested_checkbox, state_retry, unchecked_button, weak_reverse_check, with_checkbox_reads, with_control_read,
 )
 from orchestration.browser_control_binding import (
     has_observed_button_caption, interface_ids,
@@ -490,10 +490,12 @@ def _input_checks(goal):
     return ""
 
 
-def _static_plan_schema(transition_size, *, goal=""):
+def _static_plan_schema(transition_size, *, goal="", button_only=False):
     operations = [("click", 2), ("navigate", 2), ("fill", 3), ("type_text", 3),
                   ("expect_text", 3), ("expect_text_exact", 3), ("click_expect_change", transition_size)]
-    if _input_checks(goal):
+    if button_only:
+        operations = [(op, size) for op, size in operations if op not in {"fill", "type_text"}]
+    elif _input_checks(goal):
         operations.append(("expect_value_exact", 3))
     return {
         "type": "object",
@@ -5338,6 +5340,17 @@ class EngineeringRun:
                     if len(retained) > MAX_BROWSER_ACTIONS:
                         retained = {}
 
+            # A pinned parent's checked interactions can identify one remaining
+            # locator, never a label or an outcome. Assert the user's caption
+            # in the browser even when scripts make the markup ambiguous.
+            panel_button = None
+            if (pinned_page and inspect_page and len(labels) == 1 and not literal
+                    and not (previous_user or replies or data.get("requested_ids") or data.get("input_selectors")
+                             or data.get("live_input_selectors") or _input_checks(goal))):
+                panel_button = unchecked_button(data["interface"], replay)
+                if panel_button and not retained:
+                    retained = {panel_button: labels[0]}
+
             pending_reverse = None
             pending_reads = frozenset()
 
@@ -5431,7 +5444,7 @@ class EngineeringRun:
                     enriched = dict(data, interface={**data["interface"], **controls})
                     if self._fits(verifier, specification, enriched, _DESIGN_OUTPUT_TOKENS, 384, budget):
                         data = enriched
-            check_schema = (_static_plan_schema(4, goal=goal) if static_page and
+            check_schema = (_static_plan_schema(4, goal=goal, button_only=bool(panel_button)) if static_page and
                             getattr(self.gateway, "uses_ollama", False) is True else None)
             if static_page and (saved.get("browser") or {}).get("server") == "static":
                 specification += ("\nThe broker replays the previous browser checks separately. Start on a fresh "
@@ -5542,6 +5555,10 @@ class EngineeringRun:
                             "Allow one extra caption check per requested click.")
                 if not fresh_page:
                     guidance += " The old checks replay separately."
+                if panel_button and panel_button in retained:
+                    guidance += (" The display is read-only. Use clicks for setup. Observe the initial display, "
+                                 "then prove a real change with the requested button. Use prior_effects when "
+                                 "available to compute setup values. Check requested boundaries separately.")
                 if self._fits(verifier, specification + guidance, enriched, _DESIGN_OUTPUT_TOKENS, 384, budget):
                     data = enriched
                     specification += guidance
