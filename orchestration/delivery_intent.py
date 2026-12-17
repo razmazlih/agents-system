@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import re
 
-from execution import web_builds
+from execution import request_examples, web_builds
 from execution.protocol import ExecutionError, source_path
 from execution.repository_edits import eligible_source_path, is_public_test_path
 from orchestration.browser_revision_edits import footer_addition
@@ -299,7 +299,7 @@ _DEFER_EDIT = re.compile(
     r"(?:have not|haven't|hasn't|not yet) (?:been )?(?:approved|confirmed|authorized)|"
     r"ask (?:me )?(?:before|first|for (?:my )?(?:permission|approval))|"
     r"(?:after|pending|requires?|until|only with|wait for|await) (?:my |your |explicit |the ){0,2}"
-    r"(?:permission|approval|confirmation|consent|review)|"
+    r"(?:permission|approval|confirmation|consent|review|sign[ -]?off)|"
     r"(?:once|when|if|after|until) (?:I (?:approve|confirm|agree|give (?:permission|the go[- ]ahead))|approved)|"
     r"I (?:want|need) to (?:approve|confirm|review)|"
     r"(?:show|explain|present|tell me|send me|outline)\b[^.!?;\n]{0,96}\bbefore "
@@ -670,9 +670,9 @@ _CHECK_ONLY = re.compile(
 )
 _NO_MUTATION = re.compile(
     r"\b(?:(?:don't|do not|never) (?:modify|edit|change|write|fix|repair|touch|alter)|"
-    r"without (?:modifying|editing|changing|writing|fixing|repairing))\b|"
+    r"without (?:modifying|editing|changing|writing|fixing|repairing|acting (?:on|upon) (?:it|this|them)))\b|"
     r"(?:בלי|ללא) (?:שינוי|שינויים|עריכ[הת]|תיקון|לערוך|לשנות|לתקן)|"
-    r"אל (?:תשנ[הי]|תערו[ךכ]|תתקנ[יי]|תיגע[י]?)", re.I,
+    r"אל (?:תשנ[הי]|תערו[ךכ]|תתקנ[יי]|תיגע[י]?|תבצעי?\b)", re.I,
 )
 _INLINE_CODE_REQUEST = re.compile(
     r"^(?:write|show|give|כתוב|תכתוב|הראה)\b[^.?!\n]{0,100}\b(?:function|method|snippet|פונקציה|קטע קוד)\b", re.I,
@@ -984,6 +984,36 @@ def build_subject(prompt):
     return " ".join(words).strip("'’\"״-")
 
 
+def _preserved_repository_request(instruction, constraints):
+    """A protected file can narrow a proposal, never supply its target or authorize a write."""
+    if (not constraints.preserve or constraints.only or constraints.blocked
+            or _CONDITIONAL_EDIT.search(instruction) or re.search(r"[?:>…]", instruction)):
+        return False
+    # Additional lines must all be data the verification broker understands.
+    # It normally ignores non-example lines, which could include a hold here.
+    instruction, separator, examples = instruction.partition("\n")
+    if separator:
+        count = len(examples.splitlines())
+        if not 1 <= count <= 8:
+            return False
+        try:
+            if len(request_examples.requested_examples(examples)) != count:
+                return False
+        except ExecutionError:
+            return False
+    # Require a repository location and an imperative in the same leading clause.
+    # In particular, don't promote a later command in a narrative or a quoted example.
+    first, *rest = re.split(r"[.!;]\s+", instruction.strip().rstrip(".!;"))
+    if not rest or not all(_PRESERVE.fullmatch(r) or _PRESERVED_LIST.fullmatch(r) for r in rest):
+        return False
+    location = _REPO.search(first)
+    if (not location or not re.match(r"(?:in(?:side)? |ב)", location[0], re.I) or "," in first
+            or re.search(_LITERAL_FILE, first, re.I) or re.search(r"\b(?:only|just|רק)\b", first, re.I)):
+        return False
+    action = _REQUEST.sub("", first[location.end():].lstrip()) if location.start() == 0 else first
+    return bool(_REPOSITORY_EDIT.match(action) or _EDIT.match(action))
+
+
 def delivery_intent(prompt, *, mode="auto", check_workspace=False, current_page=False):
     text = prompt.lstrip().replace("’", "'")
     directive, repository = _directive(text)
@@ -1058,6 +1088,10 @@ def delivery_intent(prompt, *, mode="auto", check_workspace=False, current_page=
             if ":" in clause:
                 break
     if constraints.scoped:
+        if (mode == "auto" and check_workspace and not prefaced and not repository_edit
+                and not _MANAGED_EDIT.match(directive) and not _BUILD_DIRECTIVE.match(directive)
+                and _preserved_repository_request(instruction, constraints)):
+            return DeliveryIntent(confirm_scoped_edit=True)
         if (mode == "auto" and check_workspace and constraints.only and not constraints.blocked
                 and not prefaced and "?" not in text and not _CONDITIONAL_EDIT.search(text)
                 and not _DEFER_SOURCE.search(text) and (prefix := _TOOL_PREFIX.match(instruction))

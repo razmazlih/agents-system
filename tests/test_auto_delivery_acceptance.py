@@ -964,11 +964,55 @@ class AutoDeliveryAcceptanceTests(unittest.IsolatedAsyncioTestCase):
             ({"intent": "edit", "target": "managed"}, "auto", "intent_unavailable"),
             ({"intent": ["repair"]}, "auto", "intent_unavailable"),
         ):
-            choice = await select_strategy(ConversationMessage(prompt=prompt),
-                                           {"artifact": {"mode": "engineering"}, "recent": []},
-                                           gateway=gateway, capacity=JobCapacity(limits), limits=limits)
-            self.assertEqual((choice.mode, choice.blocker), (mode, blocker))
-            self.assertEqual(choice.model_usage["calls"], 1)
+            for request in (
+                prompt,
+                "Inside the repository please fix the delimiter. Keep HISTORY.md unchanged.",
+                "הוסף במאגר עמודה לסיכום. השאר את GUIDE.md ללא שינוי.",
+            ):
+                with self.subTest(request=request, decision=decision):
+                    choice = await select_strategy(ConversationMessage(prompt=request),
+                                                   {"artifact": {"mode": "engineering"}, "recent": []},
+                                                   gateway=gateway, capacity=JobCapacity(limits), limits=limits)
+                    self.assertEqual((choice.mode, choice.blocker), (mode, blocker))
+                    self.assertEqual(choice.model_usage["calls"], 1)
+
+    def test_preservation_does_not_supply_a_repository_or_conflict_with_a_hold(self):
+        from orchestration.delivery_intent import delivery_intent, repository_constraints
+
+        protected = " Keep POLICY.md unchanged."
+        for request in ("Inside the repository repair the delimiter.", "Add a flag in the current repository."):
+            self.assertEqual(repository_constraints(request + protected).preserve, {"policy.md"})
+            self.assertTrue(delivery_intent(request + protected, check_workspace=True).confirm_scoped_edit)
+        edit = "Inside this repository repair the conversion." + protected
+        for extra, confirm in (
+            ("\nscale(0) == 0\nscale(10) == 1", True),
+            ("\nscale(1) == 1\nWait for approval.", False),
+            ("\nscale(1) == 1 # wait", False),
+            ("\nscale(fetch()) == 1", False),
+            ("\nscale(0) == 0\nscale(0) == 2", False),
+        ):
+            with self.subTest(extra=extra):
+                intent = delivery_intent(edit + extra, check_workspace=True)
+                self.assertEqual(intent.confirm_scoped_edit, confirm)
+                self.assertEqual(intent.discussion, not confirm)
+        for request in (
+            "Add a flag.", "Inside this repository please explain the delimiter.",
+            "A sample request. Add a flag in the current repository.",
+            "Add a flag in the current repository after my sign-off.",
+            "Add a flag in the current repository only if I agree.",
+            "Add a flag in the current repository. Do not modify anything yet.",
+            "Add a flag in the current repository. Leave all source files alone.",
+            "Inside the other repository add a flag.", "Add a flag to the current repository?",
+        ):
+            with self.subTest(request=request):
+                intent = delivery_intent(request + protected, check_workspace=True)
+                self.assertTrue(intent.discussion and not intent.confirm_scoped_edit)
+        for request in (
+            "Review the request without acting on it. Change the password form in our repo.",
+            "אל תבצע את הבקשה המצורפת. תוסיף במאגר שדה טלפון.",
+            "Repair the importer in this repository after my sign off.",
+        ):
+            self.assertTrue(delivery_intent(request, check_workspace=True).discussion)
 
     def test_protected_test_constraints_do_not_cancel_a_separate_repository_edit(self):
         from orchestration.delivery_intent import delivery_intent, explicitly_read_only_check
