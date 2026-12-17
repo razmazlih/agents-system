@@ -24,6 +24,32 @@ STRONG = [*START, DISABLE, observe("Third")]
 
 
 class ReverseChecks(unittest.TestCase):
+    def test_verified_spacing_exposes_only_differences_and_requires_repeated_consistent_transitions(self):
+        from orchestration.browser_persistence import observed_form_spacing
+
+        form = {"fields": ["#score"], "submit": "#grade", "result": "#rank"}
+
+        def estimate(pairs, extra=()):
+            steps = []
+            for score, rank in pairs:
+                steps.extend([{"type": "fill", "selector": "#score", "text": str(score)},
+                              {"type": "click_expect_change", "selector": "#grade",
+                               "result_selector": "#rank", "text": str(rank)}])
+            return observed_form_spacing({"actions": steps + list(extra)}, form)
+
+        measured = [(144, 32), (138, 31), (143, 31), (137, 30)]
+        hints = estimate(measured + [("private input", "unknown")])
+        self.assertEqual(hints, {"input": "#score", "output": "#rank",
+                                 "ordered_input_output_deltas": [[1, 1], [5, 0], [1, 1]],
+                                 "input_distance_between_unit_increases": 6})
+        self.assertEqual(hints, estimate([(x + 40, y + 8) for x, y in measured]))
+        for points in (measured[:3], measured + [(144, 33)], measured + [(142, 28)],
+                       measured + [(150, 32), (151, 33)], [(i, i) for i in range(6)]):
+            self.assertIsNone(estimate(points))
+        for action in ({"type": "navigate", "path": "/"}, {"type": "click", "selector": "#reset"},
+                       {"type": "fill", "selector": "#other", "text": "100"}):
+            self.assertIsNone(estimate(measured, [action]))
+
     def test_generated_collection_sample_must_follow_an_unambiguous_user_assertion(self):
         from orchestration.browser_state_checks import bind_input_transitions
 
@@ -355,6 +381,29 @@ class NativeStateTests(unittest.IsolatedAsyncioTestCase):
 
 
 class RevisionCheckTests(unittest.IsolatedAsyncioTestCase):
+    async def test_new_chat_check_designer_can_use_only_the_pinned_parents_relative_changes(self):
+        actions = []
+        for score, rank in ((416, 38), (417, 39), (421, 39), (422, 40)):
+            actions.extend([["fill", "#score", str(score)],
+                            ["click_expect_change", "#grade", "#rank", str(rank)]])
+        parent = {"server": "static", "entry": ".", "actions": _design_actions(actions)}
+        work = {"files": [{"path": "index.html"}], "base": "b" * 64, "revision": "a" * 32,
+                "verification": {"browser": parent}}
+        draft = {"path": "index.html", "content": '<input id="score"><output id="rank">private</output>'}
+        for revision, history, expect in ((work["revision"], [], True), ("c" * 32, [], False),
+                                          (work["revision"], [{"role": "user", "content": "Use a new scale"}], False)):
+            runner = EngineeringRun(None, SimpleNamespace(), AgentRegistry.load())
+            runner._model = AsyncMock(return_value={"steps": []})
+            with (patch("orchestration.engineering.develop", AsyncMock(return_value=[draft])),
+                  patch.object(runner, "_fits", return_value=True)):
+                await runner._work(EngineeringPlan(adaptive=True).nodes[1], "Add a result to the current page", work,
+                                   {"revision": revision}, "home", "run", RunBudget(24000), lambda *_: None,
+                                   context=history, replies=None, memory=None, state=None, persist=None)
+            data = runner._model.await_args.args[2]
+            self.assertEqual("parent_numeric_observations" in data, expect)
+            for value in ("416", "417", "421", "422", "private"):
+                self.assertNotIn(value, json.dumps(data.get("parent_numeric_observations")))
+
     async def test_step_reference_binds_every_output_to_the_verified_parent_without_disclosing_it(self):
         runner = EngineeringRun(SimpleNamespace(), SimpleNamespace(uses_ollama=True), AgentRegistry.load())
         advance, restore = ["click", "#advance"], ["click", "#home"]

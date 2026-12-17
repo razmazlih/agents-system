@@ -146,6 +146,48 @@ def prior_click_states(retained, controls):
     return states
 
 
+def observed_form_spacing(browser, form):
+    """Describe repeated steps in a verified single-field response without exposing samples."""
+    if len(form["fields"]) != 1 or not form.get("result"):
+        return None
+    field, = form["fields"]
+    output = form["result"]
+    selectors = {"fill": field, "click": form["submit"], "click_expect_change": form["submit"],
+                 "expect_text_exact": output}
+    for step in browser["actions"]:
+        if (step["type"] not in selectors or step.get("selector") != selectors[step["type"]] or step.get("text_parts")
+                or step.get("result_selector", output) != output):
+            return None
+    samples = {}
+    for (chain, target), text in _exact_observations(browser):
+        if not chain:
+            continue
+        if (target != output or len(chain) % 2 or chain[-2][0] != "fill" or chain[-1][0] != "click"):
+            return None
+        value = chain[-2][2]
+        if not re.fullmatch(r"0|[1-9][0-9]{0,3}", value):
+            continue
+        if not re.fullmatch(r"0|[1-9][0-9]{0,3}", text):
+            return None
+        x, y = int(value), int(text)
+        if samples.setdefault(x, y) != y:
+            return None
+    points = sorted(samples.items())
+    changes, transitions = [], []
+    for (x, y), (next_x, next_y) in zip(points, points[1:]):
+        delta = [next_x - x, next_y - y]
+        if delta == [1, 1]:
+            transitions.append(next_x)
+        elif delta[1] != 0:
+            return None
+        changes.append(delta)
+    gaps = {b - a for a, b in zip(transitions, transitions[1:])}
+    if len(gaps) != 1 or 1 in gaps:
+        return None
+    return {"input": field, "output": output, "ordered_input_output_deltas": changes,
+            "input_distance_between_unit_increases": gaps.pop()}
+
+
 def repeated_effects(retained, controls):
     observations, _ = _observed_pairs(retained, controls)
     effects = []

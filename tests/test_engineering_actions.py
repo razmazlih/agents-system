@@ -449,6 +449,32 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
             goal="Synthetic editor", broker=self.broker, propose=propose, emit=lambda *args: self.events.append(args),
             node_id="implementation", persist=lambda row: self.records.append(deepcopy(row)), state=state, **options)
 
+    async def test_rejected_overlap_reads_the_unseen_suffix_of_the_same_new_document(self):
+        path = "index.html"
+        prefix = "<html><body><output id='sum'>מחיר"
+        page = prefix + "</output></body></html>"
+
+        async def browse(project, op, args):
+            reply = await self.probe(project, op, args)
+            action = args["action"]
+            if action["name"] == "read":
+                reply.update(source_excerpt(path, page, action["offset"], action["limit"]))
+            return reply
+
+        self.broker.call.side_effect = browse
+        for fresh in (True, False):
+            self.calls.clear()
+            edits = await self.work(
+                dict(action="write", path=path, content=page),
+                dict(action="read", path=path, offset=0, limit=len(prefix)),
+                dict(action="patch", path=path, old="מחיר", new="עלות</output><p>עוד</p></body></html>"),
+                dict(action="submit"), inspect_page=fresh,
+            )
+            self.assertEqual([row["content"] for row in edits], [page])
+            reads = [op["action"]["offset"] for op in self.calls if op["action"]["name"] == "read"]
+            self.assertEqual(reads, [0, len(prefix)] if fresh else [0])
+            self.assertEqual(sum(op["action"]["name"] == "inspect" for op in self.calls), 1)
+
     async def test_new_draft_pages_advance_inside_oversized_range_without_submitting(self):
         body = "x = 0\n" * 310 + "# סוף"
         path = "worker.py"
@@ -1651,6 +1677,52 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual({e["path"]: e["content"] for e in result["edits"]},
                                  {"index.html": page, "sea.css": style})
                 sandbox.run.assert_not_called()
+
+    async def test_pinned_static_revision_advances_duplicate_draft_reads_only_after_a_complete_edit(self):
+        path = "index.html"
+        parent = "<h1>Tools</h1>"
+        body = parent + '<output id="value">12</output>'
+        read = dict(action="read", path=path)
+        write = dict(action="write", path=path, content=body)
+        probe = dict(read, limit=15)
+        scope = {"conversation": "e" * 32, "revision": "b" * 32}
+        workspace = {"base": BASE, "files": [{"path": path, "sha256": digest(parent.encode()), "bytes": len(parent)}],
+                     "revision": scope["revision"], "verification": {"browser": {
+                         "server": "static", "entry": ".", "actions": [
+                             {"type": "expect_text_exact", "selector": "h1", "text": "Tools"}]}}}
+
+        async def observe(project, op, args):
+            reply = await self.probe(project, op, args)
+            action = args["action"]
+            if action["name"] == "read":
+                source = body if args["edits"] else parent
+                reply.update(source_excerpt(path, source, action["offset"], action["limit"]))
+            return reply
+
+        self.broker.call.side_effect = observe
+        for pinned in (False, True):
+            self.calls.clear()
+            runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+            runner._fits = lambda *args, **kwargs: True
+            runner._advice = AsyncMock(return_value=[])
+            runner._generate = AsyncMock(side_effect=[
+                SimpleNamespace(text=json.dumps(item), model="fixture")
+                for item in [read, write, *([probe] * 5)]])
+            runner._model = AsyncMock(return_value={"steps": []})
+            call = runner._work(EngineeringPlan(adaptive=True).nodes[1], "Add a reading to the page",
+                                workspace, scope if pinned else dict(scope, revision="a" * 32),
+                                "home", "run", RunBudget(24000), lambda *args: None,
+                                context=[], replies=None, memory=None, state=None, persist=None)
+            if pinned:
+                candidate = await call
+                self.assertEqual(candidate["edits"][0]["content"], body)
+                runner._model.assert_awaited_once()
+            else:
+                with self.assertRaises(ExecutionError):
+                    await call
+                runner._model.assert_not_awaited()
+            self.assertEqual([op["action"]["offset"] for op in self.calls if op["action"]["name"] == "read"],
+                             [0, 0, 15, 30] if pinned else [0, 0])
 
     async def test_fresh_page_repeat_cannot_submit_incomplete_or_unbound_source(self):
         for mode in ("continue", "missing_asset", "missing_module", "component", "named", "mismatch",

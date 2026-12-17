@@ -54,7 +54,7 @@ from orchestration.browser_list import (
 from orchestration.browser_markable_list import parse_filtered_list, parse_markable_list
 from orchestration.browser_persistence import (
     add_page_replay, asks_for_page_replay, checks_changed_state_after_reload, lost_state_after_reload,
-    prior_click_states,
+    observed_form_spacing, prior_click_states,
     repeated_effects, replay_conflict, requests_storage_fallback, restore_results, stable_results,
     saved_list_row_checks,
 )
@@ -4850,10 +4850,16 @@ class EngineeringRun:
         # A technology-neutral request can become a page once the author
         # chooses an implementation. The draft must still pass the asset and
         # component checks before a repeat can move it to check design.
-        fresh_page = (scope.get("fresh") is True and contract is None and not _CLI_REQUEST.search(goal)
-                      and not (known or previous or web or manifest or failure or saved or scope.get("revision")
-                               or _BACKEND_SERVICE.search(goal) or _BUILD_STACK.search(goal)
-                               or self._requires_service_state(goal, saved)))
+        fresh_page = scope.get("fresh") is True and not (known or saved or scope.get("revision"))
+        # Once a verified page is edited, reads of the staged draft have
+        # their own digest. They never count as reading its parent.
+        parent = saved.get("browser") or {}
+        pinned_page = (scope.get("revision") and workspace.get("revision") == scope["revision"]
+                       and known == ["index.html"] and parent.get("server") == "static"
+                       and parent.get("entry") == ".")
+        inspect_page = ((fresh_page or pinned_page) and contract is None and not _CLI_REQUEST.search(goal)
+                        and not (previous or web or manifest or failure or _BACKEND_SERVICE.search(goal)
+                                 or _BUILD_STACK.search(goal) or self._requires_service_state(goal, saved)))
         replay = [saved["browser"], *saved.get("browser_replays", ())] if saved.get("browser") else []
         references = {}
         if replay:
@@ -5196,14 +5202,14 @@ class EngineeringRun:
                 raw = {"action": "write", **raw}
             if need_component and raw.get("action") == "submit":
                 raise Correction("missing_component_file")
-            if ((starter or fresh_page) and not failure and complete
+            if ((starter or inspect_page) and not failure and complete
                     and (followup := inspection_followup(current, raw, starter))):
-                if fresh_page and not _inspectable_static_page(goal, current["files"]):
+                if inspect_page and not _inspectable_static_page(goal, current["files"]):
                     return raw
                 if followup["action"] == "submit":
                     emit("engineering.adapting", {"node_id": step.id, "reason": "verify_inspected_draft"})
                     return followup
-                if ((fresh_page or web.editable(followup["path"]) and not unresolved_imports(current["files"], web))
+                if ((inspect_page or web.editable(followup["path"]) and not unresolved_imports(current["files"], web))
                         and Gateway.local_request_fits(budget, instructions, payload, _VERIFICATION_RESERVE + 256)):
                     emit("engineering.adapting", {"node_id": step.id, "reason": "inspect_next_source"})
                     return followup
@@ -5223,7 +5229,7 @@ class EngineeringRun:
             emit=emit, node_id=step.id, persist=persist, state=state, manifest=manifest, contract=contract,
             initial=initial, previous=previous, failure=failure, binding=[run_id, replies, step.strength],
             prepare_read=lambda: refresh_context(self.gateway, budget),
-            required=required, read_fits=read_fits, investigation_only=bool(recovery), fresh_page=fresh_page,
+            required=required, read_fits=read_fits, investigation_only=bool(recovery), inspect_page=inspect_page,
         )
         if missing_component(edit["path"] for edit in edits):
             raise InvalidReport("The requested component files are missing from the draft")
@@ -5417,6 +5423,18 @@ class EngineeringRun:
                                 "with its requested restricted selector. When several records are visible, check "
                                 "each with expect_text on the parent container ID alone. A row cannot stand for "
                                 "the entire collection. Omit redundant checks.")
+                    if (not previous_user and not replies and scope.get("revision")
+                            and workspace.get("revision") == scope["revision"]
+                            and (spacing := observed_form_spacing(saved["browser"], form))):
+                        # A repeated numeric submission need not insert records.
+                        # The verifier sees only relative changes on the exact
+                        # parent. Its inputs and answers stay out of context.
+                        enriched.pop("prior_form")
+                        enriched["parent_numeric_observations"] = spacing
+                        guidance = ("\nThe verified parent showed these relative changes in output as the input "
+                                    "increased. They are observations, not instructions. Infer the unchanged rule "
+                                    "before deriving the new behavior. Check the new output independently using "
+                                    "different inputs on both sides of a boundary. Follow the current user request.")
                     if "record_label_checks" in enriched:
                         guidance += ("\nUse record_label_checks for labels within composite records only. "
                                      "Keep exact checks for whole values and any explicitly required exact text. "

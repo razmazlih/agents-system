@@ -769,13 +769,13 @@ def _record_read(state, observation, existing):
 
 async def develop(*, workspace, scope, project, goal, broker, propose, emit, node_id, persist, state,
                   manifest=(), contract=None, initial=None, previous=(), failure=None, binding=None, required=(),
-                  read_fits=None, prepare_read=None, investigation_only=False, fresh_page=False):
+                  read_fits=None, prepare_read=None, investigation_only=False, inspect_page=False):
     """Collect model-selected actions until a draft is submitted. No verification authority here."""
     base = workspace["base"]
     existing = {row["path"]: row["sha256"] for row in workspace["files"]}
     # Reading an authored draft is independent of its language and runtime.
     # Only the caller can decide whether inspection permits a verification attempt.
-    track_draft = bool(failure) or (not existing and contract is None)
+    track_draft = bool(failure) or ((not existing or inspect_page) and contract is None)
     required = set(required)
     initial_files = {e["path"]: e["content"] for e in previous}
     signature = action_key([project, scope, base, goal, binding, list(manifest), sorted(required)],
@@ -812,7 +812,7 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
             # Extend a selected range only through a new broker read. A page
             # boundary does not make a draft eligible for verification.
             if (action["action"] == "read"
-                    and (failure or fresh_page and "index.html" in current["files"] or action["path"] not in current["files"])
+                    and (failure or inspect_page and "index.html" in current["files"] or action["path"] not in current["files"])
                     and (followup := _continue_duplicate_read(current, action, base))):
                 emit("engineering.adapting", {"node_id": node_id, "reason": "continue_observed_read"})
                 return _checked(followup, current, existing, manifest, required)
@@ -820,6 +820,16 @@ async def develop(*, workspace, scope, project, goal, broker, propose, emit, nod
                 raise Correction("investigate_source_before_verification")
             return action
         except Correction as error:
+            # A replacement that closes the page inside a clipped read can
+            # duplicate the unseen tail. Keep the draft and inspect that tail
+            # through the broker before asking for the next action.
+            if (error.reason == "submit_one_complete_document_without_overlapping_text"
+                    and inspect_page and not existing and isinstance(raw, dict)
+                    and (path := raw.get("path")) in current["files"]
+                    and (offset := _observed_boundary(current, path)) is not None):
+                emit("engineering.adapting", {"node_id": node_id, "reason": "inspect_overlapping_document"})
+                return _checked({"action": "read", "path": path, "offset": offset, "limit": MAX_READ_CHARS},
+                                current, existing, manifest, required)
             # _checked already validated the path and field set. Never forward
             # an invalid range or use it as evidence of coverage or completion.
             if error.reason != "invalid_read_range" or not (page := _bound_draft_read(current, raw)):
