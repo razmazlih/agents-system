@@ -464,6 +464,17 @@ class KeylessDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(question=question):
                 self.assertEqual(fallback_query(question), expected)
 
+    def test_hebrew_interrogative_prefix_is_stripped(self):
+        examples = {
+            "מי הם כל השחקנים בהשמיניה?": "השמיניה",
+            "תחפש ברשת מי כל השחקנים בהשמיניה": "השמיניה",
+            "מה השם של הסדרה השמיניה": "מה השם של הסדרה השמיניה",
+            "מי הנשיא של ארה\"ב": "מי הנשיא של ארה\"ב",
+        }
+        for question, expected in examples.items():
+            with self.subTest(question=question):
+                self.assertEqual(fallback_query(question), expected)
+
     async def test_ranked_results_use_fixed_endpoint_and_filtered_public_links(self):
         provider = build_provider("web", {"search_provider": "duckduckgo", "allowed_hosts": ["weather.example"]})
         page = b"""

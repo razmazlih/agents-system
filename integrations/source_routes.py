@@ -22,6 +22,14 @@ _QUESTION_PREFIX = re.compile(
     r"what (?:is|are)|who (?:is|are)|"
     r"בבקשה|אתה יכול|אפשר בבקשה|(?:ת?מצא|ת?חפש)(?: לי)?(?: באינטרנט| ברשת)?|מידע על|מה זה(?: אומר)?)"
     r"\s+)+", re.I)
+# Hebrew question words and research verbs before the named subject.
+_HE_PREFIX = re.compile(
+    r"^(?:בבקשה\s+)?"
+    r"(?:מי\s+הם\s+|מה\s+הן\s+|מי\s+|מה\s+|היכן\s+|מתי\s+|אילו\s+|איזה\s+|איזו\s+|האם\s+)?"
+    r"(?:כל\s+)?"
+    r"(?:השחקנים|השחקניות|הדמויות|המשתתפים|השדרנים)\s+"
+    r"(?:ב|על|של)?\s*|"
+    r"(?:ת?חפש\s+ברשת|ת?חפש\s+באינטרנט|ת?חפש\s+וויקיפדיה|חקור)\s+", re.I)
 
 
 def official_sources(query):
@@ -50,4 +58,6 @@ def official_sources(query):
 def fallback_query(query):
     """Remove conversational prefixes while preserving names, qualifiers and other scripts."""
     stripped = query.strip().rstrip(" ?!؟")
-    return _QUESTION_PREFIX.sub("", stripped).strip() or query.strip()
+    stripped = _QUESTION_PREFIX.sub("", stripped).strip()
+    stripped = _HE_PREFIX.sub("", stripped).strip() or stripped
+    return stripped or query.strip()
