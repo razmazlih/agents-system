@@ -1501,6 +1501,36 @@ class StrategyTests(unittest.IsolatedAsyncioTestCase):
                      "שמור את המידע עד לסגירה אבל לא אחרי רענון.", "צריך להדפיס את הרשימה אחרי רענון.",
                      "יש לשמור את הנתונים. אחרי רענון פתח תפריט."):
             self.assertFalse(asks_for_page_replay(text), text)
+        for text in ("בחירת השפה צריכה להישמר ברענון הדף.", "הבחירה תישמר גם בטעינה מחדש.",
+                     "שיטת המיון תישמר כשמרעננים את הדף.", "התצוגה תישמר אם מרעננים את העמוד.",
+                     "גם אחרי טעינה מחדש יש להציג את הערך האחרון."):
+            self.assertTrue(asks_for_page_replay(text), text)
+        for text in ("הבחירה לא תישמר ברענון.", "אין לשמור או להישמר ברענון.",
+                     "השפה אינה צריכה להישמר ברענון.", "ההזמנה תישמר אם מאשרים אותה.",
+                     "אחרי רענון צריך לראות את מסך הפתיחה.", "אחרי טעינה מחדש לא להציג את הערך האחרון.",
+                     "ההודעה לא תישמר אם מרעננים את הדף.", "הבחירה תישמר ברענון מלאי.",
+                     "אחרי רענון צריך להציג את המחיר האחרון."):
+            self.assertFalse(asks_for_page_replay(text), text)
+
+    def test_only_one_exact_changed_display_can_supply_a_missing_button_reload_witness(self):
+        from orchestration.browser_persistence import add_page_replay
+
+        start = dict(type="expect_text_exact", selector="#mode", text="waiting")
+        caption = dict(start, selector="#go", text="Start")
+        switch = dict(type="click_expect_change", selector="#go", result_selector="#mode", text="running")
+        reset = dict(switch, selector="#stop", text="waiting")
+        check = dict(server="static", path="/lab", actions=[start, caption, switch, reset])
+        reload = dict(type="navigate", path="/lab")
+        new = add_page_replay(check, limit=6)
+        self.assertEqual(new["actions"], [start, caption, switch, reload, dict(start, text="running"), reset])
+        self.assertEqual(add_page_replay(new, limit=10), new)
+        self.assertEqual(add_page_replay(check, limit=5), check)
+        for other in (dict(check, server="python"), dict(check, actions=[caption, switch]),
+                      dict(check, actions=[start, reset]), dict(check, actions=[start, switch, reload]),
+                      dict(check, actions=[start, switch, dict(reset, result_selector="#another")]),
+                      dict(check, actions=[start, switch, dict(start, text="conflict")]),
+                      dict(check, actions=[start, dict(type="fill", selector="#edit", text="x"), switch])):
+            self.assertEqual(add_page_replay(other, limit=20), other)
 
     def test_a_guarded_repeat_must_prove_both_the_effect_and_the_preserved_value(self):
         goal = "Extend the reservation form. On click, reserve seats. If demand > availability, do not change the count."

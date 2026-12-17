@@ -232,7 +232,12 @@ _REQUEST = re.compile(
     r"(?:persists?|survives?|remains? (?:saved|available)|is (?:saved|retained)|are (?:saved|retained))\s+"
     r"(?:(?:after|across|through)\s+)?(?:(?:a|the|page)\s+){0,2}(?:refresh|reload)(?:ing|es|s)?\b"
     r"|(?:^|[.!?;]\s*)(?:(?!(?:לא|ללא|בלי|אין|אסור|אל|שלא|אינ[הוםן]?)\b)[א-ת׳'״-]+\s+){1,6}"
-    r"(?:נשמר|יישמר|ישמר|יישאר|ישאר)(?:ים|ות|ת|ו)?\s+(?:גם\s+)?(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)",
+    r"(?:(?:נשמר|[ית]י?שמר|[ית]י?שאר)(?:ים|ות|ת|ו)?|(?:צרי(?:ך|כה|כים|כות)|חייב(?:ת|ים|ות)?)\s+להי?שמר)"
+    r"\s+(?:גם\s+)?(?:(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)"
+    r"|ב(?:רענון|טעינה מחדש)(?:\s+ה(?:דף|עמוד))?(?=\s*(?:[.!;,]|$))"
+    r"|(?:כש|אם\s+)מרעננים\s+את\s+ה(?:דף|עמוד)\b)"
+    r"|(?:^|[.!;]\s*)(?:גם\s+)?(?:אחרי|לאחר)\s+(?:רענון|טעינה מחדש)(?:\s+ה(?:דף|עמוד))?\s+"
+    r"(?:יש|צריך)\s+(?:להציג|לראות|לשחזר)\s+את\s+ה(?:מצב|ערך)\s+האחרון(?=\s*(?:[.!;]|$))",
     re.I,
 )
 _DISPLAY_EACH_IN_LIST = re.compile(r"\b(?:show|display|render)\s+each\b[^.!?;]{1,85}\bin\s+(?:a|the)\s+list\b", re.I)
@@ -300,6 +305,36 @@ def saved_list_row_checks(scenarios, goal):
     return rows if len(rows) > 1 and exact_witness else {}
 
 
+def _changed_display(actions):
+    """Locate the latest noninitial value on a button-only, single-output path."""
+    changes = [a for a in actions if a["type"] == "click_expect_change"]
+    if not changes:
+        return None
+    target = changes[0]["result_selector"]
+    controls = {a["selector"] for a in changes}
+    if target in controls:
+        return None
+    initial = current = witness = None
+    for index, action in enumerate(actions):
+        if action["type"] == "expect_text_exact":
+            if action["selector"] in controls:
+                continue
+            if action["selector"] != target or not action["text"].strip():
+                return None
+            if initial is None:
+                initial = current = action["text"]
+            elif action["text"] != current:
+                return None
+        elif (action["type"] == "click_expect_change" and action["result_selector"] == target
+              and initial is not None and action["text"].strip() and action["text"] != current):
+            current = action["text"]
+            if current != initial:
+                witness = index, {"type": "expect_text_exact", "selector": target, "text": current}
+        else:
+            return None
+    return witness
+
+
 def add_page_replay(browser, *, limit):
     """Replay a submitted value before the following action can change it."""
     actions = browser["actions"]
@@ -317,6 +352,13 @@ def add_page_replay(browser, *, limit):
             candidate = dict(browser, actions=[*actions[:index], changed, *actions[index + 2:]])
             if checks_changed_state_after_reload(candidate):
                 return candidate
+    # Never infer persistence from source code or discard any existing action.
+    # The requested reload must replay a changed, independently specified value.
+    if (browser.get("server") == "static" and len(actions) + 2 <= limit
+            and (witness := _changed_display(actions))):
+        index, observed = witness
+        reload = {"type": "navigate", "path": browser["path"]}
+        return dict(browser, actions=[*actions[:index + 1], reload, observed, *actions[index + 1:]])
     sample = ""
     for index, action in enumerate(actions):
         kind = action["type"]
