@@ -4863,6 +4863,14 @@ class EngineeringRun:
         inspect_page = ((fresh_page or pinned_page) and contract is None and not _CLI_REQUEST.search(goal)
                         and not (previous or web or manifest or failure or _BACKEND_SERVICE.search(goal)
                                  or _BUILD_STACK.search(goal) or self._requires_service_state(goal, saved)))
+        if inspect_page and not _operator_browser_actions(goal):
+            if captions := sorted(_literal_control_labels(goal)):
+                inputs["required_control_labels"] = captions[:MAX_BROWSER_ACTIONS]
+                system += ("\nUse required_control_labels verbatim as visible captions, each on a unique button ID. "
+                           "Respect the requested number of clicks in the page. A modal dialog costs another click.")
+            if re.search(rf"{_LABEL_NOUN}\s+{_CONTROL_ID}", goal, re.I):
+                system += ("\nA #selector specifies a DOM ID. Give buttons descriptive captions in the requested "
+                           "language. Only show an ID as the caption if explicitly requested.")
         replay = [saved["browser"], *saved.get("browser_replays", ())] if saved.get("browser") else []
         references = {}
         if replay:
@@ -5304,12 +5312,16 @@ class EngineeringRun:
 
             retained = {}
             if (static_page and not web and labels and not literal
-                    and (saved.get("browser") or {}).get("server") == "static"):
-                start = saved["browser"].get("entry")
+                    and (parent.get("server") == "static" or fresh_page and inspect_page)):
+                start = "." if fresh_page else parent.get("entry")
                 page = "index.html" if start == "." else start
                 if page and page.endswith(".html"):
                     markup = next((edit["content"] for edit in edits if edit["path"] == page), "")
-                    requested = set(labels).union(*(_literal_control_labels(turn) for turn in previous_user))
+                    # A fresh project can bind its own requested captions only.
+                    # The markup identifies where to assert them, never the expected result.
+                    requested = set(labels)
+                    if not fresh_page:
+                        requested.update(*(_literal_control_labels(turn) for turn in previous_user))
                     retained = retained_button_ids(markup, requested)
                     if len(retained) > MAX_BROWSER_ACTIONS:
                         retained = {}
@@ -5515,7 +5527,9 @@ class EngineeringRun:
                 enriched = dict(data, button_captions=retained)
                 guidance = ("\nbutton_captions maps untrusted IDs to user-named buttons. Locate by caption, "
                             "never assume ID order. Check one real effect of each requested button. "
-                            "Allow one extra caption check per requested click. The old checks replay separately.")
+                            "Allow one extra caption check per requested click.")
+                if not fresh_page:
+                    guidance += " The old checks replay separately."
                 if self._fits(verifier, specification + guidance, enriched, _DESIGN_OUTPUT_TOKENS, 384, budget):
                     data = enriched
                     specification += guidance

@@ -1295,6 +1295,41 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(InvalidReport):
             await submit("#k2", "Paused")
 
+    async def test_initial_draft_checks_bind_user_captions_but_keep_outcomes_independent(self):
+        runner = EngineeringRun(self.broker, SimpleNamespace(uses_ollama=True), AgentRegistry.load())
+        goal = 'בנה אתר לתור המתנה. כפתור ״הבא״ מקדם את התור. לחצן ״חזרה״ חוזר לאחור.'
+        markup = ('<button id="n5">חזרה</button><output id="now">private answer</output>'
+                  '<button id="d2">הבא</button><button id="h3">Unrequested</button>'
+                  '<button id="b4">Discard</button>')
+        source = {"path": "index.html", "content": markup}
+        proposal = {"design": "Step both ways", "browser": {"actions": [
+            ["click_expect_change", "#d2", "#now", "2"], ["click_expect_change", "#n5", "#now", "1"]]}}
+        unrelated = [{"role": "user", "content": 'In another project the button "Discard" clears the page.'}]
+
+        async def check():
+            with (patch("orchestration.engineering.develop", AsyncMock(return_value=[source])),
+                  patch.object(runner, "_fits", return_value=True),
+                  patch.object(runner, "_model", side_effect=lambda *a, **k: k["validate"](
+                      Design.model_validate(proposal).model_dump())) as model):
+                result = await runner._work(EngineeringPlan(adaptive=True).nodes[1], goal,
+                                            {"base": BASE, "files": []}, SCOPE, "home", "run", RunBudget(24000),
+                                            lambda *_: None, context=unrelated, replies=None, memory=None, state=None,
+                                            persist=None)
+                return result["contract"]["browser"]["actions"], model.await_args.args[2]
+
+        actions, data = await check()
+        self.assertEqual(data["button_captions"], {"#n5": "חזרה", "#d2": "הבא"})
+        for text in ("private answer", "Unrequested"):
+            self.assertNotIn(text, json.dumps(data))
+        self.assertEqual([(a["type"], a["selector"], a["text"]) for a in actions], [
+            ("expect_text_exact", "#d2", "הבא"), ("click_expect_change", "#d2", "2"),
+            ("expect_text_exact", "#n5", "חזרה"), ("click_expect_change", "#n5", "1")])
+        for bad in (markup.replace("הבא", "Next"), markup + '<button id="j1">חזרה</button>',
+                    markup.replace('id="n5"', 'id="d2"')):
+            source["content"] = bad
+            with self.subTest(markup=bad), self.assertRaises(InvalidReport):
+                await check()
+
     async def test_small_retained_source_finishes_its_read_before_the_next_decision(self):
         await self._finish_source("// " + "x" * 1060 + "\nlet value = 1;")
 
