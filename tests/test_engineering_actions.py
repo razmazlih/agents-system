@@ -176,7 +176,7 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
         for invalid in (dict(offset=-1), dict(offset=4), dict(offset=True), dict(limit="9000"),
                         dict(limit=-1), dict(path="other.py")):
             self.assertIsNone(_bound_draft_read(draft, {**large, **invalid}))
-        for invalid in (dict(action_engine={"pending": large}), dict(continue_editing=True),
+        for invalid in (dict(action_engine={"pending": large}),
                         dict(draft_inspections={}), dict(files={"story.py": source + "!"}),
                         dict(observation=dict(window, offset=1)), dict(observation=dict(window, ok=False))):
             self.assertIsNone(_bound_draft_read({**draft, **invalid}, large))
@@ -1670,6 +1670,55 @@ class WorkTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(any(row.get("reason") == "verify_inspected_draft" for row in events),
                                  mode == "sequential")
                 runner._model.assert_awaited_once()
+
+    async def test_oversized_page_of_unfinished_draft_is_bounded_without_submitting(self):
+        path = "index.html"
+        source = "<main>" + "אb" * 4800 + "</main>"
+        read = {"action": "read", "path": path}
+        for mode in ("valid", "stale", "gap"):
+            with self.subTest(mode=mode):
+                self.calls.clear()
+                runner = EngineeringRun(self.broker, SimpleNamespace(), AgentRegistry.load())
+                runner._fits = lambda *args: True
+                runner._advice = AsyncMock(return_value=[])
+                runner._model = AsyncMock(return_value={"steps": []})
+                large = dict(read, offset=4001 if mode == "gap" else 4000, limit=10000)
+                finish = {"action": "submit"} if mode == "valid" else large
+                choices = [{"action": "write", "path": path, "content": source, "continue": True},
+                           read, large, finish]
+                runner._generate = AsyncMock(side_effect=[
+                    SimpleNamespace(text=json.dumps(action), model="fixture") for action in choices])
+
+                async def observe(project, op, args):
+                    result = await self.probe(project, op, args)
+                    action = args["action"]
+                    if action["name"] == "read":
+                        result.update(source_excerpt(path, source, action["offset"], action["limit"]))
+                        if mode == "stale":
+                            result["sha256"] = "a" * 64
+                    return result
+
+                self.broker.call.side_effect = observe
+                events = []
+                call = runner._work(
+                    EngineeringPlan().nodes[1], "Build a static website", {"base": BASE, "files": []},
+                    SCOPE, "home", "run", RunBudget(75000), lambda _, row: events.append(row),
+                    context=[], replies=None, memory=None, state=None, persist=None)
+                if mode == "valid":
+                    candidate = await call
+                    self.assertEqual(candidate["edits"][0]["content"], source)
+                    runner._model.assert_awaited_once()
+                else:
+                    with self.assertRaisesRegex(InvalidReport, "invalid_read_range"):
+                        await call
+                    runner._model.assert_not_awaited()
+                self.assertEqual(runner._generate.await_count, 4)
+                self.assertEqual(sum(row.get("reason") == "bound_observed_read" for row in events),
+                                 int(mode == "valid"))
+                self.assertEqual([(r["action"]["offset"], r["action"]["limit"]) for r in self.calls
+                                  if r["action"]["name"] == "read"],
+                                 [(0, 4000), (4000, 4000)] if mode == "valid" else [(0, 4000)])
+                self.assertEqual(sum(r["action"]["name"] == "inspect" for r in self.calls), 1)
 
     async def test_invalid_optional_reread_can_only_hand_a_fully_observed_page_to_check_design(self):
         path = "index.html"

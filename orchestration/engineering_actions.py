@@ -644,7 +644,7 @@ def untested_rewrites(state):
     return False
 
 
-def _observed_boundary(state, path):
+def _observed_boundary(state, path, *, allow_unfinished=False):
     """Advance only from a contiguous window confirmed by the broker."""
     last = state.get("observation") or {}
     end = last.get("next_offset")
@@ -657,7 +657,8 @@ def _observed_boundary(state, path):
     if path in state["files"]:
         record = state.get("draft_inspections", {}).get(path, {})
         body = state["files"][path]
-        if (state.get("continue_editing") or record.get("through") != end or end >= len(body)
+        if ((state.get("continue_editing") and not allow_unfinished)
+                or record.get("through") != end or end >= len(body)
                 or body[last["offset"]:end] != last["content"]
                 or "sha256" in last and last["sha256"] != digest(body.encode())):
             return None
@@ -671,14 +672,19 @@ def _bound_draft_read(state, action):
     if not isinstance(action, dict) or action.get("action") != "read" or not isinstance(action.get("path"), str):
         return None
     path = action["path"]
-    if path not in state["files"]:
+    source = state["files"].get(path)
+    if source is None:
         return None
-    end = _observed_boundary(state, path)
+    # An explicit oversized request to keep reading can use a verified
+    # boundary while an edit is open. This grants no authority to submit.
+    end = _observed_boundary(state, path, allow_unfinished=True)
+    if state.get("continue_editing") and (state["observation"] or {}).get("sha256") != digest(source.encode()):
+        return None
     offset, limit = action.get("offset", 0), action.get("limit")
     if (end is None or type(offset) is not int or type(limit) is not int
             or limit <= MAX_READ_CHARS or not 0 <= offset <= end < offset + limit):
         return None
-    count = min(MAX_READ_CHARS, offset + limit - end, len(state["files"][path]) - end)
+    count = min(MAX_READ_CHARS, offset + limit - end, len(source) - end)
     return {"action": "read", "path": path, "offset": end, "limit": count}
 
 
@@ -704,7 +710,7 @@ def _continue_duplicate_read(state, action, base):
 def _track_draft_read(state, action, observation, revision):
     """Track only contiguous, byte-for-byte matching windows on an unchanged draft."""
     path = action.get("path")
-    if (action["action"] != "read" or path not in state["files"] or state.get("continue_editing")
+    if (action["action"] != "read" or path not in state["files"]
             or state.get("development_revision", revision) != revision
             or observation.get("ok") is not True or not observation.get("content")):
         state.pop("draft_inspections", None)
