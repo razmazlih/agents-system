@@ -30,6 +30,8 @@ Prioritize repeatable full-project delivery over the number of drafts produced. 
 
 The [isolated routing checks](docs/validation/isolated-routing-2026-12-14.md) cover model choice and resource limits. The [Adaptive Regression Engine](docs/validation/adaptive-regression-engine.md) now guides development runs. Monitor real shadow misses and cold startup before proposing changes to mandatory CI policy. Keep delivery reliability and independent evaluation as separate milestones.
 
+Add new general strategies only with paired outcomes on fresh tasks. Keep model-selected actions inside the existing cursor and broker checks. Exercise cases whose installed-model path is being changed and retain deterministic compiler coverage. [Simplification baseline](docs/validation/relay-simplification-2026-12-17.md)
+
 The [first compiled frontend profile](docs/DEVELOPMENT_ENVIRONMENTS.md#react-with-vite-and-typescript) supports a reviewed React/Vite dependency set and passed hosted OCI with scripted decisions. Qualify real-model performance before expanding the package catalog or adding another web framework.
 
 The [qualification checkpoint](docs/validation/execution-qualification-2026-12-13.md) tracks matched development evidence and the original private ledger requirement. Independent qualification is deferred under the [internal merge policy](docs/CODEX_COMPARISON.md#internal-development-merges). The next milestone is whole-repository delivery with independently checked repairs, followed by the separate 24-task pilot under the [comparison protocol](docs/CODEX_COMPARISON.md).

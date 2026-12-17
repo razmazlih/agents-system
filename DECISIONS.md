@@ -1,5 +1,7 @@
 # Decision record
 
+- **Shared engineering contracts.** Normalize compiled designs once for both admission and checkpoint replay. Share exact-source repair requirements and browser action metadata. Keep the model in charge of selecting eligible draft actions and the broker in charge of verified publication. [Trade-offs and comparison](docs/validation/relay-simplification-2026-12-17.md)
+
 - **Engineering execution broker.** Keep engine access in a host-side service behind a bounded owner-only Unix socket. Stage model edits as disposable source snapshots, keep managed source separate, and publish only against a verified snapshot ticket. Use separate backend and browser UIDs for dynamic browser tests. [Security boundary](SECURITY.md) · [Runtime](docs/ENGINEERING.md)
 
 - **Adaptive conversations.** Preserve the task desk and add a conversation runtime over the same admission pool and SQLite volume. Use direct responses for ordinary self-contained goals. Let a local model propose objectives for complex requests while code owns the graph and grants. Preserve verbatim evidence and expose verification separately from execution status. [Architecture](ARCHITECTURE.md) · [Model comparison](BENCHMARK_GUIDE.md)
