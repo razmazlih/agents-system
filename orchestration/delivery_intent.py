@@ -719,7 +719,7 @@ _FACT_QUESTION = re.compile(
     r"(?:what|which|who|when|where|מה|מהו|מהי|מהם|מהן|מי|מתי|איפה|היכן)\s+[^?!\r\n.;:]{2,100}\?", re.I,
 )
 _FACT_REPLY = re.compile(
-    r"(?:answer|reply)(?:\s+only)?(?:\s+in (?:one (?:word|sentence)|(?:hebrew|english))){1,2}"
+    r"(?:answer|reply)(?:\s+only)?(?:\s+(?:(?:in|with|using) (?:one|a single) (?:word|sentence)|in (?:hebrew|english))){1,2}"
     r"|(?:ענה|עני|השב|השיבי)(?:\s+רק)?(?:\s+(?:במשפט אחד|במילה אחת|בעברית|באנגלית)){1,2}"
     r"|(?:in )?(?:one|a single|[1-9]) (?:short |simple |brief )?(?:words?|sentences?|lines?)"
     r"|ב?(?:משפט אחד(?: קצר| פשוט)?|(?:מילה|שורה) אחת(?: קצרה| פשוטה)?|[2-9] (?:מילים|שורות|משפטים))", re.I,

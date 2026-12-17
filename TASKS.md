@@ -1,5 +1,7 @@
 # Task ledger
 
+The [December 17 integration record](docs/validation/selective-integration-2026-12-17.md) tracks the recovery, compatibility and provider-scope gates that remain open.
+
 ## Engineering simplification
 
 - [x] Consolidate compiled design validation, focused repair admission and browser receipt construction.
