@@ -1,5 +1,9 @@
 # Validation backlog for phases 8–14
 
+## December 17 follow-up
+
+The [pilot report](validation/relay-daily-2026-12-17.md) keeps the public regression distinct from two separate internal development cohorts (10/20 and 9/20 on different revisions). Keep the later scoped routing comparison separate from both. Preserve the original browser false success. A different draft in an incident replay cannot certify those bytes. Recheck both execution and evaluation under a protected handoff, including event bounds, localized controls, repeated actions at empty history, durable state and an already-correct parent. Keep the SQLite dynamic preview disagreement open until the check owners resolve it. No change here qualifies a runtime learning policy.
+
 ## Current acceptance boundary
 
 The [December evidence](validation/relay-stabilization-2026-12-16.md) includes synthetic transport and browser controls, real local model runs and rejected candidates. Recheck project continuity with new tasks under separate custody. Preserve negative outcomes, verify the delivered archive and prior behavior outside the agent, exercise cancellation and loss of the retry receipt together, and treat a misleading claim of completion as a failed case. A separate evaluator must verify privacy, paired transfer and any future learned policy before broader use.

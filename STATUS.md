@@ -1,5 +1,17 @@
 # Status
 
+## December 17 checkpoint
+
+Product `d80a6ae5f6fda3e8d27cb5efcc66328297f81095` passed 2,313 Linux tests with PostgreSQL and controlled Chrome chat, plan and streaming flows. The extended local pilot offers longer structured edits and paged draft reads. The real build trial was interrupted for shutdown before delivery. Previous results apply to the stated revisions. See the [daily report](docs/validation/relay-daily-2026-12-17.md).
+
+## Daily pilot · 2026-12-17
+
+On [product commit 85cbded](https://github.com/razmazlih/agents-system/commit/85cbded0f7710e4b21415f01e6593066287c7e33), Auto delivered five small browser projects. One of five follow-ups passed after a restart and a new conversation. A real repository edit passed 80 independent input checks. Adoption and rollback required explicit approval. A different invoice change produced a wrong result even though both existing tests passed. The repository gate failed. The separate SQLite gate still disagrees with the documented private preview behavior.
+
+The known public regression passed 20/20 and the pinned execution gate passed 4/4. A separate internal development cohort verified **9/20**, with nine failures and two resource blocks. Four completions lacked adequate evidence. A prior internal cohort had a false success on an earlier build. Independent acceptance, general autonomous execution and learning transfer remain open. Keep the installed version unchanged. Use the [isolated pilot](README.md#פיילוט-מקומי-מבודד) with supervision.
+
+See the [delivery report](docs/validation/relay-daily-2026-12-17.md), [experiments](docs/validation/relay-daily-experiments-2026-12-17.md) and [measurement summary](docs/validation/relay-daily-2026-12-17.json) for scope, model identities, timings and failures.
+
 ## Stabilization candidate · 2026-12-16
 
 The [Hebrew report](docs/validation/relay-stabilization-2026-12-16.md) and [engineering notes](docs/validation/relay-engineering-evidence-2026-12-16.md) separate the comparison snapshots from tested runtime `6b1df214047efd839a1eb262c5930635912d171a`. The new admission check sizes native Ollama requests with the actual context window. It retains the ordinary rejection path when an existing runner has a different window and the machine lacks headroom. A bounded file list can narrow an explicit repair. Denials and conflicting paths remain enforced before planning.

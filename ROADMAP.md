@@ -1,5 +1,9 @@
 # Implementation roadmap
 
+## After the December 17 pilot
+
+Prioritize reproducing false deliveries from retained bytes, distinct new-requirement checks, and coverage of browser state after reload. Next resolve the dynamic preview acceptance disagreement, qualify unstructured follow-ups, and measure recovery after rejected edits. Recheck each change against the [development baseline](docs/validation/relay-daily-2026-12-17.md) with separate fresh tasks. Keep protected acceptance and learned policy approval independent.
+
 Use the [stabilization evidence](docs/validation/relay-stabilization-2026-12-16.md) to prioritize false deliveries, repeatable recovery and supported project types. Measure the cost of verification on ordinary conversation separately from multi-file work. Require a new independent privacy assessment before expanding automatic outbound search. Keep dependency selection limited to reviewed environments until a package resolver, isolated cache, explicit grant and rollback have been qualified together.
 
 Measure how often both the developer and verifier preserve a relevant, revised decision in a new chat. Track incorrect verified claims separately from blocked drafts.

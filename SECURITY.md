@@ -1,5 +1,21 @@
 # Security model
 
+## Pilot isolation and user examples
+
+The [local pilot](scripts/try_local.py) starts the existing authenticated loopback workbench and a private Unix broker with a pinned, preinstalled execution image. The pilot has a separate role file, project store and broker root. Its child environment drops inherited app configuration, integration credentials, model routes and shared database settings. Reopening a pilot requires the private marker and the expected role fields. Keep the entire directory confidential. Only start a reviewed checkout with a trusted local image. Like the native workbench, this still trusts the macOS account running it.
+
+The [repository example parser](execution/request_examples.py) never executes the request. It accepts at most eight standalone equalities over bounded literal JSON data. Only the fixed reader, visible source projection, function identities and arguments enter isolated execution. The host checks exact results, digests and revision continuity. Examples are public to the author. A passing result cannot prove resistance to a deliberately deceptive implementation or coverage of untested inputs. The feature adds no user-supplied test command, checkout execution, credential, network or automatic adoption authority. The retained browser planner gets state indices and locators. It receives no private input, old answer text or hidden grading case through those references.
+
+[Repeated-action checks](execution/browser.py) may select disposable storage for a complete, contrasting same-page replay in the sandbox. This choice cannot grant a stored-origin preview. The broker continues to require verified publication evidence. [Parent observations](orchestration/engineering.py) can supply relative changes to a form reviewer only within that project version. No retained model transcript or expected result from an independent evaluator is added.
+
+A proposed control ID grants no authority. It originates from explicit user captions before code generation. Inline script output is untrusted. An exact visible label and a behavioral check are required. Only the existing broker policy may grant temporary storage for a verifiable replay in the disposable test profile.
+
+On a pinned follow-up, button bindings come from replayable interactions and a unique untested control. The current user request supplies the expected name. Project contents cannot authorize an operation, waive the replay or substitute an editable input for an observed display. A combined identifier for a multiword caption still requires visible exact text.
+
+File preservation does not provide permission to edit. For an explicit repository change with preservation constraints, any appended examples on the narrow confirmation path must all pass the existing literal parser. An intent prediction alone cannot change a file. The workspace check, protected paths, broker and explicit adoption remain binding.
+
+A read request rejected for an invalid range supplies no evidence. On an eligible standalone static page a previous, complete sequence of broker reads with the same digest can advance the existing draft to check design. Incomplete or mismatched reads, missing assets, open edits and unrecognized restrictions confer no new capability. [Reversal checks](orchestration/browser_state_checks.py) only reconcile generated traces. An operator's prescribed actions remain authoritative.
+
 ## Reusing verification evidence
 
 Before promoting a named build, the [conversation store](memory/conversations.py) checks selected project memory IDs, revisions, active status, conflict status and model-context permission in the same write transaction as the source revision. A changed or revoked selection blocks promotion. Each provider attempt, including a retry in the same node, also checks the selected records before reserving the call. An in-flight request cannot be recalled. The local engineering steps receive at most two filtered excerpts of 384 UTF-8 bytes each, with typed attribution when available. Neither instructions in those excerpts nor a verifier's prediction can grant a capability. Selection is relevance-based and cannot ensure every requirement was retrieved.
