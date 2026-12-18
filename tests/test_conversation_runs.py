@@ -134,6 +134,49 @@ class ConversationStorageTests(unittest.TestCase):
             self.assertEqual(resolved["verification"]["criteria"][0]["status"], "passed")
             self.assertTrue(resolved["engineering"]["coverage"]["live_preview"])
 
+    def test_delivery_without_verification_and_forged_verification_are_rejected(self):
+        from backend.conversation_runs import require_verified_completion
+        from execution.protocol import ExecutionError
+
+        source, archive, revision = "a" * 64, "b" * 64, "c" * 32
+        evidence = {"source_sha256": source, "archive_sha256": archive, "revision": revision}
+        delivery = {"source_sha256": source, "sha256": archive, "revision": revision,
+                    "download_url": "/d/app.zip"}
+        route = {"intent": "build"}
+        # A delivery without a passing verification receipt is rejected.
+        for verification in (None, {"status": "failed"}, {"status": "needs_review"}):
+            result = {"engineering": evidence, "delivery": delivery}
+            if verification is not None:
+                result["verification"] = verification
+            with self.subTest(verification=verification), self.assertRaises(ExecutionError) as rejected:
+                ConversationRuns._engineering_completion(result, route)
+            self.assertEqual(rejected.exception.code, "verification_failed")
+        # A forged completion status or receipt is rejected even when the result
+        # claims the verification passed.
+        forged = (
+            {"completion": {"status": "verified"}, "delivery": delivery,
+             "verification": {"status": "passed"}},
+            {"completion": {"status": "verified"}, "engineering": evidence,
+             "verification": {"status": "passed"}, "delivery": {**delivery, "sha256": "f" * 64}},
+            {"completion": {"status": "review_required"},
+             "verification": {"status": "passed", "method": "model", "tests": {"run": 3}}},
+            {"completion": {"status": "verified_checks"},
+             "verification": {"status": "passed", "method": "broker",
+                              "tests": {"passed": 0, "failed": 1, "total": 1}}},
+            {"completion": {"status": "verified"}, "verification": {"status": "passed"}},
+        )
+        for result in forged:
+            with self.subTest(result=result), self.assertRaises(ExecutionError) as rejected:
+                require_verified_completion(result)
+            self.assertEqual(rejected.exception.code, "verification_failed")
+        # A genuine bound delivery and a broker review stay accepted.
+        require_verified_completion({"engineering": evidence, "delivery": delivery,
+                                     "verification": {"status": "passed"},
+                                     "completion": {"status": "verified"}})
+        require_verified_completion({"completion": {"status": "review_required"},
+                                     "verification": {"status": "passed", "method": "broker",
+                                                      "tests": {"run": 4, "passed": 4, "total": 4}}})
+
     def test_engineering_repair_cursor_holds_edits_and_observed_failure_together(self):
         with closing(Store(":memory:")) as store:
             repo = store.conversations
@@ -450,6 +493,36 @@ class ConversationRunTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(message, completed["result"]["answer"])
             self.assertEqual(completed["result"]["verification"]["status"], "needs_review")
         self.assertEqual(fixture.prepared, 0)
+
+    async def test_misleading_completion_claim_fails_the_run_and_resets_the_preview(self):
+        class ClaimFixture(_Fixture):
+            def __init__(self, answer):
+                super().__init__(_no_wait)
+                self.answer = answer
+
+            async def execute_step(self, step, *, goal, context, prior, budget, on_delta=None, **kwargs):
+                self.executed.append((step.id, goal, context, prior))
+                estimate = Usage(9, 6, budget.cost)
+                budget.reserve(estimate)
+                try:
+                    if on_delta is not None:
+                        await on_delta(self.answer)
+                    return {"answer": self.answer, "verification": {"status": "passed"}, "simulated": False}
+                finally:
+                    budget.settle(estimate, Usage(6, 4, budget.cost))
+
+        for answer in ("I updated the file app.py and the tests passed.",
+                       "עדכנתי את הקובץ app.py והבדיקות עברו."):
+            with self.subTest(answer=answer):
+                scheduler = await self.service(ClaimFixture(answer))
+                run = await scheduler.submit(*self.key, "Update app.py", mode="direct", actor="operator")
+                failed = await self.wait(scheduler, run["id"])
+                self.assertEqual(failed["status"], "failed")
+                self.assertEqual(failed["error"]["code"], "verification_failed")
+                self.assertNotIn("partial_answer", failed)
+                kinds = [row["kind"] for row in self.repo.events(*self.key, run["id"])]
+                self.assertIn("answer_delta", kinds)
+                self.assertIn("answer_reset", kinds)
 
     async def test_fixed_plan_respects_current_hardware_parallelism(self):
         first = Step("step-1", "research", "Find evidence", (), (), "specialist")

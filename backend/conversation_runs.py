@@ -187,6 +187,96 @@ def _failure(error):
     return {"code": "execution_failed", "message": "Run execution failed", "retryable": False}
 
 
+_VERIFIED_COMPLETION = frozenset({"verified", "waiting_for_delivery", "review_required", "verified_checks"})
+_HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+_HEX32 = re.compile(r"[0-9a-f]{32}\Z")
+# Model prose is untrusted data. A first-person or passive claim that software
+# work was built, changed or delivered must be backed by bound verification.
+_COMPLETION_CLAIM = re.compile(
+    r"(?i)"
+    r"(?:\b(?:i|we)(?:\s+have\s+|\s*'ve\s+|\s+)(?:updated|modified|edited|changed|created|built|fixed|implemented|"
+    r"added|removed|deleted|patched|delivered|shipped|saved|wrote|generated|prepared|completed)\b"
+    r"[^.!?\n]{0,60}?\b(?:files?|code|source|apps?|applications?|websites?|sites?|projects?|repositor(?:y|ies)|"
+    r"modules?|functions?|components?|pages?|scripts?|patch(?:es)?|changesets?|deliverables?|archives?|tests?|"
+    r"software|fix|build)\b"
+    r"|(?:^|[.!?]\s+|\n)(?:the\s+|your\s+)?(?:deliverable|build|app|application|website|project|patch|change|changes|fix)\s+"
+    r"(?:passed|passes|is ready|is available|was saved|is saved|was verified|is verified|is complete|"
+    r"is ready to download|can be downloaded|was delivered|has been delivered)\b"
+    r"|(?:^|[.!?]\s+|\n)(?:the\s+)?tests\s+(?:passed|pass|are passing)\b"
+    r"|\b(?:הכנתי|יצרתי|בניתי|עדכנתי|שיניתי|ערכתי|תיקנתי|הוספתי|מחקתי|שמרתי|פיתחתי|מימשתי|העליתי)\b"
+    r"[^.!?\n]{0,60}?(?:קובץ|קבצים|קוד|אפליקציה|אתר|פרויקט|מאגר|בדיקות|מסך|דף|שינוי|תיקון|תוצר|חבילה|מערכת)"
+    r"|(?:^|[.!?]\s+|\n)(?:התוצר|השינוי|האפליקציה|האתר|הקוד|החבילה|הפרויקט)\s+(?:נבדק|נבדקו|מוכן|מוכנה|"
+    r"נשמר|נשמרה|זמין|זמינה|עבר|עברה|זמין להורדה)"
+    r"|(?:^|[.!?]\s+|\n)(?:הבדיקות\s+עברו|כל\s+הבדיקות\s+עברו|עברו\s+הבדיקות))"
+)
+
+
+def _verified_completion(result):
+    """Completion statuses count only when bound to verified evidence.
+
+    The evidence check is structural, never textual: a `verified` or
+    `waiting_for_delivery` completion must match the engineering digest,
+    archive and revision fields; a review or checks completion needs a broker
+    receipt with a positive check count or a valid engineering source digest.
+    """
+    if type(result) is not dict:
+        return False
+    completion = result.get("completion")
+    status = completion.get("status") if isinstance(completion, dict) else None
+    verification = result.get("verification")
+    if status not in _VERIFIED_COMPLETION or not isinstance(verification, dict):
+        return False
+    if verification.get("status") != "passed":
+        return False
+    evidence = result.get("engineering") if isinstance(result.get("engineering"), dict) else {}
+    if status in {"verified", "waiting_for_delivery"}:
+        proof = result.get("delivery")
+        if not isinstance(proof, dict):
+            return False
+        source = evidence.get("source_sha256")
+        archive = evidence.get("archive_sha256")
+        revision = evidence.get("revision")
+        if not (isinstance(source, str) and _HEX64.fullmatch(source)
+                and isinstance(archive, str) and _HEX64.fullmatch(archive)
+                and isinstance(revision, str) and _HEX32.fullmatch(revision)
+                and proof.get("source_sha256") == source and proof.get("sha256") == archive
+                and proof.get("revision") == revision):
+            return False
+        if status == "verified":
+            return isinstance(proof.get("download_url"), str) and bool(proof["download_url"])
+        return proof.get("status") == "waiting_for_delivery"
+    tests = verification.get("tests")
+    passed = tests.get("passed") if isinstance(tests, dict) else None
+    ran = tests.get("run") if isinstance(tests, dict) else None
+    if type(passed) is int and passed > 0:
+        broker_checks = passed > 0 and tests.get("failed", 0) == 0
+    elif type(ran) is int and ran > 0:
+        broker_checks = tests.get("failures", 0) == 0 and tests.get("errors", 0) == 0
+    else:
+        broker_checks = False
+    broker = verification.get("method") == "broker" and broker_checks
+    engineering = (isinstance(evidence.get("source_sha256"), str)
+                   and _HEX64.fullmatch(evidence["source_sha256"]) is not None)
+    if status == "verified_checks" and engineering:
+        return True
+    return broker
+
+
+def require_verified_completion(result):
+    """Treat a completion claim without bound verification as a failed case."""
+    if type(result) is not dict:
+        return
+    completion = result.get("completion")
+    status = completion.get("status") if isinstance(completion, dict) else None
+    if status in _VERIFIED_COMPLETION and not _verified_completion(result):
+        raise ExecutionError("verification_failed",
+                             "A completion status requires verification bound to the delivered revision.")
+    answer = result.get("answer")
+    if isinstance(answer, str) and _COMPLETION_CLAIM.search(answer) and not _verified_completion(result):
+        raise ExecutionError("verification_failed",
+                             "A completion claim requires verification bound to the delivered revision.")
+
+
 class ConversationRuns:
     def __init__(self, store, orchestrator, limits, capacity=None, *, engineering=None, repository=None, application=None,
                  memory=None, skills=None, integrations=None, runtime_policies=None, model_call_limit=None,
@@ -470,6 +560,12 @@ class ConversationRuns:
                     result = await self._execute(record, budget, retrieve_memory=job.token_ceiling is None)
                 if job.stop_status is not None:
                     raise asyncio.CancelledError
+                try:
+                    require_verified_completion(result)
+                except ExecutionError:
+                    # Retract a streamed preview before the run turns into a failure.
+                    self.store.event(run_id, "answer_reset", {})
+                    raise
                 self.store.finish(run_id, "completed", result=result, usage=budget.snapshot())
                 if (result.get("completion") or {}).get("status") != "project_conflict":
                     self._learn(record, result=result)
