@@ -15,7 +15,7 @@ from lab.dynamic.dashboard import snapshot
 from lab.dynamic.runner import KIND, Limits
 from lab.dynamic.strategy import EXPERIMENT_KIND, REGRESSION_FAMILIES, assess, experiment, propose
 from lab.state import LabLedger
-from models import RunBudget
+from models import BudgetExceeded, RunBudget
 from strategy_contract import DynamicStrategy, SINGLE_AGENT_STRATEGY
 
 
@@ -252,3 +252,16 @@ class StrategyExperimentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runtime.await_args.kwargs["strategy"], SINGLE_AGENT_STRATEGY)
         self.assertEqual(answer.execution["agents"], 1)
         self.assertEqual(answer.text, "answer")
+
+    async def test_solver_preserves_the_budget_reason_reported_by_the_runtime(self):
+        budget = RunBudget(max_tokens=1000)
+        task = PublicTask("case", "Return a value.", {"value": 5}, "en", "structured")
+        for reason in ("task_tokens", "task_time", "task_calls", None):
+            record = {"status": "failed", "error": {"code": "budget_exhausted", "reason": reason}}
+            with self.subTest(reason=reason), patch(
+                    "lab.dynamic.adapters.run_detached_conversation",
+                    AsyncMock(return_value=(record, []))):
+                solver = LocalSolver("fixture:1b", "http://127.0.0.1:11434/v1", "single_agent", Limits())
+                with self.assertRaises(BudgetExceeded) as raised:
+                    await solver(task, budget)
+            self.assertEqual(raised.exception.reason, reason)

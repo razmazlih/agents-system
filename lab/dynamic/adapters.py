@@ -83,7 +83,7 @@ class LocalSolver:
             if code == "deadline":
                 raise TimeoutError
             if code == "budget_exhausted":
-                raise BudgetExceeded("Task model budget exhausted")
+                raise BudgetExceeded("Task model budget exhausted", reason=error.get("reason"))
             if code in {"local_context", "local_resources", "output_limit"}:
                 raise ProviderUnavailable("Relay conversation model request did not fit", reason=code)
             raise ModelError("Relay conversation did not complete")

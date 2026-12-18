@@ -103,6 +103,35 @@ class ResourceUnavailable(ModelError):
     """A local model request cannot safely start within its limits."""
 
 
+# A bounded set of resumable bookmarks. Evicting an entry here drops a waiting
+# bookmark, never a resident model of another process.
+MAX_RECOVERY_POINTS = 32
+
+
+@dataclass(frozen=True)
+class RecoveryPoint:
+    """A resumable bookmark for a local call blocked by resource pressure.
+
+    It records the exact request and the caller's original deadline so a later
+    resume can re-measure without silently extending the budget. It is a hint
+    to wait, never a lease and never authority to unload another process's model.
+    """
+
+    model: str
+    weight_mib: int
+    context_tokens: int
+    kv_mib_per_1k: int
+    execution: str
+    context_limit: int | None
+    deadline: float
+    reason: str
+    token: str
+
+    @property
+    def expired(self):
+        return time.monotonic() >= self.deadline
+
+
 @dataclass(frozen=True, eq=False)
 class _Reservation:
     model: str
@@ -157,6 +186,8 @@ class ResourceManager:
         self._changed = asyncio.Event()
         self._refresh_lock = asyncio.Lock()
         self._queued = 0
+        self._recovery_points: dict[str, RecoveryPoint] = {}
+        self._recovery_seq = 0
 
     def bind_desktop_telemetry(self, fetch):
         if self._desktop is None or self._hardware is not None or self._desktop.fetch is not None:
@@ -500,6 +531,80 @@ class ResourceManager:
                         if self._has_capacity(lease, execution):
                             self._leases[lease] = lease
                             break
+                        await self._changed.wait()
+            except TimeoutError:
+                raise ResourceUnavailable("Local model resource queue deadline reached") from None
+        finally:
+            self._queued -= 1
+        try:
+            yield lease
+        finally:
+            del self._leases[lease]
+            self._notify()
+
+    def _purge_recoveries(self):
+        """Drop expired bookmarks. This never touches a resident model."""
+        now = time.monotonic()
+        for token in [token for token, point in self._recovery_points.items() if now >= point.deadline]:
+            del self._recovery_points[token]
+
+    def capture_recovery(self, model, weight_mib, context_tokens, kv_mib_per_1k, execution, context_limit,
+                         deadline, reason):
+        """Hold a resumable bookmark while a blocked call waits for capacity."""
+        self._purge_recoveries()
+        while len(self._recovery_points) >= MAX_RECOVERY_POINTS:
+            # Evict the oldest bookmark, never another process's resident model.
+            del self._recovery_points[next(iter(self._recovery_points))]
+        self._recovery_seq += 1
+        point = RecoveryPoint(model, weight_mib, context_tokens, kv_mib_per_1k, execution, context_limit,
+                              deadline, reason, f"rp-{self._recovery_seq}")
+        self._recovery_points[point.token] = point
+        return point
+
+    def recovery_point(self, token):
+        return self._recovery_points.get(token)
+
+    def discard_recovery(self, token):
+        self._recovery_points.pop(token, None)
+
+    @property
+    def pending_recoveries(self):
+        """Resumable bookmarks held by blocked calls. Never resident models."""
+        return tuple(self._recovery_points.values())
+
+    @asynccontextmanager
+    async def reserve_with_recovery(self, model, weight_mib, context_tokens, kv_mib_per_1k=128, *, deadline,
+                                    execution="auto", context_limit=None):
+        """Measure before dispatch and hold a recovery point while blocked.
+
+        A request that can never fit is rejected without a bookmark. A request
+        blocked by another process's active lease keeps a RecoveryPoint and
+        waits for that lease to release. Waiting never unloads the other
+        process's resident model and never extends the caller's deadline; the
+        bookmark carries the original deadline unchanged. When the blocking
+        lease is released the held request resumes from its bookmark.
+        """
+        self._queued += 1
+        point = None
+        try:
+            try:
+                async with asyncio.timeout(max(0, deadline - time.monotonic())):
+                    while True:
+                        await self.refresh()
+                        if time.monotonic() >= deadline:
+                            raise ResourceUnavailable("Local model resource queue deadline reached")
+                        lease = self._reservation(model, weight_mib, context_tokens, kv_mib_per_1k, execution,
+                                                  context_limit)
+                        if not self._is_local(model) or lease is None:
+                            raise ResourceUnavailable("Local model does not fit current resources")
+                        if self._has_capacity(lease, execution):
+                            self._leases[lease] = lease
+                            if point is not None:
+                                self.discard_recovery(point.token)
+                            break
+                        if point is None:
+                            point = self.capture_recovery(model, weight_mib, context_tokens, kv_mib_per_1k,
+                                                          execution, context_limit, deadline, "resource_pressure")
                         await self._changed.wait()
             except TimeoutError:
                 raise ResourceUnavailable("Local model resource queue deadline reached") from None

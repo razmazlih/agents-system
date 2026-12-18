@@ -72,7 +72,7 @@ async def _answer(gateway, case, variant, budget, model):
     if code == "deadline":
         raise TimeoutError
     if code == "budget_exhausted":
-        raise BudgetExceeded("Learning budget exhausted")
+        raise BudgetExceeded("Learning budget exhausted", reason=(record.get("error") or {}).get("reason"))
     if record["status"] != "completed":
         raise _RunFailure(code)
     if not events or record["result"]["simulated"]:

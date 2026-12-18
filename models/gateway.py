@@ -906,7 +906,9 @@ class Gateway:
         queued_at = time.monotonic()
         async with AsyncExitStack() as stack:
             try:
-                lease = await stack.enter_async_context(self.resources.reserve(
+                # Measure before dispatch and hold a recovery point while the
+                # request waits, so a blocked call is preserved instead of lost.
+                lease = await stack.enter_async_context(self.resources.reserve_with_recovery(
                     route.model, profile.memory_mib, required, profile.kv_mib_per_ktoken,
                     deadline=budget.deadline, **self._admission(profile, context)))
             except ResourceUnavailable:

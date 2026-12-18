@@ -501,6 +501,87 @@ class AdmissionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(manager.fits("small", 2000, 4096))
 
 
+class ResourceRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    """Phase B: a blocked call keeps a recovery point instead of falling over."""
+
+    async def _await_recovery(self, manager, timeout=2.0):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if manager.pending_recoveries:
+                return manager.pending_recoveries[0]
+            await asyncio.sleep(0.005)
+        self.fail("No recovery point was held for the blocked call")
+
+    async def test_rejected_request_holds_no_recovery_point(self):
+        # A request that can never fit is a denial, not a recoverable block.
+        manager = ResourceManager(mode="eco", probe=mac)
+        deadline = time.monotonic() + 5
+        with self.assertRaisesRegex(ResourceUnavailable, "does not fit"):
+            async with manager.reserve_with_recovery("oversized", 50_000, 4096, deadline=deadline):
+                self.fail("An oversized request was admitted")
+        self.assertEqual(manager.pending_recoveries, ())
+
+    async def test_blocked_call_holds_recovery_point_and_resumes_after_release(self):
+        manager = ResourceManager(mode="eco", probe=mac)
+        deadline = time.monotonic() + 10
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        resumed = asyncio.Event()
+
+        async def occupy():
+            async with manager.reserve_with_recovery("small", 4000, 4096, deadline=deadline):
+                entered.set()
+                await release.wait()
+
+        async def blocked():
+            async with manager.reserve_with_recovery("small", 4000, 4096, deadline=deadline):
+                # Admitted only after the holder released its lease.
+                resumed.set()
+
+        holder = asyncio.create_task(occupy())
+        await entered.wait()
+        waiter = asyncio.create_task(blocked())
+        point = await self._await_recovery(manager)
+        self.assertEqual(point.model, "small")
+        self.assertEqual(point.reason, "resource_pressure")
+        # The bookmark carries the original deadline; waiting never extends it.
+        self.assertEqual(point.deadline, deadline)
+        self.assertFalse(point.expired)
+        # Blocking without eviction: the holder keeps its lease and is not forced out.
+        self.assertEqual(manager.describe()["active"], 1)
+        self.assertFalse(holder.done())
+        self.assertFalse(resumed.is_set())
+        release.set()
+        await asyncio.gather(holder, waiter)
+        self.assertTrue(resumed.is_set())
+        # The held call resumed and dropped its bookmark.
+        self.assertEqual(manager.pending_recoveries, ())
+
+    async def test_deadline_expiry_retains_the_bookmark_without_extending_it(self):
+        manager = ResourceManager(mode="eco", probe=mac)
+        short = time.monotonic() + 0.5
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def occupy():
+            async with manager.reserve_with_recovery("small", 4000, 4096, deadline=time.monotonic() + 30):
+                entered.set()
+                await release.wait()
+
+        holder = asyncio.create_task(occupy())
+        await entered.wait()
+        with self.assertRaisesRegex(ResourceUnavailable, "queue deadline"):
+            async with manager.reserve_with_recovery("small", 4000, 4096, deadline=short):
+                self.fail("A deadline-expired request was admitted")
+        # The bookmark survives and still carries the original, unextended deadline.
+        points = manager.pending_recoveries
+        self.assertEqual(len(points), 1)
+        self.assertEqual(points[0].deadline, short)
+        self.assertTrue(points[0].expired)
+        release.set()
+        await holder
+
+
 class EngineInventoryTests(unittest.IsolatedAsyncioTestCase):
     async def test_resident_stale_tag_cannot_supply_warm_credit_or_identity(self):
         tag = {"name": "example:large", "size": 17900 * MIB, "digest": "a" * 64}
