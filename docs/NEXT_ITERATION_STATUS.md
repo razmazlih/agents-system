@@ -1,5 +1,9 @@
 # Engineering checkpoint
 
+## Stabilization phases B–C · 2026-12-18
+
+Branch `improve/relay-reliability` on base `dc236fe`. Phase B adds a bounded `RecoveryPoint` store and `ResourceManager.reserve_with_recovery`, wired into `models/gateway.py::_dispatch_route`: a request that can never fit is denied without a bookmark; a request blocked by another process's lease keeps a recovery point (original deadline, never extended), waits without evicting the resident model, and resumes when the lease releases. Verified offline: 37 `test_hardware_resources` tests (3 new: denial/no bookmark, block+resume without eviction, expiry retains the unextended bookmark) and 81 `test_adaptive_gateway` tests. Offline suite: branch 14 failures + 14 errors; baseline `dc236fe` in a clean worktree 13 failures + 14 errors; the single delta (`test_chat_research` timestamp coincidence) passes on both when rerun. Remaining env failures reproduce on the baseline and are not attributed to this change. Phase C enforcement (misleading completion claim = failure; bound evidence for completion statuses) is specified in the stabilization plan and implemented next. Phase F stays BLOCKED (operator approval, qualified hardware, installed model, independent verification). No real-model or browser gate was rerun here.
+
 ## Stabilization candidate · 2026-12-16
 
 The [internal report](validation/relay-stabilization-2026-12-16.md) identifies the comparison revision, subsequent retry fix, tested code `6b1df214047efd839a1eb262c5930635912d171a` and open gates. Reproduce a failure against its recorded revision. Keep the internal trials separate from the independent ledger. Use disposable state and the [private evaluation protocol](CODEX_COMPARISON.md) for qualification. No runtime policy was promoted.

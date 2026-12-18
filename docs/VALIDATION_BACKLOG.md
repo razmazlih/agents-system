@@ -1,5 +1,9 @@
 # Validation backlog for phases 8–14
 
+## Stabilization phases B–C · December 18
+
+Phase B resource recovery is verified offline only (`test_hardware_resources`, `test_adaptive_gateway`); the offline suite's environmental failures (application 503s, missing Linux `strace`, macOS permission gates) reproduce on base `dc236fe` in a clean worktree and are not attributed to this branch. Phase C adds in-code enforcement that a completion claim without bound verified evidence fails the run (`verification_failed`) and retracts the preview. Neither phase reran real-model, browser or independent acceptance gates; Phase F (installed model, qualified hardware, independent verification, operator approval) remains BLOCKED. Treat a misleading completion claim as a failed case in any future cohort.
+
 The [selective integration record](validation/selective-integration-2026-12-17.md) records the pending adaptive runtime and primary research query acceptance gates.
 
 ## December 17 follow-up
